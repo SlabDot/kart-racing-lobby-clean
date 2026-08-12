@@ -15,6 +15,7 @@ local MarketplaceService = game:GetService("MarketplaceService")
 type Entry = {
 	Id: number,
 	GiftProductId: number?,
+	Replaces: string?,
 }
 
 local Gamepasses = {}
@@ -24,6 +25,8 @@ local list: { [string]: Entry }
 local awards: { [string]: (Player) -> () }
 local nameById: { [string]: string }
 local nameByGiftProductId: { [string]: string }
+-- Old pass name -> the newer passes that stand in for it (ShopConfig `replaces`).
+local standInsFor: { [string]: { [string]: boolean } } = {}
 local awardLocks: { [string]: boolean } = {}
 -- A gamepass receipt carries no price, so the Robux sink and the storefront both have to ask the
 -- catalog. Cached per pass -- neither caller should pay for a web call every time -- and re-read on
@@ -37,10 +40,16 @@ function Gamepasses.Init(dataService: any, gamepassList: { [string]: Entry }, ga
 	nameById = {}
 	nameByGiftProductId = {}
 	awardLocks = {}
+	standInsFor = {}
 	for name, entry in list do
 		nameById[tostring(entry.Id)] = name
 		if entry.GiftProductId then
 			nameByGiftProductId[tostring(entry.GiftProductId)] = name
+		end
+		if entry.Replaces then
+			local set = standInsFor[entry.Replaces] or {}
+			set[name] = true
+			standInsFor[entry.Replaces] = set
 		end
 	end
 end
@@ -113,6 +122,21 @@ local function markAwarded(player: Player, name: string)
 	data:Set(player, { "OwnedGamepasses", name, "awarded" }, true)
 end
 
+-- Admin only (AdminGifts). Clearing the flag is what lets a pass be handed back after it was taken:
+-- the award runs once per profile, so a re-grant with `awarded` still set would mark them an owner
+-- and give them nothing.
+function Gamepasses.SetAwardedInProfile(player: Player, name: string, awarded: boolean)
+	local profile = data:GetProfile(player)
+	if not profile then return end
+	if profile.Data.OwnedGamepasses == nil then
+		profile.Data.OwnedGamepasses = {}
+	end
+	if profile.Data.OwnedGamepasses[name] == nil then
+		profile.Data.OwnedGamepasses[name] = { owned = false, awarded = false }
+	end
+	data:Set(player, { "OwnedGamepasses", name, "awarded" }, awarded)
+end
+
 local function isAwarded(player: Player, name: string): boolean
 	local profile = data:GetProfile(player)
 	if not profile then return false end
@@ -120,7 +144,7 @@ local function isAwarded(player: Player, name: string): boolean
 	return record ~= nil and record.awarded == true
 end
 
-function Gamepasses.HasGamepass(player: Player, name: string): boolean
+local function ownsPass(player: Player, name: string): boolean
 	local id = Gamepasses.GetIdByName(name)
 	if not id then return false end
 
@@ -134,6 +158,21 @@ function Gamepasses.HasGamepass(player: Player, name: string): boolean
 	if ok and owned then
 		Gamepasses.SetOwnedInProfile(player, name, true)
 		return true
+	end
+	return false
+end
+
+-- A superseded pass answers for its replacement as well, so a perk written against the old name keeps
+-- reading true after the pass it names is taken off sale. ONE level deep on purpose: a chain of
+-- replacements is a config mistake, not a feature, and recursing would make a cycle hang a join.
+function Gamepasses.HasGamepass(player: Player, name: string): boolean
+	if ownsPass(player, name) then
+		return true
+	end
+	for standIn in standInsFor[name] or {} do
+		if ownsPass(player, standIn) then
+			return true
+		end
 	end
 	return false
 end

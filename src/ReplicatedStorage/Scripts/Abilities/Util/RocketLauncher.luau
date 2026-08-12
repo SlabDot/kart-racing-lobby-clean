@@ -1008,7 +1008,23 @@ local function ragdollRig(rig: Model, launchVel: Vector3)
 	end
 end
 
-local function armLauncher(ownerId: number, launcherKart: Model, rig: Model, body: BasePart, token: number, salvo: boolean)
+-- The kart this rig must shoot at, when the cast named one (forced cast). Falls back to the normal
+-- nearest-enemy scan the moment it dies/despawns, so a forced shot can never leave the rig frozen.
+local function pickTarget(launcherKart: Model, forcedTarget: Model?): Model?
+	if forcedTarget and Karts.isAlive(forcedTarget) then
+		return forcedTarget
+	end
+	local target = Targeting.find(launcherKart, {
+		maxStuds = CONFIG.FireRangeStuds,
+		allyFilter = "enemy",
+	})
+	return target and target.kart or nil
+end
+
+-- `forcedTarget`: a victim named by the cast (AbilityService.forceActivate's ctx.forcedVictimId).
+-- Every rocket locks onto it and the range gate is skipped, so a scripted shot chases its victim
+-- instead of whoever happens to be nearest the gunner.
+local function armLauncher(ownerId: number, launcherKart: Model, rig: Model, body: BasePart, token: number, salvo: boolean, forcedTarget: Model?)
 	local scope = Scope.new()
 	scope:Add(rig) -- despawn the rig when the session ends
 
@@ -1068,11 +1084,7 @@ local function armLauncher(ownerId: number, launcherKart: Model, rig: Model, bod
 	-- ReloadSec. Rounds fan across SalvoFanDeg and carry extra aim scatter, so they converge
 	-- from three angles rather than flying as one clump; capped homing curves them back in.
 	if salvo then
-		local target = Targeting.find(launcherKart, {
-			maxStuds = CONFIG.FireRangeStuds,
-			allyFilter = "enemy",
-		})
-		local targetKart: Model? = target and target.kart or nil
+		local targetKart: Model? = pickTarget(launcherKart, forcedTarget)
 
 		local baseDir = noTargetDir(launcherKart)
 		local targetPos = Karts.getPos(targetKart)
@@ -1129,11 +1141,7 @@ local function armLauncher(ownerId: number, launcherKart: Model, rig: Model, bod
 
 		-- Nearest enemy in range, ANY direction (ahead or behind). No `directions`
 		-- filter so a racer in front is fair game too.
-		local target = Targeting.find(launcherKart, {
-			maxStuds = CONFIG.FireRangeStuds,
-			allyFilter = "enemy",
-		})
-		local targetKart: Model? = target and target.kart or nil
+		local targetKart: Model? = pickTarget(launcherKart, forcedTarget)
 		if not targetKart then
 			-- No target in range. Solo testing fires anyway out the barrel; otherwise hold
 			-- fire until an enemy comes into range.
@@ -1486,9 +1494,15 @@ function RocketLauncher.buildPreviewGunner(kart: Model): { rig: Model, anim: Rig
 	}
 end
 
-function RocketLauncher.onActivated(ownerId: number, _abilityId: string, kartModel: Model?)
+function RocketLauncher.onActivated(ownerId: number, _abilityId: string, kartModel: Model?, ctx: { forcedVictimId: number? }?)
 		local kart, body = Karts.onActivatedSetup(ownerId, kartModel)
 		if not kart or not body then return end
+
+		-- Every client gets the same forcedVictimId off the activation broadcast, so they all lock the
+		-- same kart without replicating a per-missile target.
+		local forcedTarget: Model? = if ctx and typeof(ctx.forcedVictimId) == "number"
+			then Karts.findByOwner(ctx.forcedVictimId :: number)
+			else nil
 
 		-- Spawn the gunner at the Body's NpcMountSit seat: the kart's authored rig if
 		-- present, else a procedural stand-in. Mounted to the Body.
@@ -1531,7 +1545,7 @@ function RocketLauncher.onActivated(ownerId: number, _abilityId: string, kartMod
 			or kart:GetAttribute("OnGround") == false
 
 		-- Stay armed until the 3 rockets are spent (rig despawns then).
-		armLauncher(ownerId, kart, rig, body, token, salvo)
+		armLauncher(ownerId, kart, rig, body, token, salvo, forcedTarget)
 	end
 
 return RocketLauncher

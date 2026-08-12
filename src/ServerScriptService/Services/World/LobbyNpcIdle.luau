@@ -1,29 +1,36 @@
 --!strict
 --@title: LobbyNpcIdle
 --[[@description:
-	Idles the lobby's Armin merchant. Two authored idle clips, alternated on a loose timer so he
-	shifts pose instead of standing frozen at the ability shop. Server-side so every client sees the
-	same pose; the rig ships an Animate LocalScript that never runs in Workspace, so nothing else
-	drives it. No NPC found (match place) = nothing to animate.
+	Idles the lobby's authored NPC rigs (Armin the merchant, Denis). Each entry in NPCS names a rig and
+	its clips: several are alternated on a loose timer so the NPC shifts pose instead of standing
+	frozen, one just loops. Server-side so every client sees the same pose; the rigs ship an Animate
+	LocalScript that never runs in Workspace, so nothing else drives them. A rig that isn't here (match
+	place) is skipped.
 ]]
 
 local Workspace = game:GetService("Workspace")
 
 local LobbyNpcIdle = {}
 
-local NPC_NAME = "Armin"
-local IDLE_IDS = { 130424715731945, 136053275150418 }
+local NPCS = {
+	{ name = "Armin", ids = { 130424715731945, 136053275150418 } },
+	{ name = "DenisAnim", ids = { 133087156738717 } },
+}
+
 local FADE = 0.6
 local DWELL_MIN, DWELL_MAX = 9, 16
-local LOAD_TIMEOUT = 10
+-- A clip that is going to resolve does so in about a second; the ones that sit here are unmoderated or
+-- wrongly owned, and waiting longer only delays the NPC's first idle.
+local LOAD_TIMEOUT = 3
+local FIND_TIMEOUT = 20
 
 local rng = Random.new()
 
 -- An animation owned by another creator loads as a track of Length 0 that plays nothing, so a clip
 -- that never resolves is dropped rather than cycled into -- otherwise he freezes for a whole dwell.
-local function loadTracks(animator: Animator): { AnimationTrack }
+local function loadTracks(animator: Animator, ids: { number }): { AnimationTrack }
 	local tracks = {}
-	for _, id in IDLE_IDS do
+	for _, id in ids do
 		local anim = Instance.new("Animation")
 		anim.AnimationId = "rbxassetid://" .. id
 		anim.Parent = animator
@@ -37,12 +44,35 @@ local function loadTracks(animator: Animator): { AnimationTrack }
 		if track.Length > 0 then
 			table.insert(tracks, track)
 		else
-			warn(string.format("[LobbyNpcIdle] animation %d never loaded (not owned by this game?)", id))
 			track:Destroy()
 			anim:Destroy()
 		end
 	end
 	return tracks
+end
+
+-- A rig posed in Studio carries no Animator: the one on a live character is made by the Animate
+-- script, which never runs out here.
+local function animatorOf(humanoid: Humanoid): Animator
+	local existing = humanoid:FindFirstChildOfClass("Animator")
+	if existing then
+		return existing
+	end
+	local animator = Instance.new("Animator")
+	animator.Parent = humanoid
+	return animator
+end
+
+-- An ANCHORED limb cannot be moved by its Motor6D, so a rig anchored part-by-part in Studio plays its
+-- clip with nothing to show for it. Only the root keeps its anchor -- that is what holds the NPC where
+-- it was placed while the joints drive everything hanging off it.
+local function freeLimbs(npc: Model)
+	local root = npc:FindFirstChild("HumanoidRootPart")
+	for _, d in npc:GetDescendants() do
+		if d:IsA("BasePart") and d ~= root then
+			d.Anchored = false
+		end
+	end
 end
 
 local function run(npc: Model, tracks: { AnimationTrack })
@@ -57,31 +87,34 @@ local function run(npc: Model, tracks: { AnimationTrack })
 	end
 end
 
+local function idle(name: string, ids: { number })
+	local npc = Workspace:FindFirstChild(name, true)
+	local deadline = os.clock() + FIND_TIMEOUT
+	while not npc and os.clock() < deadline do
+		task.wait(0.5)
+		npc = Workspace:FindFirstChild(name, true)
+	end
+	if not (npc and npc:IsA("Model")) then
+		return
+	end
+	local humanoid = npc:FindFirstChildOfClass("Humanoid")
+	if not humanoid then
+		warn(string.format("[LobbyNpcIdle] %s has no Humanoid to animate", npc:GetFullName()))
+		return
+	end
+	freeLimbs(npc :: Model)
+	local tracks = loadTracks(animatorOf(humanoid), ids)
+	if #tracks > 0 then
+		run(npc :: Model, tracks)
+	end
+end
+
 function LobbyNpcIdle:Init() end
 
 function LobbyNpcIdle:Start()
-	task.spawn(function()
-		local npc = Workspace:FindFirstChild(NPC_NAME, true)
-		local deadline = os.clock() + 20
-		while not npc and os.clock() < deadline do
-			task.wait(0.5)
-			npc = Workspace:FindFirstChild(NPC_NAME, true)
-		end
-		if not (npc and npc:IsA("Model")) then
-			return
-		end
-		local humanoid = npc:FindFirstChildOfClass("Humanoid")
-		local animator = humanoid and humanoid:FindFirstChildOfClass("Animator")
-		if not animator then
-			warn(string.format("[LobbyNpcIdle] %s has no Humanoid/Animator to animate", npc:GetFullName()))
-			return
-		end
-		local tracks = loadTracks(animator :: Animator)
-		if #tracks == 0 then
-			return
-		end
-		run(npc :: Model, tracks)
-	end)
+	for _, npc in NPCS do
+		task.spawn(idle, npc.name, npc.ids)
+	end
 end
 
 return LobbyNpcIdle

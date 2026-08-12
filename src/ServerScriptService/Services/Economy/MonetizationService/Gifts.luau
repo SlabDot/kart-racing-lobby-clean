@@ -12,7 +12,9 @@
 
 local MarketplaceService = game:GetService("MarketplaceService")
 local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
+local PolicyConfig = require(ReplicatedStorage.Config.PolicyConfig)
 local GiftInbox = require(script.Parent.GiftInbox)
 
 local Gifts = {}
@@ -297,6 +299,20 @@ function Gifts.GiftProduct(gifter: Player, recipient: Player, name: string): num
 	if not id then
 		tryFail(gifter, name, "Unknown product")
 		return nil
+	end
+	-- Both ends, and for different reasons: the GIFTER is the one Roblox charges, so a restricted
+	-- account cannot buy a crate by aiming it at someone else, and a restricted RECIPIENT must not be
+	-- handed one they could not have bought. Gamepasses skip this -- none of ours hand over a crate,
+	-- and isRandomGamepass would answer for it if one ever did.
+	if PolicyConfig.isRandomProduct(name) then
+		if PolicyConfig.restricted(gifter) then
+			tryFail(gifter, name, PolicyConfig.REFUSAL_BODY)
+			return nil
+		end
+		if PolicyConfig.restricted(recipient) then
+			tryFail(gifter, name, `{recipient.DisplayName} can't receive this one`)
+			return nil
+		end
 	end
 
 	local giftId = newId()

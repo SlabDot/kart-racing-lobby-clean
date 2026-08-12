@@ -12,25 +12,36 @@ local MatchScene = require(script.Parent.Parent:WaitForChild("MatchScene"))
 
 local Players = game:GetService("Players")
 
+-- A LEAP, not a hop. The arc is deliberately low and long: at race pace the horizontal speed is
+-- pinned at the airborne clamp (see trap 2) whatever ForwardKick and JumpLaunch say, so the ONLY way
+-- to cover more ground is to stay off the floor longer — distance is speed x airtime and speed is
+-- already maxed. Hence the low impulse with the much weaker gravity: apex DROPS from 23.8 to 17.1
+-- while airtime rises 0.90 -> 1.21, which is ~175 studs travelled against the old ~131.
+-- JumpLaunch is the one number that still bites under the clamp, at low speed — a hop from a crawl
+-- now carries 85 studs/s of its own instead of 60.
 local CONFIG = {
-	JumpImpulse = 110,
+	JumpImpulse = 60,
 	ForwardKick = 1.0,
-	JumpLaunch = 60,
+	JumpLaunch = 85,
 	LateralBias = 0.55,
-	HangGravityScale = 1.45,
+	HangGravityScale = 0.60,
 	AirControl = 0.1,
 	-- The sideways twins are a DODGE, not a second, bigger jump: A/D changes where the hop goes, not
 	-- how big it is. They used to be 32 / 0.85 / 1.4 / 2.2, which is apex 67.8 and 1.93s of airtime
 	-- against the straight hop's 23.8 / 0.90 — nearly three times the jump for touching a steer key,
-	-- with 22x the air authority. Now apex 28.5, airtime 1.02: a touch floatier and a touch wider.
+	-- with 22x the air authority. Re-pinned alongside the flatter arc above (trap 1: steering swaps
+	-- ALL FOUR of these in, so leaving them would have made A/D the old tall, short hop again):
+	-- apex 19.1, airtime 1.22, still within a whisker of the straight leap's 17.1 / 1.21.
 	AirControlSideways = 0.35,
 	SidewaysSpeedMult = 1.1,
 	SidewaysImpulseBonus = 6,
-	SidewaysGravity = 1.35,
+	SidewaysGravity = 0.65,
 	JumpBoostMult = 1.3,
 	JumpBoostRefMag = 15,
 	JumpBoostHold = 1.5,
-	MaxJumpImpulse = 165,
+	-- Sized to the arc it now guards: a boosted sideways launch is (60 + 6) * 1.3 = 85.8, so the old
+	-- 165 was never reachable and the cap had stopped meaning anything.
+	MaxJumpImpulse = 92,
 	MaxLaunchSpeed = 150,
 	AirSafetyCap = 8.0,
 	-- Jumping DURING a low-gravity float (BalloonBoost) keeps the float's weak gravity, so the
@@ -85,8 +96,8 @@ local CONFIG = {
 -- onGround = false itself, so AirborneStep's takeoff block never runs.
 --    g_up = 175 * HangGravityScale ;  apex = v0^2 / (2*g_up) ;  t_up = v0 / g_up
 --    g_down = g_up * FallGravityScale ;  airtime = t_up + sqrt(2*(apex + 4) / g_down)
--- Stock baseline: apex 23.8, airtime 0.90, ~131 studs travelled at race pace. Steering (the sideways
--- twins) is deliberately close to it — apex 28.5, airtime 1.02 — so A/D aims the hop, not resizes it.
+-- Stock baseline: apex 17.1, airtime 1.21, ~175 studs travelled at race pace. Steering (the sideways
+-- twins) is deliberately close to it — apex 19.1, airtime 1.22 — so A/D aims the leap, not resizes it.
 local SKIN_PLAY: { [string]: { [string]: any } } = {
 	-- CHOPPER — the rotor. Longest airtime (1.44s) and by far the most steering authority: you fly
 	-- this one, and where you land is a decision. It pays for that with the lowest launch speed in the
@@ -262,6 +273,9 @@ local LATERAL_BIAS = CONFIG.LateralBias
 -- Heaviest gravity still readable as somebody ELSE's float (BalloonBoost runs 0.13). The old test was
 -- "lighter than my own HangGravityScale", which the jump's own sideways arc (0.85) satisfied — so a
 -- second jump treated the first one as a balloon, kept its weak gravity and skipped its own.
+-- The leap's own arc (0.60 straight, 0.65 sideways) clears this by 0.1. Take HangGravityScale below
+-- 0.5 and the bug above returns verbatim: a second jump reads the first one's window as a balloon,
+-- keeps its gravity and never fires its own.
 local FLOAT_GRAVITY_MAX = 0.5
 -- Coyote window: a jump fires off the GROUND, but a curb or crest can drop onGround for a tick or
 -- two, and the cast is already spent by the time Apply runs.

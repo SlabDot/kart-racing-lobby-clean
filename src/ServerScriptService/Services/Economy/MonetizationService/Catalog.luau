@@ -26,7 +26,8 @@ Catalog.ORDER = CatalogKinds.List
 
 export type Verbs = {
 	owns: (Player, string) -> boolean,
-	grant: (Player, string, string?) -> boolean,
+	-- (player, id, source, scope) -- `scope` is Paints-only; see Catalog.grant.
+	grant: (Player, string, string?, string?) -> boolean,
 	-- Take it back. Reached only from the admin gift panel -- nothing a player does revokes anything --
 	-- so each one also repairs whatever the loss breaks (a rack slot, an equipped kart, a worn skin).
 	revoke: (Player, string) -> boolean,
@@ -66,8 +67,8 @@ Catalog.Kinds = {
 		owns = function(player, id)
 			return Import("KartShopService").ownsSkin(player, id)
 		end,
-		grant = function(player, id, source)
-			return Import("KartShopService").GrantSkin(player, id, source)
+		grant = function(player, id, source, scope)
+			return Import("KartShopService").GrantSkin(player, id, source, scope)
 		end,
 		revoke = function(player, id)
 			return Import("KartShopService").RevokeSkin(player, id)
@@ -171,12 +172,15 @@ end
 
 -- Hand it over. False means the player already had it -- the caller pays that back rather than
 -- taking Robux for nothing.
-function Catalog.grant(player: Player, kind: string, id: string, source: string?): boolean
+--
+-- `scope` narrows what the unlock covers, for the one kind that has a narrower form: a Paints grant
+-- scoped to a kartId unlocks that spray on that kart alone. Every other kind ignores it.
+function Catalog.grant(player: Player, kind: string, id: string, source: string?, scope: string?): boolean
 	local verbs = Catalog.Kinds[kind]
 	if not verbs then
 		return false
 	end
-	return verbs.grant(player, id, source or AnalyticsConfig.RewardSource.Purchase)
+	return verbs.grant(player, id, source or AnalyticsConfig.RewardSource.Purchase, scope)
 end
 
 -- Take it back. False means they didn't have it to begin with.

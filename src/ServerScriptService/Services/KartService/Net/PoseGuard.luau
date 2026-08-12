@@ -47,9 +47,14 @@ local MAX_CLAMP_DRIFT = 25
 -- isn't a bad connection.
 local CORRECTIONS_BEFORE_FLAG = 3
 -- Packet ceiling. The pose stream was the only remote here with no rate limit, and each packet fans
--- out to the whole match layer -- an amplification vector as much as a cheat one. Above the 30Hz
--- send rate with room for bursty delivery.
-local POSE_RATE_HZ = 45
+-- out to the whole match layer -- an amplification vector as much as a cheat one.
+--
+-- Sized above the upload rate with room for bursty delivery, and the upload rate is now the SIM rate:
+-- OwnKartView uploads every tick (60Hz) and lets PoseBatcher's latest-wins collapse it, which is what
+-- removed the 30-vs-30 aliasing that made human karts judder where bots didn't. 45 would have dropped
+-- every fourth packet -- reintroducing the holes at the guard instead of the batcher. The burst covers
+-- a hitching client, which catches up to MAX_SIM_TICKS_PER_HEARTBEAT (4) ticks in one frame.
+local POSE_RATE_HZ = 90
 local RATE_BURST = 20
 
 local ENABLED_ATTR = "Kart_AntiCheat"

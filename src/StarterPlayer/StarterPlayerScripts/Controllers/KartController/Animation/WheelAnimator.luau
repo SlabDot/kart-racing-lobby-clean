@@ -135,6 +135,11 @@ type Wheel = {
 	-- Suspension target, refreshed only on a sample frame (SUSP_SAMPLE_INTERVAL) and eased
 	-- toward every frame, so travel stays smooth between the throttled ground raycasts.
 	targetTravel: number,
+	-- Last pose actually written, so an unchanged wheel writes nothing at all. lastFlat records
+	-- whether that write took the no-travel branch.
+	lastRoll: number,
+	lastYaw: number,
+	lastFlat: boolean,
 }
 
 -- Wheel joints are discovered by scanning Body for "Motor6D_Wheel<axle><side>" rather than
@@ -262,6 +267,9 @@ function WheelAnimator.attach(
 			restInBody = restInBody,
 			travel = 0,
 			targetTravel = 0,
+			lastRoll = math.huge,
+			lastYaw = math.huge,
+			lastFlat = false,
 		})
 	end
 
@@ -314,6 +322,9 @@ function WheelAnimator.attach(
 	local lastLodCheckAt = 0
 	local suspLodOn = true
 	local suspDisabled = false
+	-- How far the model has scaled since attach (Mini/Giant). All suspension distances below are in
+	-- attach-scale studs, so they are scaled to match the live geometry; refreshed on the LOD tick.
+	local sScale = 1
 	local steerWheelRatio = STEER_WHEEL_RATIO
 	local steerWheelSign = STEER_WHEEL_SIGN
 	local handlebarRatio = HANDLEBAR_RATIO
@@ -397,6 +408,11 @@ function WheelAnimator.attach(
 			lastLodCheckAt = now
 			local focus = getLocalFocusPosition()
 			suspLodOn = focus ~= nil and (state.position - focus).Magnitude <= SUSP_LOD_DIST
+			-- Mini/Giant scale drift, refreshed here rather than per frame: GetScale is a model
+			-- traversal, and the only thing that moves it is an ability firing. The cost of reading it
+			-- at 5Hz is up to 200ms of attach-scale suspension distances right as one lands, against
+			-- travel that SUSP_TAU smooths over a comparable window anyway.
+			sScale = kartModel:GetScale() / attachScale
 			suspDisabled = workspace:GetAttribute(SUSP_DISABLE_ATTR) == true
 			local r = workspace:GetAttribute(STEER_WHEEL_RATIO_ATTR)
 			steerWheelRatio = if typeof(r) == "number" then r else STEER_WHEEL_RATIO
@@ -418,10 +434,6 @@ function WheelAnimator.attach(
 			lastSuspSampleAt = now
 			suspPhase = (suspPhase + 1) % axleCount
 		end
-		-- How far the model has scaled since attach (Mini/Giant). All suspension distances
-		-- below are in attach-scale studs, so scale them to match the live geometry.
-		local sScale = kartModel:GetScale() / attachScale
-
 		for _, w in wheels do
 			-- During a held rev the rear wheels burn out in place (fronts stay locked).
 			local rate = rollRate
@@ -476,13 +488,23 @@ function WheelAnimator.attach(
 			-- Vertical-world offset expressed in the joint's C0 frame, so it survives the body's
 			-- tilt/yaw. Prepended to the steer + roll rotation. Skip the base/VectorToObjectSpace matrix
 			-- work entirely when there's no travel (LOD-off / disabled / airborne) — the common far case.
-			local rot = CFrame.Angles(0, yaw, 0) * CFrame.Angles(0, 0, w.roll)
-			if math.abs(w.travel) > 1e-4 then
-				local base = bodyCF * w.c0
-				local localShift = base:VectorToObjectSpace(Vector3.new(0, w.travel, 0))
-				w.joint.Transform = CFrame.new(localShift) * rot
-			else
-				w.joint.Transform = rot
+			local riding = math.abs(w.travel) > 1e-4
+			-- A wheel at rigid rest that didn't roll or steer this frame already holds the Transform
+			-- we would rebuild. A parked kart (grid, lobby, training dummy) is every wheel, every
+			-- frame. Only the flat branch can be skipped: the travel branch is measured against a
+			-- body pose that keeps moving under it.
+			if riding or not w.lastFlat or w.roll ~= w.lastRoll or yaw ~= w.lastYaw then
+				local rot = CFrame.Angles(0, yaw, 0) * CFrame.Angles(0, 0, w.roll)
+				if riding then
+					local base = bodyCF * w.c0
+					local localShift = base:VectorToObjectSpace(Vector3.new(0, w.travel, 0))
+					w.joint.Transform = CFrame.new(localShift) * rot
+				else
+					w.joint.Transform = rot
+				end
+				w.lastFlat = not riding
+				w.lastRoll = w.roll
+				w.lastYaw = yaw
 			end
 		end
 

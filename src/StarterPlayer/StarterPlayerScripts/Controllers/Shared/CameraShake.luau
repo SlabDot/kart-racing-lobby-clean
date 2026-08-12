@@ -15,6 +15,7 @@
 local Players = game:GetService("Players")
 
 local Haptics = require(script.Parent:WaitForChild("Haptics"))
+local InputMode = require(script.Parent:WaitForChild("InputMode"))
 
 local CameraShake = {}
 
@@ -24,6 +25,11 @@ local MASTER = 1.0
 
 -- The player's own dial on top of MASTER (Settings > Video). 0 means the lens never moves.
 local SHAKE_PREF = "Setting_CameraShake"
+
+-- A touch device never shakes, and there is deliberately no setting that brings it back: a phone
+-- renders at around half the rate the noise channel is tuned for, so the same impulse that reads as a
+-- hit on a PC reads as the whole screen lurching. The Settings > Video row is hidden there to match.
+-- Haptics still fire — this is about what the lens does to your eyes, not about feeling the hit.
 
 -- Trauma: amplitude is a power of trauma, so a small hit is a tap and a big one is a slam rather
 -- than the linear middle-ground that reads as constant wobble. The exponent is under 2 on purpose --
@@ -53,6 +59,7 @@ local KICK_ROLL_PER_STUD = math.rad(2.0)
 local player = Players.LocalPlayer
 local reduced = false
 local userScale = 1
+local touchDevice = false
 local watching = false
 
 local trauma = 0
@@ -66,8 +73,10 @@ local function ensureWatch()
 	local function read()
 		reduced = player:GetAttribute("Setting_ReducedMotion") == true
 		userScale = math.clamp(tonumber(player:GetAttribute(SHAKE_PREF)) or 1, 0, 2)
+		touchDevice = InputMode.isTouchDevice()
 	end
 	read()
+	InputMode.changed(read) -- also covers the Studio force-touch attribute
 	player:GetAttributeChangedSignal("Setting_ReducedMotion"):Connect(read)
 	player:GetAttributeChangedSignal(SHAKE_PREF):Connect(function()
 		read()
@@ -87,7 +96,7 @@ function CameraShake.impulse(amount: number, worldDir: Vector3?)
 	-- CAMERA does to your eyes — a player who turns it off to stop the lens moving has not asked to
 	-- stop feeling hits, and Haptics has its own switch (Setting_Vibration).
 	Haptics.impulse(amount)
-	if reduced or userScale <= 0 then return end
+	if touchDevice or reduced or userScale <= 0 then return end
 	amount = math.min(amount * MASTER * userScale, 1)
 	trauma = math.min(1, trauma + amount)
 	if worldDir and worldDir.Magnitude > 1e-3 then
@@ -106,6 +115,9 @@ end
 
 function CameraShake.apply(cf: CFrame, dt: number): CFrame
 	ensureWatch()
+	if touchDevice then
+		return cf -- impulse() never fed the channels either, so there is nothing left swinging
+	end
 	dt = math.clamp(dt, 0, 1 / 15)
 	t += dt
 

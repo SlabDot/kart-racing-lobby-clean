@@ -26,6 +26,7 @@ local SlotConfig = Import("Scripts/Abilities/Util/AbilitySlotConfig")
 local Keybinds = Import("Keybinds")
 local InputMode = Import("InputMode")
 local SlotState = require(script.Parent:WaitForChild("AbilitySlotState"))
+local UIAnim = Import("UIAnim")
 local HudScale = Import("HudScale")
 local PlayerState = Import("PlayerState")
 local RemoteKartView = Import("RemoteKartView")
@@ -56,6 +57,39 @@ type SlotUI = {
 	stroke: UIStroke,
 	card: Frame,
 }
+
+-- The live slot cards, so something outside can point at one (the tutorial). Module scope because
+-- there is only ever one local HUD; cleared on detach so a stale card can never be pulsed.
+local live: { any }? = nil
+local highlightStops: { () -> () } = {}
+
+local HIGHLIGHT_SCALE = 1.18 -- these cards are thumb-sized in the corner; 1.10 there reads as a jitter
+local HIGHLIGHT_PERIOD = 0.8
+
+-- Pulse the ACTUAL ability card for `slot`, or nil to clear. This is the showcase: the thing that
+-- moves is the card the player presses, not a banner describing it. Most places ship the unified
+-- InGameHud rather than this driver's authored HUD, in which case the cards aren't ours and the call
+-- is forwarded — see below.
+function AbilityHUD.highlight(slot: number?)
+	for _, stop in highlightStops do
+		stop()
+	end
+	table.clear(highlightStops)
+	local s = if live then live[slot or 0] else nil
+	if not (live and s) then
+		-- This place ships the unified InGameHud, so those cards are AbilitySlots' — and so is the
+		-- cooldown state that decides whether pointing at one is honest. Pulsing them from here drove
+		-- the same UIScale AbilitySlots' own animations use, from a module that couldn't see a veil:
+		-- a held card breathed as if ready and a cast card kept breathing over its own punch.
+		-- Lazily required: this runs long after boot, and a top-level import would cross HUD trees.
+		local ok, slots = pcall(Import, "AbilitySlots")
+		if ok and type(slots) == "table" then
+			slots.highlight(slot)
+		end
+		return
+	end
+	table.insert(highlightStops, UIAnim.pulse(s.card, HIGHLIGHT_SCALE, HIGHLIGHT_PERIOD))
+end
 
 function AbilityHUD.attach(): Handle
 	local player = Players.LocalPlayer
@@ -144,6 +178,7 @@ function AbilityHUD.attach(): Handle
 	table.insert(conns, { Disconnect = InputMode.changed(placeRow) } :: any)
 
 	local slots: { SlotUI } = {}
+	live = slots
 
 	-- Clone the authored slot template; fireFn(slot) runs on click (keybind path is in
 	-- AbilityClient). Returns the SlotUI refs the renderer/cooldown drive.
@@ -403,6 +438,8 @@ function AbilityHUD.attach(): Handle
 
 	return {
 		detach = function()
+			AbilityHUD.highlight(nil)
+			live = nil
 			MenuManager.unregister("AbilityLoadout")
 			for _, c in conns do c:Disconnect() end
 			conns = {}

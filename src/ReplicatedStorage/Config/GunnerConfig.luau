@@ -6,6 +6,12 @@
 ]]
 
 local GunnerConfig = {
+	-- OFF. The one switch for every ride: /gunner, /duo and DuoMode all reach GunnerService.mount, so
+	-- nothing can start a ride while this is false. Disabled because an active gunner streams its aim
+	-- as two REPLICATED player attributes at AimSendHz -- 24 writes/s each, reliable and global (see
+	-- docs/attribute-audit.md). Turn back on once the aim rides a pose stream instead.
+	Enabled = false,
+
 	RiderAttr = "GunnerRidingFor", -- driver's userId, replicated for the client + the explorer
 	DriverAttr = "GunnerRiderId",
 

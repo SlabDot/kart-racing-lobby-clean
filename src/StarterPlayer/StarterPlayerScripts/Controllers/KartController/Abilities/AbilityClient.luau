@@ -158,7 +158,15 @@ function AbilityClient.attach(state: Types.KartState): Handle
 		end
 		if os.clock() < (cdEndsAt[equipped] or 0) then
 			-- still cooling down locally; drop the press instead of flooding the server
-			logDrop("local-cooldown", string.format("%s, %.1fs left", equipped, cdEndsAt[equipped] - os.clock()))
+			local remain = cdEndsAt[equipped] - os.clock()
+			logDrop("local-cooldown", string.format("%s, %.1fs left", equipped, remain))
+			-- Dropped here means no AbilityActivateResult answers it, so a keyed press was silent and
+			-- still. Lazily imported for the same reason MenuManager above is: kart input must not take a
+			-- hard dependency on the HUD, which isn't mounted in every place.
+			local hudOk, hud = pcall(Import, "AbilitySlots")
+			if hudOk and hud then
+				hud.deny(equipped, remain)
+			end
 			return
 		end
 		local act = captureAct(state)
@@ -238,9 +246,15 @@ function AbilityClient.attach(state: Types.KartState): Handle
 		-- not a cast.
 		table.insert(conns, cdSync.OnClientEvent:Connect(function(abilityId, dur)
 			if type(abilityId) ~= "string" then return end
-			local d = tonumber(dur)
-			if d and d > 0 then
+			local d = tonumber(dur) or 0
+			-- A RELEASE (0) has to clear it. This gate only ever extended, so a tutorial hold that was
+			-- later handed back left the KEY dead while the card, the server and the HUD all agreed the
+			-- ability was ready — the press was dropped here, before the server ever heard it, and the
+			-- only trace was a logDrop. Same value the server gates on, so the two cannot disagree.
+			if d > 0 then
 				cdEndsAt[abilityId] = os.clock() + d
+			else
+				cdEndsAt[abilityId] = nil
 			end
 		end))
 	end

@@ -54,6 +54,62 @@ local function resolveSkinned(abilityId: string, path: string, skinId: string?):
 	return resolveByPath(abilityFolder, path)
 end
 
+-- ── Warm spares ──────────────────────────────────────────────────────────────
+-- SOME AUTHORED ASSETS ARE EXPENSIVE TO CLONE, and a cast is the worst moment to pay for one.
+-- Measured in Studio: Shield/VFX/Bubble is 339 instances (150 parts, 148 of them MeshParts) and
+-- ~6 ms to clone; Rocket/Models/KartRPG ~3 ms; BlackHole/VFX/BlackHole ~1.2 ms. That lands on EVERY
+-- client that renders the cast, in the same frame as the particles, the sound and (for the victim)
+-- the hit — so the effect the player is meant to read arrives with a stutter attached.
+--
+-- The work cannot be made cheaper (the instance count IS the effect: 148 tiles that tween
+-- individually). It can be moved. A warmed key keeps one ready-made clone parked, hands it over on
+-- the next get(), and builds the replacement a beat later — while the shield is already up and
+-- nothing else is happening. Each clone is still used exactly once, so nothing has to be reset and
+-- no live effect is ever shared; this is a pre-build, not an object pool.
+--
+-- Keys arm themselves on first use (see warmOnUse below), so nothing needs wiring into the match
+-- lifecycle and an asset nobody casts is never cloned.
+local spares: { [string]: Instance } = {}
+local warmedKeys: { [string]: boolean } = {}
+local useCount: { [string]: number } = {}
+local refillQueue: { { key: string, abilityId: string, path: string, skinId: string? } } = {}
+local draining = false
+-- Long enough to land clear of the cast that emptied it, and spaced so a grid casting at once can't
+-- stack every rebuild into one frame.
+local REFILL_DELAY = 0.6
+local REFILL_SPACING = 0.15
+-- WHAT GETS WARMED. Both conditions, because either alone is wrong: size alone would park a clone of
+-- every heavy asset the GARAGE previews as a player browses the catalogue (each previewed once,
+-- never again), and repeat-use alone would warm trivia. Cast something heavy twice and it arms.
+local WARM_MIN_DESCENDANTS = 24
+local WARM_MIN_USES = 2
+
+local function keyOf(abilityId: string, path: string, skinId: string?): string
+	return abilityId .. "\0" .. path .. "\0" .. (skinId or "")
+end
+
+local buildSpare: (abilityId: string, path: string, skinId: string?) -> ()
+
+local function scheduleRefill(abilityId: string, path: string, skinId: string?)
+	local key = keyOf(abilityId, path, skinId)
+	for _, q in refillQueue do
+		if q.key == key then return end
+	end
+	table.insert(refillQueue, { key = key, abilityId = abilityId, path = path, skinId = skinId })
+	if draining then return end
+	draining = true
+	task.delay(REFILL_DELAY, function()
+		while #refillQueue > 0 do
+			local job = table.remove(refillQueue, 1) :: any
+			buildSpare(job.abilityId, job.path, job.skinId)
+			if #refillQueue > 0 then
+				task.wait(REFILL_SPACING)
+			end
+		end
+		draining = false
+	end)
+end
+
 -- A CLONE of the asset at AbilityAssets/<id>/<path> (caller owns it). Nil if missing.
 -- Tagged for AbilitySweep here, at the one place every authored ability asset is cloned — the clone
 -- may end up welded to a kart or parented to a character, where no folder sweep can reach it.
@@ -61,10 +117,63 @@ end
 -- through — one-shots, the hand-managed loops (BlackHole's Hum, UFO's Hovering), skin overrides and
 -- the Sounds buried inside authored VFX rigs. They were all born ungrouped, which is why nitro and
 -- the rest kept playing with the SFX slider at zero. Same reasoning for the falloff widening.
+local function freshClone(found: Instance): Instance
+	return AbilitySweep.mark(VFX.tuneSound(SoundKit.route(found:Clone())))
+end
+
+function buildSpare(abilityId: string, path: string, skinId: string?)
+	local key = keyOf(abilityId, path, skinId)
+	if spares[key] then return end
+	local found = resolveSkinned(abilityId, path, skinId)
+	if not found then return end
+	spares[key] = freshClone(found)
+end
+
 function Assets.get(abilityId: string, path: string, skinId: string?): Instance?
+	local key = keyOf(abilityId, path, skinId)
+	local spare = spares[key]
+	if spare then
+		spares[key] = nil
+		scheduleRefill(abilityId, path, skinId)
+		return spare
+	end
 	local found = resolveSkinned(abilityId, path, skinId)
 	if not found then return nil end
-	return AbilitySweep.mark(VFX.tuneSound(SoundKit.route(found:Clone())))
+	-- No spare: pay inline, as it always did. Arm (or re-arm, if the queue was busy last time) on the
+	-- way out, so the NEXT cast of anything heavy takes a ready clone instead.
+	local n = (useCount[key] or 0) + 1
+	useCount[key] = n
+	if warmedKeys[key] then
+		scheduleRefill(abilityId, path, skinId)
+	elseif n >= WARM_MIN_USES and #found:GetDescendants() >= WARM_MIN_DESCENDANTS then
+		warmedKeys[key] = true
+		scheduleRefill(abilityId, path, skinId)
+	end
+	return freshClone(found)
+end
+
+-- Build a key's spare NOW, for a caller that knows a calm moment (a race about to start, an ability
+-- just equipped) and would rather the first cast not pay for it.
+function Assets.prewarm(abilityId: string, path: string, skinId: string?)
+	warmedKeys[keyOf(abilityId, path, skinId)] = true
+	buildSpare(abilityId, path, skinId)
+end
+
+-- Every asset of one ability that is heavy enough to be worth parking, without the caller having to
+-- know which paths that ability uses. Spread across frames: the point is to be invisible, and
+-- building four Shield-sized clones back to back would be its own hitch.
+function Assets.prewarmAbility(abilityId: string, skinId: string?)
+	for _, category in { "VFX", "Models" } do
+		local folder = Assets.getFolder(abilityId, category, skinId)
+		if folder then
+			for _, item in folder:GetChildren() do
+				if #item:GetDescendants() >= WARM_MIN_DESCENDANTS then
+					Assets.prewarm(abilityId, category .. "/" .. item.Name, skinId)
+					task.wait()
+				end
+			end
+		end
+	end
 end
 
 function Assets.has(abilityId: string, path: string, skinId: string?): boolean

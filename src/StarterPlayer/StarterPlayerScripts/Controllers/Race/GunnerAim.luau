@@ -53,6 +53,12 @@ local mouseTaken = false
 -- steps the gunner round in visible notches.
 local remoteAim: { [number]: { yaw: number, pitch: number } } = {}
 
+-- Who is riding as a gunner right now, and whose kart. Kept as a SET off the rider attribute's change
+-- signal rather than discovered by sweeping Players every frame: duo is opt-in (`/duo`), so the honest
+-- answer in the lobby, and in most races, is nobody -- and asking took a fresh player table plus an
+-- attribute read per player per frame to find that out.
+local riders: { [Player]: number } = {}
+
 local occludeParams = RaycastParams.new()
 occludeParams.FilterType = Enum.RaycastFilterType.Exclude
 occludeParams.RespectCanCollide = true
@@ -122,11 +128,9 @@ local function poseRider(kart: Model, character: Model, aimYaw: number, aimPitch
 end
 
 local function poseStep(dt: number)
-	for _, p in Players:GetPlayers() do
-		local driverId = p:GetAttribute(GunnerConfig.RiderAttr)
+	for p, driverId in riders do
 		local character = p.Character
-		if typeof(driverId) ~= "number" or not character then
-			remoteAim[p.UserId] = nil
+		if not character then
 			continue
 		end
 		local kart = Karts.findByOwner(driverId)
@@ -363,10 +367,49 @@ end
 
 -- Posing runs for EVERY rider, whether or not we're one: a gunner on someone else's kart has to
 -- point where they're aiming on our screen too.
+--
+-- The render binding itself only exists while somebody is actually riding. It used to be taken at
+-- client boot and never given back, so every player in the lobby paid for a per-frame sweep of the
+-- whole player list to be told, again, that duo mode is not running.
+local posing = false
+
+local function refreshPosing()
+	local want = next(riders) ~= nil
+	if want == posing then
+		return
+	end
+	posing = want
+	if want then
+		RunService:BindToRenderStep(POSE_BIND, Enum.RenderPriority.Character.Value + 1, poseStep)
+	else
+		RunService:UnbindFromRenderStep(POSE_BIND)
+	end
+end
+
+local function watchRider(p: Player)
+	local function read()
+		local id = p:GetAttribute(GunnerConfig.RiderAttr)
+		riders[p] = if typeof(id) == "number" then id else nil
+		if riders[p] == nil then
+			-- Dismounting clears the smoothing, so remounting starts from where they are aiming rather
+			-- than sweeping round from their last pose.
+			remoteAim[p.UserId] = nil
+		end
+		refreshPosing()
+	end
+	p:GetAttributeChangedSignal(GunnerConfig.RiderAttr):Connect(read)
+	read()
+end
+
 function GunnerAim.startPosing()
-	RunService:BindToRenderStep(POSE_BIND, Enum.RenderPriority.Character.Value + 1, poseStep)
+	for _, p in Players:GetPlayers() do
+		watchRider(p)
+	end
+	Players.PlayerAdded:Connect(watchRider)
 	Players.PlayerRemoving:Connect(function(p)
 		remoteAim[p.UserId] = nil
+		riders[p] = nil
+		refreshPosing()
 	end)
 end
 

@@ -256,32 +256,87 @@ function KartShopService.ownsKart(player: Player, kartId: string): boolean
 	return false
 end
 
--- Skins are owned GLOBALLY now (drop from crates). A legacy "kartId:skinId" entry still counts.
-function KartShopService.ownsSkin(player: Player, skinId: string): boolean
+-- A paint is held one of two ways, and the entry format is the difference: a BARE id is global (bought,
+-- or dropped from a crate — wearable on every kart), while "<kartId>:<skinId>" is that kart alone (a
+-- quest ladder pays out in these).
+--
+-- The two questions callers ask are different, so the argument picks one. Omit `kartId` for "do they own
+-- this outright?" — what the buy/grant doors want, since holding it on one kart must not block earning it
+-- everywhere. Pass one for "can they wear it HERE?", which is the equip door.
+function KartShopService.ownsSkin(player: Player, skinId: string, kartId: string?): boolean
 	local owned = DataService:Get(player, "OwnedKartSkins")
-	if type(owned) == "table" then
-		for _, k in owned do
-			if k == skinId or (type(k) == "string" and k:match(":" .. skinId .. "$")) then
-				return true
-			end
+	if type(owned) ~= "table" then
+		return false
+	end
+	local scoped = if kartId then `{kartId}:{skinId}` else nil
+	for _, k in owned do
+		if k == skinId or (scoped and k == scoped) then
+			return true
 		end
 	end
 	return false
 end
 
--- Grant a skin into the global OwnedKartSkins set. Called by InventoryService on a crate drop.
--- `source` is an AnalyticsConfig.RewardSource -- a free unlock is still economy inflow.
+-- How much likelier a crate spray is to land on the kart you are DRIVING than on any other one you
+-- own. 3 makes the equipped kart the odds-on outcome in a small garage without ever being certain, so
+-- a collection still spreads instead of piling onto whatever is parked under you.
+local SPRAY_EQUIPPED_WEIGHT = 3
+
+-- Which kart a crate-rolled spray unlocks for. Only karts they OWN are candidates: a paint for a kart
+-- you cannot drive is a pull with nothing to show for it.
+--
+-- DELIBERATELY BLIND to what is already painted. A kart that already has this spray keeps its full
+-- share of the roll, so a duplicate stays possible at the same odds -- steering around owned karts
+-- would quietly make the wheel generous and delete the duplicate refund it is supposed to pay.
+function KartShopService.rollSprayKart(player: Player): string?
+	local owned = DataService:Get(player, "OwnedKarts")
+	if type(owned) ~= "table" then
+		return nil
+	end
+	-- The special karts (Tank, Skate) are an admin allowlist, not part of anyone's garage: a staff
+	-- account holding one would otherwise have its crate sprays disappear onto a kart no player can
+	-- ever drive, and the roll would read as broken to the only people able to test it.
+	local candidates = {}
+	for _, id in owned do
+		if type(id) == "string" and not KartShopConfig.isSpecialKart(id) then
+			table.insert(candidates, id)
+		end
+	end
+	if #candidates == 0 then
+		return nil
+	end
+	local equipped = DataService:Get(player, "EquippedKart")
+	local total = 0
+	for _, id in candidates do
+		total += if id == equipped then SPRAY_EQUIPPED_WEIGHT else 1
+	end
+	local roll = math.random() * total
+	for _, id in candidates do
+		roll -= if id == equipped then SPRAY_EQUIPPED_WEIGHT else 1
+		if roll <= 0 then
+			return id
+		end
+	end
+	return candidates[#candidates]
+end
+
+-- Grant a skin. `source` is an AnalyticsConfig.RewardSource -- a free unlock is still economy inflow.
 -- Returns true if it was newly granted.
-function KartShopService.GrantSkin(player: Player, skinId: string, source: string?): boolean
+--
+-- `kartId` scopes it to ONE kart (`"<kartId>:<skinId>"`), which is what a crate and a quest ladder pay
+-- out; omit it for the outright unlock the shop sells. Already holding it globally makes a scoped
+-- grant a duplicate -- ownsSkin answers that -- so buying a spray can never be undone by rolling one.
+function KartShopService.GrantSkin(player: Player, skinId: string, source: string?, kartId: string?): boolean
 	if not KartShopConfig.skinById(skinId) then
 		return false
 	end
-	if KartShopService.ownsSkin(player, skinId) then
+	if KartShopService.ownsSkin(player, skinId, kartId) then
 		return false
 	end
+	local entry = if kartId then `{kartId}:{skinId}` else skinId
 	DataService:Update(player, "OwnedKartSkins", function(list)
 		list = if type(list) == "table" then table.clone(list) else {}
-		table.insert(list, skinId)
+		table.insert(list, entry)
 		return list
 	end)
 	Analytics.reward(player, AnalyticsConfig.RewardKind.KartSkin, skinId, source or AnalyticsConfig.RewardSource.Crate)
@@ -374,6 +429,7 @@ local function buyKart(player: Player, kartId: string)
 	if not DataService:GetProfile(player) then
 		return
 	end
+	Import("ChatAnnounce").bought(player, "Karts", kartId)
 	reply(player, "buyKart", true, kartId)
 end
 
@@ -408,6 +464,7 @@ local function buySkin(player: Player, skinId: string)
 		table.insert(list, skinId)
 		return list
 	end)
+	Import("ChatAnnounce").bought(player, "Paints", skinId)
 	reply(player, "buySkin", true, skinId)
 end
 
@@ -419,7 +476,8 @@ local function equipSkin(player: Player, kartId: string, skinId: string)
 		return reply(player, "equipSkin", false, skinId, "need-kart")
 	end
 	local restore = skinId == "Default" or skinId == ""
-	if not restore and not KartShopService.ownsSkin(player, skinId) then
+	-- Scoped to THIS kart: a paint won for one kart cannot be worn on another.
+	if not restore and not KartShopService.ownsSkin(player, skinId, kartId) then
 		return reply(player, "equipSkin", false, skinId, "not-owned")
 	end
 	DataService:Update(player, "EquippedKartSkins", function(map)
@@ -532,6 +590,7 @@ local function buyModelSkin(player: Player, kartId: string, skinId: string)
 		table.insert(list, skinId)
 		return list
 	end)
+	Import("ChatAnnounce").bought(player, "ModelSkins", skinId)
 	reply(player, "buyModelSkin", true, skinId)
 end
 

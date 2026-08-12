@@ -47,7 +47,20 @@ local player = Players.LocalPlayer
 local root: GuiObject? -- SharedUI.Countdown; holds the "3"/"2"/"1"/"GO" images named 1..GO_INDEX
 local shown: ImageLabel? = nil
 
+-- THE ROOT'S VISIBILITY IS OURS. Nothing else owns it: SharedUI.Countdown is a plain Frame in a
+-- container, and UI's HUD_GROUP entry only picks which scale slider it follows. So the authored rest
+-- state decided whether the overlay worked — with the frame switched off in Studio the numbers were
+-- still being made Visible inside an invisible parent, which is a countdown you can hear and cannot
+-- see. Owning it here means the art can rest either way.
+local function setRoot(on: boolean)
+	local r = root
+	if r then
+		r.Visible = on
+	end
+end
+
 local function hideAll()
+	setRoot(false)
 	if not root then
 		return
 	end
@@ -75,6 +88,7 @@ local function showLetter(index: number): ImageLabel?
 	if scale then
 		scale.Scale = 2
 	end
+	setRoot(true) -- the frame the numbers live in, not just the number
 	letter.Visible = true
 
 	UIAnim.tween(letter, TweenInfo.new(0.5), { ImageTransparency = 0 })

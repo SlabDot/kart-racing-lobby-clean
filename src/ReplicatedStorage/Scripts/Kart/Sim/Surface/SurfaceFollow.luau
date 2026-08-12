@@ -12,6 +12,7 @@ local Types = require(script.Parent.Parent.Parent.Types)
 local KartConfigs = require(script.Parent.Parent.Parent.Config.KartConfigs)
 local SurfaceMaterials = require(script.Parent.SurfaceMaterials)
 local MathUtil = require(script.Parent.Parent.Parent.Util.MathUtil)
+local LiveAttr = require(script.Parent.Parent.Parent.Util.LiveAttr)
 local WallClassify = require(script.Parent.Parent.Wall.WallClassify)
 local SimViz = require(script.Parent.Parent.Wall.SimViz)
 
@@ -365,11 +366,7 @@ function SurfaceFollow.sampleSuspension(
 	-- center: on a ramp the downhill corner sits lower, so its wheel stays in reach at ANY slope and
 	-- the kart keeps tilting; over an edge the body is level so the hanging wheel still drops out.
 	-- upNormal is last tick's committed pose, so there's no per-tick feedback.
-	local maxDroop = stats.SuspSag
-	local droopOv = workspace:GetAttribute("Kart_SuspSag")
-	if typeof(droopOv) == "number" then
-		maxDroop = droopOv
-	end
+	local maxDroop = LiveAttr.num("Kart_SuspSag", stats.SuspSag)
 	-- DETECTION reach is the spring droop PLUS the stick band. The spring's force range is Sag, but if
 	-- detection also stopped at Sag then any bounce past Sag makes all four wheels miss at once ->
 	-- footprintGroundY goes nil -> the Integrator stick-band has nothing to measure -> the kart drops
@@ -377,11 +374,7 @@ function SurfaceFollow.sampleSuspension(
 	-- keeps the wheels registering through a bounce so it stays GROUNDED and the spring damps it out.
 	-- Wheels in the extra band give ~0 spring force (travel <= 0), so this only affects staying grounded.
 	local detectReach = maxDroop + stats.GroundStickBand
-	local roadFollowExtra = stats.RoadFollowExtraReach
-	local roadFollowOv = workspace:GetAttribute("Kart_RoadFollowExtraReach")
-	if typeof(roadFollowOv) == "number" then
-		roadFollowExtra = roadFollowOv
-	end
+	local roadFollowExtra = LiveAttr.num("Kart_RoadFollowExtraReach", stats.RoadFollowExtraReach)
 	local restOff = stats.RestingYOffset * (sizeScale or 1)
 	local upN = if upNormal and upNormal.Y > 0.1 then upNormal else Vector3.yAxis
 
@@ -402,7 +395,7 @@ function SurfaceFollow.sampleSuspension(
 	-- cleanly here: on one continuous surface each hit's OWN normal matches the plane fitted through
 	-- the four hits; over an edge the hanging wheel found unrelated floor whose normal disagrees.
 	-- Only adopted when MORE tilted than the current pose, so this can never flatten a live reference.
-	if rawCount == 4 and workspace:GetAttribute("Kart_SurfaceReachBootstrap") ~= false then
+	if rawCount == 4 and LiveAttr.bool("Kart_SurfaceReachBootstrap", true) then
 		local p1 = (rawHits[1] :: RaycastResult).Position
 		local p2 = (rawHits[2] :: RaycastResult).Position
 		local p3 = (rawHits[3] :: RaycastResult).Position
@@ -533,7 +526,7 @@ function SurfaceFollow.sampleSuspension(
 			local s = math.sin(lean) / dropMag
 			groundNormal = Vector3.new(dx * s, math.cos(lean), dz * s).Unit
 			normalSource = "synth2"
-			if workspace:GetAttribute("Kart_TiltLog") == true then
+			if LiveAttr.bool("Kart_TiltLog", false) then
 				print(string.format(
 					"[TILT] 2-wheel synth: bodyLean=%.1f -> forced lean=%.1f deg (drop toward %.2f,%.2f) missing=%s%s%s%s",
 					math.deg(math.acos(math.clamp(upN.Y, -1, 1))), math.deg(lean), dx, dz,
@@ -628,7 +621,7 @@ function SurfaceFollow.sampleSuspension(
 	-- is far closer to the truth than 1.0.
 	local restNormalY = if groundNormal
 		then groundNormal.Y
-		elseif workspace:GetAttribute("Kart_RestNormalFallback") ~= false then upN.Y
+		elseif LiveAttr.bool("Kart_RestNormalFallback", true) then upN.Y
 		else 1
 	local restingY = footprintGroundY + MathUtil.slopeRideOffset(stats.RestingYOffset * (sizeScale or 1), restNormalY)
 	local touching = (rootPosition.Y - restingY) <= stats.GroundContactEpsilon

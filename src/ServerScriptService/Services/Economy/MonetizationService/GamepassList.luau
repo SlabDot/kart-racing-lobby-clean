@@ -19,13 +19,14 @@ local ShopConfig = require(ReplicatedStorage.Config.ShopConfig)
 export type Entry = {
 	Id: number,
 	GiftProductId: number?,
+	Replaces: string?, -- owning this pass answers HasGamepass for the named older pass too
 }
 
 local list: { [string]: Entry } = {}
 
 for _, pass in ShopConfig.Gamepasses do
 	if pass.id > 0 then
-		list[pass.name] = { Id = pass.id, GiftProductId = pass.giftProductId }
+		list[pass.name] = { Id = pass.id, GiftProductId = pass.giftProductId, Replaces = pass.replaces }
 	end
 end
 

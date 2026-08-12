@@ -26,15 +26,25 @@
 
 local Shared = game:GetService("ReplicatedStorage"):WaitForChild("Scripts")
 local Log = require(Shared:WaitForChild("Log"))
+local LiveAttr = require(script.Parent:WaitForChild("LiveAttr"))
 
 local DebugFlags = {}
+
+-- "Kart_" .. name every call was a string build + hash per read, in loops that call read() every
+-- frame per kart. Built once per flag; LiveAttr keeps the value itself fresh off the changed signal.
+local attrName: { [string]: string } = {}
 
 -- Two switches, not one: the Kart_<NAME> attribute picks WHICH trace, Log's LogVerbose arms them at
 -- all. Every one of these is saved into the place the moment it is toggled in Studio, so a flag left
 -- on ships — Kart_AIR_LOG was live for a while, printing per tick for every kart in the air. Studio
 -- arms itself, so nothing changes while building; a live server needs LogVerbose set deliberately.
 function DebugFlags.read(name: string): boolean
-	return workspace:GetAttribute("Kart_" .. name) == true and Log.isVerbose()
+	local attr = attrName[name]
+	if not attr then
+		attr = "Kart_" .. name
+		attrName[name] = attr
+	end
+	return LiveAttr.bool(attr, false) and Log.isVerbose()
 end
 
 return DebugFlags

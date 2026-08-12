@@ -29,6 +29,7 @@ local REFRESH = 0.3
 
 type Entry = {
 	userId: number,
+	avatarId: number, -- whose avatar to draw; 0 = none (see DisplayName.avatarIdFor)
 	name: string,
 	user: string?,
 	teamId: string?,
@@ -190,10 +191,13 @@ local function matchEntries(matchId: string): { Entry }
 		elseif uid == player.UserId and not ping then
 			ping = math.floor(player:GetNetworkPing() * 1000 + 0.5) -- our own, before the first server stamp
 		end
+		-- An AI racer shows its rolled name and @handle, exactly like a player row.
+		local display, handle = DisplayName.forKart(k)
 		table.insert(out, {
 			userId = uid,
-			name = if p then p.DisplayName elseif isBot then "Bot" else "Racer",
-			user = if p then p.Name else nil,
+			avatarId = DisplayName.avatarIdFor(k),
+			name = display or "Racer",
+			user = handle,
 			teamId = k:GetAttribute("TeamId"),
 			place = tonumber(k:GetAttribute("Place")),
 			lap = LapDisplay.count(k:GetAttribute("Lap")),
@@ -241,7 +245,9 @@ end
 local function fillRow(row: Frame, e: Entry)
 	row.Visible = true
 	local base = row.Base
-	ensureHeadshot(row).Image = if e.userId > 0 then headshot(e.userId) else ""
+	-- avatarId, not userId: an AI racer's owner id is negative, but when its name came off a real
+	-- account that account's avatar is what belongs in the circle. 0 = draw nothing.
+	ensureHeadshot(row).Image = if e.avatarId > 0 then headshot(e.avatarId) else ""
 	setText(base.Users.DisplayName, "DisplayName", DisplayName.clip(e.name))
 	;(base.Users.User :: TextLabel).Text = if e.user then DisplayName.clipUser(e.user) else ""
 	setText(base.Stats.Place, "Title", if e.place then "#" .. e.place else "—")

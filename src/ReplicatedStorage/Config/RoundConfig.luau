@@ -68,7 +68,7 @@ return {
 	-- DEV FAST-PATH. When set to a map name, the round loop SKIPS voting and loads
 	-- this map every round (single-player auto-play / iteration). Set to nil to
 	-- restore the normal pick-candidates → vote → load flow. The name must be a
-	-- MapConfig key with a matching Folder in ReplicatedStorage.Assets.Maps.
+	-- MapConfig key with a matching Folder in the map library (ServerStorage.Maps).
 	ForcedMap = nil,
 
 	-- Default team size when unoverridden. 0/1 = free-for-all; 2 = 2v2, etc. Production reads teamSize from lobby TeleportData; this is the standalone fallback.

@@ -1,18 +1,31 @@
 --!nonstrict
 --@title: PrizePlate
 --[[@description:
-	The bar that names what the prize wheel just gave you, hanging over the prize itself.
+	The name of what the prize wheel just gave you, hanging over the prize itself.
 
-	Built in code rather than authored because it lives on a PART's face, not in a ScreenGui — the whole
-	reveal is out in the world. The node names are the shared card's (Glow, Main and its UIStroke) so
-	AbilityCard paints this the same tier art, and runs the same shine, as every other card in the game.
-	It is built on BOTH faces: the caller turns it to face the camera, and a plate that is blank from
-	behind reads as the reveal having a wrong side.
+	BARE TEXT, no card behind it. The prize is the thing being looked at, and a filled plate over it is
+	a second object competing for the same moment -- so the name floats, wearing the tier's own rim
+	gradient (RarityText, the treatment the garage's rarity line ships) and nothing else. What keeps it
+	readable over a bright map is its outline, not a background.
+
+	Built in code rather than authored because it lives on a PART's face, not in a ScreenGui -- the whole
+	reveal is out in the world. It is built on BOTH faces: the caller turns it to face the camera, and a
+	name that is blank from behind reads as the reveal having a wrong side.
 ]]
+
+local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
+local RarityText = Import("RarityText")
+local UIAnim = Import("UIAnim")
 
 local PrizePlate = {}
 
 local RATIO = 4.6 -- width as a share of the plate's own height
+
+-- The outline that replaces the card. Thick enough to hold the name against a white sky or a pale
+-- road, which is the whole job now that nothing sits behind the glyphs. In pixels, and the plate is a
+-- fixed height in studs at a fixed PixelsPerStud, so these read the same on every reveal.
+local INK = Color3.new(0, 0, 0)
+local TITLE_STROKE, KIND_STROKE = 6, 3
 
 local function make(class: string, parent: Instance, props: { [string]: any }): any
 	local inst = Instance.new(class)
@@ -37,59 +50,39 @@ local function buildFace(part: BasePart, face: Enum.NormalId, name: string, sub:
 		BackgroundTransparency = 1,
 	})
 
-	local glow = make("Frame", root, {
-		Name = "Glow",
-		AnchorPoint = Vector2.new(0.5, 0.5),
-		Position = UDim2.fromScale(0.5, 0.5),
-		Size = UDim2.fromScale(1.05, 1.18),
-		BackgroundColor3 = Color3.new(1, 1, 1),
-		BackgroundTransparency = 0.4,
-	})
-	make("UICorner", glow, { CornerRadius = UDim.new(0.4, 0) })
-	make("UIGradient", glow, {})
-
-	local main = make("Frame", root, {
-		Name = "Main",
-		AnchorPoint = Vector2.new(0.5, 0.5),
-		Position = UDim2.fromScale(0.5, 0.5),
-		Size = UDim2.fromScale(1, 1),
-		BackgroundColor3 = Color3.new(1, 1, 1),
-	})
-	make("UICorner", main, { CornerRadius = UDim.new(0.28, 0) })
-	make("UIGradient", main, {})
-	local stroke = make("UIStroke", main, {
-		Thickness = 4,
-		Color = Color3.new(1, 1, 1),
-		ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
-	})
-	make("UIGradient", stroke, {})
-
-	make("TextLabel", main, {
+	-- White, always: the tier arrives as a UIGradient, which MULTIPLIES TextColor3 (see RarityText).
+	local title = make("TextLabel", root, {
 		Name = "Title",
 		BackgroundTransparency = 1,
-		AnchorPoint = Vector2.new(0.5, 0),
-		Position = UDim2.fromScale(0.5, 0.08),
-		Size = UDim2.fromScale(0.92, 0.55),
+		AnchorPoint = Vector2.new(0.5, 1),
+		Position = UDim2.fromScale(0.5, 0.72),
+		Size = UDim2.fromScale(1, 0.62),
 		Font = Enum.Font.GothamBlack,
 		Text = string.upper(name),
 		TextScaled = true,
 		TextColor3 = Color3.new(1, 1, 1),
 	})
-	make("TextLabel", main, {
+	make("UIStroke", title, { Thickness = TITLE_STROKE, Color = INK, ApplyStrokeMode = Enum.ApplyStrokeMode.Contextual })
+
+	-- Kept flat rather than gradiented: the rainbow tier re-hues this line every frame, and a colour
+	-- written into a label that already wears a ramp is a colour multiplied by it.
+	local kind = make("TextLabel", root, {
 		Name = "Kind",
 		BackgroundTransparency = 1,
-		AnchorPoint = Vector2.new(0.5, 1),
-		Position = UDim2.fromScale(0.5, 0.93),
-		Size = UDim2.fromScale(0.82, 0.26),
+		AnchorPoint = Vector2.new(0.5, 0),
+		Position = UDim2.fromScale(0.5, 0.74),
+		Size = UDim2.fromScale(0.9, 0.24),
 		Font = Enum.Font.GothamBold,
 		Text = sub,
 		TextScaled = true,
 		TextColor3 = accent,
 	})
+	make("UIStroke", kind, { Thickness = KIND_STROKE, Color = INK, ApplyStrokeMode = Enum.ApplyStrokeMode.Contextual })
+
 	return root
 end
 
--- `height` is the plate's own height in studs. Returns the part and its two face roots — the caller
+-- `height` is the plate's own height in studs. Returns the part and its two face roots -- the caller
 -- poses the part and owns the fade, the dress and the shine.
 function PrizePlate.build(parent: Instance, height: number, name: string, sub: string, accent: Color3): (BasePart, { Frame })
 	local h = height
@@ -108,6 +101,16 @@ function PrizePlate.build(parent: Instance, height: number, name: string, sub: s
 		buildFace(part, Enum.NormalId.Back, name, sub, accent),
 		buildFace(part, Enum.NormalId.Front, name, sub, accent),
 	}
+end
+
+-- Give the name its tier and set the light moving across it. What AbilityCard.dress does for a card,
+-- for a face that no longer has one. Returns stop(): a running shine holds its gradient alive, so it
+-- must be called before the reveal is torn down.
+function PrizePlate.dress(root: Frame, rarity: string?): () -> ()
+	local title = root:FindFirstChild("Title", true)
+	RarityText.paint(title, rarity)
+	local gradient = title and title:FindFirstChildOfClass("UIGradient")
+	return UIAnim.shine(if gradient then { gradient } else {})
 end
 
 return PrizePlate

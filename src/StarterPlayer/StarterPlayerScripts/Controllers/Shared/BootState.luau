@@ -60,7 +60,7 @@ function BootState.onPhase(cb: (Phase, string) -> ())
 	table.insert(phaseListeners, cb)
 end
 
--- Fires once if boot fails (watchdog trip). LoadingScreenController registers here to show Rejoin.
+-- Fires once if boot fails (watchdog trip). ClientInit registers BootFailure.show here.
 function BootState.onFail(cb: (Phase, string) -> ())
 	if failed then
 		task.defer(cb, current, detail)

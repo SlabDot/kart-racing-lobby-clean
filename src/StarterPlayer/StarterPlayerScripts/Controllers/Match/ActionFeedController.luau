@@ -14,6 +14,8 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Network = require(ReplicatedStorage.Scripts.Network)
 local ActionFeed = require(ReplicatedStorage.Scripts.ActionFeed)
+local DisplayName = require(ReplicatedStorage.Scripts.DisplayName)
+local MatchScene = require(ReplicatedStorage.Scripts.MatchScene)
 local AbilityConfigs = require(ReplicatedStorage.Scripts.Abilities)
 local AbilitySkinConfig = require(ReplicatedStorage.Config.AbilitySkinConfig)
 
@@ -39,12 +41,14 @@ local template: Frame?
 local rows: { Frame } = {} -- newest first
 
 local function headshot(userId: number): string
-	-- Bots race on negative ids and have no thumbnail; an empty Image keeps the slot's footprint so
-	-- the row doesn't reflow around them.
-	if userId <= 0 then
+	-- An AI racer owns a NEGATIVE id, but the account its name and face come from is stamped on its
+	-- kart — so the feed shows the same person the scoreboard does. Still empty when it has none (a
+	-- dry identity pool), which keeps the slot's footprint so the row doesn't reflow around it.
+	local id = if userId > 0 then userId else DisplayName.avatarIdFor(MatchScene.findByOwner(userId))
+	if id <= 0 then
 		return ""
 	end
-	return `rbxthumb://type=AvatarHeadShot&id={userId}&w=150&h=150`
+	return `rbxthumb://type=AvatarHeadShot&id={id}&w=150&h=150`
 end
 
 -- An ability with no uploaded art left the slot empty, which reads as a broken row rather than as a

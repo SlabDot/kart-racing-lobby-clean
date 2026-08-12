@@ -234,6 +234,14 @@ local function applyVisibility(animate: boolean?)
 	end
 end
 
+-- Volts that have already LANDED but that the wallet is deliberately not reacting to yet.
+--
+-- A crate refund is paid the instant the crate is opened -- a payout must never wait on an animation
+-- the player can walk away from -- but the CUE for it belongs at the end of the reveal, when the prize
+-- reaches you. So the money is banked silently and the wheel releases the bolts when it is done.
+-- Only the amount that is held is affected: anything else earned meanwhile flies as it always did.
+local held = 0
+
 -- Volts just landed: in a race the wallet comes up for them and goes away again. Restarted by every
 -- gain, so a burst of pickups holds it open rather than flickering it once per bolt.
 local function reveal()
@@ -329,6 +337,47 @@ local function paint(animate: boolean?, punchPill: boolean?)
 	end)
 end
 
+-- A gain flies in before it counts: the bolts leave the thing that paid them and the number only
+-- starts rolling as the first one lands, so the payout reads as one event instead of two. A loss (a
+-- purchase) has nothing to fly and rolls immediately.
+-- The delta is measured against what the LABEL currently shows, not against the change listener's
+-- `old` argument -- `shown` is the one value guaranteed to be the last thing the player actually saw,
+-- whatever the replica hands us and however many changes landed mid-roll.
+local function applyGain()
+	local gained = coins() - shown - held
+	if gained > 0 then
+		-- Before the burst, so the wallet is on screen (and measurable) by the time the bolts are
+		-- looking for somewhere to land.
+		reveal()
+		if VoltFly.burst(gained, function()
+			paint(true, false)
+		end) then
+			return
+		end
+	end
+	if held > 0 then
+		return -- the wallet has not been told about these yet; rolling the number would give them away
+	end
+	paint(true, true)
+end
+
+-- Bank `amount` silently: it is in the profile already, but the wallet will not fly or count it until
+-- `releaseHeld`. For a payout whose cue belongs later than its payment (the wheel's duplicate refund).
+function CurrencyHudController.hold(amount: number)
+	held += math.max(0, math.floor(amount))
+end
+
+-- Let the held Volts land. Releases ALL of them, not a matching amount: a caller that never gets to
+-- release (a reveal torn down by a zone change) must not be able to strand Volts the player owns
+-- behind a counter that only the next hold would clear.
+function CurrencyHudController.releaseHeld()
+	if held <= 0 then
+		return
+	end
+	held = 0
+	applyGain()
+end
+
 function CurrencyHudController:Init()
 	hud = UI.wait("CurrencyHUD", 10) :: Frame?
 	pill = hud and hud:FindFirstChild("VoltPill") :: Frame?
@@ -414,20 +463,7 @@ function CurrencyHudController:Start()
 		-- The delta is measured against what the LABEL currently shows, not against the listener's `old`
 		-- argument — `shown` is the one value guaranteed to be the last thing the player actually saw,
 		-- whatever the replica hands us and however many changes landed mid-roll.
-		DataController:OnChange("Coins", function()
-			local gained = coins() - shown
-			if gained > 0 then
-				-- Before the burst, so the wallet is on screen (and measurable) by the time the bolts are
-				-- looking for somewhere to land.
-				reveal()
-			end
-			if gained > 0 and VoltFly.burst(gained, function()
-				paint(true, false)
-			end) then
-				return
-			end
-			paint(true, true)
-		end)
+		DataController:OnChange("Coins", applyGain)
 	end)
 end
 

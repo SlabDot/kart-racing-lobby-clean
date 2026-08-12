@@ -4,7 +4,8 @@
 	Single source of truth for the rarity tiers -- Common..Mythic, then Admin for personal/dev-only
 	items -- their ascending order, display colour and whether they animate (Mythic cycles a
 	rainbow), plus the gradients that re-hue an authored card to an accent colour. Used by the
-	garage stand LEDs, showcase badge, roster ordering, ability HUD.
+	garage stand LEDs, showcase badge, roster ordering, ability HUD. Two authored palettes live here
+	verbatim: CardArt (the ability card) and TierRamp (the scrolling ramp a tier NAME wears).
 ]]
 
 local RarityConfig = {}
@@ -199,6 +200,83 @@ RarityConfig.CardArt = {
 
 function RarityConfig.cardArt(rarity: string?): CardArt
 	return (rarity and RarityConfig.CardArt[rarity]) or RarityConfig.CardArt.Common
+end
+
+export type Ramp = {
+	color: ColorSequence,
+	rotation: number,
+	cycle: { Color3 },
+}
+
+type RampStop = { at: number, color: Color3 }
+
+local function ramp(rotation: number, stops: { RampStop }): Ramp
+	local keypoints: { ColorSequenceKeypoint } = table.create(#stops)
+	local cycle: { Color3 } = table.create(#stops)
+	for i, stop in stops do
+		keypoints[i] = ColorSequenceKeypoint.new(stop.at, stop.color)
+		cycle[i] = stop.color
+	end
+	return { color = ColorSequence.new(keypoints), rotation = rotation, cycle = cycle }
+end
+
+-- The TIER RAMP: the treatment a label that NAMES a tier wears, transcribed from the authored sheet at
+-- StarterGui.LobbyUI.Gradients (one label per tier, each carrying its own UIGradient). A second
+-- verbatim copy like CardArt above, and for the same reason -- these stops were drawn, not derived, so
+-- rounding them repaints the design. Note the two top tiers alternate colour/BLACK across five stops
+-- and rake at 39 degrees while the lower four are a flat three-stop sweep: that contrast IS how Mythic
+-- and Admin read as above the rest, so don't normalise it.
+-- `cycle` is the stop COLOURS with their times dropped -- what UIAnim.cycle scrolls, spacing them
+-- evenly around a loop. The authored times only describe the ramp at rest.
+RarityConfig.TierRamp = {
+	Common = ramp(0, {
+		{ at = 0, color = Color3.new(0.000534065766, 0.942931235, 0.155672535) },
+		{ at = 0.519861817, color = Color3.new(0.930342555, 1, 0) },
+		{ at = 1, color = Color3.new(0, 0.933791101, 0.209018081) },
+	}),
+	Rare = ramp(0, {
+		{ at = 0, color = Color3.new(0.137254909, 1, 0.929411769) },
+		{ at = 0.493955106, color = Color3.new(0.0694571435, 0.719123542, 0.964279175) },
+		{ at = 1, color = Color3.new(0, 0.431372553, 1) },
+	}),
+	Epic = ramp(0, {
+		{ at = 0, color = Color3.new(0.944823384, 0.0949111134, 0.963363111) },
+		{ at = 0.519861817, color = Color3.new(0.468332827, 0, 1) },
+		{ at = 1, color = Color3.new(0.964919508, 0, 0.952468157) },
+	}),
+	Legendary = ramp(0, {
+		{ at = 0, color = Color3.new(0.993362308, 0.64724195, 0) },
+		{ at = 0.523316085, color = Color3.new(0.885770977, 0.973708689, 0) },
+		{ at = 1, color = Color3.new(1, 0.615686297, 0) },
+	}),
+	Mythic = ramp(39, {
+		{ at = 0, color = Color3.new(0.882352948, 0, 0) },
+		{ at = 0.25, color = BLACK },
+		{ at = 0.5, color = Color3.new(0.877822399, 0, 0) },
+		{ at = 0.75, color = BLACK },
+		{ at = 1, color = Color3.new(1, 0, 0) },
+	}),
+	Admin = ramp(39, {
+		{ at = 0, color = Color3.new(0.000595101854, 0.841107786, 0.0328221545) },
+		{ at = 0.25, color = BLACK },
+		{ at = 0.5, color = Color3.new(0, 0.838117063, 0.00413519517) },
+		{ at = 0.75, color = BLACK },
+		{ at = 1, color = Color3.new(0.0839246213, 0.929289699, 0) },
+	}),
+} :: { [string]: Ramp }
+
+-- The sheet's seventh ramp, which belongs to no tier. Kept because it is the only spectrum on the
+-- sheet: reach for it when something has to read as beyond the ladder rather than high on it.
+RarityConfig.RAINBOW_RAMP = ramp(0, {
+	{ at = 0, color = Color3.fromRGB(255, 56, 99) },
+	{ at = 0.25, color = Color3.fromRGB(255, 185, 64) },
+	{ at = 0.5, color = Color3.fromRGB(105, 255, 160) },
+	{ at = 0.753022432, color = Color3.fromRGB(73, 122, 255) },
+	{ at = 1, color = Color3.fromRGB(179, 57, 255) },
+})
+
+function RarityConfig.tierRamp(rarity: string?): Ramp
+	return (rarity and RarityConfig.TierRamp[rarity]) or RarityConfig.TierRamp.Common
 end
 
 return RarityConfig

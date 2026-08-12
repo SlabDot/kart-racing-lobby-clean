@@ -427,13 +427,17 @@ function QueueBoardController:Start()
 		return
 	end
 	-- QueueSnapshot is created lazily by LobbyQueueService, which only runs on the hub; on a reserved
-	-- match server it never appears. Bounded, then bail — this is a lobby-only HUD.
-	local events = ReplicatedStorage:WaitForChild("Events", 10)
-	local remote = events and events:WaitForChild("QueueSnapshot", 10)
-	if not remote then
-		return
-	end
-	(remote :: RemoteEvent).OnClientEvent:Connect(onSnapshot)
+	-- match server it never appears. Bounded AND off the Start thread: the loader runs every Start in
+	-- one chain, so waiting here for a remote that is never coming charged the whole boot 10 seconds on
+	-- exactly the servers that can least afford it — the ones where a race is already waiting.
+	task.spawn(function()
+		local events = ReplicatedStorage:WaitForChild("Events", 10)
+		local remote = events and events:WaitForChild("QueueSnapshot", 10)
+		if not remote then
+			return
+		end
+		(remote :: RemoteEvent).OnClientEvent:Connect(onSnapshot)
+	end)
 end
 
 return QueueBoardController

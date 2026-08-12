@@ -11,6 +11,7 @@ local WallClassify = require(script.Parent.Parent.Wall.WallClassify)
 local WallProbe = require(script.Parent.Parent.Wall.WallProbe)
 local Steering = require(script.Parent.Parent.Steering)
 local DebugFlags = require(script.Parent.Parent.Parent.Util.DebugFlags)
+local LiveAttr = require(script.Parent.Parent.Parent.Util.LiveAttr)
 local Types = require(script.Parent.Parent.Parent.Types)
 
 local M = {}
@@ -23,6 +24,7 @@ M.WallClassify = WallClassify
 M.WallProbe = WallProbe
 M.Steering = Steering
 M.DebugFlags = DebugFlags
+M.LiveAttr = LiveAttr
 M.forwardFromYaw = MathUtil.forwardFromYaw
 
 M.KART_PROBE_TAG = WallClassify.KART_PROBE_TAG
@@ -40,15 +42,17 @@ M.WALL_PUSH_SKIN = 0.05
 M.WALL_PUSH_MAX_PER_ITER = 1.0
 M.SPIN_STEER_MULT = 1.6
 M.ACCEL_LAUNCH_MULT = 1.6
-M.ACCEL_TOP_MULT = 0.5
+-- Deliberately soft: the top third of the speed range is SLOW to win back, which is what
+-- makes a corner you scrubbed speed in cost real time and a drift that carried it pay.
+M.ACCEL_TOP_MULT = 0.3
 M.DEBUG_ATTRIBUTE = "KartGroundDebug"
 
 function M.groundDebugEnabled(): boolean
-	return DebugFlags.read("PHASE_LOG") or workspace:GetAttribute(M.DEBUG_ATTRIBUTE) == true
+	return DebugFlags.read("PHASE_LOG") or LiveAttr.bool(M.DEBUG_ATTRIBUTE, false)
 end
 
 function M.wallRideLogEnabled(): boolean
-	return workspace:GetAttribute("Kart_WallRideLog") == true
+	return LiveAttr.bool("Kart_WallRideLog", false)
 end
 
 -- Per-iteration push distance for overlap-escape: deepest penetration in the

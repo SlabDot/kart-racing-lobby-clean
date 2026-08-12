@@ -67,6 +67,8 @@ end
 -- attrKey -> resolved binds. snapshot() polls ~6 actions x 3 devices a frame, and resolving means
 -- an attribute read plus a string split, so the answer is cached until an attribute actually moves.
 local cache: { [string]: { EnumItem } } = {}
+-- Declared alongside `cache` because the invalidation below closes over both.
+local flatBinds: { [string]: { EnumItem } } = {}
 
 local function attrKey(action: string, device: string): string
 	return `{ATTR_PREFIX}{action}_{device}`
@@ -182,6 +184,7 @@ end
 player.AttributeChanged:Connect(function(name: string)
 	if string.sub(name, 1, #ATTR_PREFIX) == ATTR_PREFIX then
 		table.clear(cache)
+		table.clear(flatBinds)
 		fire()
 	end
 end)
@@ -209,6 +212,15 @@ end
 -- "/"-joined list) and falls back to the slot number when the player has unbound it. Follows the
 -- ACTIVE device: a controller reading "Q / E / R" over its ability cards is naming keys it hasn't got.
 function Keybinds.slotLabel(slot: number): string
+	-- EMPTY ON TOUCH. There is no key to name — the card itself is the button — and the fallbacks below
+	-- both lie on a phone: the keyboard column reads "Q / E / R" for keys that are not on the device,
+	-- and the slot number names nothing the player can press. The in-race cards already hide their
+	-- badge on touch (AbilitySlots.paintKeybind); this is the same answer for every other surface.
+	-- isTouchDevice, not isTouch: the live mode follows the last input, so one keypress on a phone would
+	-- put "Q / E / R" back on cards that have no such keys. The hardware is the honest test.
+	if InputMode.isTouch() or InputMode.isTouchDevice() then
+		return ""
+	end
 	local device = if InputMode.isGamepad() then "gamepad" else "keyboard"
 	local first = Keybinds.get(KeybindConfig.abilityAction(slot), device)[1]
 	return if first then Keybinds.buttonLabel(first) else tostring(slot)
@@ -234,13 +246,30 @@ local function itemDown(item: EnumItem): boolean
 	return false
 end
 
--- Polled every kart snapshot: true while ANY bind for the action, on any device, is held.
-function Keybinds.isDown(action: string): boolean
+-- One flat list of every bindable item for an action, across devices. isDown() is polled for ~6
+-- actions per input snapshot and the snapshot is taken every sim tick AND every camera frame, so
+-- walking BINDABLE there meant a per-device string key built and hashed a few hundred times a
+-- second for an answer that only moves when a player rebinds. Dropped with `cache`.
+local function bindsFor(action: string): { EnumItem }
+	local hit = flatBinds[action]
+	if hit then
+		return hit
+	end
+	local out: { EnumItem } = {}
 	for _, device in BINDABLE do
 		for _, item in Keybinds.get(action, device) do
-			if itemDown(item) then
-				return true
-			end
+			table.insert(out, item)
+		end
+	end
+	flatBinds[action] = out
+	return out
+end
+
+-- Polled every kart snapshot: true while ANY bind for the action, on any device, is held.
+function Keybinds.isDown(action: string): boolean
+	for _, item in bindsFor(action) do
+		if itemDown(item) then
+			return true
 		end
 	end
 	return false

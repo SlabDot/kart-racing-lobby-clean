@@ -6,6 +6,9 @@
 	Each frame, for props this player owns that the local kart is touching, we set the prop's
 	velocity outward — applied on the owning client, so it's instant and replicates up, and the
 	kind's impact sound plays on the same frame.
+
+	Scoped to the player's match layer (training set, or one arena's props), and asleep entirely
+	outside a karting zone — the same props exist in every live arena on the server.
 ]]
 
 local Players = game:GetService("Players")
@@ -15,7 +18,13 @@ local Debris = game:GetService("Debris")
 
 local Shared = game:GetService("ReplicatedStorage"):WaitForChild("Scripts")
 local MatchScene = require(Shared:WaitForChild("MatchScene"))
+local MatchLayer = require(Shared:WaitForChild("MatchLayer"))
 local SoundKit = require(Shared:WaitForChild("SoundKit"))
+local Karts = require(Shared:WaitForChild("Abilities"):WaitForChild("Util"):WaitForChild("Karts"))
+
+local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
+local PlayerState = Import("PlayerState")
+local DriftRepel = Import("DriftRepel")
 
 local BounceBallController = {}
 
@@ -177,34 +186,41 @@ local function localKart(): Model?
 	return MatchScene.findByOwner(player.UserId)
 end
 
-local function kick(prop: BasePart, p: Profile, kartPos: Vector3, kartReach: number, kartVel: Vector3, kartLook: Vector3)
-	local propPos = prop.Position
-	local radius = math.max(prop.Size.X, prop.Size.Y, prop.Size.Z) / 2
-	local away = Vector3.new(propPos.X - kartPos.X, 0, propPos.Z - kartPos.Z)
-	if away.Magnitude > radius + kartReach + p.contactMargin then
-		return
-	end
-	-- Vertical band: don't re-kick a prop flying overhead (avoids mid-air jitter).
-	if math.abs(propPos.Y - kartPos.Y) > radius + kartReach then
-		return
-	end
+-- Bodywork only, and re-measured rarely: GetExtentsSize counted whatever an ability had parented
+-- into the kart, so a raised shield shell tripled the reach and props flew off from studs away.
+local reachKart: Model? = nil
+local reachStuds = 0
+local reachAt = 0
+local REACH_REFRESH = 0.25
 
-	local horiz = Vector3.new(kartVel.X, 0, kartVel.Z)
-	local speed = horiz.Magnitude
-	local dir: Vector3
-	if away.Magnitude > 0.1 then
-		dir = away.Unit
-	elseif speed > 0.1 then
-		dir = horiz.Unit
-	else
-		dir = Vector3.new(kartLook.X, 0, kartLook.Z)
-		if dir.Magnitude < 0.1 then
-			return
-		end
-		dir = dir.Unit
+local function reachOf(kart: Model): number
+	local now = os.clock()
+	if kart ~= reachKart or now - reachAt > REACH_REFRESH then
+		reachKart = kart
+		reachAt = now
+		reachStuds = Karts.chassisReach(kart)
 	end
+	return reachStuds
+end
 
-	local desired = math.clamp(speed * p.transfer + p.base, 0, p.maxSpeed)
+-- Half-extent of a prop, cached: this is read for every owned prop every frame purely to reject
+-- the ones nowhere near the kart, and a prop's Size doesn't move. Weak keys, so a destroyed prop
+-- drops out on its own.
+local radiusCache: { [BasePart]: number } = (setmetatable({}, { __mode = "k" }) :: any)
+
+local function radiusOf(prop: BasePart): number
+	local r = radiusCache[prop]
+	if not r then
+		local s = prop.Size
+		r = math.max(s.X, s.Y, s.Z) / 2
+		radiusCache[prop] = r
+	end
+	return r
+end
+
+-- Raise a prop's OUTWARD speed to `desired` and leave the rest of its velocity alone, so a prop
+-- already leaving faster than that is untouched: pushing every frame fought the physics.
+local function shove(prop: BasePart, p: Profile, dir: Vector3, desired: number)
 	local current = prop.AssemblyLinearVelocity
 	local outward = current:Dot(dir)
 	if desired <= outward then
@@ -217,44 +233,318 @@ local function kick(prop: BasePart, p: Profile, kartPos: Vector3, kartReach: num
 	-- Tumble/roll only on a real whack — overwriting spin every frame fought the physics. Same test
 	-- gates the impact sound: leaning on a prop keeps boost near zero, and only a hit should be heard.
 	if boost > p.hitBoost then
-		local spin = math.min(desired / math.max(radius, 1), p.maxSpin)
+		local spin = math.min(desired / math.max(radiusOf(prop), 1), p.maxSpin)
 		prop.AssemblyAngularVelocity = Vector3.yAxis:Cross(dir) * spin
 		playHit(prop, p, boost)
+	end
+end
+
+local function kick(prop: BasePart, p: Profile, kartPos: Vector3, kartReach: number, kartVel: Vector3, kartLook: Vector3)
+	local propPos = prop.Position
+	local radius = radiusOf(prop)
+	-- Squared reject before anything else: most props are nowhere near the kart, and the two
+	-- Magnitude calls this replaces were the whole per-prop cost for them.
+	local ax = propPos.X - kartPos.X
+	local az = propPos.Z - kartPos.Z
+	local awayDist2 = ax * ax + az * az
+	local reach = radius + kartReach + p.contactMargin
+	if awayDist2 > reach * reach then
+		return
+	end
+	-- Vertical band: don't re-kick a prop flying overhead (avoids mid-air jitter).
+	if math.abs(propPos.Y - kartPos.Y) > radius + kartReach then
+		return
+	end
+
+	local away = Vector3.new(ax, 0, az)
+	local horiz = Vector3.new(kartVel.X, 0, kartVel.Z)
+	local speed = horiz.Magnitude
+	local dir: Vector3
+	if awayDist2 > 0.01 then
+		dir = away.Unit
+	elseif speed > 0.1 then
+		dir = horiz.Unit
+	else
+		dir = Vector3.new(kartLook.X, 0, kartLook.Z)
+		if dir.Magnitude < 0.1 then
+			return
+		end
+		dir = dir.Unit
+	end
+
+	shove(prop, p, dir, math.clamp(speed * p.transfer + p.base, 0, p.maxSpeed))
+end
+
+-- Drift field: while the local kart is powersliding, props inside the box around it are thrown out
+-- of it whether or not the bodywork ever touches them (DriftRepel owns the reach and the strength).
+local function repel(prop: BasePart, p: Profile, kartPos: Vector3)
+	local dir, desired = DriftRepel.field(kartPos, prop.Position, radiusOf(prop))
+	if dir then
+		shove(prop, p, dir, math.min(desired, p.maxSpeed))
+	end
+end
+
+-- Membership is maintained off the tag signals rather than re-read per frame: GetTagged allocates a
+-- fresh array per call AND returns every arena's props (a race map carries 40-50, and every live
+-- match holds its own clone), so the frame cost grew with matches this player cannot even see.
+--
+-- Props are bucketed by MATCH LAYER, the same scoping the server registers them under: a prop inside
+-- an arena clone answers to that arena's match, everything else (the training set) is free-roam. Only
+-- the bucket for the layer the local player is actually in is ever walked, and outside a karting zone
+-- the Heartbeat is disconnected entirely.
+local buckets: { [string]: { BasePart } } = {}
+local propLayer: { [BasePart]: string } = {}
+local propSlot: { [BasePart]: number } = {}
+local propProfile: { [BasePart]: Profile } = {}
+local owned: { [BasePart]: Profile } = {}
+local ownerConn: { [BasePart]: RBXScriptConnection } = {}
+local pendingConn: { [Instance]: RBXScriptConnection } = {}
+local lastPos: { [BasePart]: Vector3 } = {}
+
+local active: { BasePart }? = nil
+local activeLayer: string? = nil
+
+local function bucketFor(layer: string): { BasePart }
+	local b = buckets[layer]
+	if not b then
+		b = {}
+		buckets[layer] = b
+	end
+	return b
+end
+
+-- Every free-roam layer is ONE bucket, keyed by this, because the training set reads as "" or
+-- "training" depending on whether its folder is stamped, and both mean the same set of props.
+local FREE_ROAM = "*free"
+
+-- Same walk the server's layerOf does: MapInstance stamps an arena clone with its match id before
+-- parenting it, so the answer is settled by the time a prop's tag replicates.
+local function layerOf(inst: Instance): string
+	local node: Instance? = inst
+	while node and node ~= workspace do
+		local v = node:GetAttribute(MatchLayer.KART_ATTR)
+		if typeof(v) == "string" and v ~= "" then
+			return if MatchLayer.isMatch(v) then v else FREE_ROAM
+		end
+		node = node.Parent
+	end
+	return FREE_ROAM
+end
+
+local function removeFromBucket(part: BasePart)
+	local layer = propLayer[part]
+	local i = propSlot[part]
+	if not layer or not i then
+		return
+	end
+	local list = buckets[layer]
+	local last = #list
+	local moved = list[last]
+	list[i] = moved
+	propSlot[moved] = i
+	list[last] = nil
+end
+
+local function rebucket(part: BasePart)
+	if not propSlot[part] then
+		return
+	end
+	local layer = layerOf(part)
+	if layer == propLayer[part] then
+		return
+	end
+	removeFromBucket(part)
+	local list = bucketFor(layer)
+	table.insert(list, part)
+	propLayer[part] = layer
+	propSlot[part] = #list
+end
+
+local track: (Instance, Profile) -> ()
+
+local function untrack(prop: Instance)
+	local pending = pendingConn[prop]
+	if pending then
+		pending:Disconnect()
+		pendingConn[prop] = nil
+	end
+	local part = prop :: BasePart
+	removeFromBucket(part)
+	stopSpin(part)
+	propLayer[part] = nil
+	propSlot[part] = nil
+	propProfile[part] = nil
+	owned[part] = nil
+	lastPos[part] = nil
+	lastVel[part] = nil
+	local conn = ownerConn[part]
+	if conn then
+		conn:Disconnect()
+		ownerConn[part] = nil
+	end
+end
+
+-- Tagged instances also sit in map templates and ability assets; only what is in the world can be
+-- driven into. A template that is later cloned into Workspace fires its own added signal, but a part
+-- that is parented in after being tagged does not, hence the one-shot retry.
+function track(prop: Instance, profile: Profile)
+	if not prop:IsA("BasePart") or propSlot[prop] then
+		return
+	end
+	if not prop:IsDescendantOf(workspace) then
+		if not pendingConn[prop] then
+			pendingConn[prop] = prop.AncestryChanged:Connect(function()
+				if prop:IsDescendantOf(workspace) then
+					local conn = pendingConn[prop]
+					pendingConn[prop] = nil
+					if conn then
+						conn:Disconnect()
+					end
+					track(prop, profile)
+				end
+			end)
+		end
+		return
+	end
+
+	local layer = layerOf(prop)
+	local list = bucketFor(layer)
+	table.insert(list, prop)
+	propLayer[prop] = layer
+	propSlot[prop] = #list
+	propProfile[prop] = profile
+
+	local function syncOwner()
+		owned[prop] = if prop:GetAttribute(OWNER_ATTR) == player.UserId then profile else nil
+	end
+	ownerConn[prop] = prop:GetAttributeChangedSignal(OWNER_ATTR):Connect(syncOwner)
+	syncOwner()
+	-- Replication does not promise the arena's MatchId has landed by the time the prop's tag does,
+	-- and a prop that resolved free-roam by a frame would never answer to its own match again.
+	task.defer(rebucket, prop)
+end
+
+-- A prop that has not moved since the last sample is asleep: nothing can have bounced, so skip both
+-- assembly-velocity reads (the expensive half). Out of earshot the same is true of the audio, which
+-- is all the passive pass does.
+local PASSIVE_HZ = 30
+local WAKE_EPS = 0.01
+local passiveAcc = 0
+
+local heartbeat: RBXScriptConnection? = nil
+
+local function step(dt: number)
+	local list = active
+	if not list then
+		return
+	end
+
+	local kart = localKart()
+	if kart then
+		local pivot = kart:GetPivot()
+		local pos = pivot.Position
+		local vel = if lastKartPos and dt > 0 then (pos - lastKartPos) / dt else Vector3.zero
+		lastKartPos = pos
+		local kartReach = reachOf(kart)
+		local look = pivot.LookVector
+		local drifting = DriftRepel.active(kart)
+		for prop, profile in owned do
+			if prop.Parent then
+				if drifting then
+					repel(prop, profile, pos)
+				end
+				kick(prop, profile, pos, kartReach, vel, look)
+			end
+		end
+	else
+		lastKartPos = nil
+	end
+
+	passiveAcc += dt
+	if passiveAcc < 1 / PASSIVE_HZ then
+		return
+	end
+	passiveAcc = 0
+
+	local cam = workspace.CurrentCamera
+	local camPos = if cam then cam.CFrame.Position else nil
+	for _, prop in list do
+		local pos = prop.Position
+		local prev = lastPos[prop]
+		lastPos[prop] = pos
+		if prev and (pos - prev).Magnitude <= WAKE_EPS and not spinLoops[prop] then
+			continue
+		end
+		if camPos and (pos - camPos).Magnitude > ROLL_MAX then
+			stopSpin(prop)
+			lastVel[prop] = nil
+			continue
+		end
+		local profile = propProfile[prop]
+		if profile then
+			checkBounce(prop, profile)
+			updateSpin(prop, profile)
+		end
+	end
+end
+
+-- Which props this player can touch or hear. Racing or watching a race: that match's arena only.
+-- Training: the free-roam set. Lobby-side: none — the training ground is a layer of its own precisely
+-- so the lobby neither sees nor hears it.
+local function layerToWatch(): string?
+	local zone = PlayerState.get()
+	local Zone = PlayerState.Zone
+	if zone == Zone.Match or zone == Zone.Spectate then
+		local view = MatchLayer.viewLayer(player)
+		return if MatchLayer.isMatch(view) then view else nil
+	elseif zone == Zone.Training then
+		return FREE_ROAM
+	end
+	return nil
+end
+
+local function refreshActive()
+	local want = layerToWatch()
+	if want == activeLayer then
+		return
+	end
+	activeLayer = want
+
+	if active then
+		for _, prop in active do
+			stopSpin(prop)
+			lastVel[prop] = nil
+			lastPos[prop] = nil
+		end
+	end
+	active = if want then bucketFor(want) else nil
+	passiveAcc = 0
+
+	if active and not heartbeat then
+		heartbeat = RunService.Heartbeat:Connect(step)
+	elseif not active and heartbeat then
+		heartbeat:Disconnect()
+		heartbeat = nil
+		lastKartPos = nil
 	end
 end
 
 function BounceBallController:Init() end
 
 function BounceBallController:Start()
-	RunService.Heartbeat:Connect(function(dt)
-		local kart = localKart()
-		local pos, vel, look, kartReach
-		if kart then
-			local pivot = kart:GetPivot()
-			pos = pivot.Position
-			vel = if lastKartPos and dt > 0 then (pos - lastKartPos) / dt else Vector3.zero
-			lastKartPos = pos
-			look = pivot.LookVector
-			local extents = kart:GetExtentsSize()
-			kartReach = math.max(extents.X, extents.Z) / 2
-		else
-			lastKartPos = nil
+	for _, profile in PROFILES do
+		for _, prop in CollectionService:GetTagged(profile.tag) do
+			track(prop, profile)
 		end
+		CollectionService:GetInstanceAddedSignal(profile.tag):Connect(function(prop)
+			track(prop, profile)
+		end)
+		CollectionService:GetInstanceRemovedSignal(profile.tag):Connect(untrack)
+	end
 
-		for _, profile in PROFILES do
-			for _, prop in CollectionService:GetTagged(profile.tag) do
-				if not prop:IsA("BasePart") then
-					continue
-				end
-				-- Kicking needs our kart; hearing a prop bounce does not.
-				if kart and prop:GetAttribute(OWNER_ATTR) == player.UserId then
-					kick(prop, profile, pos, kartReach, vel, look)
-				end
-				checkBounce(prop, profile)
-				updateSpin(prop, profile)
-			end
-		end
-	end)
+	PlayerState.Changed:Connect(refreshActive)
+	player:GetAttributeChangedSignal(MatchLayer.VIEW_ATTR):Connect(refreshActive)
+	refreshActive()
 end
 
 return BounceBallController

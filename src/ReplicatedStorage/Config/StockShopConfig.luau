@@ -51,6 +51,10 @@ StockShopConfig.Pool = {
 
 	-- A list of ids pins the shelf to exactly those, in that order, ignoring the filters above.
 	Only = nil :: { string }?,
+
+	-- Ids that take the front slots of EVERY shelf; the remaining slots are rolled as usual. The
+	-- tutorial sends a new player to buy MiniMode, so it can never be a cycle away.
+	Pinned = { "MiniMode" } :: { string },
 }
 
 -- Relative weights, not percentages: Rare at 15 against Mythic at 1 means a Rare is fifteen times
@@ -147,7 +151,23 @@ export type Offer = {
 function StockShopConfig.shelfAt(cycle: number, pool: { string }): { Offer }
 	local offers: { Offer } = {}
 	local taken: { [string]: boolean } = {}
-	for slot = 1, math.min(StockShopConfig.Slots, #pool) do
+
+	local shelved: { string } = {}
+	for _, id in StockShopConfig.Pool.Pinned do
+		if not taken[id] then
+			taken[id] = true
+			table.insert(shelved, id)
+		end
+	end
+
+	local free = 0
+	for _, id in pool do
+		if not taken[id] then
+			free += 1
+		end
+	end
+
+	for slot = #shelved + 1, math.min(StockShopConfig.Slots, #shelved + free) do
 		local chosen: string? = nil
 		for attempt = 0, 12 do
 			local candidate = draw(cycle * 1013 + slot * 17 + attempt, pool)
@@ -168,6 +188,10 @@ function StockShopConfig.shelfAt(cycle: number, pool: { string }): { Offer }
 		end
 		local abilityId = chosen :: string
 		taken[abilityId] = true
+		table.insert(shelved, abilityId)
+	end
+
+	for slot, abilityId in shelved do
 		offers[slot] = {
 			slot = slot,
 			abilityId = abilityId,

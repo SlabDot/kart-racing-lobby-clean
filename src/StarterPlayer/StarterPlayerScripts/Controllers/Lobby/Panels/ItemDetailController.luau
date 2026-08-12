@@ -179,7 +179,14 @@ local function refresh()
 	local qty = countOf(id)
 
 	setText(titleLabel, item.name)
-	setText(glyphLabel, item.icon)
+	-- Real art wins over the emoji, and hides it: the authored Icon and the Glyph sit on top of each
+	-- other, so leaving the glyph up draws a 📦 across the middle of the wheel.
+	local art = iconFrame and iconFrame:FindFirstChild("Icon") :: ImageLabel?
+	if art then
+		art.Image = item.image or ""
+		art.Visible = item.image ~= nil
+	end
+	setText(glyphLabel, if item.image then "" else item.icon)
 	setText(descLabel, item.desc)
 	if countLabel then
 		countLabel.Text = "×" .. qty

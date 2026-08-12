@@ -28,11 +28,19 @@ local MIN_PARTS = 3
 
 local SpotlightWatcher = {}
 
+local TRACK_RANGE_SQ = TRACK_RANGE * TRACK_RANGE
+-- How close the aim has to be to the authored one before the fixture counts as parked (see step).
+local SETTLED_DOT = 1 - 1e-6
+
+-- Parts and offsets are PARALLEL ARRAYS rather than one part->offset map: this is walked per fixture
+-- per frame, and an array walk is a good deal cheaper than hashing an instance each time.
 type Lamp = {
 	hinge: Vector3,
 	rest: Vector3,
 	dir: Vector3,
-	offsets: { [BasePart]: CFrame },
+	parts: { BasePart },
+	offsets: { CFrame },
+	settled: boolean,
 }
 
 local lamps: { [Instance]: Lamp } = {}
@@ -84,12 +92,12 @@ local function build(model: Model): Lamp?
 		else barrel.Position - aim * barrel.Size.Z * 0.5
 
 	local base = CFrame.lookAt(hinge, hinge + aim)
-	local offsets = {}
-	for _, part in moving do
-		offsets[part] = base:ToObjectSpace(part.CFrame)
+	local offsets: { CFrame } = {}
+	for i, part in moving do
+		offsets[i] = base:ToObjectSpace(part.CFrame)
 	end
 
-	return { hinge = hinge, rest = aim, dir = aim, offsets = offsets }
+	return { hinge = hinge, rest = aim, dir = aim, parts = moving, offsets = offsets, settled = true }
 end
 
 -- Keeps the beam inside a cone around the authored aim, so a lamp can never swing back into the wall
@@ -110,6 +118,17 @@ local function constrain(dir: Vector3, rest: Vector3): Vector3
 	return dir
 end
 
+local function writeLamp(lamp: Lamp)
+	local base = CFrame.lookAt(lamp.hinge, lamp.hinge + lamp.dir)
+	local parts, offsets = lamp.parts, lamp.offsets
+	for i = 1, #parts do
+		local part = parts[i]
+		if part.Parent then
+			part.CFrame = base * offsets[i]
+		end
+	end
+end
+
 local function step(dt: number)
 	local character = Players.LocalPlayer.Character
 	local root = character and character:FindFirstChild("HumanoidRootPart") :: BasePart?
@@ -118,11 +137,26 @@ local function step(dt: number)
 
 	for _, lamp in lamps do
 		local want = lamp.rest
+		local inRange = false
 		if target then
-			local toPlayer = target - lamp.hinge
-			if toPlayer.Magnitude < TRACK_RANGE and toPlayer.Magnitude > 1 then
-				want = constrain(toPlayer.Unit, lamp.rest)
+			-- Squared: the range test doesn't need the distance, and this ran twice per fixture per
+			-- frame for a number nothing else reads.
+			local dx = target.X - lamp.hinge.X
+			local dy = target.Y - lamp.hinge.Y
+			local dz = target.Z - lamp.hinge.Z
+			local distSq = dx * dx + dy * dy + dz * dz
+			if distSq < TRACK_RANGE_SQ and distSq > 1 then
+				inRange = true
+				want = constrain(Vector3.new(dx, dy, dz).Unit, lamp.rest)
 			end
+		end
+
+		-- A fixture already parked on its authored aim, with nobody in range to pull it off, has
+		-- nothing to write. That is every lamp in the lobby except the handful the player is standing
+		-- under -- and these are anchored props whose CFrame nothing else touches, so the pose holds
+		-- until they walk back into range.
+		if lamp.settled and not inRange then
+			continue
 		end
 
 		local dir = lamp.dir:Lerp(want, alpha)
@@ -130,24 +164,15 @@ local function step(dt: number)
 			dir = want
 		end
 		lamp.dir = dir.Unit
-
-		local base = CFrame.lookAt(lamp.hinge, lamp.hinge + lamp.dir)
-		for part, offset in lamp.offsets do
-			if part.Parent then
-				part.CFrame = base * offset
-			end
-		end
+		lamp.settled = not inRange and lamp.dir:Dot(lamp.rest) > SETTLED_DOT
+		writeLamp(lamp)
 	end
 end
 
 local function rest(lamp: Lamp)
 	lamp.dir = lamp.rest
-	local base = CFrame.lookAt(lamp.hinge, lamp.hinge + lamp.rest)
-	for part, offset in lamp.offsets do
-		if part.Parent then
-			part.CFrame = base * offset
-		end
-	end
+	lamp.settled = true
+	writeLamp(lamp)
 end
 
 local function refresh()
@@ -214,7 +239,7 @@ function bind(inst: Instance)
 
 		local conn: RBXScriptConnection
 		conn = model.DescendantRemoving:Connect(function(d)
-			if not (d:IsA("BasePart") and lamp.offsets[d]) then
+			if not (d:IsA("BasePart") and table.find(lamp.parts, d :: BasePart)) then
 				return
 			end
 			conn:Disconnect()

@@ -18,6 +18,11 @@ local RunService = game:GetService("RunService")
 local ModuleLoader = require(ReplicatedStorage.ModuleLoader)
 local MatchmakingConfig = require(ReplicatedStorage.Config.MatchmakingConfig)
 
+-- The server half of the same marker ClientInit prints; see there for why it exists. Keep the two
+-- strings equal — a session where they disagree is one where only one side got the sync.
+local BUILD = "2026-08-11 tutorial-arrival-9"
+print(`[ServerInit] build {BUILD} | place={game.PlaceId} reserved={game.PrivateServerId ~= ""}`)
+
 -- The map/match services only matter on a reserved match server in the configured match place. The
 -- lobby place (MatchmakingConfig not pointed here) skips Init/Start for anything attributed
 -- MatchOnly — they stay require()-able (so LobbyQueueService:MatchService and Match:MapService still
@@ -35,6 +40,24 @@ if reservedMatch and not MatchmakingConfig.IsMatchPlace() then
 	warn(string.format("[ServerInit] reserved server on place %d, but MatchmakingConfig.MatchPlaceId is %s — the round loop will NOT run here. Point MatchPlaceId at this place.",
 		game.PlaceId, tostring(MatchmakingConfig.MatchPlaceId)))
 end
+-- SAID OUT LOUD FOR THE CLIENT. `PrivateServerId` reads empty on a client, so no client can work out
+-- for itself that it landed on a race server — and the boot loading screen has to know: it is the
+-- difference between lifting on schedule and holding to warm the track it is about to race
+-- (ReplicatedFirst/LoadingScreen). Workspace because it must be readable before a single remote or
+-- module has replicated. Stamped from the value above so the two can never disagree.
+--
+-- `Kart_ForceTutorialPlace` (Workspace, dev) makes a Studio session behave like the far side of the
+-- tutorial teleport, which is the only way to walk through what a first-timer arrives into: Studio can
+-- never be reserved, so the real thing cannot be joined from here. TutorialService reads the same
+-- attribute and runs the first race on join. Same Kart_* dev-attribute convention as the sim flags.
+local forcedTutorial = workspace:GetAttribute("Kart_ForceTutorialPlace") == true
+if forcedTutorial then
+	warn("[ServerInit] Kart_ForceTutorialPlace is set — this session is pretending to be the tutorial"
+		.. " place: the boot screen holds + warms the track, and the first race starts on join."
+		.. " Clear the attribute (or /tutorialplace off) to boot as an ordinary lobby.")
+end
+workspace:SetAttribute("RaceServer", (isMatchServer or forcedTutorial) or nil)
+
 if not isMatchServer then
 	for _, m in ServerScriptService.Services:GetDescendants() do
 		if m:IsA("ModuleScript") and m:GetAttribute("MatchOnly") then

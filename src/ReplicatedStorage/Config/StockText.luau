@@ -14,6 +14,8 @@ local StockText = {}
 StockText.OWNED = "OWNED"
 StockText.IN_STOCK = "IN STOCK!"
 StockText.NO_STOCK = "NOT IN STOCK!"
+-- What a dead BUY button says in place of a price it can't charge.
+StockText.NO_STOCK_SHORT = "NO STOCK"
 
 -- `shelved` = buyable right now: on the rotating shelf, or not shelf-gated at all. Owning it outranks
 -- the shelf -- something already in your inventory is not an offer, whatever the rotation says, and

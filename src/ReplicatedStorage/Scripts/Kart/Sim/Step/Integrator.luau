@@ -17,6 +17,7 @@ local KartConfigs = require(script.Parent.Parent.Parent.Config.KartConfigs)
 local MathUtil = require(script.Parent.Parent.Parent.Util.MathUtil)
 local DebugFlags = require(script.Parent.Parent.Parent.Util.DebugFlags)
 local KartStepShared = require(script.Parent.KartStepShared)
+local LiveAttr = KartStepShared.LiveAttr
 local GroundedStep = require(script.Parent.GroundedStep)
 local AirborneStep = require(script.Parent.AirborneStep)
 local WallClassify = require(script.Parent.Parent.Wall.WallClassify)
@@ -153,8 +154,7 @@ function Integrator.step(
 				elseif not WallClassify.isWall(ahead.Normal, ahead.Instance) then
 					local nY = math.max(ahead.Normal.Y, 0.3)
 					local aheadRestY = ahead.Position.Y + restingYOffset / nY
-					local stickAttr = workspace:GetAttribute("Kart_GroundStick")
-					local stick = if typeof(stickAttr) == "number" then stickAttr else GROUND_STICK
+					local stick = LiveAttr.num("Kart_GroundStick", GROUND_STICK)
 					detach = predictedY > aheadRestY + stick
 				end
 				-- else: a wall is ahead -> the collision sweep handles it; stay grounded.
@@ -311,7 +311,7 @@ function Integrator.step(
 	-- reads as clear and sits there forever. Push it UP instead: no contact normal needed,
 	-- and open air is always above. Runs after the branch so it owns Y for the tick, and
 	-- forces the air branch next tick so the grounded surface-sit can't drag it back in.
-	if workspace:GetAttribute("Kart_EngulfEject") ~= false then
+	if LiveAttr.bool("Kart_EngulfEject", true) then
 		local lift, engulfPart = Engulf.liftOut(state.position, halfH, overlapParams)
 		if lift then
 			state.position += Vector3.new(0, math.min(lift, ENGULF_EJECT_SPEED * dt), 0)

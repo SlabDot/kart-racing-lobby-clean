@@ -7,9 +7,14 @@
 	RoundConfig.TeamSize. AssignTeams honors pre-formed groups (TeleportData teams,
 	else shared saved TeamId) then auto-balances leftovers. teamSize <= 1 is FFA.
 
+	On a reserved match server it is also the INBOX for the plan the lobby teleported over — teams,
+	mode, roster and the AI fill — which MatchHost reads back through GetTeleportPlan to rebuild the
+	match here. Every member carries the same payload, so the first arrival read sets it.
+
 	API:
 		MatchService:GetTeamSize(): number
 		MatchService:GetRequiredPlayers(): number   -- pre-round wait target
+		MatchService:GetTeleportPlan(): TeleportPlan   -- what the lobby sent (MatchHost)
 		MatchService:SetModeOverride(teamSize: number?)   -- nil clears
 		MatchService:AssignTeams(players): (teamOf, teams)
 			teamOf : { [Player]: number }   -- 1-based team id
@@ -38,6 +43,22 @@ local MatchService = {}
 local overrideTeamSize: number? = nil
 local teleportTeamSize: number? = nil
 local teleportTeams: { { number } }? = nil
+-- The rest of the plan the lobby sent, for MatchHost to rebuild the match on this server. Module
+-- state is right: one reserved server hosts exactly one party, and every member carries the same
+-- payload, so whichever arrival is read first sets it.
+local teleportMode: string? = nil
+local teleportRoster: { number }? = nil
+local teleportBots: number? = nil
+local teleportBotTeamIds: { string }? = nil
+local teleportTutorial = false
+-- The map the launching server pinned (the tutorial pins Desert) and the ballot it sent. Without
+-- these the hosted match built its own random ballot, so a first race on the tutorial place ran a
+-- random track behind a map VOTE — the one screen a first race is meant never to show.
+local teleportMapName: string? = nil
+local teleportMapBallot: { string }? = nil
+-- Where the launching server lives, so MatchHost can send the party back to it. See MatchLaunch's
+-- teleportData: HomePlaceId() cannot answer this on the tutorial place.
+local teleportHome: number? = nil
 -- How many players the lobby teleported here expecting. Used only when
 -- RoundConfig.UseTeleportPlayerCount is set (else MinPlayers wins). Resolved from the
 -- first arrival's TeleportData; the same value rides on every group-teleported join.
@@ -82,6 +103,14 @@ local function ingestTeleportData(player: Player)
 	if typeof(carried) == "string" then
 		Analytics.beginSession(player, "Match", carried)
 	end
+	-- Same for the tutorial's own funnel, when this is a first race. Safe to do here: TutorialService
+	-- waits on this very plan (arrivedForTutorial) before it coaches, so the session is always adopted
+	-- before `Arrived` is logged.
+	local carriedTutorial = if typeof(td.tutorialSessions) == "table"
+		then td.tutorialSessions[tostring(player.UserId)] else nil
+	if typeof(carriedTutorial) == "string" then
+		Analytics.beginSession(player, "Tutorial", carriedTutorial)
+	end
 	Analytics.funnel(player, "Match", "MatchArrived", { teamSize = teleportTeamSize })
 	-- Player count the lobby is sending: explicit `expectedPlayers`, else the length of
 	-- the `expectedUserIds` roster (the field the match-lifecycle docs already document).
@@ -93,6 +122,67 @@ local function ingestTeleportData(player: Player)
 			if typeof(uid) == "number" then n += 1 end
 		end
 		if n > 0 then teleportPlayerCount = n end
+	end
+	if typeof(td.expectedUserIds) == "table" then
+		local roster: { number } = {}
+		for _, uid in td.expectedUserIds do
+			if typeof(uid) == "number" then
+				table.insert(roster, uid)
+			end
+		end
+		if #roster > 0 then
+			teleportRoster = roster
+		end
+	end
+	if typeof(td.mode) == "string" then
+		teleportMode = td.mode
+	end
+	if td.tutorial == true then
+		teleportTutorial = true
+	end
+	if typeof(td.mapName) == "string" then
+		teleportMapName = td.mapName
+	end
+	if typeof(td.mapBallot) == "table" then
+		local ballot: { string } = {}
+		for _, name in td.mapBallot do
+			if typeof(name) == "string" then
+				table.insert(ballot, name)
+			end
+		end
+		if #ballot > 0 then
+			teleportMapBallot = ballot
+		end
+	end
+	if typeof(td.homePlaceId) == "number" and td.homePlaceId > 0 then
+		teleportHome = math.floor(td.homePlaceId)
+	end
+
+	-- WHAT ACTUALLY LANDED. The plan is built on the OTHER place, so a field missing here is a question
+	-- about that server's build, not this one's — and every symptom of a missing field shows up much
+	-- later and looks like something else: no bots reads as "the bots are broken", no map pin reads as
+	-- "the vote screen is back". One line at the door beats deducing it from the round.
+	print(string.format(
+		"[MatchService] plan from place %s: mode=%s roster=%d teams=%d bots=%s map=%s ballot=%d tutorial=%s home=%s",
+		tostring(td.homePlaceId), tostring(teleportMode),
+		if teleportRoster then #teleportRoster else 0,
+		if teleportTeams then #teleportTeams else 0,
+		tostring(teleportBots), tostring(teleportMapName),
+		if teleportMapBallot then #teleportMapBallot else 0,
+		tostring(teleportTutorial), tostring(teleportHome)))
+	-- AI fill. Both halves or neither: a bot count with no team tags would put every bot on FFA and
+	-- silently turn the 2v2 that was queued into a free-for-all.
+	if typeof(td.bots) == "number" and typeof(td.botTeamIds) == "table" then
+		local tags: { string } = {}
+		for _, tag in td.botTeamIds do
+			if typeof(tag) == "string" then
+				table.insert(tags, tag)
+			end
+		end
+		if #tags > 0 then
+			teleportBots = #tags
+			teleportBotTeamIds = tags
+		end
 	end
 	if typeof(td.teams) == "table" then
 		local parsed: { { number } } = {}
@@ -111,6 +201,36 @@ local function ingestTeleportData(player: Player)
 		end
 		teleportTeams = if #parsed > 0 then parsed else nil
 	end
+end
+
+-- The whole match plan the lobby teleported here, for MatchHost to rebuild it with MatchManager. nil
+-- fields are simply things the lobby didn't send (an old build, or a hand-made teleport).
+export type TeleportPlan = {
+	roster: { number }?,
+	teams: { { number } }?,
+	modeId: string?,
+	teamSize: number?,
+	bots: number?,
+	botTeamIds: { string }?,
+	tutorial: boolean?,
+	mapName: string?,
+	mapBallot: { string }?,
+	homePlaceId: number?,
+}
+
+function MatchService:GetTeleportPlan(): TeleportPlan
+	return {
+		roster = teleportRoster,
+		teams = teleportTeams,
+		modeId = teleportMode,
+		teamSize = teleportTeamSize,
+		bots = teleportBots,
+		botTeamIds = teleportBotTeamIds,
+		tutorial = teleportTutorial,
+		mapName = teleportMapName,
+		mapBallot = teleportMapBallot,
+		homePlaceId = teleportHome,
+	}
 end
 
 function MatchService:GetTeamSize(): number

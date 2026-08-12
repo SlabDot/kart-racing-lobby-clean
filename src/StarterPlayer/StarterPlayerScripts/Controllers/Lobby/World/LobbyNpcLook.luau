@@ -27,7 +27,11 @@ local ABANDON_YAW = math.rad(95)
 local FALLOFF_YAW = math.rad(65) -- where giving up starts to ease in
 local RANGE = 140
 local FALLOFF_RANGE = 100
+local RANGE_SQ = RANGE * RANGE
 local TURN_RATE = 4 -- exponential approach per second
+-- A look this small is not a look. Under it the copies sit exactly where the replicated parts already
+-- are, which is what lets the illusion be dropped entirely (see sleep).
+local SETTLED = math.rad(0.05)
 
 type Piece = { source: BasePart, clone: BasePart }
 
@@ -69,13 +73,23 @@ local function piecesOf(npc: Model, head: BasePart, parent: Instance): { Piece }
 	return pieces
 end
 
-local function release(pieces: { Piece }, holder: Folder)
+-- Hands the head back to the replicated rig: the real parts are shown again and ours stop drawing.
+-- `keep` parks the copies for a later wake; without it they go with the holder.
+local function reveal(pieces: { Piece }, keep: boolean)
 	for _, piece in pieces do
 		if piece.source.Parent then
 			piece.source.LocalTransparencyModifier = 0
 			piece.source.CastShadow = true
 		end
+		piece.clone.Parent = nil
+		if not keep then
+			piece.clone:Destroy()
+		end
 	end
+end
+
+local function release(pieces: { Piece }, holder: Folder)
+	reveal(pieces, false)
 	holder:Destroy()
 end
 
@@ -86,6 +100,36 @@ local function bind(npc: Model, head: BasePart, torso: BasePart, neckOffset: Vec
 	local pieces = piecesOf(npc, head, holder)
 	local yaw, pitch = 0, 0
 
+	-- Out of range there is no look to draw, and at a settled zero our copies sit exactly on the parts
+	-- they are hiding -- so the illusion is handed back to the replicated rig, which the server's idle
+	-- clip is animating anyway. The head keeps moving; this client just stops re-posing it. Standing
+	-- anywhere else in the lobby then costs one distance check a frame instead of a CFrame chain and a
+	-- write per head, hat and mask.
+	local dormant = false
+	local function sleep()
+		dormant = true
+		reveal(pieces, true)
+	end
+	local function wake()
+		dormant = false
+		for _, piece in pieces do
+			piece.clone.Parent = holder
+		end
+	end
+
+	-- Re-resolved only when the character itself is replaced, rather than a name lookup every frame.
+	local knownCharacter: Model? = nil
+	local knownTarget: BasePart? = nil
+	local function lookTarget(): BasePart?
+		local character = Players.LocalPlayer.Character
+		if character ~= knownCharacter or (knownTarget and not knownTarget.Parent) then
+			knownCharacter = character
+			local part = character and (character:FindFirstChild("Head") or character.PrimaryPart)
+			knownTarget = if part and part:IsA("BasePart") then part :: BasePart else nil
+		end
+		return knownTarget
+	end
+
 	RunService:BindToRenderStep(BIND_NAME, Enum.RenderPriority.Character.Value + 1, function(dt)
 		if not (head.Parent and torso.Parent) then
 			RunService:UnbindFromRenderStep(BIND_NAME)
@@ -93,28 +137,46 @@ local function bind(npc: Model, head: BasePart, torso: BasePart, neckOffset: Vec
 			onLost()
 			return
 		end
-		local character = Players.LocalPlayer.Character
-		local target = character and (character:FindFirstChild("Head") or character.PrimaryPart)
+		local target = lookTarget()
+
+		local headPos = head.Position
+		local dx, dy, dz = 0, 0, 0
+		local distSq = math.huge
+		if target then
+			local pos = target.Position
+			dx, dy, dz = pos.X - headPos.X, pos.Y - headPos.Y, pos.Z - headPos.Z
+			distSq = dx * dx + dy * dy + dz * dz
+		end
+		local inRange = distSq <= RANGE_SQ
+		if dormant then
+			if not inRange then
+				return
+			end
+			wake()
+		end
 
 		local wantYaw, wantPitch, weight = 0, 0, 0
-		if target and target:IsA("BasePart") then
-			local delta = target.Position - head.Position
-			local distance = delta.Magnitude
-			if distance > 1 then
-				local dir = torso.CFrame:VectorToObjectSpace(delta / distance)
-				local flat = math.sqrt(dir.X * dir.X + dir.Z * dir.Z)
-				local rawYaw = math.atan2(-dir.X, -dir.Z)
-				wantYaw = math.clamp(rawYaw, -MAX_YAW, MAX_YAW)
-				wantPitch = math.clamp(math.atan2(dir.Y, flat), -MAX_PITCH, MAX_PITCH)
-				local ahead = 1 - math.clamp((math.abs(rawYaw) - FALLOFF_YAW) / (ABANDON_YAW - FALLOFF_YAW), 0, 1)
-				local near = 1 - math.clamp((distance - FALLOFF_RANGE) / (RANGE - FALLOFF_RANGE), 0, 1)
-				weight = ahead * near
-			end
+		if inRange and distSq > 1 then
+			local distance = math.sqrt(distSq)
+			local dir = torso.CFrame:VectorToObjectSpace(Vector3.new(dx, dy, dz) / distance)
+			local flat = math.sqrt(dir.X * dir.X + dir.Z * dir.Z)
+			local rawYaw = math.atan2(-dir.X, -dir.Z)
+			wantYaw = math.clamp(rawYaw, -MAX_YAW, MAX_YAW)
+			wantPitch = math.clamp(math.atan2(dir.Y, flat), -MAX_PITCH, MAX_PITCH)
+			local ahead = 1 - math.clamp((math.abs(rawYaw) - FALLOFF_YAW) / (ABANDON_YAW - FALLOFF_YAW), 0, 1)
+			local near = 1 - math.clamp((distance - FALLOFF_RANGE) / (RANGE - FALLOFF_RANGE), 0, 1)
+			weight = ahead * near
 		end
 
 		local alpha = 1 - math.exp(-TURN_RATE * dt)
 		yaw += (wantYaw * weight - yaw) * alpha
 		pitch += (wantPitch * weight - pitch) * alpha
+
+		if not inRange and math.abs(yaw) < SETTLED and math.abs(pitch) < SETTLED then
+			yaw, pitch = 0, 0
+			sleep()
+			return
+		end
 
 		-- Rotate about the neck joint, in the torso's axes rather than the head's own, so the turn
 		-- stays level with his body however the idle clip has him leaning.
@@ -123,7 +185,11 @@ local function bind(npc: Model, head: BasePart, torso: BasePart, neckOffset: Vec
 		local turn = CFrame.new(pivot) * basis * CFrame.Angles(pitch, yaw, 0) * basis:Inverse() * CFrame.new(-pivot)
 		for _, piece in pieces do
 			if piece.source.Parent then
-				piece.source.LocalTransparencyModifier = 1
+				-- Re-asserted because the engine clears it when the rig restreams, but only when it has
+				-- actually moved: an unchanged write still costs a property set and a render invalidation.
+				if piece.source.LocalTransparencyModifier ~= 1 then
+					piece.source.LocalTransparencyModifier = 1
+				end
 				piece.clone.CFrame = turn * piece.source.CFrame
 			end
 		end

@@ -13,6 +13,9 @@
 local RunService = game:GetService("RunService")
 local Workspace = game:GetService("Workspace")
 
+local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
+local PerfMode = Import("PerfMode")
+
 local NatureSwayController = {}
 
 local FOLDER_NAME = "Nature"
@@ -61,7 +64,7 @@ local function adopt(inst: Instance)
 end
 
 local function step(dt: number)
-	if not next(plants) then
+	if not next(plants) or PerfMode.on() then
 		return
 	end
 	clock += dt

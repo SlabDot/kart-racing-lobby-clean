@@ -19,6 +19,7 @@
 ]]
 
 local CollectionService = game:GetService("CollectionService")
+local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 local TweenService = game:GetService("TweenService")
@@ -26,6 +27,7 @@ local Workspace = game:GetService("Workspace")
 
 local RarityConfig = require(ReplicatedStorage.Config.RarityConfig)
 local KartStockConfig = require(ReplicatedStorage.Config.KartStockConfig)
+local KartConfigs = require(ReplicatedStorage.Scripts.Kart.Config.KartConfigs)
 
 local Controllers = script:FindFirstAncestor("Controllers")
 local RarityText = require(Controllers.Shared.RarityText)
@@ -37,6 +39,9 @@ local KartStandDisplay = {}
 
 local TAG = "KartStand"
 local ROOT = "Kart Selecting"
+-- Stamped on the karts THIS module clones, so a pedestal can be asked what it is showing. Never on the
+-- authored placeholder, which is the server's instance and not ours to claim.
+local BUILT_FOR = "DisplayKartId"
 
 local bound: { [Instance]: boolean } = {}
 
@@ -134,10 +139,16 @@ local function tintOf(stand: Instance): Color3
 	return colour
 end
 
+-- Which stands are on the animated tier, so the turntable's repaint loop doesn't have to ask
+-- CollectionService and then every stand's Rarity attribute on every frame. Maintained HERE because
+-- tint is what every path -- paint(), the streaming retry, the loop itself -- already goes through.
+local rainbow: { [Instance]: boolean? } = {}
+
 local function tint(stand: Instance)
 	if litDirty then
 		collectLit()
 	end
+	rainbow[stand] = if RarityConfig.isRainbow(stand:GetAttribute("Rarity")) then true else nil
 	local bucket = lit[stand:GetAttribute("StandIndex") :: number]
 	if not bucket then
 		return
@@ -320,12 +331,16 @@ local function paint(stand: Instance)
 	local stock = gui:FindFirstChild("Stock")
 	local kartId = stand:GetAttribute("KartId")
 	local empty = not kartId or kartId == ""
-	-- The kart's display name ("Golf Kart", "Truck"), not its id — KartStandService resolves that from
-	-- the descriptor so the sign reads the same name the garage card does.
+	-- The kart's display name ("Golf Kart", "Truck"), not its id. Resolved from the SAME KartId that
+	-- built the model rather than from the KartName the server also stamps: those are two attributes
+	-- and two replication beats, so a restock lands the new id and the old name in between them — the
+	-- sign naming last cycle's kart over this cycle's. KartName stays the fallback for an id this
+	-- client's catalogue doesn't know.
 	if title and title:IsA("TextLabel") then
 		title.Visible = not empty
 		if not empty then
-			setText(title, stand:GetAttribute("KartName") or kartId)
+			local desc = KartConfigs.descriptorOf(kartId)
+			setText(title, (desc and desc.Name) or stand:GetAttribute("KartName") or kartId)
 			-- The tier's rim ramp, the same treatment the garage card and the kill feed use, so a
 			-- Legendary reads Legendary wherever it appears. RarityText owns the white-TextColor3 rule
 			-- a gradient needs; the Stock label below deliberately keeps its own InStock/OutStock pair,
@@ -422,6 +437,42 @@ local function forwardOffset(model: Model): number
 	return math.atan2(-local_.X, -local_.Z)
 end
 
+-- A pedestal kart is something to LOOK at. It is never driven, seated, collided with or given an
+-- ability, so everything the drivable template carries for those jobs is dead weight on a phone --
+-- and across the roster that is ~32 ParticleEmitters and ~16 Trails PER KART, cloned onto every
+-- plinth and drawing for as long as the player is in the lobby. What says which kart this is, is the
+-- kart; what says which TIER it is, is the RarityVfx rig parked on the stand. Neither needs the
+-- exhaust plume of a kart standing still.
+local STRIP_CLASSES = {
+	"ParticleEmitter", "Trail", "Beam", "Smoke", "Fire", "Sparkles",
+	"Highlight", "Sound", "LuaSourceContainer", "ProximityPrompt", "ClickDetector",
+	-- Re-jointed as one welded assembly below, so the template's own joints are remade, not kept.
+	"JointInstance", "Constraint", "WeldConstraint",
+}
+
+-- Runs BEFORE the model is measured and grounded, so the bounding box it rests on is the geometry a
+-- player can actually see: the seat and the ability VFX container are invisible parts that otherwise
+-- pad it and float the kart above its pedestal.
+local function stripToVisual(model: Model, keep: BasePart?)
+	for _, d in model:GetDescendants() do
+		local drop = false
+		for _, class in STRIP_CLASSES do
+			if d:IsA(class) then
+				drop = true
+				break
+			end
+		end
+		-- Attachments are what the stripped emitters and trails hung on; the rest are mount points for
+		-- a kart that races (BackMount, NpcMountSit). Nothing visual is left anchored to one.
+		drop = drop or d:IsA("Attachment")
+		-- Never the root -- some shells are built around an invisible Body (see docs/skins.md).
+		drop = drop or (d ~= keep and d:IsA("BasePart") and d.Transparency >= 1)
+		if drop then
+			d:Destroy()
+		end
+	end
+end
+
 local function build(stand: Instance, kartId: string): Model?
 	local templates = ReplicatedStorage:FindFirstChild("KartTemplates")
 	local base = templates and templates:FindFirstChild("Base")
@@ -433,6 +484,18 @@ local function build(stand: Instance, kartId: string): Model?
 	end
 	local clone = (template :: Model):Clone()
 	clone.Name = "DisplayKart"
+	-- What is ACTUALLY standing there, asked of the model rather than remembered in a table. The
+	-- pedestal is the only honest record: our clone dies with the streamed-out room while the stand and
+	-- its KartId survive, and a remembered "already built" would leave an empty plinth under a sign
+	-- still naming a kart.
+	clone:SetAttribute(BUILT_FOR, kartId)
+
+	-- The one part everything else is welded to, resolved before the strip so it can be spared.
+	local root = clone.PrimaryPart or clone:FindFirstChild("Body", true)
+	if not (root and root:IsA("BasePart")) then
+		root = clone:FindFirstChildWhichIsA("BasePart", true)
+	end
+	stripToVisual(clone, root)
 
 	-- Ground on the BOUNDING BOX, not the pivot: a kart's pivot sits wherever its Body happened to be
 	-- built, so pivoting to the slot buries a tall kart and floats a flat one. Matching bbox bottoms is
@@ -446,20 +509,38 @@ local function build(stand: Instance, kartId: string): Model?
 	-- pivot→bbox offset before handing it over.
 	clone:PivotTo(rest * pivot:ToObjectSpace(bb):Inverse())
 
+	-- ONE assembly, not one anchored part per mesh. The turntable then turns the kart by writing a
+	-- single root CFrame per frame instead of every part's, which is the whole cost of the spin:
+	-- PivotTo on an anchored ~40-part model was the most expensive thing in the render step.
 	for _, d in clone:GetDescendants() do
 		if d:IsA("BasePart") then
-			d.Anchored = true -- a showroom prop, not a vehicle; unanchored it falls off the pedestal
 			d.CanCollide = false
 			d.CanQuery = false
+			d.CanTouch = false
+			-- Anchored on the root ALONE: welded to it, the rest ride the assembly without being
+			-- simulated. Anchoring them too would break the weld back into immovable parts.
+			d.Anchored = d == root or root == nil
+			if root and d ~= root then
+				local weld = Instance.new("WeldConstraint")
+				weld.Part0 = root
+				weld.Part1 = d
+				weld.Parent = root
+			end
 		end
 	end
+	clone.PrimaryPart = root
 
 	-- The authored prop is the Studio placeholder so the room reads in Edit. Unparent rather than
-	-- destroy: it belongs to the server's copy of the tree, and this is only our view of it.
+	-- destroy: it belongs to the server's copy of the tree, and this is only our view of it. A clone of
+	-- OURS is ours to destroy, and leaving it unparented leaks a 130-part kart per restock.
 	local previous = stand:FindFirstChild("DisplayKart")
 	clone.Parent = stand
 	if previous then
-		previous.Parent = nil
+		if previous:GetAttribute(BUILT_FOR) then
+			previous:Destroy()
+		else
+			previous.Parent = nil
+		end
 	end
 	return clone
 end
@@ -474,9 +555,24 @@ end
 local SPIN_ATTR = "SpinDegreesPerSecond"
 local DEFAULT_SPIN = 18
 
-type Turntable = { model: Model, rest: CFrame, cx: number, cz: number }
+-- `root` is the welded assembly root build() left us (nil for the authored placeholder, which is the
+-- server's model and not ours to re-joint) -- with one, a turn is a single CFrame write.
+type Turntable = { model: Model, root: BasePart?, rest: CFrame, cx: number, cz: number, rate: number }
 local turning: { [Instance]: Turntable } = {}
 local angle = 0
+
+-- A pedestal only turns for someone standing at it. Measured from the PLAYER rather than the camera:
+-- the turntable is there for whoever walked up to read the sign, and a camera pulled back over the
+-- lobby should not restart three of them.
+local SPIN_CULL_DISTANCE = 250
+
+-- Which kart is standing on this pedestal right now, or nil for an empty one / the authored Studio
+-- placeholder (which carries no BUILT_FOR of ours).
+local function standingId(stand: Instance): string?
+	local model = stand:FindFirstChild("DisplayKart")
+	local id = model and model:GetAttribute(BUILT_FOR)
+	return if type(id) == "string" then id else nil
+end
 
 local function capture(stand: Instance)
 	local model = stand:FindFirstChild("DisplayKart")
@@ -485,51 +581,110 @@ local function capture(stand: Instance)
 		return
 	end
 	local bb = model:GetBoundingBox()
-	turning[stand] = { model = model, rest = model:GetPivot(), cx = bb.Position.X, cz = bb.Position.Z }
+	-- Only OUR clone is welded (see build); the placeholder keeps the whole-model path.
+	local root = if model:GetAttribute(BUILT_FOR) then model.PrimaryPart else nil
+	turning[stand] = {
+		model = model,
+		root = root,
+		rest = if root then root.CFrame else model:GetPivot(),
+		cx = bb.Position.X,
+		cz = bb.Position.Z,
+		rate = (stand:GetAttribute(SPIN_ATTR) :: number?) or DEFAULT_SPIN,
+	}
 end
+
+-- The rainbow repaint walks every fixture on the stand, and the ramp takes seconds to travel: at
+-- render rate it wrote each Color three or four times between two colours a player could tell apart.
+local TINT_INTERVAL = 1 / 20
+local lastTintAt = 0
 
 local function spin(dt: number)
 	angle += dt
-	-- Mythic is the one tier that isn't a fixed colour, so its stands re-tint every frame. Every other
-	-- tier is written once when the shelf changes and left alone.
-	for _, stand in CollectionService:GetTagged(TAG) do
-		if RarityConfig.isRainbow(stand:GetAttribute("Rarity")) then
-			tint(stand)
+	local now = os.clock()
+	-- Mythic is the one tier that isn't a fixed colour, so its stands re-tint; every other tier is
+	-- written once when the shelf changes. Which stands those are is cached by tint() rather than asked
+	-- of CollectionService and of every stand's Rarity attribute per frame.
+	if now - lastTintAt >= TINT_INTERVAL then
+		lastTintAt = now
+		for stand in rainbow do
+			if stand.Parent then
+				tint(stand)
+			else
+				rainbow[stand] = nil -- streamed out with the lobby
+			end
 		end
+	end
+
+	local character = Players.LocalPlayer.Character
+	local rootPart = character and (character.PrimaryPart or character:FindFirstChild("HumanoidRootPart"))
+	local eye: Vector3?
+	if rootPart then
+		eye = rootPart.Position
+	else
+		-- No character (spectating, still spawning): fall back to where the player is LOOKING from, so
+		-- a lobby cutscene that frames the shelf still shows it turning.
+		local camera = Workspace.CurrentCamera
+		eye = camera and camera.CFrame.Position
 	end
 	for stand, t in turning do
 		if not t.model.Parent then
 			turning[stand] = nil
-		else
-			local rate = (stand:GetAttribute(SPIN_ATTR) :: number?) or DEFAULT_SPIN
-			if rate ~= 0 then
-				local a = math.rad(rate) * angle
-				local about = CFrame.new(t.cx, 0, t.cz) * CFrame.Angles(0, a, 0) * CFrame.new(-t.cx, 0, -t.cz)
-				t.model:PivotTo(about * t.rest)
+			continue
+		end
+		if t.rate == 0 then
+			continue
+		end
+		-- Horizontal distance only: the whole room is on one floor, so height says nothing about whether
+		-- somebody is standing at this pedestal.
+		if eye then
+			local dx, dz = t.cx - eye.X, t.cz - eye.Z
+			if dx * dx + dz * dz > SPIN_CULL_DISTANCE * SPIN_CULL_DISTANCE then
+				continue
 			end
+		end
+		-- angle is shared, so a kart culled while the player was elsewhere is back at the pose it would
+		-- have held all along rather than resuming from where it stopped.
+		local a = math.rad(t.rate) * angle
+		local about = CFrame.new(t.cx, 0, t.cz) * CFrame.Angles(0, a, 0) * CFrame.new(-t.cx, 0, -t.cz)
+		if t.root then
+			t.root.CFrame = about * t.rest
+		else
+			t.model:PivotTo(about * t.rest)
 		end
 	end
 end
 
+-- Rebuild only when the KART actually changes: Left ticks down on every sale, and tearing a 130-part
+-- model down and back up for a number that didn't change the model is wasted work — and would visibly
+-- reset the turntable mid-spin.
+--
+-- "Changed" is asked of the PEDESTAL, not of a table of what we last decided to build, and that is the
+-- whole point. build() returns nil whenever the room hasn't finished streaming (no SlotCFrame yet, no
+-- KartTemplates yet) and the sign is painted on a separate path that cannot fail — so a build written
+-- off after one attempt is exactly how a plinth ends up wearing last cycle's kart, or nothing at all,
+-- under this cycle's name. Every retry is then free and the model can never disagree with the sign.
+local function rebuild(stand: Instance)
+	local id = stand:GetAttribute("KartId")
+	if type(id) ~= "string" or id == "" or standingId(stand) == id then
+		return
+	end
+	if build(stand, id) then
+		capture(stand)
+	end
+end
+
 function KartStandDisplay:Start()
-	-- Rebuild only when the KART actually changes: Left ticks down on every sale, and tearing a
-	-- 130-part model down and back up for a number that didn't change the model is wasted work — and
-	-- would visibly reset the turntable mid-spin.
-	local builtId: { [Instance]: string } = {}
 	local function attach(stand: Instance)
 		bind(stand)
-		local function rebuild()
-			local id = stand:GetAttribute("KartId")
-			if type(id) ~= "string" or id == "" or builtId[stand] == id then
-				return
-			end
-			builtId[stand] = id
-			if build(stand, id) then
-				capture(stand)
-			end
-		end
-		stand:GetAttributeChangedSignal("KartId"):Connect(rebuild)
-		rebuild()
+		stand:GetAttributeChangedSignal("KartId"):Connect(function()
+			rebuild(stand)
+		end)
+		-- The spin rate is read once into the turntable rather than per frame, so a live edit needs a
+		-- re-capture to land.
+		stand:GetAttributeChangedSignal(SPIN_ATTR):Connect(function()
+			capture(stand)
+		end)
+		rebuild(stand)
 		capture(stand) -- spin the authored placeholder until the first KartId lands
 	end
 	CollectionService:GetInstanceAddedSignal(TAG):Connect(attach)
@@ -566,10 +721,16 @@ function KartStandDisplay:Start()
 	end)
 
 	-- Off the lifecycle thread: the lobby streams in, and the boot must never wait on world content.
+	-- The rebuild sweep rides along because the room is exactly what it is waiting for: KartId lands
+	-- once, but the pedestal it needs can stream in (and back out) any number of times after that, and
+	-- nothing else re-asks. A no-op the moment every plinth is showing the kart its sign names.
 	task.spawn(function()
 		while true do
 			paintClock()
 			gleamSigns()
+			for _, stand in CollectionService:GetTagged(TAG) do
+				rebuild(stand)
+			end
 			task.wait(1)
 		end
 	end)

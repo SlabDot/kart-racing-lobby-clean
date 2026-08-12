@@ -35,7 +35,7 @@ cfg.Sounds = {
 -- knock impulse, the separation share and the impulse cap by it. Against a stock 1.0 kart the tank
 -- absorbs 24% of a shunt and shoves back with 3.2x the impulse.
 cfg.Mass = 3.2
-cfg.BaseAccel = 19 -- 26: slower to wind up
+cfg.BaseAccel = 17 -- 23: slower to wind up
 cfg.BrakeAccel = 78 -- 120: does not stop on a coin
 cfg.RollingFriction = 34 -- 45: coasts further once it is rolling
 cfg.LowSpeedYawRate = 1.15 -- 1.65

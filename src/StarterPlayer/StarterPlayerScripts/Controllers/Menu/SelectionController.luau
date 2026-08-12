@@ -28,8 +28,12 @@ local DuoConfig = require(Config:WaitForChild("DuoConfig"))
 local AbilityShopConfig = require(Config:WaitForChild("AbilityShopConfig"))
 local AbilityConfigs = require(Shared:WaitForChild("Abilities"))
 local AbilitySlotConfig = require(Shared:WaitForChild("Abilities"):WaitForChild("Util"):WaitForChild("AbilitySlotConfig"))
+-- WaitForChild like every other require here: a bare index races replication on a slow client and
+-- throws during boot, which is the whole reason this file is written this way.
+local TutorialConfig = require(Config:WaitForChild("TutorialConfig"))
 
 local GridSelector = require(script.Parent:WaitForChild("GridSelector"))
+local Log = require(game:GetService("ReplicatedStorage").Scripts.Log)
 local MatchView = require(script.Parent:WaitForChild("MatchViewController"))
 local UI = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("UI"))
 local UiSound = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("UiSound"))
@@ -49,6 +53,7 @@ local endsAt: number? = nil
 local activeSlot = 1
 local URGENT_AT = 5 -- seconds left when the clock turns red and starts ticking
 local LOCKIN_HOLD = 1.4 -- beat between the last pick and telling the server we're ready
+local LOCKIN_DIM = 0.22 -- and the shorter one before the grid greys out, so the pick's punch finishes
 local VOTE_HANDOFF_WAIT = 3 -- ceiling on waiting for the map vote to clear before we draw over it
 local lockedIn = false -- the whole loadout is set; stops the lock-in celebration repeating
 local slotAbilities: { string } = {} -- local mirror of EquippedAbilities
@@ -78,10 +83,15 @@ local abilityImage = AbilityIcon.image
 -- chosen in another slot come back dimmed and unpickable rather than being pulled out of the grid.
 -- Removing them re-flowed every tile on each pick, which read as the whole screen refreshing.
 -- (The unique-loadout rule is enforced server-side either way.)
--- Common first, Mythic last, then alphabetical — the same low-to-high aisle the garage rail lays out,
--- because playerIds() is catalogue order and reads as random tiers. Ranked on the ability's OWN tier, not
--- the equipped skin's: a skin would otherwise move the tile it is worn on to a different row of the grid.
+-- AbilityShopConfig.PinnedOrder leads, then Common first, Mythic last, then alphabetical — the same
+-- low-to-high aisle the garage rail lays out, because playerIds() is catalogue order and reads as random
+-- tiers. Ranked on the ability's OWN tier, not the equipped skin's: a skin would otherwise move the tile
+-- it is worn on to a different row of the grid.
 local function byRarity(a, b): boolean
+	local pa, pb = AbilityShopConfig.pinRank(a.id), AbilityShopConfig.pinRank(b.id)
+	if pa or pb then
+		return if pa and pb then pa < pb else pa ~= nil
+	end
 	local ra, rb = RarityConfig.rank(AbilityShopConfig.rarityOf(a.id)), RarityConfig.rank(AbilityShopConfig.rarityOf(b.id))
 	if ra ~= rb then
 		return ra < rb
@@ -89,9 +99,22 @@ local function byRarity(a, b): boolean
 	return a.name < b.name
 end
 
+-- What this player may choose from. Normally everything they own; during a tutorial race, only
+-- TutorialConfig.AllowedAbilities — the server refuses anything else anyway (AbilityService), so
+-- offering it here would just be a tile that silently fails.
 local function owned(): { string }
 	local o = DataController:Get("OwnedAbilities")
-	return if type(o) == "table" then o else {}
+	local list = if type(o) == "table" then o else {}
+	if Players.LocalPlayer:GetAttribute("InTutorial") ~= true then
+		return list
+	end
+	local out: { string } = {}
+	for _, id in TutorialConfig.AllowedAbilities do
+		if table.find(list, id) then
+			table.insert(out, id)
+		end
+	end
+	return if #out > 0 then out else list
 end
 
 -- Walk what the player OWNS, not the catalogue: AbilityEquipRequest refuses anything else
@@ -126,8 +149,40 @@ end
 
 -- Header text for the current step, so the loadout reads one-by-one (Q -> E -> R).
 local function titleForSlot(index: number): string
-	return ("CHOOSE ABILITY  %s"):format(Keybinds.slotLabel(index))
+	-- No key on touch, and the header must not carry the gap where one would have been.
+	local key = Keybinds.slotLabel(index)
+	return if #key > 0 then ("CHOOSE ABILITY  %s"):format(key) else "CHOOSE ABILITY"
 end
+
+-- The card to point at for `slotIndex`: this slot's recommendation, unless the player already put it
+-- in ANOTHER slot -- picking their own order is allowed, and a hint on a card that is now dimmed is
+-- an instruction they cannot follow. Falls through to any allowed ability still free, and to nothing
+-- once the slot is filled or every option is spoken for.
+local function tutorialHintFor(slotIndex: number): string?
+	local function freeElsewhere(id: string?): boolean
+		if not id then
+			return false
+		end
+		for j = 1, slotCount() do
+			if j ~= slotIndex and slotAbilities[j] == id then
+				return false
+			end
+		end
+		return slotAbilities[slotIndex] ~= id
+	end
+	local pick = TutorialConfig.RecommendedAbilities[slotIndex]
+	if freeElsewhere(pick) then
+		return pick
+	end
+	for _, id in TutorialConfig.RecommendedAbilities do
+		if freeElsewhere(id) then
+			return id
+		end
+	end
+	return nil
+end
+
+local applyTutorialHint: () -> ()
 
 local function selectTab(index: number)
 	if index < 1 or index > slotCount() then
@@ -137,6 +192,29 @@ local function selectTab(index: number)
 	GridSelector.setActiveTab(index)
 	GridSelector.setTitle(titleForSlot(index))
 	renderSlot(index)
+	-- Tutorial: point at the card for this slot and leave it pulsing until they pick. renderSlot has
+	-- to run first — the highlight attaches to a tile, and the tiles for this slot were just rebuilt.
+	--
+	-- InTutorial is stamped by TutorialService on the SERVER; if it has not replicated to this client
+	-- yet (or the race was started by hand rather than by the tutorial) there is no hint at all, which
+	-- is the first thing to check when the picker shows no click icon.
+	applyTutorialHint()
+end
+
+-- Point at this slot's recommended card, if the player is in a tutorial and one is still free. Its own
+-- function because the answer can change while the tab stays put: InTutorial lands from the server and
+-- can arrive AFTER the picker has opened, which is a first race with no hint anywhere.
+function applyTutorialHint()
+	if not isOpen then
+		return
+	end
+	local inTutorial = Players.LocalPlayer:GetAttribute("InTutorial") == true
+	local hint = if inTutorial then tutorialHintFor(activeSlot) else nil
+	Log.printf("[Selection] tab %d | InTutorial=%s hint=%s equipped=%s", activeSlot, tostring(inTutorial),
+		tostring(hint), tostring(slotAbilities[activeSlot]))
+	if inTutorial then
+		GridSelector.highlight(hint)
+	end
 end
 
 -- Mirror the loadout into the upper tab bar: each tab shows the art AND the tier of the ability sitting
@@ -154,6 +232,10 @@ local function onPick(id: string)
 	slotAbilities[slotIndex] = id -- optimistic; OnChange re-asserts
 	AssetPreload.warmAbility(id) -- the grid is still up; cache it before the grid spawns
 	GridSelector.setSelected(id)
+	-- This slot is decided, whichever card they took — stop pointing at once rather than waiting for
+	-- the tab to advance. On ANY pick, not just the hinted one: the last slot never auto-advances, so
+	-- a hint left up there would pulse forever on a slot that is already filled.
+	GridSelector.highlight(nil)
 	refreshTabIcons() -- reflect the pick in the upper tab bar
 	-- Sequential flow: after picking, step to the next ability tab (Q -> E -> R) so the
 	-- player fills the loadout in order. Stops on the last tab; a brief beat lets the pick
@@ -177,6 +259,15 @@ local function onPick(id: string)
 		-- afterwards does not re-fire the fanfare.
 		if not lockedIn then
 			lockedIn = true
+			-- Gray the whole grid, the card just taken included: for LOCKIN_HOLD the screen is still up
+			-- with nothing left to do on it, and a bright hoverable card there invites a click that goes
+			-- nowhere. After a beat, because setSelected's punch IS the pick landing and locking settles
+			-- every tile to rest — do it in the same frame and the confirmation is cut off at the knees.
+			task.delay(LOCKIN_DIM, function()
+				if isOpen then
+					GridSelector.setLocked(true)
+				end
+			end)
 			-- Every slot is chosen: give the kart back now rather than at close(), so the LOCKIN_HOLD beat
 			-- is spent admiring a loadout you can already move with.
 			InputGather.uiLocked = false
@@ -308,8 +399,17 @@ local function onRoundPhase(payload: any)
 			return
 		end
 		open(payload.duration)
-	elseif isOpen then
+		return
+	end
+	if isOpen then
 		close()
+	end
+	-- The grid is built and every racer's rack is stamped on their kart by now, and nobody can cast
+	-- until GO — so this is the last quiet moment before the abilities in this match are needed. Warms
+	-- what the FIELD carries, not just what we picked: the cast that stutters is usually the one aimed
+	-- at us. Off the phase, not off close(), so a duo match and the tutorial get it too.
+	if payload.phase == Enums.Phase.Loading or payload.phase == Enums.Phase.Countdown then
+		task.spawn(AssetPreload.warmRacers)
 	end
 end
 
@@ -341,6 +441,16 @@ function SelectionController:Start()
 
 	BootGate.onRelease(function()
 		pcall(function() Network:FireServer("RoundPhaseSyncRequest") end)
+	end)
+
+	-- The tutorial flag is stamped server-side and can land after the picker is already up (a teleported
+	-- match server stamps it on arrival), and the roster is filtered on it too — so re-ask instead of
+	-- living with whatever was true the instant the tab opened.
+	Players.LocalPlayer:GetAttributeChangedSignal("InTutorial"):Connect(function()
+		if isOpen then
+			renderSlot(activeSlot)
+			applyTutorialHint()
+		end
 	end)
 
 	-- No server-data re-render: the loadout UI is driven by the player's own picks (the

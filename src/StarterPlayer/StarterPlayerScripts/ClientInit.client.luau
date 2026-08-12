@@ -20,11 +20,17 @@ if script.Parent == StarterPlayer.StarterPlayerScripts then
 	return
 end
 
+local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local RunService = game:GetService("RunService")
 
 local ModuleLoader = require(ReplicatedStorage.ModuleLoader)
-local MatchmakingConfig = require(ReplicatedStorage.Config.MatchmakingConfig)
+
+-- WHICH BUILD AM I ACTUALLY RUNNING. Studio does not re-run a module when its source syncs, and Argon
+-- does not sync at all while a session is in Play — so a test can silently exercise the code as it was
+-- when Play was pressed. This line is the answer: bump the string with any change worth confirming
+-- reached the session, and read it in the client Output before trusting anything else in there.
+local BUILD = "2026-08-11 tutorial-arrival-9"
+print(`[ClientInit] build {BUILD} | place={game.PlaceId} raceServer={workspace:GetAttribute("RaceServer")}`)
 
 -- Blink connects its OnClientEvent at REQUIRE time, and nothing required it until the loader reached
 -- KartController -> RemoteKartView, seconds into boot. The server broadcasts kart poses at 30Hz from
@@ -43,14 +49,16 @@ task.spawn(function()
 	require(net)
 end)
 
--- The race controllers only matter in the configured match place. In the lobby place
--- (MatchmakingConfig not pointed here) they're useless — skip loading any module attributed
--- MatchOnly. Mirrors MatchService:ShouldRunRaceLoop, decided client-side from the replicated
--- private-server properties + place id so no server handshake is needed.
--- Match server = ONLY a reserved instance a party was teleported into. A normal join (public lobby) or
--- any Studio session is the lobby/hub. Mirrors MatchService:ShouldRunRaceLoop.
-local reservedMatch = not RunService:IsStudio() and game.PrivateServerId ~= "" and game.PrivateServerOwnerId == 0
-local isMatchServer = MatchmakingConfig.IsMatchPlace() and reservedMatch
+-- The race controllers only matter on a match server. In the lobby they're useless, so anything
+-- attributed MatchOnly is skipped.
+--
+-- ASKED OF THE SERVER. This used to compute the answer here, from `game.PrivateServerId` — which a
+-- client cannot read at all: Roblox refuses it with "PrivateServerId cannot be checked on the client,
+-- please check on the server" and hands back "". So the test was false on EVERY client including the
+-- ones actually racing, and a real match server stripped its own match controllers. ServerInit stamps
+-- the answer it already computed onto Workspace, which is replicated with the initial snapshot and so
+-- is here before this script runs.
+local isMatchServer = workspace:GetAttribute("RaceServer") == true
 if not isMatchServer then
 	for _, m in script.Parent.Controllers:GetDescendants() do
 		if m:IsA("ModuleScript") and m:GetAttribute("MatchOnly") then
@@ -69,8 +77,8 @@ UI.init()
 -- Never-stuck boot: start a top-level watchdog BEFORE the loader. It runs on its own timer thread,
 -- so even if the loader's main thread freezes (server-wait, a controller Init yielding forever), it
 -- still fires and shows a self-contained Rejoin card naming the stalled phase — instead of a frozen
--- screen. BootFailure/BootState depend on nothing the loader provides. LoadingScreenController calls
--- BootState.markReady() on join to disarm it.
+-- screen. BootFailure/BootState depend on nothing the loader provides. Disarmed by markReady below,
+-- once the boot overlay is actually gone.
 local Shared = script.Parent.Controllers:WaitForChild("Shared")
 local BootState = require(Shared:WaitForChild("BootState"))
 local BootFailure = require(Shared:WaitForChild("BootFailure"))
@@ -79,4 +87,53 @@ BootFailure.watchTeleports() -- a rejected teleport is otherwise completely sile
 ModuleLoader.OnProgress(BootState.set)
 BootState.startWatchdog()
 
+-- Warm the icon cache from the earliest point in the boot we control, so the garage and the vote
+-- don't open on empty tiles. PreloadAsync yields per asset, so never on the boot thread.
+--
+-- Not from THIS point, though: the boot screen's logo sequence is a per-frame simulation, and a few
+-- hundred assets downloading under it is what made the letters stutter on their way in. The player is
+-- looking at that screen for all of this, so the cache has nothing to be late for. `BootIntroDone` is
+-- stamped by ReplicatedFirst/Loading when the sequence has played (or when there is no sequence to
+-- play); the deadline covers a join where that screen never ran at all.
+local AssetPreload = require(Shared:WaitForChild("AssetPreload"))
+local function afterIntro(warm: () -> ())
+	task.spawn(function()
+		local deadline = os.clock() + 15
+		while Players.LocalPlayer:GetAttribute("BootIntroDone") ~= true and os.clock() < deadline do
+			task.wait(0.1)
+		end
+		warm()
+	end)
+end
+afterIntro(AssetPreload.warm)
+-- The authored beats (countdown, result panels) wait on their own screens landing, so they are a
+-- separate thread rather than a step inside warm() — which the join screen holds on.
+afterIntro(AssetPreload.warmAuthored)
+
 ModuleLoader.Start(script.Parent.Controllers)
+
+-- Every controller has now Init'd and Started. That is still not "the screen is dressed": the authored
+-- StarterGui copy arrives with the character and can land after this line, so wait for it and let the
+-- visibility pass run over it before telling the boot overlay it may go. ReplicatedFirst/LoadingScreen
+-- holds on this attribute; without it the overlay lifted on the loader's clock and the player caught the
+-- authored screens in their Studio state for a moment.
+task.spawn(function()
+	if not UI.waitForAuthored(10) then
+		warn("[ClientInit] authored StarterGui screens never landed; releasing the boot screen anyway")
+	end
+	task.wait() -- render the applied visibility before the overlay starts fading off it
+	Players.LocalPlayer:SetAttribute("ClientBootReady", true)
+end)
+
+-- The last step of the Session funnel (docs/analytics.md): everything before it is observable from
+-- the server, but the instant the overlay is actually GONE only exists here. Reported off
+-- BootScreenDone rather than off ClientBootReady above, because the two are not the same moment — the
+-- overlay still has its fade to play, and the funnel should measure what the player waited through.
+task.spawn(function()
+	local player = Players.LocalPlayer
+	while player:GetAttribute("BootScreenDone") ~= true do
+		task.wait(0.25) -- polled, not signalled: a set that races the connect would never be seen
+	end
+	BootState.markReady() -- the player is looking at the game; the boot watchdog has nothing left to catch
+	require(Shared:WaitForChild("Telemetry")).step("Session", "ScreenLifted")
+end)

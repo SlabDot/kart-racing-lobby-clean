@@ -20,9 +20,6 @@ local Config = {
 	-- re-mount.
 	FALL_RESCUE_MARGIN_STUDS = 150,
 
-	-- Workspace folder name for spawn pads.
-	SPAWNS_FOLDER_NAME = "KartSpawns",
-
 	-- When false, no auto-spawn on CharacterAdded; RoundService owns spawning
 	-- (lobby stays on-foot, karts spawn at race start on the map's pads). True
 	-- restores lobby free-roam karts. False now that the round system is live.

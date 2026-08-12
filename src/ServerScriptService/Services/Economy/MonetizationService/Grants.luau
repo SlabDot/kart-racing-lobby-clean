@@ -25,7 +25,7 @@ local Catalog = require(script.Parent.Catalog)
 
 local Grants = {}
 
-export type Missed = { kind: string, id: string, qty: number? }
+export type Missed = { kind: string, id: string, qty: number?, kart: string? }
 
 export type Report = {
 	volts: number,
@@ -35,7 +35,18 @@ export type Report = {
 
 -- `sku` is what the economy log calls the purchase (the product / gamepass / crate name), so a Volts
 -- inflow can be traced back to the row that paid it.
-function Grants.apply(player: Player, grant: ShopConfig.Grant, sku: string, transaction: string?): Report
+--
+-- `perKartPaints` makes a spray in this grant unlock for ONE of the player's karts instead of all of
+-- them -- what a crate pays out. Buying a spray outright still covers the whole garage, which is the
+-- difference between the two: the shop sells the paint, the wheel gives you it on a kart. The kart is
+-- rolled per spray (KartShopService.rollSprayKart) and reported back, so the reveal can name it.
+function Grants.apply(
+	player: Player,
+	grant: ShopConfig.Grant,
+	sku: string,
+	transaction: string?,
+	perKartPaints: boolean?
+): Report
 	local DataService = Import("DataService")
 	local Analytics = Import("Analytics")
 	local source = AnalyticsConfig.RewardSource.Purchase
@@ -65,8 +76,17 @@ function Grants.apply(player: Player, grant: ShopConfig.Grant, sku: string, tran
 		local ids = (grant :: any)[CatalogKinds.Kinds[kind].grantField]
 		if ids then
 			for _, id in ids do
-				local granted = Catalog.grant(player, kind, id, source)
-				table.insert(if granted then report.given else report.missed, { kind = kind, id = id })
+				-- Rolled per spray, not once for the grant: two paints in one drop should be able to land
+				-- on two different karts. nil for a player who somehow owns no kart, which falls back to
+				-- the outright unlock rather than dropping the reward on the floor.
+				local kart = if perKartPaints and kind == "Paints"
+					then Import("KartShopService").rollSprayKart(player)
+					else nil
+				local granted = Catalog.grant(player, kind, id, source, kart)
+				-- `id` stays BARE and the kart rides alongside it. Folding them into "Kart3:Crimson" would
+				-- reach voltsValueOf as an id no price table has ever heard of, and the duplicate refund
+				-- would silently fall to the wheel-share floor instead of half the paint's real price.
+				table.insert(if granted then report.given else report.missed, { kind = kind, id = id, kart = kart })
 			end
 		end
 	end

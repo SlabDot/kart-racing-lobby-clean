@@ -2,11 +2,21 @@
 --@author: wharkk
 --@date: 04/23/26
 --[[@description:
-	Loads/unloads race maps. Clones the chosen map from
-	ReplicatedStorage.Assets.Maps into Workspace.CurrentMap at its baked world
-	position (fixed coordinates, so LapDetection/SpawnLocations/decor land as
-	placed). Exposes the LapDetection part and the SpawnLocations parts in
-	numeric order for LapService / RoundService.
+	Loads/unloads race maps. Clones the chosen map from the map library into
+	Workspace.CurrentMap at its baked world position (fixed coordinates, so
+	LapDetection/SpawnLocations/decor land as placed). Exposes the LapDetection
+	part and the SpawnLocations parts in numeric order for LapService /
+	RoundService.
+
+	WHERE THE LIBRARY LIVES: ServerStorage.Maps, falling back to the old
+	ReplicatedStorage.Assets.Maps. ServerStorage is the right home and the
+	fallback only exists so a place that hasn't moved yet still runs -- maps are
+	cloned HERE, on the server, and the clone replicates from Workspace on its
+	own. A copy in ReplicatedStorage is therefore downloaded by every client at
+	join, in full, for something no client code ever reads (measured: 14,214
+	instances, 65% of everything in ReplicatedStorage). Worse, ReplicatedStorage
+	is never streamed, so parking maps there opts the single biggest thing in the
+	game out of StreamingEnabled.
 
 	Optional map content under GameLogic (both fully optional, features degrade):
 	  KillPlane   -- BasePart marker; its TOP face Y is the fall-rescue plane.
@@ -18,6 +28,7 @@
 ]]
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local ServerStorage = game:GetService("ServerStorage")
 
 local MapConfig = require(ReplicatedStorage.Config.MapConfig)
 local MapInstance = require(script.Parent.MapInstance)
@@ -25,6 +36,28 @@ local MapInstance = require(script.Parent.MapInstance)
 local MapService = {}
 
 local mapsFolder: Instance? = nil
+local warnedLegacyHome = false
+
+-- The map library, wherever it currently lives. Re-resolved on miss (it may sync in after Init) and
+-- cached once found. ANY caller that needs to look a map up by name goes through this, so there is
+-- one answer to "where are the maps" rather than four copies of the path.
+function MapService.library(): Instance?
+	if mapsFolder and mapsFolder.Parent then
+		return mapsFolder
+	end
+	mapsFolder = ServerStorage:FindFirstChild("Maps")
+	if mapsFolder then
+		return mapsFolder
+	end
+	local assets = ReplicatedStorage:FindFirstChild("Assets")
+	mapsFolder = assets and assets:FindFirstChild("Maps")
+	if mapsFolder and not warnedLegacyHome then
+		warnedLegacyHome = true
+		warn(`[{script.Name}]: maps are still in ReplicatedStorage.Assets.Maps — every client downloads`
+			.. ` them at join and none of them read it. Move the folder to ServerStorage.Maps.`)
+	end
+	return mapsFolder
+end
 local arenasFolder: Folder? = nil
 local currentFolder: Folder
 -- The live map root: a Folder (preferred) or a Model. Both clone as-is at their
@@ -60,12 +93,10 @@ local function mapBoundsY(root: Instance): (number?, number?)
 end
 
 function MapService:Init()
-	-- Resolve Assets.Maps defensively: warn and leave nil (Load guards) rather
-	-- than erroring out of Init and aborting currentFolder setup.
-	local assets = ReplicatedStorage:FindFirstChild("Assets")
-	mapsFolder = assets and assets:FindFirstChild("Maps")
-	if not mapsFolder then
-		warn(`[{script.Name}]: ReplicatedStorage.Assets.Maps not found - create it (a Folder of map Folders) before races can load`)
+	-- Resolve defensively: warn and leave nil (Load guards) rather than erroring
+	-- out of Init and aborting currentFolder setup.
+	if not MapService.library() then
+		warn(`[{script.Name}]: no map library found - create ServerStorage.Maps (a Folder of map Folders) before races can load`)
 	end
 
 	local existing = workspace:FindFirstChild("CurrentMap")
@@ -110,19 +141,16 @@ local function validateMap(root: Instance, mapName: string): number
 end
 
 function MapService:Load(mapName: string): Instance?
-	-- Re-resolve lazily: Assets.Maps may have synced in after Init ran.
-	if not mapsFolder then
-		local assets = ReplicatedStorage:FindFirstChild("Assets")
-		mapsFolder = assets and assets:FindFirstChild("Maps")
-	end
-	if not mapsFolder then
-		warn(`[{script.Name}]: cannot load '{mapName}' - ReplicatedStorage.Assets.Maps is missing`)
+	-- Re-resolve lazily: the library may have synced in after Init ran.
+	local library = MapService.library()
+	if not library then
+		warn(`[{script.Name}]: cannot load '{mapName}' - no map library (ServerStorage.Maps) found`)
 		return nil
 	end
-	local template = mapsFolder:FindFirstChild(mapName)
+	local template = library:FindFirstChild(mapName)
 	-- A map is a Folder (preferred) or a Model — anything carrying GameLogic.
 	if not template or not isMapRoot(template) then
-		warn(`[{script.Name}]: no map named '{mapName}' (Folder/Model) in {mapsFolder:GetFullName()}`)
+		warn(`[{script.Name}]: no map named '{mapName}' (Folder/Model) in {library:GetFullName()}`)
 		return nil
 	end
 
@@ -161,13 +189,10 @@ end
 -- instances and with the legacy single CurrentMap, so several matches can run in one server.
 -- Returns a MapInstance.Handle, or nil if the map is unusable.
 function MapService:LoadInstance(mapName: string, offset: Vector3?, layerId: string?): MapInstance.Handle?
-	if not mapsFolder then
-		local assets = ReplicatedStorage:FindFirstChild("Assets")
-		mapsFolder = assets and assets:FindFirstChild("Maps")
-	end
-	local template = mapsFolder and mapsFolder:FindFirstChild(mapName)
+	local library = MapService.library()
+	local template = library and library:FindFirstChild(mapName)
 	if not template or not isMapRoot(template) then
-		warn(`[{script.Name}]: LoadInstance — no map '{mapName}' (Folder/Model) in Assets.Maps`)
+		warn(`[{script.Name}]: LoadInstance — no map '{mapName}' (Folder/Model) in the map library`)
 		return nil
 	end
 	if not arenasFolder or not arenasFolder.Parent then
@@ -181,11 +206,8 @@ end
 -- True if `mapName` has a loadable asset (exists AND carries GameLogic). Vote-candidate
 -- selection filters on this so a config entry without a real map folder can't be picked.
 function MapService:Exists(mapName: string): boolean
-	if not mapsFolder then
-		local assets = ReplicatedStorage:FindFirstChild("Assets")
-		mapsFolder = assets and assets:FindFirstChild("Maps")
-	end
-	local template = mapsFolder and mapsFolder:FindFirstChild(mapName)
+	local library = MapService.library()
+	local template = library and library:FindFirstChild(mapName)
 	return template ~= nil and isMapRoot(template)
 end
 

@@ -94,6 +94,20 @@ function KartRegistry.recordPose(inst: any, t: number, position: Vector3, yaw: n
 	hist[ringIndex(n)] = { t = t, pos = position, yaw = yaw }
 end
 
+-- When this kart's newest pose was SAMPLED (a driver's own clock, mapped onto ours by Inbound). The
+-- age of that stamp is how stale the server's idea of a human racer is — which is exactly what a
+-- server-side consumer has to correct for before comparing them against something it simulates
+-- itself. nil for a kart with no history (a bot, whose state is this tick's).
+function KartRegistry.lastPoseAt(inst: any): number?
+	local hist = inst and inst.poseHist
+	local n = inst and inst.poseHistN or 0
+	if not hist or n == 0 then
+		return nil
+	end
+	local newest = hist[ringIndex(n)]
+	return newest and newest.t
+end
+
 local function shortestAngle(delta: number): number
 	return (delta + math.pi) % (2 * math.pi) - math.pi
 end

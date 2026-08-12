@@ -51,6 +51,11 @@ local TUNE = table.freeze({
 	FOLLOW_AIR_DIST_BONUS = 8,
 	FOLLOW_AIR_HEIGHT_BONUS = 4,
 
+	-- The caster's own view while their black hole is open: the throat sits ~12 studs behind the
+	-- kart, so the default trail frames the bumper and nothing else.
+	BLACKHOLE_DIST_BONUS = 22,
+	BLACKHOLE_HEIGHT_BONUS = 20,
+
 	-- Giant Mode: lift + back off + a touch wider so the oversized kart fits.
 	GIANT_DIST_BONUS = 11,
 	GIANT_HEIGHT_BONUS = 13,
@@ -344,6 +349,43 @@ do
 	end
 end
 
+-- Two kart attributes the step used to read EVERY frame, both of which change on an event (the
+-- server drowning us in a water hazard; BlackHole spaghettifying the kart) and hold for seconds
+-- either side of it. Cached off their change signals, rebound per mount by watchKartAttrs.
+local drowning = false
+local warpFov = 0
+local holeCam = 0
+local kartAttrConns: { RBXScriptConnection } = {}
+local function watchKartAttrs(m: Model?)
+	for _, c in kartAttrConns do
+		c:Disconnect()
+	end
+	table.clear(kartAttrConns)
+	if not m then
+		drowning = false
+		warpFov = 0
+		holeCam = 0
+		return
+	end
+	local function readDrowning()
+		drowning = m:GetAttribute("Drowning") == true
+	end
+	local function readWarpFov()
+		local v = m:GetAttribute("BlackHoleWarpFov")
+		warpFov = if typeof(v) == "number" then v else 0
+	end
+	local function readHoleCam()
+		local v = m:GetAttribute("BlackHoleCamPull")
+		holeCam = math.clamp(if typeof(v) == "number" then v else 0, 0, 1)
+	end
+	readDrowning()
+	readWarpFov()
+	readHoleCam()
+	table.insert(kartAttrConns, m:GetAttributeChangedSignal("Drowning"):Connect(readDrowning))
+	table.insert(kartAttrConns, m:GetAttributeChangedSignal("BlackHoleWarpFov"):Connect(readWarpFov))
+	table.insert(kartAttrConns, m:GetAttributeChangedSignal("BlackHoleCamPull"):Connect(readHoleCam))
+end
+
 local function liveSteer(): number
 	-- Raw keyboard intent (not the integrator's eased value) so the camera peeks
 	-- the instant A/D is pressed.
@@ -425,7 +467,7 @@ local function step(dt: number)
 	-- Water plunge: hold the camera where it is while the kart drops into a water hazard, so the
 	-- view doesn't chase the fall. The server clears Drowning on the road respawn; the big pose
 	-- jump then snaps the camera cleanly (TELEPORT_THRESHOLD) without an ease through the void.
-	if m:GetAttribute("Drowning") == true then
+	if drowning then
 		CameraShake.reset()
 		CameraPunch.reset()
 		return
@@ -481,10 +523,12 @@ local function step(dt: number)
 		+ (if followAir then TUNE.FOLLOW_AIR_DIST_BONUS else 0)
 		+ (if spectacle then TUNE.SPECTACLE_DIST_BONUS else 0)
 		+ (if giant then TUNE.GIANT_DIST_BONUS else 0)
+		+ TUNE.BLACKHOLE_DIST_BONUS * holeCam
 	local heightTarget = TUNE.IDLE_HEIGHT
 		+ (if followAir then TUNE.FOLLOW_AIR_HEIGHT_BONUS else 0)
 		+ (if spectacle then TUNE.SPECTACLE_HEIGHT_BONUS else 0)
 		+ (if giant then TUNE.GIANT_HEIGHT_BONUS else 0)
+		+ TUNE.BLACKHOLE_HEIGHT_BONUS * holeCam
 	local fovTarget = TUNE.IDLE_FOV + (TUNE.TOP_FOV - TUNE.IDLE_FOV) * speedNorm
 		+ (if spectacle then TUNE.SPECTACLE_FOV_BONUS else 0)
 		+ (if giant then TUNE.GIANT_FOV_BONUS else 0)
@@ -743,15 +787,14 @@ local function step(dt: number)
 		up = Vector3.yAxis
 	end
 	local targetCF = CFrame.lookAt(camPos, finalLookAt, up) * CFrame.fromAxisAngle(Vector3.zAxis, Sm.roll)
-	-- Additive FOV warp fed by BlackHole (spaghettification): widens the view as the
-	-- kart is pulled into a hole. 0 / absent when no hole is acting on this kart.
-	local warpFov = if kartModel then kartModel:GetAttribute("BlackHoleWarpFov") else nil
+	-- warpFov is the additive FOV warp fed by BlackHole (spaghettification): widens the view as the
+	-- kart is pulled into a hole. 0 when no hole is acting on this kart.
+	--
 	-- The player's own offset is added AFTER the ceiling, not into it: inside the clamp a wide setting
 	-- was swallowed at speed (the stack already sits at MAX_FOV there) and only read at a standstill.
 	local targetFov = math.clamp(
 		math.clamp(
-			Sm.fov + Sm.boostFov + Sm.accelPunch * TUNE.ACCEL_FOV_BONUS + punchFov
-				+ (if typeof(warpFov) == "number" then warpFov else 0),
+			Sm.fov + Sm.boostFov + Sm.accelPunch * TUNE.ACCEL_FOV_BONUS + punchFov + warpFov,
 			1, TUNE.MAX_FOV
 		) + CameraFov.offset(),
 		1, 120 -- Roblox silently caps here
@@ -798,6 +841,7 @@ function KartCamera.start(model: Model, state: Types.KartState, stats: KartConfi
 	kartModel = model
 	stateRef = state
 	statsRef = stats
+	watchKartAttrs(model)
 	local focus = model:FindFirstChild("CameraFocus", true)
 		or model:FindFirstChild("CameraFocusAttachment", true)
 		or model:FindFirstChild("FocusAttachment", true)
@@ -873,6 +917,7 @@ function KartCamera.stop()
 		statsRef = nil
 		focusAttachment = nil
 		primed = false
+		watchKartAttrs(nil)
 	end)
 end
 

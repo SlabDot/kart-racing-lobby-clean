@@ -25,7 +25,7 @@ local PadHint = require(SharedFolder:WaitForChild("PadHint"))
 local Notice = require(SharedFolder:WaitForChild("Notice"))
 local UiSound = require(SharedFolder:WaitForChild("UiSound"))
 local Transitions = require(SharedFolder:WaitForChild("Transitions"))
-local LoadingScreen = require(Controllers:WaitForChild("System"):WaitForChild("LoadingScreenController"))
+local PartyController = require(script.Parent:WaitForChild("PartyController"))
 
 local PlayMenuController = {}
 
@@ -54,7 +54,10 @@ local exitButton: GuiButton?
 local rankedButton: GuiButton?
 local lobbyHud: Instance?
 
--- The authored "Searching for players..." banner (LobbyUI.SearchingForPlayer).
+-- The authored "Searching for players..." banner (LobbyUI.SearchingForPlayer): Background + Main
+-- (Title / Mode / Timer) + a corner Cancel. Re-authored 2026-08-10 — the labels outline with a UIStroke
+-- now rather than carrying <Name>Shadow twins, and the X is `Cancel`, not `CancelButton`.
+local SEARCH_TITLE = "Searching for players..." -- the authored wording; Mode carries the mode name alone
 local bannerRoot: Frame?
 local bannerTitle: TextLabel?
 local bannerMode: TextLabel?
@@ -69,16 +72,11 @@ local function formatTime(t: number): string
 	return string.format("%d:%02d", math.floor(s / 60), s % 60)
 end
 
--- The authored banner draws every string twice: the label plus a <Name>Shadow sibling behind it.
--- Setting only the label leaves the shadow reading stale text through it.
+-- The redesigned banner outlines its text with a UIStroke instead of the <Name>Shadow twin the old art
+-- carried, so there is no second copy to keep in step any more — writing the label is the whole job.
 local function setBanner(label: TextLabel?, text: string)
-	if not label then
-		return
-	end
-	label.Text = text
-	local shadow = label.Parent and label.Parent:FindFirstChild(label.Name .. "Shadow")
-	if shadow and shadow:IsA("TextLabel") then
-		shadow.Text = text
+	if label then
+		label.Text = text
 	end
 end
 
@@ -144,10 +142,18 @@ end
 
 local function hideBanner()
 	searchActive = false
-	if bannerRoot then
-		bannerRoot.Visible = false
+	if bannerRoot and bannerRoot.Visible then
+		UIAnim.popOut(bannerRoot)
 	end
 	setFocus("search", false) -- search over; the pad still holds it if you are stood on one
+end
+
+-- Only the party leader can call the search off, so a member's X is a button that can only refuse.
+-- Re-read on every party change while the banner is up: the crown can move mid-search.
+local function refreshCancel()
+	if bannerCancel then
+		bannerCancel.Visible = PartyController.isLeader()
+	end
 end
 
 -- Show the top banner and run the elapsed timer until the search ends.
@@ -155,10 +161,13 @@ local function startSearch(modeLabel: string)
 	searchStart = os.clock()
 	searchActive = true
 	setFocus("search", true) -- re-queueing from the rematch bar never opens the picker, so raise it here too
-	setBanner(bannerTitle, "Searching for players...")
+	setBanner(bannerTitle, SEARCH_TITLE)
 	setBanner(bannerMode, modeLabel)
 	setBanner(bannerTimer, "0:00")
-	if bannerRoot then bannerRoot.Visible = true end
+	refreshCancel()
+	if bannerRoot and not bannerRoot.Visible then
+		UIAnim.popIn(bannerRoot)
+	end
 	if not timerRunning then
 		timerRunning = true
 		task.spawn(function()
@@ -293,9 +302,68 @@ local function heroLaunch(btn: GuiButton)
 	end)
 end
 
+local TITLE = "Queue" -- these toasts are about getting into a match, not about the party itself
+
+-- Only the two reasons the client can both SEE and be sure the server agrees with. A pad commitment
+-- doesn't replicate, so `pad` is server-only; `spectate` is left out deliberately — MatchmakingService
+-- lets a spectator queue, and a client stricter than the server refuses presses that would have worked.
+local BLOCKS_QUEUE = { match = true, training = true }
+
+-- The first party member who can't be brought along. The server checks this properly (and names the
+-- same reasons back over MatchmakeStatus); this is here so the answer arrives with the press.
+local function busyMember(): (string?, string?)
+	for _, uid in PartyController.getState().members do
+		local why = if uid ~= player.UserId then PartyController.busyWhy(uid) else nil
+		if why and BLOCKS_QUEUE[why] then
+			local mate = Players:GetPlayerByUserId(uid)
+			return (if mate then mate.DisplayName else "A party member"), PartyController.busyLine(why)
+		end
+	end
+	return nil, nil
+end
+
+-- The party's ticket belongs to the LEADER, both to take and to give up: one member queueing commits
+-- the whole roster, so it needs a single voice. A solo player leads their own party of one, so this is
+-- a no-op until you are actually in a group. `quiet` is for the cancels the player did not ask for —
+-- opening a panel drops your own search, but a member can't drop the party's, and being told so every
+-- time they open the garage is nagging about a rule they didn't break.
+local function holdsTicket(quiet: boolean?): boolean
+	if PartyController.isLeader() then
+		return true
+	end
+	if not quiet then
+		UiSound.play(DENY_CUE, DENY_VOL, DENY_PITCH)
+		Notice.fail(TITLE, `Only {PartyController.leaderName() or "the party leader"} can do that`)
+	end
+	return false
+end
+
+-- A party plays as one team, so a mode whose team is smaller than the party has nowhere to seat it:
+-- MatchmakingService keeps a group together only where it fits and deals an oversized one across both
+-- sides, which is the party racing itself.
+local function partyTooBig(mode: MatchModes.Mode): number?
+	local size = #PartyController.getState().members
+	return if size > mode.teamSize then size else nil
+end
+
 local function joinQueue(modeId: string, tile: GuiButton?)
 	local mode = MatchModes.byId(modeId)
 	if not mode then
+		return
+	end
+	if not holdsTicket() then
+		return
+	end
+	local tooBig = partyTooBig(mode)
+	if tooBig then
+		UiSound.play(DENY_CUE, DENY_VOL, DENY_PITCH)
+		Notice.fail(TITLE, `{tooBig} of you — {mode.label} is {mode.teamSize} per team`)
+		return
+	end
+	local who, what = busyMember()
+	if who then
+		UiSound.play(DENY_CUE, DENY_VOL, DENY_PITCH)
+		Notice.fail(TITLE, `{who} is {what}`)
 		return
 	end
 	UiSound.play(COMMIT_CUE, COMMIT_VOL)
@@ -312,9 +380,14 @@ local function joinQueue(modeId: string, tile: GuiButton?)
 	MenuManager.close(MENU_ID, true)
 end
 
-local function leaveQueue()
+-- No optimistic hideBanner: the server may refuse (we aren't the leader, or the crown moved since we
+-- last heard), and a banner taken down under a queue we are STILL in reads as left while the match is
+-- being formed around us. `state = "left"` is what closes it, and the server always sends one.
+local function leaveQueue(quiet: boolean?)
+	if not holdsTicket(quiet) then
+		return
+	end
 	UiSound.play(UiSound.CLOSE, 0.45)
-	hideBanner()
 	Network:FireServer("MatchmakeRequest", { action = "leave" })
 end
 
@@ -479,18 +552,38 @@ local function onStatus(payload: any)
 		if not searchActive then
 			startSearch(m and m.label or "?")
 		end
-		setBanner(bannerMode, string.format("%s  ·  %s/%s",
-			m and m.label or "?", tostring(payload.count or "?"), tostring(payload.needed or "?")))
+		-- The mode and nothing else. It used to read "2v2 · 1/4"; the headcount is not shown anywhere on
+		-- the banner now, so `count`/`needed` on the payload go unread here.
+		setBanner(bannerMode, m and m.label or "?")
 	elseif payload.state == "starting" then
 		searchActive = false
 		UiSound.play(FOUND_CUE, FOUND_VOL)
 		setBanner(bannerTitle, "Match found! Starting…")
-		-- Full loading screen over the handoff into the match (the match's own Loading phase takes over).
-		local m = if type(payload.modeId) == "string" then MatchModes.byId(payload.modeId) else nil
-		LoadingScreen.showMatchmaking(m and m.label or nil)
+		-- No cover raised here on purpose: an in-lobby match is covered by the zone wipe when the player
+		-- is actually moved (TransitionCoverController), and a teleported one by TeleportScreen the
+		-- moment MatchLaunch says "launching" — which is the same server tick as this.
 		task.delay(1.5, hideBanner)
 	elseif payload.state == "left" then
 		hideBanner()
+	elseif payload.state == "leader" then
+		-- Our idea of who leads was stale. The banner is deliberately still up: we are STILL queued, and
+		-- the request that would have taken us out was refused.
+		UiSound.play(DENY_CUE, DENY_VOL, DENY_PITCH)
+		local who = if typeof(payload.name) == "string" then payload.name else "the party leader"
+		Notice.fail(TITLE, `Only {who} can do that`)
+	elseif payload.state == "party" or payload.state == "member" then
+		-- Both are refusals the press normally catches first, so reaching here means the roster changed
+		-- underneath it — a member accepting an invite, or walking into a match, while the picker was up.
+		searchActive = false
+		hideBanner()
+		UiSound.play(DENY_CUE, DENY_VOL, DENY_PITCH)
+		if payload.state == "party" then
+			local m = if type(payload.modeId) == "string" then MatchModes.byId(payload.modeId) else nil
+			Notice.fail(TITLE, `{payload.partySize or "You"} of you — {m and m.label or "that mode"} is {payload.teamSize or "fewer"} per team`)
+		else
+			local who = if typeof(payload.name) == "string" then payload.name else "A party member"
+			Notice.fail(TITLE, `{who} is {PartyController.busyLine(payload.why)}`)
+		end
 	elseif payload.state == "error" then
 		searchActive = false
 		UiSound.play(DENY_CUE, DENY_VOL, DENY_PITCH)
@@ -599,6 +692,11 @@ end
 
 local function bindModeTiles(grid: Instance)
 	for _, mode in MatchModes.List do
+		-- Hidden modes are launched by something other than this menu (the tutorial's `beginners`), so
+		-- they have no tile by design and must not be warned about as if one went missing.
+		if mode.hidden then
+			continue
+		end
 		local btn = grid:FindFirstChild(tileNameFor(mode.id), true)
 		if btn and btn:IsA("GuiButton") then
 			wrapTile(btn) -- before binding: everything below measures the card in its final home
@@ -649,18 +747,30 @@ function PlayMenuController:Init()
 		bannerTitle = sroot:FindFirstChild("Title", true) :: TextLabel?
 		bannerMode = sroot:FindFirstChild("Mode", true) :: TextLabel?
 		bannerTimer = sroot:FindFirstChild("Timer", true) :: TextLabel?
-		bannerCancel = sroot:FindFirstChild("CancelButton", true) :: GuiButton?
+		-- Text sizing and wrapping are the ART's, not ours: Mode is authored TextScaled off at 14 with
+		-- wrapping disabled, which is what keeps "2v2 · 1/4" on one line. Nothing here writes TextSize,
+		-- TextScaled or TextWrapped — a controller doing that fights the designer for the same property.
+		-- Renamed `CancelButton` -> `Cancel` in the 2026-08-10 redesign. Both are accepted: this art has
+		-- been re-authored under the code more than once, and the only symptom of missing it is a search
+		-- with no way out.
+		bannerCancel = (sroot:FindFirstChild("Cancel", true) or sroot:FindFirstChild("CancelButton", true)) :: GuiButton?
 		-- The authored X was resolved here and never bound, so the only way out of a search was to walk
 		-- onto a pad or open a panel. Circle rides the same handler: while the banner is up there is no
 		-- menu open and you are not karting, so it is free (it is only the menu-back / ability 3 elsewhere).
 		if bannerCancel then
 			UIAnim.bindButton(bannerCancel)
-			bannerCancel.Activated:Connect(leaveQueue)
+			-- Wrapped, never passed directly: Activated hands its handler an InputObject, and PadHint its
+			-- own arguments — either would land in `quiet` and silently turn a real press into a no-op.
+			bannerCancel.Activated:Connect(function()
+				leaveQueue()
+			end)
 			-- Smaller than the garage badges and pinned to the corner: this button is already a small
 			-- round X, so a half-height glyph on it would read as the button rather than a hint about it.
-			PadHint.bind(bannerCancel, PadHint.BACK, leaveQueue, { scale = 0.55 })
+			PadHint.bind(bannerCancel, PadHint.BACK, function()
+				leaveQueue()
+			end, { scale = 0.55 })
 		else
-			warn("[PlayMenuController] SearchingForPlayer.CancelButton missing; the search cannot be cancelled from the banner")
+			warn("[PlayMenuController] SearchingForPlayer.Cancel missing; the search cannot be cancelled from the banner")
 		end
 		sroot.Visible = false
 	else
@@ -706,7 +816,7 @@ function PlayMenuController:Start()
 			return
 		end
 		if open and searchActive then
-			leaveQueue()
+			leaveQueue(true) -- quiet: they opened a panel, they didn't press Cancel
 		end
 		otherMenusOpen[id] = if open then true else nil
 		applyFocus()
@@ -774,10 +884,16 @@ function PlayMenuController:Start()
 		end)
 	end
 
-	if bannerCancel then
-		UIAnim.bindButton(bannerCancel)
-		bannerCancel.Activated:Connect(leaveQueue)
-	end
+	-- bannerCancel is bound where it is resolved, in Init. It used to be bound a SECOND time here, so
+	-- every press fired two leave requests and played the close cue twice over itself.
+
+	-- The crown can move while the banner is up — the leader disconnecting promotes someone mid-search,
+	-- and the X has to appear for whoever inherits it.
+	PartyController.observe(function()
+		if searchActive then
+			refreshCancel()
+		end
+	end)
 
 	Network.OnClientEvent("MatchmakeStatus"):Connect(onStatus)
 end

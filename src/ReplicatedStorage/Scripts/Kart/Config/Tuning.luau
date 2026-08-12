@@ -25,12 +25,14 @@ export type World = {
 	WallOverlapMaxIterations: number,
 	ImpulseMagnitudeCap: number,
 	MaxSeparationPush: number,
+	KartBumpForce: boolean,
 	KartBounceStunTicks: number,
 	KartBumpMinClosing: number,
 	KartRestitution: number,
 	KartBounceYawSpinFactor: number,
 	KartBumpSpeedKeep: number,
 	KartBumpMaxRedirect: number,
+	KartBumpMaxSpeedGain: number,
 	KartHitboxScale: number,
 	WallBounceMinSine: number,
 	WallBounceMinApproach: number,
@@ -134,6 +136,13 @@ local World: World = {
 	-- velocity vector, changing only the normal component and preserving the
 	-- tangential, so rubbing keeps your speed and only real rams redirect you.
 	--
+	-- MASTER SWITCH. false = contact resolves as pure separation: karts still can't drive
+	-- through each other, but nothing below applies -- no impulse, no ram fling, no yaw
+	-- twist, no stun, and no collision FX either (the thud, sparks, camera shake and
+	-- chassis jolt all hang off collidedThisTick, which never sets). Every knob after this
+	-- one is dead while it is false; they are kept tuned so flipping it back restores the
+	-- old feel in one edit.
+	KartBumpForce = false,
 	-- Throttle/drift freeze ticks on a bump. 0 = control + powerslide never pause,
 	-- so you drive/drift through contact. Raise to 1-2 only if hard rams need a beat.
 	KartBounceStunTicks = 0,
@@ -158,6 +167,11 @@ local World: World = {
 	-- yaw the throttle branch reads the kart as travelling backwards and brakes it to
 	-- a stop, so an unclamped side hit is a full stop dressed as a nudge.
 	KartBumpMaxRedirect = math.rad(20),
+	-- Ceiling on how much speed ONE contact may ADD (studs/sec). A rear-end from a
+	-- faster kart legitimately punts you along, so this is not 0 -- but without a
+	-- ceiling, trading paint down a bot's flank pays out like a boost pad. Sized to
+	-- read as a shove: noticeable, never a lap-winning shortcut.
+	KartBumpMaxSpeedGain = 12,
 	-- Head-on collapse: when a wall slide retains less than this fraction of the
 	-- pre-slide motion, drop the leftover so the kart doesn't crumb perpendicular to
 	-- the wall. Lower = keeps sliding on more head-on hits (only a near-perpendicular

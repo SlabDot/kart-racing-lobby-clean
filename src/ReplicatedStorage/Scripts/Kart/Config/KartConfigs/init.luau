@@ -116,6 +116,14 @@ export type PerKart = {
 	DriftYawMultiplier: number,
 	DriftMaxSlipAngle: number,
 	DriftReleaseTau: number,
+	-- Studs/sec added to the cap while the powerslide is active, so a drifted corner
+	-- beats the same corner taken straight instead of only paying out on release.
+	-- The per-tier term rewards holding the slide.
+	DriftTopSpeedBonus: number,
+	DriftTopSpeedBonusPerTier: number,
+	-- Throttle accel scale while drifting; > 1 so the kart pulls to the raised cap
+	-- inside the corner rather than after it.
+	DriftAccelMult: number,
 
 	-- Vertical velocity injected on the rising edge of input.drift when grounded +
 	-- steered + moving.

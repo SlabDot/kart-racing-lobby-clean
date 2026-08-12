@@ -239,6 +239,9 @@ function GunnerService.dismount(driverId: number): boolean
 end
 
 function GunnerService.mount(driver: Player, rider: Player, opts: MountOptions?): (boolean, string?)
+	if not GunnerConfig.Enabled then
+		return false, "the gunner is disabled"
+	end
 	if driver == rider then
 		return false, "you can't ride your own kart"
 	end

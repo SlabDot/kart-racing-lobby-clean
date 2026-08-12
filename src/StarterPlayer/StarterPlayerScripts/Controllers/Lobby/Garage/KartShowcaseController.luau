@@ -134,6 +134,16 @@ local function prewarmAbilityArt()
 	RocketLauncher.prewarmWingman(lp and lp.UserId)
 end
 
+-- Put a deep-linked spray on the focused kart. The strip previews rather than equips, so this lands
+-- you looking at the paint on a real kart with the BUY/EQUIP panel already swung round to it.
+local function previewSpray(skinId: string?)
+	local kart = S.currentKart()
+	if not (skinId and kart) then
+		return
+	end
+	GarageActions.selectPaint(kart.Id, skinId, Data.owns("Karts", kart.Id), Data.owns("Paints", skinId))
+end
+
 -- Deep-link target (S.card.pendingTarget) captured by OpenTo before Open runs, so Open's (async,
 -- under-fade) setup can land on the right kart/ability instead of the default kart tab. Consumed
 -- once, then cleared.
@@ -309,7 +319,7 @@ function KartShowcaseController.Open()
 			S.screen.Enabled = true
 			GarageHud.animateIn()
 			S.abilityIndex = 1
-			if target and target.tab == "abilities" then
+			if target and (target.tab == "abilities" or target.tab == "abilitySkins") then
 				-- Deep-link to an ability → jump straight into the customise stage on the ABILITIES rail.
 				S.card.stage = "customise"
 				GarageNav.applyStageUI()
@@ -327,11 +337,16 @@ function KartShowcaseController.Open()
 						end
 					end
 				end
+				if target.tab == "abilitySkins" then
+					GarageNav.enterSub("abilitySkins")
+				end
 			else
 				GarageNav.applyStageUI() -- browse chrome: CUSTOMISE button, rail + tabs hidden
 				GarageNav.setMode("karts")
 				S.index = S.defaultIndex()
-				if target and target.id then
+				-- A sprays link's id names a PAINT, not a kart, so it never matches here; it is applied
+				-- below, on whichever kart the garage opened on.
+				if target and target.id and target.tab ~= "sprays" then
 					-- Deep-link to a specific kart (world shop pads) wins over the equipped default.
 					for i, desc in S.roster do
 						if desc.Id == target.id then
@@ -341,6 +356,10 @@ function KartShowcaseController.Open()
 					end
 				end
 				GarageNav.show(S.index)
+				if target and target.tab == "sprays" then
+					GarageNav.enterSub("paint")
+					previewSpray(target.id)
+				end
 			end
 			ScreenFade.fadeIn(0.18, tk) -- reveal the dolly-in + HUD rise
 		end)
@@ -352,12 +371,16 @@ function KartShowcaseController.Open()
 	end)
 end
 
--- Deep-link open (used by the world shop pads): open the garage and land on a specific tab +
--- focused item. tab = "abilities" | "karts" (default); targetId = an ability id or kart id.
+-- Deep-link open (used by the world shop pads and the shop's crate previews): open the garage and land
+-- on a specific tab + focused item.
+--   "karts" (default) -- targetId is a kart id
+--   "abilities"       -- targetId is an ability id
+--   "abilitySkins"    -- targetId is the ability id whose skins strip to open
+--   "sprays"          -- targetId is a PAINT id, previewed on whichever kart is focused
 function KartShowcaseController.OpenTo(tab: string?, targetId: string?)
 	if open then
 		-- Already open: navigate in place, no re-fade.
-		if tab == "abilities" then
+		if tab == "abilities" or tab == "abilitySkins" then
 			GarageNav.setStage("customise") -- abilities live on the customise-stage rail
 			GarageNav.setMode("abilities")
 			if targetId then
@@ -368,6 +391,13 @@ function KartShowcaseController.OpenTo(tab: string?, targetId: string?)
 					end
 				end
 			end
+			if tab == "abilitySkins" then
+				GarageNav.enterSub("abilitySkins")
+			end
+		elseif tab == "sprays" then
+			GarageNav.setStage("customise")
+			GarageNav.enterSub("paint")
+			previewSpray(targetId)
 		else
 			GarageNav.setStage("browse")
 			if targetId then

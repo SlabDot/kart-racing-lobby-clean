@@ -14,12 +14,18 @@ local ATTR = "LogVerbose"
 
 local Log = {}
 
-function Log.isVerbose(): boolean
+-- Cached off the changed signal, not read per call: DebugFlags asks this on every kart's every
+-- frame, and an attribute read there is the cost the render path is audited for.
+local verbose: boolean
+local function refresh()
 	local a = workspace:GetAttribute(ATTR)
-	if type(a) == "boolean" then
-		return a
-	end
-	return RunService:IsStudio()
+	verbose = if type(a) == "boolean" then a else RunService:IsStudio()
+end
+refresh()
+workspace:GetAttributeChangedSignal(ATTR):Connect(refresh)
+
+function Log.isVerbose(): boolean
+	return verbose
 end
 
 function Log.print(...: any)

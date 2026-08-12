@@ -24,6 +24,7 @@ local Tick = require(Kart:WaitForChild("Sim"):WaitForChild("Tick"))
 local KartConfigs = require(Kart:WaitForChild("Config"):WaitForChild("KartConfigs"))
 local KartShopConfig = require(ReplicatedStorage:WaitForChild("Config"):WaitForChild("KartShopConfig"))
 local KartSkinConfig = require(ReplicatedStorage:WaitForChild("Config"):WaitForChild("KartSkinConfig"))
+local TutorialConfig = require(ReplicatedStorage:WaitForChild("Config"):WaitForChild("TutorialConfig"))
 local KartValidator = require(Kart:WaitForChild("Util"):WaitForChild("KartValidator"))
 local Types = require(Kart:WaitForChild("Types"))
 local MatchScene = require(Shared:WaitForChild("MatchScene"))
@@ -49,7 +50,6 @@ export type Context = {
 
 	kartsFolder: Folder,
 	templatesFolder: Folder?,
-	spawnsFolder: Folder?,
 
 	collisionOctree: any,
 	kartGroup: string,
@@ -69,27 +69,6 @@ end
 
 function Lifecycle.new(ctx: Context)
 	local self = {}
-
-	local function claimSpawn(): BasePart?
-		if not ctx.spawnsFolder then return nil end
-		for _, child in ctx.spawnsFolder:GetChildren() do
-			if child:IsA("BasePart") and child:GetAttribute("Busy") ~= true then
-				child:SetAttribute("Busy", true)
-				return child
-			end
-		end
-		return nil
-	end
-
-	local function releaseSpawn(spawnPart: BasePart?)
-		local part = spawnPart
-		if not part then return end
-		-- Deliberately not gated on spawnPart.Parent: a map unloading between claim and release left the
-		-- pad stuck Busy, and map instances are re-parented rather than rebuilt, so it came back unusable.
-		pcall(function()
-			part:SetAttribute("Busy", false)
-		end)
-	end
 
 	-- Build a kart from a template. Caller owns parenting + ownership setup.
 	-- `modelName` (optional) swaps only the DISPLAYED model — a cosmetic MODEL skin (e.g. Kart5's
@@ -279,7 +258,6 @@ function Lifecycle.new(ctx: Context)
 			stats = stats,
 			state = state,
 			world = world,
-			spawnPart = nil,
 			lastInput = nil,
 			unstuckCandidateSince = nil,
 		}
@@ -376,7 +354,6 @@ function Lifecycle.new(ctx: Context)
 		if character then
 			ctx.DriverMount.unmount(character)
 		end
-		releaseSpawn(inst.spawnPart)
 		if inst.octreeNode then
 			inst.octreeNode:Destroy()
 			inst.octreeNode = nil
@@ -406,6 +383,13 @@ function Lifecycle.new(ctx: Context)
 	end
 
 	local function resolveKartIdForPlayer(player: Player): string
+		-- A tutorial racer drives the starter kart whatever their garage says, so a first race is
+		-- never in something a first player has never seen. Ahead of the ownership check on purpose:
+		-- it is a mode rule, not a possession, and it must not rewrite their equipped kart.
+		local forced = TutorialConfig.forcedKartFor(player)
+		if forced and KartConfigs.exists(forced) then
+			return forced
+		end
 		local equipped = ctx.DataService:Get(player, "EquippedKart")
 		local owned = ctx.DataService:Get(player, "OwnedKarts")
 		if typeof(equipped) == "string" and KartConfigs.exists(equipped) and type(owned) == "table" and table.find(owned, equipped) then
@@ -451,8 +435,12 @@ function Lifecycle.new(ctx: Context)
 		-- Resolved before the spawn CFrame because the skin decides how tall the thing being placed is.
 		local modelName: string? = nil
 		local wornModelSkin = "Default"
+		-- A tutorial racer is on the DEFAULT everything: forced kart, no model skin, no paint, no
+		-- ability skins. A first race should look like a first player's, and a returning account
+		-- running /tutorial shouldn't turn up in a Legendary wrap a beginner has never seen.
+		local plainLook = TutorialConfig.forcedKartFor(player) ~= nil
 		do
-			local modelSkins = ctx.DataService:Get(player, "EquippedKartModelSkins")
+			local modelSkins = if plainLook then nil else ctx.DataService:Get(player, "EquippedKartModelSkins")
 			local skinId = if typeof(modelSkins) == "table" then modelSkins[kartId] else nil
 			-- Last gate: an equip row left over from a skin the player no longer owns would
 			-- otherwise still spawn the model. Read against OWNERSHIP, not KartSkinConfig's Owners
@@ -470,7 +458,6 @@ function Lifecycle.new(ctx: Context)
 			end
 		end
 
-		local spawnPart: BasePart? = nil
 		local spawnCFrame: CFrame
 		if floorCFrameOverride then
 			-- Measured on the model that will ACTUALLY be built, skin and all: a MODEL SKIN swaps in a
@@ -482,19 +469,12 @@ function Lifecycle.new(ctx: Context)
 			local halfHeight = if template then template:GetExtentsSize().Y / 2 else 0
 			spawnCFrame = floorCFrameOverride + Vector3.new(0, halfHeight, 0)
 		else
-			spawnPart = claimSpawn()
-			if spawnPart then
-				spawnCFrame = spawnPart.CFrame
-			elseif not ctx.spawnsFolder then
-				-- World origin. Harmless in a place whose lobby sits near 0,0,0 — but a mid-match respawn
-				-- with no floor override lands here, ~100k studs from the arena, which reads to the player
-				-- as falling into the void. Loud, because nothing downstream can tell this from a real spawn.
-				warn(string.format("[Lifecycle] %s spawning at WORLD ORIGIN (no spawns folder, no floor override) — if this is mid-match, that is the void", player.Name))
-				spawnCFrame = CFrame.new(0, 5, 0)
-			else
-				warn(string.format("[Lifecycle] No free spawn for %s", player.Name))
-				return
-			end
+			-- World origin. Every real spawn — the grid, training, /cruise — passes a floor override, so
+			-- getting here is a caller that forgot one, and a mid-match respawn landing here is ~100k
+			-- studs from the arena, which reads to the player as falling into the void. Loud, because
+			-- nothing downstream can tell this from a real spawn.
+			warn(string.format("[Lifecycle] %s spawning at WORLD ORIGIN (no floor override) — if this is mid-match, that is the void", player.Name))
+			spawnCFrame = CFrame.new(0, 5, 0)
 		end
 
 		-- A player can only ever own one kart: overwriting ctx.karts[player] below without this ORPHANS
@@ -510,7 +490,6 @@ function Lifecycle.new(ctx: Context)
 
 		local inst = buildKartInstance(kartId, spawnCFrame, modelName)
 		if not inst then
-			releaseSpawn(spawnPart)
 			return
 		end
 
@@ -519,7 +498,7 @@ function Lifecycle.new(ctx: Context)
 		inst.kartModel:SetAttribute("OwnerUserId", player.UserId)
 		-- Ability VFX read Skin_<abilityId> off the kart Model to pick a skin.
 		do
-			local skins = ctx.DataService:Get(player, "EquippedAbilitySkins")
+			local skins = if plainLook then nil else ctx.DataService:Get(player, "EquippedAbilitySkins")
 			if typeof(skins) == "table" then
 				for abilityId, skinId in skins :: { [string]: string } do
 					if typeof(abilityId) == "string" and typeof(skinId) == "string" and #skinId > 0 then
@@ -531,7 +510,7 @@ function Lifecycle.new(ctx: Context)
 		-- Cosmetic kart skin: recolour the chassis to the player's equipped skin for this kart.
 		local wornPaintSkin = "Default"
 		do
-			local kartSkins = ctx.DataService:Get(player, "EquippedKartSkins")
+			local kartSkins = if plainLook then nil else ctx.DataService:Get(player, "EquippedKartSkins")
 			local skinId = if typeof(kartSkins) == "table" then kartSkins[kartId] else nil
 			if typeof(skinId) == "string" then
 				KartShopConfig.applySkin(inst.kartModel, skinId)
@@ -577,7 +556,6 @@ function Lifecycle.new(ctx: Context)
 		inst.poseOrigin = inst.state.position
 		inst.kartModel:SetAttribute("PoseOrigin", inst.state.position)
 		inst.kartModel.Parent = MatchScene.kartsFolder(resolvedMatchId) or ctx.kartsFolder
-		inst.spawnPart = spawnPart
 
 		ctx.karts[player] = inst
 		KartRegistry.register(inst)
@@ -631,8 +609,8 @@ function Lifecycle.new(ctx: Context)
 	-- stats) but with NO Player or DriverMount. The caller (BotDriver) runs Tick.run for it each
 	-- fixed step and writes the pose, exactly as a driver client would. NOT registered in
 	-- ctx.karts (Player-keyed); the caller owns its lifetime via destroyBotKart.
-	local function spawnBotKart(kartId: string, spawnCFrame: CFrame, attrs: { [string]: any }?): KartInstanceLike?
-		local inst = buildKartInstance(kartId, spawnCFrame)
+	local function spawnBotKart(kartId: string, spawnCFrame: CFrame, attrs: { [string]: any }?, modelName: string?): KartInstanceLike?
+		local inst = buildKartInstance(kartId, spawnCFrame, modelName)
 		if not inst then return nil end
 		if attrs then
 			for k, v in attrs do

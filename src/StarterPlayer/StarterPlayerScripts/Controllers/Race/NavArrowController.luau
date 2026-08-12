@@ -1,0 +1,759 @@
+--!strict
+-- Copyright (c) 2026 Catalinz9. All Rights Reserved. Part of the proprietary kart system -- unauthorized use prohibited. See LICENSE.
+--@title: NavArrowController
+--[[@description:
+	The way home for a lost driver: a lane of flat arrows laid on the road ahead, pointing down-track.
+	Clones Assets.Templates.NavigationArrow. Racing phase only, local to the driver, purely advisory.
+
+	LOST, NOT LOSING. Four conditions raise it (see REASONS below) and every one of them is "you are
+	not getting round the track", never "you are behind". Arrows for last place would put a permanent
+	overlay on the road of whoever is already having the worst race.
+
+	Direction comes from the map's RoadNodes chain (Import("Scripts/RoadPath")), not its four
+	Checkpoints. The nodes are scrubbed invisible but still replicate, and a chord between two of four
+	checkpoints can point tens of degrees off the actual road at the point you are standing on -- which
+	is how the old checkpoint-based wrong-way test read a normal corner as going backwards.
+
+	It also finds the map the way a multi-match server actually stores it: races run on arena CLONES
+	under Workspace.Arenas stamped with their MatchId, and only the legacy single-map path uses
+	Workspace.CurrentMap. Both of the guides this replaces looked at CurrentMap alone, so neither had
+	ever fired in a real match -- or in the tutorial, which is an in-lobby arena whenever
+	MatchmakingConfig.MatchPlaceId is 0 (i.e. always, in Studio).
+
+	Absorbs the two guides that came before it: the screen-space CheckpointArrow GUI (its AFK case is
+	the `stopped` reason here) and WrongWayController, whose flashing banner is now the authored
+	StarterGui.MatchUI.WrongWay -- raised off THIS detector, so the word and the arrows can never
+	disagree. Its look (size, font, colour, stroke, the string) is entirely Studio's; see
+	docs/navigation-arrows.md.
+]]
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+local TweenService = game:GetService("TweenService")
+local Workspace = game:GetService("Workspace")
+
+local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
+local Network = Import("Scripts/Network")
+local Enums = Import("Scripts/Enums")
+local MatchScene = Import("Scripts/MatchScene")
+local MatchLayer = Import("Scripts/MatchLayer")
+local RoadPath = Import("Scripts/RoadPath")
+local SafeWait = Import("SafeWait")
+local UI = Import("UI")
+local HudScale = Import("HudScale")
+local HitVignette = Import("HitVignette")
+local Log = Import("Scripts/Log")
+
+local NavArrowController = {}
+
+local SAMPLE_INTERVAL = 0.15
+
+-- Below this (studs/s of horizontal travel) there is no direction to judge.
+local MIN_SPEED = 8
+-- A sample that moved further than any kart could have is a rescue / respawn / unstuck, so the
+-- direction it implies is meaningless: re-anchor rather than read it.
+--
+-- 300, not 150. This is a REPOSITION test and it must sit clear of the fastest honest lap: BaseTopSpeed
+-- is 138 (Default) and NitroBoost adds 52, so ~190 studs/s is ordinary, and the server's own anticheat
+-- calls anything under BaseTopSpeed x 2 plausible. At 150 the guard fired on plain fast driving and
+-- bailed out of sample() entirely — which is why the warning vanished at speed and only ever showed
+-- when the player crawled. Paired with a distance floor so one long frame can't trip it either.
+local TELEPORT_SPEED = 300
+local TELEPORT_STUDS = 40
+
+-- REASONS. Each is a sustained condition, and each clears on its own terms.
+local WRONG_DOT = -0.3 -- travel·roadDirection below this is "against the track"
+local FORWARD_DOT = 0.1 -- ...and above this stops it building
+
+-- HOW FAR WRONG IS WRONG. Two thresholds that must BOTH be met — time against the track AND distance
+-- actually covered back up it. Time alone cannot tell a driver who has turned round from one nudging
+-- backwards for a moment, and there are real reasons to do the latter: dropping back to a team-mate,
+-- backing off a wall, lining up a shortcut. A red screen for any of those is the feature being wrong.
+--
+-- Distance is the honest half: it is measured as travel projected BACK along the road, so a wide line
+-- or a sideways slide barely counts, while genuinely driving up the track the wrong way racks it up fast.
+--
+-- The tutorial keeps the old prompt numbers. A first-timer facing the wrong way is lost, not tactical,
+-- and every second they spend confused is the one thing onboarding cannot afford (docs/tutorial-design).
+local WRONG_PROFILE = {
+	race = { time = 2.2, studs = 120 },
+	tutorial = { time = 0.9, studs = 20 },
+}
+-- GETTING BACK. Once wrong-way latches, only sustained forward progress along the chain retires it —
+-- see the latch in sample() for why the absence of the wrong signal is not good enough.
+local RECOVER_STUDS_PER_SEC = 6
+local RECOVER_TIME = 0.75
+-- ...or being genuinely stationary this long, so a kart parked backwards isn't held under a red screen
+-- for the rest of the race. Well above a normal turnaround, which dips below AFK_SPEED for a moment.
+local WRONG_STILL_CLEAR = 3
+-- Distance from the racing line that means off-piste rather than a wide line. Tracks here are wide
+-- and nodes sit ~20-50 studs apart, so mid-road is already tens of studs off the chain.
+local OFF_LINE_STUDS = 100
+local OFF_LINE_TIME = 1.5
+-- Moving, but not moving ALONG the track: driving into a wall, or circling. Measured as forward
+-- progress in studs/s along the chain, which is why it needs no separate "am I facing a wall" test.
+local STALL_STUDS_PER_SEC = 4
+local STALL_TIME = 3
+local AFK_SPEED = 8
+local AFK_TIME = 2.5
+
+-- THE POINTER. One arrow pinned in front of the driver's own view, lying on the ground and rotated to
+-- the road direction. This is the cue that actually gets seen: the lane below runs DOWN-TRACK from
+-- where the player is on the road, which when they are facing the wrong way is squarely behind them.
+-- Placed off the CAMERA rather than the kart's nose on purpose — "in front of me" means in front of
+-- where I am looking, and it dodges the kart-forward convention (forward is -Body.RightVector here).
+local PIN_AHEAD = 24
+local POINTER_LIFT = 1.5 -- above the kart's own ground plane, so it clears road camber and kerbs
+-- THE LANE. Five more arrows down the road, spaced wider than the arrow is long so it reads as a
+-- dashed lane rather than a solid stripe.
+local ARROW_COUNT = 6
+local ARROW_START = 40
+local ARROW_SPACING = 36
+
+-- The template is ~10 studs long, which is nothing at 130 studs/s — the first build simply went
+-- unnoticed in play. The pointer is deliberately the bigger of the two: it is the one that has to be
+-- read, and the lane behind it is context.
+--
+-- Model:ScaleTo is safe HERE specifically, unlike on a kart: this is a client-only clone of a template
+-- the server never scales, so there is no replicated Model.Scale baseline for it to resolve against.
+local POINTER_SCALE = 2.4
+local LANE_SCALE = 1.7
+-- A step this long between two nodes is a hole in the chain, not road: on a client the far side of
+-- the track may simply not have streamed in. Stop laying arrows there instead of drawing a lane
+-- across the scenery.
+local MAX_SEGMENT_STUDS = 200
+-- ...and the chain must be RE-READ as they drive, which is the whole reason the lane used to draw
+-- nothing. Laps here are 3300-6600 studs against a streaming radius of about 1000, so a client never
+-- holds more than a fraction of the nodes: read once at the grid, the snapshot is the nodes around the
+-- START, and it goes stale the moment they pull away. The banner survived that (the tangent lookup
+-- returns on its first step) while the forward walk fell straight into the gap.
+local PATH_REFRESH = 1
+
+local RAY_UP = 40
+local RAY_DOWN = 160
+local LIFT = 0.35 -- clear of the road surface, under the kart's ride height
+
+-- Re-lay the lane once the kart has moved this far; between those it just sits there.
+local REBUILD_MOVE = 12
+
+-- HOW LONG THE LANE OUTLIVES THE DIAGNOSIS. The arrows used to vanish on the frame the driver stopped
+-- being lost, which is the frame they started following them: the guidance disappeared as the answer
+-- to it began, and a lane that blinks out the instant you turn toward it reads as a glitch rather
+-- than as help. It also punished the correction — swing back, lose the thing you were swinging back
+-- at, and there is nothing left to confirm you got it right.
+-- Held from the LAST tick the driver was lost, so an on/off/on wobble is one continuous lane.
+-- Only the arrows linger. The banner and the red wash are a DIAGNOSIS ("you are going the wrong
+-- way"), which stops being true the moment it stops being true — see tick.
+local ARROW_HOLD = 6
+
+local PULSE_TIME = 0.55
+local BRIGHT_FACTOR = 0.2 -- of the template's authored transparency, i.e. the opaque end of the pulse
+
+-- THE OUTLINE. The template is neon red at 0.3 transparency, which separates cleanly from asphalt and
+-- disappears into a red rock map or a sunlit surface — a guide that only works on some tracks. A
+-- Highlight rim gives it an edge against whatever it happens to be lying on.
+-- Occluded, not AlwaysOnTop: an arrow drawn through the scenery is no longer showing where the road is.
+-- Six of them at most (the lane plus the pointer), well inside Roblox's per-client Highlight budget.
+local OUTLINE_COLOR = Color3.fromRGB(255, 255, 255)
+local OUTLINE_REST = 0.45
+
+-- THE BANNER. Authored art: StarterGui.MatchUI.WrongWay, a full-screen Frame holding `Root` (the box a
+-- designer moves) and the shadow twin Warning[Shadow] > Warning[Text]. Size, font, colour, stroke and
+-- the STRING itself all live in Studio — this file only decides WHEN it is up and flashes it, so
+-- restyling never means touching code. It was a TextLabel owned by Notice.setWarning before, which put
+-- one feature's look behind another module's API.
+local BANNER_FLASH_HZ = 2.4
+local BANNER_FLASH_DEPTH = 0.8 -- how far toward invisible each flash dips from the authored value
+
+-- THE RED SCREEN, through HitVignette (the same edge wash every hostile effect paints). Wrong way
+-- only: it is the one reason with a thing to DO about it, and framing the screen for merely being off
+-- the racing line would tint half of every race.
+--
+-- Re-armed every tick rather than pulsed once, because HitVignette.pulse holds for `holdSec` and then
+-- ebbs — a hold of two ticks keeps it steady for exactly as long as the latch is up and lets it fall
+-- away on its own the moment we stop asking.
+local WRONG_TINT = Color3.fromRGB(255, 45, 45)
+local WRONG_HOLD = SAMPLE_INTERVAL * 2
+-- Escalates the longer it is ignored: enough to read at once, hard to keep driving through.
+local WRONG_STRENGTH_MIN = 0.45
+local WRONG_STRENGTH_MAX = 0.85
+local WRONG_RAMP = 3
+
+local player = Players.LocalPlayer
+
+local template: Model? = nil
+local racing = false
+
+local path: RoadPath.Path? = nil
+local pathFrom: Instance? = nil -- the GameLogic the current path was read from
+local pathAt = 0
+local nodeIdx = 0
+
+local lastPos: Vector3? = nil
+local prevS: number? = nil
+local wrongFor, offLineFor, stallFor, stillFor = 0, 0, 0, 0
+local wrongStuds = 0
+local wrongLatched = false
+local recoveredFor = 0
+local wrongHeldFor = 0
+
+-- Read live, not cached: InTutorial is stamped by TutorialService on the SERVER, so it can arrive after
+-- this controller has started (SelectionController hits the same race).
+local function wrongLimit()
+	local inTutorial = player and player:GetAttribute("InTutorial") == true
+	return if inTutorial then WRONG_PROFILE.tutorial else WRONG_PROFILE.race
+end
+
+-- What the last sample() saw, so tick() can trace it. Log is silent unless LogVerbose (which defaults
+-- ON in Studio, OFF in a live server), and the per-tick line only prints while a reason is actually
+-- live — so this cannot turn into background noise on a normal lap.
+local probe = { speed = 0, dot = 0, along = 0, heading = false, offBy = 0, nodes = 0, idx = 0, s = 0 }
+local laneShown = 0
+
+local banner: Frame? = nil
+-- Authored base transparency per label, captured once, so the flash dips from whatever the designer
+-- set rather than from a number this file invented (and restoring it can never leave them faded out).
+local bannerBase: { [TextLabel]: number } = {}
+
+local function setBanner(on: boolean)
+	local frame = banner
+	if not frame then
+		return
+	end
+	frame.Visible = on
+	if not on then
+		for lbl, base in bannerBase do
+			lbl.TextTransparency = base
+		end
+	end
+end
+local reason: string? = nil
+-- os.clock() the lane may stay up until, refreshed on every lost tick. 0 = nothing to show.
+local arrowsUntil = 0
+
+local container: Folder? = nil
+local arrows: { Model } = {}
+local pointer: Model? = nil
+local pointerDir: Vector3? = nil
+local laidAt: Vector3? = nil
+
+-- The GameLogic of the map the local player is actually in: their arena, else the legacy single map.
+local function myGameLogic(): Instance?
+	local layer = MatchLayer.viewLayer(player)
+	local arenas = Workspace:FindFirstChild("Arenas")
+	if arenas and MatchLayer.isMatch(layer) then
+		for _, arena in arenas:GetChildren() do
+			if arena:GetAttribute(MatchLayer.KART_ATTR) == layer then
+				local gl = arena:FindFirstChild("GameLogic")
+				if gl then
+					return gl
+				end
+			end
+		end
+	end
+	local current = Workspace:FindFirstChild("CurrentMap")
+	return current and current:FindFirstChild("GameLogic", true)
+end
+
+local function localKart(): Model?
+	return MatchScene.findByOwner(player.UserId)
+end
+
+local function clearArrows()
+	if container then
+		container:Destroy()
+		container = nil
+	end
+	table.clear(arrows)
+	pointer, pointerDir = nil, nil
+	laidAt = nil
+end
+
+-- Ground under `p`, and the surface normal to lie flat against. Karts are excluded so one parked on
+-- the road can't catch the ray; the arrows themselves are CanQuery=false and never can.
+local function groundAt(p: Vector3, ignore: { Instance }): (Vector3, Vector3)
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	params.FilterDescendantsInstances = ignore
+	params.IgnoreWater = true
+	local hit = Workspace:Raycast(p + Vector3.yAxis * RAY_UP, Vector3.yAxis * -(RAY_UP + RAY_DOWN), params)
+	if hit then
+		return hit.Position + hit.Normal * LIFT, hit.Normal
+	end
+	return p + Vector3.yAxis * LIFT, Vector3.yAxis
+end
+
+-- The template lies flat with its tip toward local +Z, so +Z is the direction it points. Built from
+-- explicit axes rather than CFrame.lookAt, whose LookVector is -Z and would face every arrow back
+-- down the track.
+local function arrowCFrame(pos: Vector3, forward: Vector3, up: Vector3): CFrame
+	local right = up:Cross(forward)
+	if right.Magnitude < 1e-3 then
+		return CFrame.new(pos)
+	end
+	right = right.Unit
+	return CFrame.fromMatrix(pos, right, up, right:Cross(up).Unit)
+end
+
+local function pulse(model: Model, index: number)
+	local info = TweenInfo.new(PULSE_TIME, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true,
+		index * PULSE_TIME / ARROW_COUNT)
+	for _, part in model:GetDescendants() do
+		if part:IsA("BasePart") then
+			TweenService:Create(part, info, { Transparency = part.Transparency * BRIGHT_FACTOR }):Play()
+		end
+	end
+	-- The rim breathes on the same tween, or it sits at full strength around a body that is fading and
+	-- the arrow reads as an empty outline at the bottom of every pulse.
+	local outline = model:FindFirstChildOfClass("Highlight")
+	if outline then
+		TweenService:Create(outline, info, { OutlineTransparency = OUTLINE_REST * BRIGHT_FACTOR }):Play()
+	end
+end
+
+-- Walk `studs` forward along the chain from a progress coordinate, returning the point reached and
+-- the tangent there, or nil once a hole/end makes the next step meaningless.
+local function pointAhead(p: RoadPath.Path, fromS: number, studs: number): (Vector3?, Vector3?)
+	local positions = p.positions
+	local n = #positions
+	local idx = math.clamp(math.floor(fromS), 1, n)
+	local frac = fromS - idx
+	local acc = 0
+	while true do
+		local nextIdx = idx + 1
+		if nextIdx > n then
+			if not p.loop then
+				return nil, nil
+			end
+			nextIdx = 1
+		end
+		local a, b = positions[idx], positions[nextIdx]
+		local seg = b - a
+		local segLen = seg.Magnitude
+		if segLen > MAX_SEGMENT_STUDS or segLen < 1e-3 then
+			return nil, nil
+		end
+		local remaining = segLen * (1 - frac)
+		if acc + remaining >= studs then
+			local along = frac + (studs - acc) / segLen
+			local dir = Vector3.new(seg.X, 0, seg.Z)
+			if dir.Magnitude < 1e-3 then
+				return nil, nil
+			end
+			return a + seg * along, dir.Unit
+		end
+		acc += remaining
+		frac = 0
+		idx = nextIdx
+	end
+end
+
+-- Clone + scrub one arrow. The template ships CanCollide on and casts a shadow; neither belongs on a
+-- guide that has to sit inside the kart sim's own raycasts without existing to them.
+local function newArrow(tpl: Model, index: number, scale: number): Model
+	local arrow = tpl:Clone()
+	for _, part in arrow:GetDescendants() do
+		if part:IsA("BasePart") then
+			part.Anchored = true
+			part.CanCollide, part.CanQuery, part.CanTouch = false, false, false
+			part.CastShadow = false
+		end
+	end
+	arrow:ScaleTo(scale)
+	local outline = Instance.new("Highlight")
+	outline.Name = "Outline"
+	outline.FillTransparency = 1 -- rim only; the mesh already draws its own body
+	outline.OutlineColor = OUTLINE_COLOR
+	outline.OutlineTransparency = OUTLINE_REST
+	outline.DepthMode = Enum.HighlightDepthMode.Occluded
+	outline.Adornee = arrow
+	outline.Parent = arrow
+	pulse(arrow, index)
+	return arrow
+end
+
+-- THE POINTER, driven per frame. It hangs off the live camera, so anything slower than RenderStepped
+-- visibly steps as the player looks around — and it carries no raycast for the same reason: it sits a
+-- fixed lift above the kart, which is already on the ground.
+local function updatePointer()
+	local arrow = pointer
+	if not arrow then
+		return
+	end
+	local kart = localKart()
+	local camera = Workspace.CurrentCamera
+	local dir = pointerDir
+	if not (kart and camera and dir) then
+		arrow.Parent = nil
+		return
+	end
+	local look = camera.CFrame.LookVector
+	look = Vector3.new(look.X, 0, look.Z)
+	local nose = if look.Magnitude > 1e-3 then look.Unit else dir
+	local base = kart:GetPivot().Position
+	arrow:PivotTo(arrowCFrame(base + nose * PIN_AHEAD + Vector3.yAxis * POINTER_LIFT, dir, Vector3.yAxis))
+	if arrow.Parent ~= container and container then
+		arrow.Parent = container -- self-heal a frame that ran while the kart or camera was missing
+	end
+end
+
+local function layArrows(p: RoadPath.Path, fromS: number, kart: Model?)
+	local tpl = template
+	if not tpl then
+		return
+	end
+	local folder = container
+	if not (folder and folder.Parent) then
+		table.clear(arrows)
+		folder = Instance.new("Folder")
+		folder.Name = "NavArrows"
+		folder.Parent = MatchScene.localPropsParent()
+		container = folder
+	end
+	local ignore: { Instance } = { folder }
+	for _, kf in MatchScene.allKartFolders() do
+		table.insert(ignore, kf)
+	end
+	if player.Character then
+		table.insert(ignore, player.Character)
+	end
+
+	laneShown = 0
+	for i = 1, ARROW_COUNT - 1 do
+		local pos, forward = pointAhead(p, fromS, ARROW_START + (i - 1) * ARROW_SPACING)
+		local arrow = arrows[i]
+		if not (pos and forward) then
+			if arrow then
+				arrow.Parent = nil
+			end
+			continue
+		end
+		laneShown += 1
+		if not arrow then
+			arrow = newArrow(tpl, i, LANE_SCALE)
+			arrows[i] = arrow
+		end
+		arrow.Parent = folder
+		local ground, up = groundAt(pos, ignore)
+		arrow:PivotTo(arrowCFrame(ground, forward, up))
+	end
+
+	-- The pointer's DIRECTION is refreshed here (it only changes with the road); its POSITION rides
+	-- the camera every frame in updatePointer.
+	local _, hereDir = pointAhead(p, fromS, 0)
+	if not hereDir and kart then
+		-- Standing on the segment that closes a streaming gap, so the tangent there is meaningless.
+		-- Fall back to the whole-chain nearest node: less hairpin-safe, but the pointer is the one
+		-- thing the driver is going to see, and showing nothing is the failure this replaced.
+		hereDir = RoadPath.headingAt(p, kart:GetPivot().Position)
+	end
+	pointerDir = hereDir
+	if hereDir then
+		if not pointer then
+			pointer = newArrow(tpl, 0, POINTER_SCALE)
+		end
+		local arrow = pointer :: Model
+		arrow.Parent = folder
+		updatePointer()
+	end
+	laidAt = if kart then kart:GetPivot().Position else nil
+end
+
+-- Why the local driver is lost, or nil if they are fine. Also advances the tracked chain position,
+-- so it must run every tick whatever the answer.
+local function sample(dt: number)
+	local kart = localKart()
+	local pivot = kart and kart:GetPivot()
+	local p = path
+	if not (pivot and p) then
+		lastPos, prevS = nil, nil
+		return nil
+	end
+	local pos = pivot.Position
+	local prev = lastPos
+	lastPos = pos
+
+	nodeIdx = RoadPath.track(p, pos, nodeIdx, 12)
+	local curS = RoadPath.progress(p, pos, nodeIdx)
+
+	prevS = curS
+
+	if not prev then
+		return nil
+	end
+	local move = Vector3.new(pos.X - prev.X, 0, pos.Z - prev.Z)
+	-- REAL elapsed time, never the nominal SAMPLE_INTERVAL. task.wait(0.15) returns AT LEAST 0.15s, so
+	-- dividing by the constant inflates every speed whenever the client is under load — which is
+	-- exactly when a kart is also going fast, and is half of why the teleport guard below used to fire
+	-- on honest driving.
+	local speed = move.Magnitude / dt
+	-- A REPOSITION, not driving: a rescue, respawn, unstuck or PoseGuard snap-back. Two conditions,
+	-- because either alone is wrong. A speed bound alone catches ordinary fast driving (BaseTopSpeed is
+	-- 138 and NitroBoost adds 52, so ~190 studs/s is NORMAL — the old 150 ceiling meant the warning
+	-- switched off exactly when the player was quickest); a distance bound alone catches a long frame.
+	if speed > TELEPORT_SPEED and move.Magnitude > TELEPORT_STUDS then
+		Log.printf("[NavArrow] reposition ignored: %.0f studs in %.3fs (%.0f studs/s)", move.Magnitude, dt, speed)
+		wrongFor, wrongStuds, offLineFor, stallFor, stillFor = 0, 0, 0, 0, 0
+		-- Judge nothing off an invalid sample, but do NOT retire a latch on it either: a rescue is not
+		-- the player driving back onto the racing line.
+		return if wrongLatched then "wrongWay" else nil
+	end
+
+	local node = p.positions[nodeIdx]
+	local offBy = (Vector3.new(pos.X, 0, pos.Z) - Vector3.new(node.X, 0, node.Z)).Magnitude
+	offLineFor = if offBy > OFF_LINE_STUDS then offLineFor + dt else 0
+
+	if speed < AFK_SPEED then
+		stillFor += dt
+	else
+		stillFor = 0
+	end
+
+	-- Tangent at our own TRACKED coordinate, not RoadPath.headingAt: that re-scans for the spatially
+	-- nearest node, which on a hairpin is the one on the other leg, pointing the opposite way — a
+	-- false wrong-way call at exactly the corner that needs the arrows most.
+	local _, heading = pointAhead(p, curS, 0)
+
+	-- Forward progress along the road, studs/s, as the driver's own travel projected on that tangent.
+	-- NOT the node-index delta it used to be: on a client the chain is a partial, streamed subset, so
+	-- its mean spacing (the units-to-studs factor) is inflated by the long segment that closes the
+	-- gap, and every threshold measured through it drifted. Projection needs no such factor.
+	--
+	-- Computed at any speed, because it answers "have they got back yet?" and that answer must not
+	-- depend on them being quick about it.
+	local along = if heading then move:Dot(heading) / dt else 0
+	local dot = if heading and move.Magnitude > 1e-4 then (move / move.Magnitude):Dot(heading) else 0
+
+	if speed < MIN_SPEED then
+		stallFor = 0
+	else
+		if heading and not wrongLatched then
+			if dot < WRONG_DOT then
+				wrongFor += dt
+				-- `along` is negative here by definition, so this accumulates studs covered back UP
+				-- the track — the half of the test that a brief nudge backwards can never satisfy.
+				wrongStuds -= math.min(along, 0) * dt
+			elseif dot > FORWARD_DOT then
+				wrongFor, wrongStuds = 0, 0
+			end
+		end
+		stallFor = if along < STALL_STUDS_PER_SEC then stallFor + dt else 0
+	end
+
+	probe.speed, probe.dot, probe.along = speed, dot, along
+	probe.heading, probe.offBy = heading ~= nil, offBy
+	probe.nodes, probe.idx, probe.s = #p.positions, nodeIdx, curS
+
+	-- WRONG WAY LATCHES, and only DRIVING BACK clears it.
+	--
+	-- It used to clear on the mere absence of the wrong signal, which made it useless: `wrongFor`
+	-- reset below MIN_SPEED, and slowing down is the first thing anybody does to turn around — so the
+	-- warning vanished two seconds in, while the player was still pointing backwards and had not moved
+	-- an inch back up the track. Recovery therefore has to be a POSITIVE fact (sustained forward
+	-- progress along the chain), not the disappearance of a negative one.
+	if wrongLatched then
+		wrongFor, wrongStuds = 0, 0
+		if along >= RECOVER_STUDS_PER_SEC then
+			recoveredFor += dt
+		end
+		-- Deliberately not reset when they dip below the rate: a driver creeping back round deserves
+		-- to keep the credit, or a three-point turn re-arms the banner it just earned its way out of.
+		if recoveredFor >= RECOVER_TIME or stillFor >= WRONG_STILL_CLEAR then
+			-- ...and the stillness door, so a kart parked facing backwards is not held under a red
+			-- screen forever. Past that they are STOPPED, not going the wrong way, and the arrows say
+			-- the rest without words. Sized well above a normal turnaround.
+			wrongLatched, wrongFor, recoveredFor, wrongHeldFor = false, 0, 0, 0
+		else
+			wrongHeldFor += dt
+			return "wrongWay"
+		end
+	else
+		local limit = wrongLimit()
+		if wrongFor >= limit.time and wrongStuds >= limit.studs then
+			wrongLatched, recoveredFor, wrongHeldFor = true, 0, 0
+			return "wrongWay"
+		end
+	end
+
+	if offLineFor >= OFF_LINE_TIME then
+		return "offLine"
+	elseif stillFor >= AFK_TIME then
+		return "stopped"
+	elseif stallFor >= STALL_TIME then
+		return "stalled"
+	end
+	return nil
+end
+
+local function tick(dt: number)
+	local found = sample(dt)
+	if found then
+		arrowsUntil = os.clock() + ARROW_HOLD
+	end
+	if found ~= reason then
+		Log.printf("[NavArrow] %s -> %s | speed=%.0f dot=%+.2f along=%+.0f latched=%s recovered=%.2f",
+			tostring(reason), tostring(found), probe.speed, probe.dot, probe.along,
+			tostring(wrongLatched), recoveredFor)
+		reason = found
+		-- Only the wrong-way case gets words: the others are "you are lost", which a banner saying
+		-- WRONG WAY would actively misdescribe. The banner goes the instant the diagnosis does — it
+		-- is a statement about the driver, and holding it after they have turned round makes it a
+		-- false one. The arrows are not a statement, they are directions, and those stay useful for
+		-- exactly as long as it takes to follow them (ARROW_HOLD).
+		setBanner(found == "wrongWay")
+	end
+	local limit = wrongLimit()
+	if reason or wrongLatched or wrongFor > 0 then
+		Log.printf("[NavArrow]   %-8s spd=%6.1f dot=%+.2f along=%+7.1f wrong=%.2f/%.2fs %5.0f/%.0fst head=%s off=%5.0f node=%d/%d lane=%d/%d ptr=%s latch=%s rec=%.2f still=%.2f",
+			tostring(reason), probe.speed, probe.dot, probe.along, wrongFor, limit.time, wrongStuds, limit.studs,
+			tostring(probe.heading), probe.offBy, probe.idx, probe.nodes, laneShown, ARROW_COUNT - 1,
+			tostring(pointer ~= nil and pointer.Parent ~= nil), tostring(wrongLatched), recoveredFor, stillFor)
+	end
+	-- The lane keeps being laid through the hold, so it tracks the road the driver is now taking
+	-- instead of freezing where they were when they were lost.
+	if not reason and os.clock() >= arrowsUntil then
+		clearArrows()
+		return
+	end
+	if reason == "wrongWay" then
+		local ramp = math.clamp(wrongHeldFor / WRONG_RAMP, 0, 1)
+		HitVignette.pulse(WRONG_TINT, WRONG_STRENGTH_MIN + (WRONG_STRENGTH_MAX - WRONG_STRENGTH_MIN) * ramp, WRONG_HOLD)
+	end
+	local kart = localKart()
+	local p, s = path, prevS
+	if not (p and s and kart) then
+		clearArrows()
+		return
+	end
+	local moved = laidAt == nil or (kart:GetPivot().Position - laidAt).Magnitude > REBUILD_MOVE
+	if moved or not (container and container.Parent) then
+		layArrows(p, s, kart)
+	end
+end
+
+-- Re-read the chain from the map. Cheap (one pass over the RoadNodes children) and it MUST be
+-- repeated: the set of streamed-in nodes changes continuously as the player drives, so a single read
+-- at the grid goes stale within a few hundred studs.
+--
+-- The tracked index is dropped every time, NOT carried over. Indices are positions in the ordered
+-- array, not the authored Index, so when the streamed set shifts, entry 5 becomes a different node
+-- entirely — carrying it over silently teleports the driver's tracked position. Zero makes
+-- RoadPath.track re-scan, which is O(nodes) once a second and buys correctness with nothing.
+local function loadPath()
+	local gl = myGameLogic()
+	if gl ~= pathFrom then
+		Log.printf("[NavArrow] map -> %s", if gl then gl:GetFullName() else "nil")
+		pathFrom = gl
+		lastPos = nil
+	end
+	local before = if path then #path.positions else 0
+	path = RoadPath.read(gl)
+	local after = if path then #path.positions else 0
+	-- Only when it CHANGES: this runs every PATH_REFRESH, and the node count is the one number that
+	-- tells us how much of the chain has actually streamed in to this client.
+	if after ~= before then
+		Log.printf("[NavArrow] chain %d -> %d nodes streamed", before, after)
+	end
+	nodeIdx = 0
+	prevS = nil
+	pathAt = os.clock()
+end
+
+local function disarm()
+	racing = false
+	reason = nil
+	wrongFor, wrongStuds, offLineFor, stallFor, stillFor = 0, 0, 0, 0, 0
+	wrongLatched, recoveredFor, wrongHeldFor = false, 0, 0
+	arrowsUntil = 0 -- or a lane held at the buzzer re-lays itself over the next race's opening seconds
+	lastPos, prevS = nil, nil
+	path, pathFrom = nil, nil
+	setBanner(false)
+	clearArrows()
+end
+
+function NavArrowController:Init()
+	local templates = SafeWait.path(ReplicatedStorage, { "Assets", "Templates" }, 20)
+	local found = templates and templates:FindFirstChild("NavigationArrow")
+	if found and found:IsA("Model") then
+		template = found :: Model
+	else
+		warn("[NavArrow] Assets.Templates.NavigationArrow missing; road arrows disabled")
+	end
+
+	local frame = UI.wait("WrongWay", 20)
+	if frame and frame:IsA("Frame") then
+		banner = frame :: Frame
+		frame.Visible = false
+		for _, d in frame:GetDescendants() do
+			if d:IsA("TextLabel") then
+				bannerBase[d] = d.TextTransparency
+			end
+		end
+		local root = frame:FindFirstChild("Root")
+		if root and root:IsA("GuiObject") then
+			HudScale.attach(root, { min = 0.7, max = 1.0 })
+		end
+	else
+		warn("[NavArrow] StarterGui.MatchUI.WrongWay missing; the wrong-way banner is disabled")
+	end
+end
+
+function NavArrowController:Start()
+	if not template then
+		return
+	end
+
+	Network.OnClientEvent("RoundPhase"):Connect(function(payload)
+		local phase = type(payload) == "table" and payload.phase
+		if phase ~= Enums.Phase.Racing then
+			disarm()
+			return
+		end
+		racing = true
+		-- The arena's map is cloned in around the phase change; re-resolving every tick covers a
+		-- late one without a guessed delay here.
+		pathFrom = nil
+		loadPath()
+		Log.printf("[NavArrow] armed: template=%s path=%s", tostring(template ~= nil),
+			if path then #path.positions .. " nodes" else "NONE (no RoadNodes reachable)")
+	end)
+
+	-- The pointer rides the camera, so it updates per frame; everything else is fine on the poll.
+	RunService.RenderStepped:Connect(function()
+		if not (racing and reason) then
+			return
+		end
+		if pointer then
+			updatePointer()
+		end
+		if banner and banner.Visible then
+			local wave = (math.sin(os.clock() * BANNER_FLASH_HZ * math.pi * 2) + 1) * 0.5
+			for lbl, base in bannerBase do
+				lbl.TextTransparency = base + (1 - base) * wave * BANNER_FLASH_DEPTH
+			end
+		end
+	end)
+
+	task.spawn(function()
+		local lastAt = os.clock()
+		while true do
+			task.wait(SAMPLE_INTERVAL)
+			local now = os.clock()
+			-- Clamped: a hitch or a resumed tab must not hand the rate math a huge dt, and the floor
+			-- keeps a division safe.
+			local dt = math.clamp(now - lastAt, 1 / 120, 0.5)
+			lastAt = now
+			if racing then
+				if not path or now - pathAt >= PATH_REFRESH then
+					loadPath()
+				end
+				if path then
+					tick(dt)
+				end
+			end
+		end
+	end)
+end
+
+return NavArrowController

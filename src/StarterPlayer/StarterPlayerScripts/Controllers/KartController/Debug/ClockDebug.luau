@@ -21,6 +21,9 @@ local REFRESH = 0.1
 -- number that actually matters -- how far from its real position the kart is being drawn.
 local REFERENCE_SPEED = 220
 local MAX_ROWS = 8
+-- Recent netcode events shown under the per-kart table. Short: this is a tail, not a log viewer --
+-- Kart_NetLog puts the full stream in the output window.
+local EVENT_ROWS = 5
 
 local gui: ScreenGui? = nil
 local body: TextLabel? = nil
@@ -42,8 +45,8 @@ local function build()
 	g.Enabled = false
 
 	local frame = Instance.new("Frame")
-	frame.Size = UDim2.fromOffset(340, 150)
-	frame.Position = UDim2.new(1, -352, 0, 12)
+	frame.Size = UDim2.fromOffset(430, 320)
+	frame.Position = UDim2.new(1, -442, 0, 12)
 	frame.BackgroundColor3 = Color3.fromRGB(10, 10, 14)
 	frame.BackgroundTransparency = 0.25
 	frame.BorderSizePixel = 0
@@ -99,65 +102,68 @@ local function refresh()
 	local g, b, t = gui, body, title
 	if not (g and b and t) then return end
 
-	local effective = RemoteKartView.renderDelay()
-	local buffer = RemoteKartView.bufferDelay()
-	local extrap = workspace:GetAttribute("Kart_Extrapolate")
+	-- Three numbers, matching the three moving parts the netcode now has: what we MEASURED (staleness),
+	-- what we chose to draw at (lag), and what is left on screen after prediction is handed back.
+	local lag = RemoteKartView.bufferDelay()
+	local onScreen = RemoteKartView.renderDelay()
 	local stats = RemoteKartView.clockStats()
 
-	local rows: { { name: string, lag: number, depth: number, since: number } } = {}
+	local rows: { { name: string, stale: number, extrap: number, depth: number } } = {}
 	for userId, s in stats do
-		table.insert(rows, { name = nameFor(userId), lag = s.lag, depth = s.depth, since = s.since })
+		table.insert(rows, { name = nameFor(userId), stale = s.stale, extrap = s.extrap, depth = s.depth })
 	end
-	-- Sort by prediction horizon, furthest-predicted first: with a full grid the interesting kart is
-	-- the one being guessed hardest, which is where an artifact will show up first.
-	table.sort(rows, function(a, c) return a.lag < c.lag end)
+	-- Furthest-predicted first: with a full grid the interesting kart is the one being guessed
+	-- hardest, which is where an artifact shows up first.
+	table.sort(rows, function(a, c) return a.extrap > c.extrap end)
 
-	local latency = RemoteKartView.latency()
-	local extrapPct = (if typeof(extrap) == "number" then extrap else 0) * 100
-	t.Text = string.format("trip %s + buf %.0fms  x extrap %.0f%%  =>  on screen %.0f ms behind (%.1f studs)%s",
-		if latency then string.format("%.0fms", latency * 1000) else "measuring",
-		buffer * 1000,
-		extrapPct,
-		effective * 1000,
-		effective * REFERENCE_SPEED,
-		if latency then "" else "  [no Kart_PoseEpoch - trip not compensated]")
+	t.Text = string.format("lag %.0fms  =>  on screen %.0f ms behind (%.1f studs @ %d studs/s)",
+		lag * 1000, onScreen * 1000, onScreen * REFERENCE_SPEED, REFERENCE_SPEED)
 
 	if #rows == 0 then
 		b.Text = "no remote karts streaming"
 		return
 	end
 
-	-- The stat is stored as "behind the newest pose", which under prediction is inherently negative --
-	-- and a screen full of minus signs reads as a fault rather than as the feature working. Flip it to
-	-- AHEAD: how far past the last real pose this kart is being guessed. Positive is the normal state
-	-- with extrapolation on; negative means we're still drawing behind (extrapolation off, or a deep
-	-- buffer), which is also fine and now says so in words instead of a sign.
-	local lines = { string.format("%-13s %8s %8s %5s %7s", "kart", "ahead", "studs", "buf", "since") }
-	local worstAhead, starving = 0, false
+	-- `stale` is how old that kart's freshest pose is (its connection). `ahead` is how far past it we
+	-- are drawing -- zero means pure interpolation, which is the smooth case and the normal one.
+	local lines = { string.format("%-13s %8s %8s %8s %5s", "kart", "stale", "ahead", "studs", "buf") }
+	local worstAhead, worstStale, starving = 0, 0, false
 	for i, r in rows do
 		if i > MAX_ROWS then
 			table.insert(lines, string.format("... +%d more", #rows - MAX_ROWS))
 			break
 		end
-		local ahead = -r.lag
-		worstAhead = math.max(worstAhead, ahead)
-		-- Prediction reads the newest PAIR of snapshots; at 2 or fewer it is one late packet from
-		-- having no pair and dropping the prediction for a frame, which shows up as a jump.
+		worstAhead = math.max(worstAhead, r.extrap)
+		worstStale = math.max(worstStale, r.stale)
+		-- The coast reads the newest PAIR; at 2 or fewer we are one late packet from having no pair.
 		if r.depth <= 2 then starving = true end
-		table.insert(lines, string.format("%-13s %6.0fms %7.1f %5d %6.0fms",
-			string.sub(r.name, 1, 13), ahead * 1000, ahead * REFERENCE_SPEED, r.depth, r.since * 1000))
+		table.insert(lines, string.format("%-13s %6.0fms %6.0fms %8.1f %5d",
+			string.sub(r.name, 1, 13), r.stale * 1000, r.extrap * 1000,
+			r.extrap * REFERENCE_SPEED, r.depth))
 	end
-	table.insert(lines, string.format("\npredicting up to %.0f ms ahead (%.1f studs @ %d studs/s)",
-		worstAhead * 1000, math.abs(worstAhead) * REFERENCE_SPEED, REFERENCE_SPEED))
+	table.insert(lines, string.format("\nworst: %.0f ms stale, predicted %.0f ms ahead (%.1f studs)",
+		worstStale * 1000, worstAhead * 1000, worstAhead * REFERENCE_SPEED))
 	if starving then
-		table.insert(lines, "BUFFER STARVING (buf <= 2) - raise JITTER_MIN_DELAY or lower Kart_Extrapolate")
+		table.insert(lines, "BUFFER STARVING (buf <= 2) - raise Buffer Depth in Settings > Karts")
+	end
+
+	-- The events are the point of the overlay for anything INTERMITTENT: staleness you can watch, but a
+	-- snap happens once in a minute and is gone before you can read a number off the screen.
+	local evts, counts = RemoteKartView.netEvents()
+	table.insert(lines, string.format("snap %d   catchup %d   outage %d   silence %d   resync %d",
+		counts.snap or 0, counts.catchup or 0, counts.outage or 0, counts.silence or 0, counts.resync or 0))
+	local now = os.clock()
+	for i = #evts, math.max(#evts - EVENT_ROWS + 1, 1), -1 do
+		local e = evts[i]
+		table.insert(lines, string.format("  %4.1fs ago  %-7s %s %s",
+			now - e.at, e.kind, string.sub(nameFor(e.owner), 1, 10), e.detail))
 	end
 	b.Text = table.concat(lines, "\n")
-	-- Colour on prediction horizon, the thing that actually degrades: past ~150 ms a kart is being
-	-- guessed further than a corner takes to develop. A starving buffer is red regardless.
-	t.TextColor3 = if starving or worstAhead > 0.15
+	-- Ahead is capped at MAX_EXTRAP (0.12) by construction, so sitting AT the cap is the signal worth
+	-- colouring: it means the connection is worse than the lead can cover and we are drawing on guesses.
+	t.TextColor3 = if starving or worstAhead >= 0.115
 		then Color3.fromRGB(255, 110, 110)
-		elseif worstAhead > 0.08 then Color3.fromRGB(255, 200, 110)
+		elseif worstAhead > 0.07 then Color3.fromRGB(255, 200, 110)
 		else Color3.fromRGB(140, 230, 150)
 end
 

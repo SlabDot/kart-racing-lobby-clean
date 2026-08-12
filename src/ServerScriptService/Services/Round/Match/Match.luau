@@ -24,6 +24,7 @@ local RoundConfig = require(Config.RoundConfig)
 local MapConfig = require(Config.MapConfig)
 local DuoConfig = require(Config.DuoConfig)
 local MatchModes = require(Config.MatchModes)
+local TutorialConfig = require(Config.TutorialConfig)
 local Rewards = require(Config.Rewards)
 local Progression = require(Config.Progression)
 local Import = require(script:FindFirstAncestor("Services").Import)
@@ -42,18 +43,24 @@ local MatchScene = require(Shared.MatchScene)
 local AbilitySweep = require(Shared.Abilities.Util.AbilitySweep)
 local LapTracker = Import("LapTracker")
 local BotDriver = Import("BotDriver")
-local RoadPath = Import("RoadPath")
+local RoadPath = Import("Scripts/RoadPath")
 local FlagMarshal = Import("FlagMarshal")
 local PodiumShowcase = Import("PodiumShowcase")
 local ShowcasePrep = Import("ShowcasePrep")
 local MatchLog = Import("MatchLog")
+local HubRemotes = Import("HubRemotes")
 local VoteSession = Import("VoteSession")
 local DuoMode = Import("DuoMode")
 local Analytics = Import("Analytics")
 local AnalyticsConfig = require(Config.AnalyticsConfig)
 
+-- Voting is deliberately absent: a single-candidate ballot skips the phase, so as a step it would
+-- read complete for those matches anyway. "the map was decided" is reported as MapChosen instead,
+-- from the one line both branches pass through.
 local FUNNEL_STEP_BY_PHASE = {
 	[Enums.Phase.Selection] = "GridSelection",
+	[Enums.Phase.Loading] = "MapLoaded",
+	[Enums.Phase.Countdown] = "CountdownStart",
 	[Enums.Phase.Racing] = "RaceStart",
 	[Enums.Phase.PostRace] = "ResultsSeen",
 }
@@ -125,11 +132,35 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 		end
 	end
 
+	-- Bots are team members, not scenery. Their owner ids don't exist until the grid is built, but
+	-- their SIDES are known now (botTeamIds is "T1"/"T2"/… per bot), and the team shape has to be
+	-- right before the first player kart is tagged — teamTagFor runs during grid assignment. A side
+	-- made only of bots gets its roster here, so `teams` holding just the human is not read as FFA.
+	if fillBots > 0 then
+		-- The AI racers' names + avatars come off real accounts, fetched over the web. Started here,
+		-- a whole vote and selection before the grid exists, so the pool is warm by the time it does.
+		BotDriver.prewarm()
+	end
+	local botTeamIndex: { number } = {}
+	for i, tag in (botTeamIds or {}) do
+		local ti = tonumber(tag:match("^T(%d+)$"))
+		botTeamIndex[i] = ti or 0
+		if ti then
+			teamRoster[ti] = teamRoster[ti] or {}
+			teamStartSize[ti] = (teamStartSize[ti] or 0) + 1
+		end
+	end
+
 	-- A lap is worth (starting team size / teammates still in the server) to its team, so a 2v2 that
 	-- drops to 1v2 counts each of the lone racer's laps double, a 3v3 down to one counts triple. Scaled
 	-- as the lap lands, not at the buzzer: the laps the leaver drove while the team was whole are worth
 	-- exactly what they were then. Never below 1 -- a bot filling in can't shrink a lap.
 	local lapCredit: { [number]: number } = {}
+	-- Which kart each bot is driving, filled when the grid spawns. The win screen renders a row's kart
+	-- from entry.kartId, and a bot has no profile to read one off.
+	local botKartIds: { [number]: string } = {}
+	local botUsers: { [number]: string } = {}
+	local botAvatars: { [number]: number } = {}
 
 	local function teamMultiplier(teamId: number?): number
 		local size = teamId and teamStartSize[teamId]
@@ -138,9 +169,15 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 		end
 		local present = 0
 		for _, uid in teamRoster[teamId] do
-			local p = Players:GetPlayerByUserId(uid)
-			if p and p.Parent == Players then
+			-- A bot never disconnects, so it is always present. Counting it absent would pay its
+			-- teammate the leaver multiplier for a partner sitting right there on the track.
+			if uid < 0 then
 				present += 1
+			else
+				local p = Players:GetPlayerByUserId(uid)
+				if p and p.Parent == Players then
+					present += 1
+				end
 			end
 		end
 		return math.max(1, size / math.max(1, present))
@@ -148,9 +185,11 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 
 	-- MatchManager expands FFA into one team per player, so an all-singleton roster IS FFA. Tagging
 	-- those karts "T1"/"T2" would have clients read every racer as their own team (allies, colour).
+	-- Measured over the FULL sides (bots included): a 2v2 against AI arrives here as one human team
+	-- plus a bot side, and reading that as FFA drops the team colours, the ally plates and the board.
 	local isFFA = true
-	for _, team in teams do
-		if #team > 1 then
+	for _, size in teamStartSize do
+		if size > 1 then
 			isFFA = false
 			break
 		end
@@ -270,8 +309,20 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 		return if f and f:IsA("Folder") then f :: Folder else nil
 	end
 
+	-- The last phase sent, and when. THE RESYNC ANSWER: a client that was still booting when a phase
+	-- went out dropped it on the floor — the ability picker, the match camera and the vote all bow out
+	-- while BootGate is up — and every one of them asks for a replay on BootGate.onRelease. Nothing
+	-- answered, so a player whose boot outlasted the Selection broadcast got no ability pick, no camera
+	-- on the grid and never acked the map. That is every first race on the tutorial server, where
+	-- MatchHost begins the moment the Player objects exist, seconds before their clients are dressed.
+	--
+	-- The REMAINING time is replayed, not the original duration: a picker that opens with 15s left on a
+	-- phase which has 4s to run is a clock the player watches lie to them.
+	local lastPhase: { name: string, duration: number?, data: any?, at: number }? = nil
+
 	local function phase(name: string, duration: number?, data: any?, includeWatchers: boolean?)
 		self.phase = name
+		lastPhase = { name = name, duration = duration, data = data, at = os.clock() }
 		MatchLog.event(id, "phase: %s%s", name, if duration then (" (" .. tostring(duration) .. "s)") else "")
 		local funnelStep = FUNNEL_STEP_BY_PHASE[name]
 		if funnelStep then
@@ -305,6 +356,47 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 		end
 	end
 
+	-- Hold until every member's client has reported in (HubRemotes.clientReady), or until the ceiling.
+	-- Bounded and never fatal: a client that never reports still gets its race, a beat late, which
+	-- beats the rest of the party waiting on it. Polled rather than signalled — the fact arrives on a
+	-- remote this module does not own, and one poll a quarter-second costs nothing next to a race.
+	local DRESS_WAIT = 25
+
+	local function awaitDressedClients()
+		local startedAt = os.clock()
+		while os.clock() - startedAt < DRESS_WAIT do
+			local waiting = 0
+			for _, p in members() do
+				if not HubRemotes.clientReady(p) then
+					waiting += 1
+				end
+			end
+			if waiting == 0 then
+				if os.clock() - startedAt > 0.3 then
+					MatchLog.trace(id, "held the grid %.1fs for the party's clients", os.clock() - startedAt)
+				end
+				return
+			end
+			task.wait(0.25)
+		end
+		MatchLog.event(id, "starting with client(s) still loading after %ds — they get the phase resync instead",
+			DRESS_WAIT)
+	end
+
+	-- Replay the live phase to ONE player, on their request (RoundPhaseSyncRequest). Fired by every
+	-- controller that had to bow out under BootGate, so this is what makes a late-dressed client catch
+	-- up instead of sitting out the phase it missed.
+	function self.resync(p: Player)
+		local last = lastPhase
+		if not last or teamOf[p.UserId] == nil then
+			return
+		end
+		local left = if last.duration then math.max(0, last.duration - (os.clock() - last.at)) else nil
+		Network:FireClient("RoundPhase", p, { phase = last.name, duration = left, data = last.data })
+		MatchLog.trace(id, "resynced %s to %s (%ss left)", p.Name, last.name,
+			if left then string.format("%.0f", left) else "-")
+	end
+
 	-- MatchId stays set through PostRace (it's what the scene + HUDs key off), and tryActivate treats
 	-- "in a match" as castable — so without this flag a cast during the podium would re-spawn the
 	-- ability VFX the win-screen sweep just cleared.
@@ -318,6 +410,9 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 		for _, p in players do
 			p:SetAttribute(MatchLayer.VIEW_ATTR, if active then id else "")
 			p:SetAttribute(MatchLayer.KART_ATTR, if active then id else "") -- read by kart spawn
+			if not active then
+				p:SetAttribute("MatchGridPos", nil) -- a grid this match no longer owns; see the stamp in run()
+			end
 		end
 		lockAbilities(false)
 	end
@@ -407,8 +502,15 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 	-- Spawn (or re-spawn) one player's kart at their grid pad, locked for the round. Parked -> peers'
 	-- contact resolver ignores it, so the crowded grid never shoves during Selection/Loading/Countdown;
 	-- lockMyKarts(false) at GO restores collision. Records the kartId so a live Selection swap re-spawns.
+	-- The kart this player races. A tutorial forces the starter (TutorialConfig); everyone else drives
+	-- what the garage equipped. Both the spawn and the Selection re-sync below MUST ask the same
+	-- question, or "did their pick change?" is true on every poll and the grid respawns forever.
+	local function kartIdFor(p: Player): string
+		return TutorialConfig.forcedKartFor(p) or DataService:Get(p, "EquippedKart") or FALLBACK_KART
+	end
+
 	local function spawnKartFor(p: Player, floor: CFrame, teamTag: string): Model?
-		local kartId = DataService:Get(p, "EquippedKart") or FALLBACK_KART
+		local kartId = kartIdFor(p)
 		local model = KartService:SpawnFor(p, kartId, floor)
 		if model then
 			model:SetAttribute("TeamId", teamTag)
@@ -576,15 +678,32 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 		end
 		MatchLog.event(id, "grid spawned: %d/%d placed @ %s", placed, #ordered, tostring(pads[1] and pads[1].Position))
 		-- Fill the rest of the grid with AI racers, held on the line until the countdown's GO. The
-		-- checkpoints only set the grid facing + fall plane — bots STEER by road-sensing, not by them.
+		-- checkpoints only set the grid facing + fall plane — bots STEER off the map's road path, not by them.
 		-- Bots start after every pad a PLAYER claimed, not after the ones that spawned successfully: a
 		-- failed kart still owns its pad (spawnFloors holds it for the mid-race respawn), so counting
 		-- successes here would drop a bot on top of a player who is about to be recovered onto it.
 		if fillBots > 0 then
 			BotDriver.spawnOnPads(id, pads, #assigned + 1, fillBots, true, checkpointPositions(), botTeamIds,
-				RoadPath.read(mapHandle.gameLogic()))
+				RoadPath.read(mapHandle.gameLogic()), modeId)
+			-- The bots exist now, so their owner ids can join the sides reserved above. Everything that
+			-- scores a team (lap credit, the winning side, the podium) is keyed by userId and reads them
+			-- from here.
+			for i, bd in BotDriver.roster(id) do
+				local ti = botTeamIndex[i]
+				if ti and ti > 0 then
+					teamOf[bd.ownerId] = ti
+					table.insert(teamRoster[ti], bd.ownerId)
+				end
+				botKartIds[bd.ownerId] = bd.kartId
+				botUsers[bd.ownerId] = bd.user
+				botAvatars[bd.ownerId] = bd.avatarId
+				MatchLog.trace(id, "bot %s (%s) on team %s as %d", bd.name, bd.tier, tostring(ti), bd.ownerId)
+			end
 		end
 		gridSpawned = true
+		for _, p in members() do
+			Analytics.funnel(p, "Match", "GridSpawned")
+		end
 	end
 
 	-- During Selection the grid is already populated; if a player swaps kart in the picker, re-spawn
@@ -593,7 +712,7 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 		for _, p in members() do
 			local floor = spawnFloors[p.UserId]
 			if floor then
-				local want = DataService:Get(p, "EquippedKart") or FALLBACK_KART
+				local want = kartIdFor(p)
 				if want ~= lastSpawnKart[p.UserId] then
 					spawnKartFor(p, floor, spawnTeamTag[p.UserId] or teamTagFor(p.UserId))
 				end
@@ -763,17 +882,24 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 		local minLaps = Rewards.MinLapsForPayout or 0
 		for _, entry in results do
 			entry.lapScore = lapCredit[entry.userId] or entry.lap or 0
+			-- Surfaced to the client win screen (WinStatsController): the team to group by, and whether
+			-- this row won. Set for BOTS too, before the payout bails on them — a bot on the winning side
+			-- has to read as a winner or the podium frames the wrong karts in a 2v2.
+			local won = winnerTeam ~= nil and teamOf[entry.userId] == winnerTeam
+			entry.won = won
+			entry.teamId = teamOf[entry.userId]
 			local p = Players:GetPlayerByUserId(entry.userId)
 			if not p then
+				entry.kartId = botKartIds[entry.userId] or entry.kartId
+				entry.user = botUsers[entry.userId]
+				entry.avatarId = botAvatars[entry.userId]
+				entry.coins = 0 -- a bot row still renders on the win screen; it just earns nothing
 				continue
 			end
 			DataService:Increment(p, "Races", 1)
+			Analytics.matchPlayed(p)
 			DataService:Increment(p, "Laps", entry.lap or 0)
-			local won = winnerTeam ~= nil and teamOf[entry.userId] == winnerTeam
-			entry.won = won
-			-- Surfaced to the client win screen (WinStatsController): the team to group by and the
-			-- kart model to render in the viewport formation.
-			entry.teamId = teamOf[entry.userId]
+			-- The kart model the win screen renders in the viewport formation.
 			entry.kartId = DataService:Get(p, "EquippedKart")
 			if won then
 				DataService:Increment(p, "Wins", 1)
@@ -1056,16 +1182,30 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			end))
 
 			-- VOTE: this match's members ballot on their own candidates (scoped to members, not server-wide).
-			phase(Enums.Phase.Voting, RoundConfig.VoteTime, { candidates = candidates })
-			MatchLog.trace(id, "vote opened — ballot {%s}", table.concat(candidates, ", "))
-			local vote = VoteSession.new(members(), candidates, RoundConfig.VoteTime)
-			holdVote(vote, RoundConfig.VoteTime)
-			local winner = vote.close()
+			-- A one-map ballot is not a vote — it is a screen between the player and their race with a
+			-- single button on it, and the answer was decided when the ballot was built. The tutorial
+			-- runs exactly one map on purpose (TutorialConfig.MapBallot), so this is the path it takes.
+			local winner: string
+			if #candidates <= 1 then
+				winner = candidates[1]
+				MatchLog.event(id, "vote skipped — single candidate %s", winner)
+			else
+				phase(Enums.Phase.Voting, RoundConfig.VoteTime, { candidates = candidates })
+				MatchLog.trace(id, "vote opened — ballot {%s}", table.concat(candidates, ", "))
+				local vote = VoteSession.new(members(), candidates, RoundConfig.VoteTime)
+				holdVote(vote, RoundConfig.VoteTime)
+				winner = vote.close()
+			end
 			if dev.abort or callOffIfAbandoned("Voting") then
 				return -- nothing has been built yet; teardown just puts whoever is left back in the lobby
 			end
 			self.mapName = winner
 			MatchLog.event(id, "vote → %s", winner)
+			-- Both branches above land here -- the ballot that was voted on and the one that was skipped
+			-- for having a single candidate -- which is what makes this a step every match passes.
+			for _, p in members() do
+				Analytics.funnel(p, "Match", "MapChosen", { mapName = winner })
+			end
 
 			-- Load THIS match's own map instance at its arena slot. On a failed load, fall back to any
 			-- other candidate that loads (the slot is empty, so a duplicate translate is fine).
@@ -1090,6 +1230,32 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			-- Camera pose + grid centre framing this arena's start grid, sent to members so the match
 			-- view swings onto the real spawn (the grid centre is also the client's stream anchor).
 			local gridCamera, gridPos = GridCamera.compute(mapHandle.getSpawnParts(), mapHandle.gameLogic())
+
+			-- THE GRID, AS AN ATTRIBUTE, BEFORE ANY PHASE GOES OUT.
+			--
+			-- A client still on its boot screen cannot be told anything over a remote it has not
+			-- resolved yet, and this is exactly the case on a tutorial server: the party arrives, the
+			-- match begins on the same tick, and the players' clients are still loading. The boot screen
+			-- warms the track off this attribute (ReplicatedFirst/LoadingScreen), which replicates on its
+			-- own and does not care when the client started listening.
+			for _, p in members() do
+				p:SetAttribute("MatchGridPos", gridPos)
+			end
+
+			-- ...AND ONLY THEN THE PHASES, once the party's clients can actually receive one.
+			--
+			-- Everything from here is built for someone to look at: the ability picker, the camera on
+			-- the grid, the karts and the bots. A client still on its boot screen gets none of it — the
+			-- picker and the camera bow out under BootGate, the arena has not streamed to it (the grid
+			-- prefetch times out on it every time), and its HUD binds to a kart that appeared while it
+			-- was not listening. The resync in MatchManager repairs what it can; not starting until
+			-- there is someone there is better than repairing.
+			--
+			-- This is the tutorial server's whole problem: MatchHost begins the moment the Player
+			-- objects exist, seconds before any of their clients are dressed. It costs an ordinary match
+			-- nothing — those players have been in the lobby for minutes and pass on the first poll.
+			awaitDressedClients()
+
 			local gridFocus = mapHandle.getSpawnParts()[1]
 			MatchLog.event(id, "grid view: pads=%d pose=%s gridPos=%s focus=%s",
 				#mapHandle.getSpawnParts(), tostring(gridCamera ~= nil), tostring(gridPos),
@@ -1119,8 +1285,11 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 
 				local ready: { [number]: boolean } = {}
 				local readyConn = Network.OnServerEvent("SelectionReady"):Connect(function(p)
-					if teamOf[p.UserId] ~= nil then
+					if teamOf[p.UserId] ~= nil and not ready[p.UserId] then
 						ready[p.UserId] = true
+						-- Custom, not a step: selection times out on its own, so plenty of players race
+						-- without ever locking in and would be credited with it by the grid steps.
+						Analytics.custom(p, "MatchLoadoutLocked")
 					end
 				end)
 				local deadline = os.clock() + RoundConfig.SelectionTime
@@ -1237,7 +1406,21 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			-- Gunners are deliberately not tracked: they cross no checkpoint, and their pair's result is
 			-- mirrored onto them at the buzzer (DuoMode.mirrorResults).
 			local racers = if duo then duo.driverMembers(members()) else members()
-			lap = LapTracker.new(winner, mapHandle.gameLogic(), mapHandle.getLapDetection(), racers, send)
+			-- Bots are tracked alongside the humans: same laps, same standings, same results rows. It is
+			-- what makes an AI side a real opponent rather than a moving decoration.
+			local botRacers: { { ownerId: number, name: string } } = {}
+			for _, bd in BotDriver.roster(id) do
+				table.insert(botRacers, { ownerId = bd.ownerId, name = bd.name })
+			end
+			lap = LapTracker.new(winner, mapHandle.gameLogic(), mapHandle.getLapDetection(), racers, send, botRacers)
+			-- Pace the AI field off the same standings the scoreboard shows (BotGovernor): bots ease
+			-- off when they pull away and press when they drop back, so the race stays a race. The
+			-- mode's profile decides how tight that leash is — beginners is the tightest.
+			if fillBots > 0 then
+				lap.onStandings(function(standings)
+					BotDriver.pace(id, standings)
+				end)
+			end
 			if duo then
 				duo.startWatch()
 			end
@@ -1259,6 +1442,12 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 				local racer = Players:GetPlayerByUserId(userId)
 				if racer then
 					RaceVolts.lap(racer, lapNo - prev)
+					-- A custom event and NOT a funnel step: this is a time race, so a player who never
+					-- moves still reaches the results screen -- as a step every one of them would have
+					-- been credited with a lap by the steps that follow.
+					if prev == 0 then
+						Analytics.custom(racer, "MatchFirstLap")
+					end
 				end
 			end)
 			for _, racer in racers do
@@ -1334,13 +1523,30 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 					otScene:SetAttribute("Overtime", true)
 					otScene:SetAttribute("RaceEndsAt", workspace:GetServerTimeNow() + RoundConfig.OvertimeDuration)
 				end
-				local otDeadline = os.clock() + RoundConfig.OvertimeDuration
+				-- A mode that concedes sudden death (the tutorial) is fed how far through the window the
+				-- race is, and eases off across the run to the line rather than at the banner — see
+				-- BotDriver.concede. Every other mode's profile carries no band and this does nothing.
+				-- Only when a HUMAN is in the tie: an all-bot sudden death has nobody to concede to, and a
+				-- field easing off to decide it between themselves is just a slow lap to watch.
+				local humanContender = false
+				for _, userId in contenders do
+					if userId > 0 then
+						humanContender = true
+						break
+					end
+				end
+				local otStart = os.clock()
+				local otDeadline = otStart + RoundConfig.OvertimeDuration
 				while os.clock() < otDeadline and overtimeWinnerId == nil do
+					if humanContender then
+						BotDriver.concede(id, (os.clock() - otStart) / RoundConfig.OvertimeDuration)
+					end
 					task.wait(0.1)
 					if abandoned() then
 						break -- sudden death with one racer left is decided already
 					end
 				end
+				BotDriver.concede(id, nil)
 				MatchLog.event(id, "overtime over: winner %s", tostring(overtimeWinnerId))
 			end
 
@@ -1375,23 +1581,6 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			end
 			payout(results, if promoteId then teamOf[promoteId] else nil)
 			settleDuel(results)
-			-- Bots aren't lap-tracked, so they never make the results — but the win screen should still
-			-- show the field. Append each racer bot after the human finishers (own unique team so an FFA
-			-- board stays FFA), with its kart for the viewport. No real time/laps to report.
-			local humanCount = #results
-			for i, bd in BotDriver.roster(id) do
-				table.insert(results, {
-					userId = bd.ownerId,
-					name = "CPU " .. i,
-					kartId = bd.kartId,
-					teamId = bd.ownerId,
-					position = humanCount + i,
-					lap = 0,
-					finished = false,
-					won = false,
-					coins = 0,
-				})
-			end
 			phase(Enums.Phase.PostRace, RoundConfig.PostRaceTime, { mapName = self.mapName }, true)
 
 			-- Win screen cleanup: wipe EVERY kart's lingering ability effects / rigs / scale (not just the

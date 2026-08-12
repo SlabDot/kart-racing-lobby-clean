@@ -16,6 +16,8 @@ local Shared = ReplicatedStorage:WaitForChild("Scripts")
 
 local Network = require(Shared:WaitForChild("Network"))
 local Signal = require(Shared:WaitForChild("Signal"))
+local PolicyConfig = require(ReplicatedStorage:WaitForChild("Config"):WaitForChild("PolicyConfig"))
+local Notice = require(script:FindFirstAncestor("Controllers"):WaitForChild("Shared"):WaitForChild("Notice"))
 
 local MonetizationController = {}
 local storefront: any = nil
@@ -91,6 +93,13 @@ function MonetizationController:Init()
 	end)
 	Network.OnClientEvent("GiftValidationFailed"):Connect(function(data)
 		MonetizationController.OnGiftValidationFailed:Fire(data.ItemName, data.Reason)
+	end)
+	-- The server refused to open a Robux prompt because this account may not be offered paid random
+	-- items. Answered here rather than at the call site: every buy path goes through PromptProduct, and
+	-- a refusal that only some of them reported would leave the others looking broken.
+	Network.OnClientEvent("PolicyRefused"):Connect(function()
+		promptPending = false
+		Notice.fail(PolicyConfig.REFUSAL_TITLE, PolicyConfig.REFUSAL_BODY)
 	end)
 	Network.OnClientEvent("StorefrontUpdated"):Connect(function(updated)
 		if type(updated) ~= "table" then

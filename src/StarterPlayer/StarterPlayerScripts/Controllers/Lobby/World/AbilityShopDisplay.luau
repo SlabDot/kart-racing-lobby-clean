@@ -87,6 +87,7 @@ local function tintShine(shine: ImageLabel?, rarity: string?)
 		return
 	end
 	shine.ImageColor3 = RarityConfig.color(rarity)
+	shine.Visible = true
 end
 
 local function slotsOf(panel: BasePart): Slots?
@@ -193,6 +194,29 @@ end
 local livePanels: { [BasePart]: Slots } = {}
 local liveSlots: { [BasePart]: number } = {}
 
+-- The sheen's resting transparency, read off the art the first time a panel binds. Hover flares
+-- BELOW it rather than lifting a dimmed node up to it, so the shine reads at full authored strength
+-- from across the lobby and pointing at one is a bonus on top.
+local SHINE_HOVER_GAIN = 0.35
+local SHINE_FLARE = TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+-- Weak keys: a panel that streams out takes its Shine with it, and nothing here should hold the
+-- dead instance alive for the rest of the session.
+local shineRest: { [ImageLabel]: number } = setmetatable({}, { __mode = "k" }) :: any
+
+local function flareShine(shine: ImageLabel?, on: boolean)
+	if not shine then
+		return
+	end
+	local rest = shineRest[shine]
+	if not rest then
+		rest = shine.ImageTransparency
+		shineRest[shine] = rest
+	end
+	UIAnim.tween(shine, SHINE_FLARE, {
+		ImageTransparency = if on then math.max(0, rest - SHINE_HOVER_GAIN) else rest,
+	})
+end
+
 -- Input can stop without a MouseLeave (a menu opening drops the whole surface's CanQuery), which
 -- would leave whichever panel was hovered stuck at its hover scale. Put every live panel back.
 local function releasePanelHovers()
@@ -200,6 +224,7 @@ local function releasePanelHovers()
 		if slots.holder then
 			UIAnim.scaleTo(slots.holder :: GuiObject, 1)
 		end
+		flareShine(slots.shine, false)
 	end
 end
 
@@ -222,16 +247,21 @@ local function bind(panel: BasePart)
 	end
 	if slots.buy then
 		-- The hit area is a transparent overlay, so the motion goes on the ART under it (opts.target) --
-		-- scaling the overlay would animate nothing. The authored Shine doubles as the hover light: it
-		-- already carries the tier colour, so pointing at a panel brightens it in its OWN rarity rather
-		-- than in some generic highlight. lightDim is wide because on a wall, three studs away, a 4%
-		-- scale on its own is not a reaction anyone notices.
+		-- scaling the overlay would animate nothing. The Shine is deliberately NOT passed as a bindButton
+		-- light: those rest DIMMER than authored, and the tier sheen has to read from across the lobby.
+		-- It flares past authored on hover instead (flareShine), on top of the scale.
 		UIAnim.bindButton(slots.buy, {
 			target = slots.holder,
-			lights = if slots.shine then { slots.shine :: GuiObject } else nil,
-			lightDim = 0.45,
 			hover = 1.06,
 		})
+		slots.buy.MouseEnter:Connect(function()
+			if not WorldPanelInput.blocked() then
+				flareShine(slots.shine, true)
+			end
+		end)
+		slots.buy.MouseLeave:Connect(function()
+			flareShine(slots.shine, false)
+		end)
 		slots.buy.Activated:Connect(function()
 			if WorldPanelInput.blocked() then
 				return -- a press already in flight when a menu opened

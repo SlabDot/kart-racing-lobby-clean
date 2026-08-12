@@ -4,7 +4,8 @@
 	bottom-left Left / Right steer arrows. Each authored control is inert art, so we overlay a transparent
 	button and feed InputGather.touch (OR'd over the keyboard in the sim, exactly like the retired
 	MobileHud did). Shown only on a touch layout AND while holding a kart; MobileHudForce forces it for
-	PC testing. Fire/unstuck are not here (abilities have their own tap targets; unstuck stays on V/key).
+	PC testing. Which controls are up is the Setting_SteerMode choice (see steerMode) — in "stick" the
+	Gas / Brake frames are hidden and the joystick's Y axis drives them instead. Fire/unstuck are not here (abilities have their own tap targets; unstuck stays on V/key).
 ]]
 
 local Players = game:GetService("Players")
@@ -20,11 +21,17 @@ local TouchControls = {}
 
 local player = Players.LocalPlayer
 
--- Steer input style. Joystick is the default on touch; the ‹ › arrows are the alternative. A future
--- Settings toggle just writes player:SetAttribute("SteerMode", "joystick"/"arrows") and this reacts.
+-- Steer input style, from Settings > Controls (Setting_SteerMode). The bare `SteerMode` attribute stays
+-- readable as a dev override so a mode can be tried from the command bar without the panel.
+--   joystick — steering stick + Gas / Brake / Drift buttons (default)
+--   stick    — one two-axis stick drives AND pedals; only Drift stays a button
+--   arrows   — ‹ › steer buttons + the same pedals
+local SETTING_ATTR = "Setting_SteerMode"
+local MODES = { joystick = true, stick = true, arrows = true }
+
 local function steerMode(): string
-	local m = player:GetAttribute("SteerMode")
-	return if m == "arrows" then "arrows" else "joystick"
+	local m = player:GetAttribute("SteerMode") or player:GetAttribute(SETTING_ATTR)
+	return if typeof(m) == "string" and MODES[m] then m else "joystick"
 end
 
 local held = { left = false, right = false }
@@ -141,6 +148,35 @@ local function bindHold(frame: Frame, onDown: () -> (), onUp: () -> ())
 	end)
 end
 
+-- The on-screen button a KeybindConfig action is pressed with, for anything that needs to POINT at a
+-- control rather than name a key — the tutorial on a phone, where a key cap would be a lie (KeyHint
+-- refuses there outright). nil when this action has no touch control, which is the honest answer for
+-- `slow`: the pad authors no handbrake.
+-- Lives here because this module already owns the mapping from an action to the frame it binds; the
+-- names below are the same ones mount() looks up, so a rename breaks one file rather than two.
+local TOUCH_CONTROL: { [string]: { frame: string, child: string } } = {
+	throttle = { frame = "MobileControls", child = "Gas" },
+	brake = { frame = "MobileControls", child = "Brake" },
+	drift = { frame = "MobileControls", child = "Drift" },
+	steerLeft = { frame = "MobileSteer", child = "Left" },
+	steerRight = { frame = "MobileSteer", child = "Right" },
+}
+
+function TouchControls.controlFor(action: string): GuiObject?
+	local entry = TOUCH_CONTROL[action]
+	if not entry then
+		return nil
+	end
+	local parent = if entry.frame == "MobileSteer" then arrowsFrame else buttonsFrame
+	-- Visible, not merely present: the steering arrows are hidden outright in joystick mode, and a
+	-- pointer parked on a hidden frame is an icon floating over the road pointing at nothing.
+	if not (parent and parent.Visible) then
+		return nil
+	end
+	local f = parent:FindFirstChild(entry.child)
+	return if f and f:IsA("GuiObject") and f.Visible then f else nil
+end
+
 function TouchControls.mount(ctx: any)
 	buttonsFrame = ctx.find("MobileControls") :: GuiObject?
 	arrowsFrame = ctx.find("MobileSteer") :: GuiObject?
@@ -221,15 +257,57 @@ function TouchControls.mount(ctx: any)
 		end)
 	end
 
+	-- Stick mode hides Gas, and Drift must not stay parked in the upper slot with the thumb's natural
+	-- resting spot empty below it — it takes over the gas pedal's place instead. Authored values are
+	-- captured once so the other modes get the designer's layout back untouched. A UIListLayout owner
+	-- would ignore these writes and reflow on its own, which is the same outcome.
+	local driftHome = drift and {
+		Position = drift.Position,
+		AnchorPoint = drift.AnchorPoint,
+		Size = drift.Size,
+		LayoutOrder = drift.LayoutOrder,
+	}
+
+	local function placeDrift(onGasSlot: boolean)
+		if not (drift and driftHome) then
+			return
+		end
+		if onGasSlot and gas then
+			drift.Position = gas.Position
+			drift.AnchorPoint = gas.AnchorPoint
+			drift.Size = gas.Size
+			drift.LayoutOrder = gas.LayoutOrder
+		else
+			drift.Position = driftHome.Position
+			drift.AnchorPoint = driftHome.AnchorPoint
+			drift.Size = driftHome.Size
+			drift.LayoutOrder = driftHome.LayoutOrder
+		end
+	end
+
+	local lastMode: string? = nil
 	local function refresh()
 		-- isHudActive = holds a kart AND is actually driving (training or a live race) — so the pad drops
 		-- at PostRace even though the kart lingers for the podium (matches the ability bar + end screen).
 		local show = ctx.isTouch() and ctx.isHudActive()
-		local joystick = show and steerMode() == "joystick"
-		-- Gas/brake/drift are shown in both steer modes; only the steering control swaps.
+		local mode = steerMode()
+		local pedalsOnStick = mode == "stick"
 		setPad(buttonsFrame, show)
-		setPad(arrowsFrame, show and not joystick)
-		Joystick.setActive(joystick)
+		setPad(arrowsFrame, show and mode == "arrows")
+		-- Drift stays on the pad in every mode; the stick only ever takes the pedals.
+		if gas then gas.Visible = not pedalsOnStick end
+		if brake then brake.Visible = not pedalsOnStick end
+		placeDrift(pedalsOnStick)
+		-- Only on a real mode change: refresh() re-runs on every kart / zone / phase poke, and clearing
+		-- here unconditionally would drop the throttle of a thumb resting still on the stick (no
+		-- InputChanged is coming to put it back) every time one fired.
+		if pedalsOnStick and lastMode ~= nil and lastMode ~= mode then
+			-- A finger still down on Gas when the mode flips never gets its InputEnded read as a release.
+			InputGather.touch.throttle = false
+			InputGather.touch.brake = false
+		end
+		lastMode = mode
+		Joystick.setActive(show and mode ~= "arrows", pedalsOnStick)
 		InputGather.touch.active = show
 		-- Kill the built-in walk controls while our pad is up so the thumbstick/jump don't overlap it.
 		setDefaultMovement(not show)
@@ -242,6 +320,7 @@ function TouchControls.mount(ctx: any)
 	-- subscription covers what onKart + onDevice used to, plus the training/PostRace transitions.
 	ctx.onHud(refresh)
 	player:GetAttributeChangedSignal("SteerMode"):Connect(refresh)
+	player:GetAttributeChangedSignal(SETTING_ATTR):Connect(refresh)
 	-- A respawn re-enables the default controls; re-assert if we'd disabled them.
 	player.CharacterAdded:Connect(function()
 		if defaultDisabled then

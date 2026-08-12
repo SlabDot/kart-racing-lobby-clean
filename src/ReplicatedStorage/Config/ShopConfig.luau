@@ -31,13 +31,26 @@ export type Card = {
 
 export type Product = Card & {
 	product: string, -- EXACT developer-product name on the dashboard
+	-- The dashboard product id, when it is known. A PIN, not a requirement: the price lookup and the
+	-- receipt handler prefer it, so a product renamed on the dashboard keeps paying out. The purchase
+	-- prompt still resolves by name.
+	id: number?,
 	hidden: boolean?, -- still honoured on a receipt, just not listed (retired / off-menu products)
+	-- Which surface sells this row, when it is NOT the Volts shelf. A shelved row still reaches the
+	-- storefront (that is where its price comes from); it is simply not a Volt pack, so the pack cards
+	-- skip it. NOT `hidden`: hidden rows are left out of the payload entirely and would price at "…"
+	-- forever wherever they are actually sold.
+	shelf: string?,
 	grant: Grant,
 }
 
 export type Gamepass = Card & {
 	name: string, -- the key used everywhere else (HasGamepass, awards, gifting)
 	id: number, -- Roblox gamepass asset id; 0 until it exists on the dashboard
+	-- The pass this one SUPERSEDES. Owning it answers HasGamepass for the older name too, so a pass
+	-- taken off sale keeps working for the people who bought it while new buyers get the replacement
+	-- and every perk written against the old name keeps reading true.
+	replaces: string?,
 	giftProductId: number?, -- dev product at the same price; its receipt awards the pass to a friend
 	grant: Grant?, -- one-off award the first time ownership is seen (perks read HasGamepass instead)
 }
@@ -99,6 +112,39 @@ ShopConfig.Products = {
 		rarity = "Legendary",
 		grant = { volts = 2500 },
 	},
+	-- The Exclusive Skin Wheel is sold for ROBUX, one product per bulk tier -- the Basic Skin Wheel is
+	-- the Volts crate and this is the one you pay for, which is what keeps the two shelves from being
+	-- the same purchase at two prices. `shelf` keeps them off the Volts cards; the wheel card is where
+	-- they are drawn, priced from the dashboard like every other product. Until a product of the EXACT
+	-- name exists there the card reads as unavailable rather than prompting nothing.
+	{
+		product = "One Exclusive Wheel",
+		id = 3697201746,
+		title = "Exclusive Skin Wheel",
+		icon = "🎁",
+		rarity = "Epic",
+		shelf = "wheels",
+		grant = { items = { crate_gold = 1 } },
+	},
+	{
+		product = "Three Exclusive Wheels",
+		id = 3697206516,
+		title = "Exclusive Skin Wheel ×3",
+		icon = "🎁",
+		rarity = "Epic",
+		shelf = "wheels",
+		grant = { items = { crate_gold = 3 } },
+	},
+	{
+		product = "Five Exclusive Wheels",
+		id = 3697214128,
+		title = "Exclusive Skin Wheel ×5",
+		icon = "🎁",
+		tag = "BEST VALUE",
+		rarity = "Legendary",
+		shelf = "wheels",
+		grant = { items = { crate_gold = 5 } },
+	},
 	-- Retired ladders. A dashboard product cannot be deleted, only taken off sale, and an unhandled
 	-- receipt is retried forever -- so every product ever sold keeps a row here to be honoured on
 	-- arrival. `hidden` only takes it off the shelf.
@@ -142,6 +188,29 @@ ShopConfig.Gamepasses = {
 		tag = "+250 VOLTS",
 		rarity = "Legendary",
 		grant = { volts = 250, modelSkins = { "Kart5_VIP" } },
+	},
+	-- The two shop BUNDLES. Passes rather than products because everything in them is permanent, and
+	-- because a pass is the one purchase Roblox will re-award by itself if a grant is ever missed.
+	-- VIP Bundle SUPERSEDES the older VIP pass: that row stays (a pass cannot be un-sold to the people
+	-- who already bought it) and `replaces` is what makes owning the bundle answer for it.
+	{
+		name = "SlimeBundle",
+		id = 1940707516,
+		title = "Slime Bundle",
+		icon = "🟢",
+		rarity = "Epic",
+		grant = { abilities = { "SlimeThrow" }, modelSkins = { "Kart5_Slime" }, paints = { "Slime" } },
+	},
+	{
+		name = "VIPBundle",
+		id = 1941307417,
+		title = "VIP Bundle",
+		icon = "👑",
+		rarity = "Legendary",
+		replaces = "VIP",
+		-- The card's third line, the [VIP] nametag, is a ROLE and not a grant: it is something the
+		-- pass keeps being rather than something handed over once. See docs/roles-and-tags.md.
+		grant = { modelSkins = { "Kart5_VIP" }, paints = { "VIP" } },
 	},
 } :: { Gamepass }
 

@@ -18,6 +18,9 @@
 local RunService = game:GetService("RunService")
 local Workspace = game:GetService("Workspace")
 
+local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
+local PerfMode = Import("PerfMode")
+
 local SeaLifeController = {}
 
 local FISH_FOLDER = "FISH"
@@ -130,6 +133,9 @@ local function stepJelly()
 end
 
 local function step(dt: number)
+	if PerfMode.on() then
+		return
+	end
 	clock += dt
 	stepFish()
 	stepJelly()

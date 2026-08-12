@@ -15,6 +15,7 @@ local KartConfigs = require(script.Parent.Parent.Config.KartConfigs)
 local SurfaceFollow = require(script.Parent.Surface.SurfaceFollow)
 local Integrator = require(script.Parent.Step.Integrator)
 local MathUtil = require(script.Parent.Parent.Util.MathUtil)
+local LiveAttr = require(script.Parent.Parent.Util.LiveAttr)
 local SimViz = require(script.Parent.Wall.SimViz)
 
 local Tick = {}
@@ -107,7 +108,7 @@ end
 -- render side decides whether to run its OWN vertical filter from this answer, and a default that
 -- disagreed with the sim's would double-filter every grounded remote kart.
 function Tick.simSuspEnabled(): boolean
-	return workspace:GetAttribute("Kart_SimSusp") ~= false
+	return LiveAttr.bool("Kart_SimSusp", true)
 end
 
 function Tick.run(
@@ -137,11 +138,11 @@ function Tick.run(
 	-- v2 KART-vs-kart ram response (WallBounce no longer reads this — walls have one
 	-- unified path). Default ON like Kart_SimSusp so a lost place attribute can't
 	-- silently change contact feel.
-	state.wallV2 = workspace:GetAttribute("Kart_WallV2") ~= false
+	state.wallV2 = LiveAttr.bool("Kart_WallV2", true)
 	-- Mid-drift direction flip. true (default) = a locked drift flips to the opposite
 	-- key so you can S-curve without re-committing; false = Mario-Kart style, a drift
 	-- can't change direction mid-slide — release drift and re-drift to go the other way.
-	local driftFlip = workspace:GetAttribute("Kart_DriftFlip") ~= false
+	local driftFlip = LiveAttr.bool("Kart_DriftFlip", true)
 
 	-- Hitbox scale (GiantMode/MiniMode) so the ground-contact test rests the kart at
 	-- the right height; without it a scaled kart can't re-ground after going airborne.

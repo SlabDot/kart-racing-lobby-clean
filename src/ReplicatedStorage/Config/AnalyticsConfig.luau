@@ -27,19 +27,98 @@ AnalyticsConfig.Funnels = {
 		},
 	},
 
+	-- The first race. Spans two places exactly like Match does when the tutorial gets its own reserved
+	-- hub: Offered/Launched are logged in the lobby, everything from Arrived on is logged wherever the
+	-- match actually runs. Dropping off between Launched and Arrived is a failed teleport; between
+	-- Started and Finished is someone quitting mid-race.
+	-- The first race, in the order a player actually meets it. The gaps between steps are the whole
+	-- point: Started -> Go is the countdown, Go -> FirstLap is whether they can drive at all,
+	-- AbilityUsed -> Shielded is whether the ability lessons produced a player who ANSWERS rather than
+	-- one who merely pressed a card once.
+	-- EVERY STEP IS A GATE THEY CANNOT SKIP PAST, in the order they happen. That is a hard requirement,
+	-- not a style: Roblox auto-completes earlier steps when a later one lands, so a step that is merely
+	-- *possible* rather than *required* is marked done for everyone who gets past it. `AbilityUsed` and
+	-- `Shielded` used to sit here and reported 100% for exactly that reason -- anyone who reached
+	-- `Finished` backfilled them. Both are custom events now (TutorialAbilityUsed, TutorialShielded),
+	-- where a player who never did it is honestly absent.
+	Tutorial = {
+		kind = "recurring",
+		steps = {
+			"Offered", -- a first-timer's profile was seen in the lobby
+			"Launched", -- the match request was accepted
+			"TeleportIssued", -- the party was actually sent; splits "refused" from "never arrived"
+			"Arrived", -- they are in the race server (a drop here is a failed teleport)
+			"Started", -- their kart exists and the coach attached
+			"Countdown", -- they are parked on the grid with the lights running
+			"Go", -- the lights went green; a drop here means they never left the grid
+			"FirstMove", -- the kart actually moved: the one step that catches "never found the gas"
+			"FirstLap", -- they completed a lap
+			"Finished", -- the race ended with them still in it
+		},
+	},
+
+	-- The lobby beats that follow the first race (Services/Round/Tutorial/LobbyGuideService).
+	--
+	-- ITS OWN FUNNEL, not four more Tutorial steps, and the reason is mechanical rather than editorial.
+	-- A recurring step greater than 1 with no open session is silently dropped, and a session belongs
+	-- to the server that opened it. Tutorial's opens on the hub at `Offered`; these beats run after a
+	-- round trip through a reserved match server, so as Tutorial steps they would have logged nothing
+	-- at all on the teleport path. Starting at step 1 here means the session opens on whichever lobby
+	-- server the player is actually standing in.
+	--
+	-- The cost is that the race-to-lobby drop is a join across two funnels rather than one ladder.
+	LobbyGuide = {
+		kind = "recurring",
+		steps = {
+			"Merchant", -- the arrow to Armin's shelf went up
+			"Bought", -- they bought Mini Mode: they now own something they chose
+			"Queue", -- the arrow to the queue pads went up
+			"Queued", -- they stood on a pad; onboarding has handed off to the game loop
+		},
+	},
+
+	-- Getting IN. Every step is a thing that must happen before the player can do anything, so the
+	-- drop-off between any two is a load they didn't wait out. Deliberately carries no fields: the one
+	-- breakdown worth having here is device (a phone loads nothing like a PC), but device is reported
+	-- BY the client and lands mid-boot, so at step 1 it is still "unknown" -- and breakdowns are
+	-- computed from step 1 only. The device cut lives on the SessionEnd event instead, where it is
+	-- always known. Leaving is NOT a step here; see Analytics.SessionEnd for why it can't be.
+	Session = {
+		kind = "recurring",
+		steps = {
+			"Joined", -- the connection landed; the server can see them
+			"ProfileLoaded", -- their data came back (a drop here is a DataStore stall)
+			"CharacterSpawned", -- they exist in the world
+			"ScreenLifted", -- the boot overlay came down: controllers up, authored UI dressed
+		},
+	},
+
 	-- The core loop, and the only funnel that spans two places: steps 1-3 run in the lobby, 4-8 on
 	-- the reserved match server. The session id rides on TeleportData so both halves join up.
 	Match = {
 		kind = "recurring",
 		steps = {
-			"QueuePad",
-			"QueueFull",
-			"TeleportIssued",
-			"MatchArrived",
-			"GridSelection",
-			"RaceStart",
-			"RaceFinish",
-			"ResultsSeen",
+			-- Gates only, in the order they happen -- see "A step must be a gate" in docs/analytics.md.
+			-- Things a player can reach the results screen WITHOUT doing are custom events instead:
+			-- MatchFirstLap (you can sit still all race), MatchLoadoutLocked (selection can time out),
+			-- MatchOvertime. Map VOTING is likewise not a step: a single-candidate ballot skips the
+			-- phase entirely, so it would read as complete for those matches anyway.
+			"QueuePad", -- standing on a pad; this is what OPENS the session
+			"QueueFull", -- the queue committed to starting (roster full, or everyone pressed ready)
+			"TeleportIssued", -- the party was sent
+			"MatchArrived", -- they are on the match server
+			"MapChosen", -- the ballot resolved (or was skipped for a single candidate)
+			"GridSelection", -- the kart + ability picker opened
+			"GridSpawned", -- karts are on the grid
+			"MapLoaded", -- everyone's track finished streaming in
+			"CountdownStart", -- lights running
+			"RaceStart", -- the racing phase began
+			"RaceFinish", -- the race ended with them still in it
+			"ResultsSeen", -- the post-race phase reached them
+			-- Past the finish, so nothing below backfills anything above: these are the CONTINUATION
+			-- tail, and are honest precisely because they are last.
+			"RematchOffered",
+			"Requeued", -- they went again, by rematch or by re-entering the queue
 		},
 	},
 
@@ -84,6 +163,10 @@ AnalyticsConfig.Funnels = {
 AnalyticsConfig.ClientSteps = {
 	Purchase = { ShopOpened = true, ItemViewed = true },
 	Garage = { KartSelected = true, SkinPreviewed = true },
+	-- The moment the boot overlay is actually gone is only observable on the client. Safe to trust: a
+	-- client that lies about it can only make its own loading look better or worse, and it implies no
+	-- purchase, reward or race result.
+	Session = { ScreenLifted = true },
 }
 
 -- Custom-field values are capped at 8000 unique COMBINATIONS across the whole experience, so a
@@ -162,6 +245,25 @@ AnalyticsConfig.LevelScope = table.freeze({
 	Account = "account",
 	Kart = "kart",
 })
+
+-- The furthest Session step a leaving player reached, as the SessionEnd dimension. The values ARE the
+-- Session step names above, plus this one for a player gone before the funnel opened at all.
+AnalyticsConfig.SESSION_STAGE_NONE = "Connecting"
+
+-- Buckets a per-session count into a closed set. A raw count is a dimension with no ceiling, and the
+-- 8000-unique-combination budget is experience-wide -- one unbucketed integer crossed with two other
+-- fields eats it. The low numbers are exact because that is where the interesting answer is: nobody
+-- needs 7 told apart from 8, everybody needs 0 told apart from 1.
+function AnalyticsConfig.countBucket(n: number): string
+	if n <= 2 then
+		return tostring(math.max(0, math.floor(n)))
+	elseif n <= 5 then
+		return "3-5"
+	elseif n <= 10 then
+		return "6-10"
+	end
+	return "11+"
+end
 
 -- Client -> server funnel-step reports per second. A shop tab flick is a couple of steps; anything
 -- past this is a client with a loop in it.

@@ -19,6 +19,7 @@ local BootGate = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChil
 local MatchBackdrop = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("MatchBackdrop"))
 local Transitions = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("Transitions"))
 local UIAnim = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("UIAnim"))
+local TutorialConfig = require(game:GetService("ReplicatedStorage"):WaitForChild("Config"):WaitForChild("TutorialConfig"))
 local UiSound = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("UiSound"))
 local GamepadNav = require(script.Parent.Parent:WaitForChild("System"):WaitForChild("GamepadNavController"))
 local InputGather = require(script.Parent.Parent:WaitForChild("KartController"):WaitForChild("Input"):WaitForChild("InputGather"))
@@ -57,6 +58,12 @@ local titleLabel: TextLabel? = nil
 local titleShadow: TextLabel? = nil
 local lastShownSecond: number? = nil
 local tiles: { Tile } = {}
+-- Attention pulse on ONE map tile (the tutorial's). Same rule as the ability picker: point at the
+-- authored tile the player is about to click rather than drawing anything over it. Gentle, because
+-- the headline countdown beside it is already applying pressure.
+local HIGHLIGHT_SCALE = 1.05
+local HIGHLIGHT_PERIOD = 0.95
+local highlightStop: (() -> ())? = nil
 
 -- True only when the authored MapVoting screen bound; guards Start.
 local enabled = false
@@ -138,7 +145,15 @@ local function paintTileLight(t: Tile, immediate: boolean?)
 	end
 end
 
+-- Forward declared: setSelected calls it and is defined first, and without this the name inside
+-- setSelected resolves to a GLOBAL rather than to the local declared further down — nil, at the exact
+-- moment a player picks a map.
+local highlightTile: (candidateId: string?) -> ()
+
 local function setSelected(id: string?)
+	if id then
+		highlightTile(nil) -- took the hint (or picked another); stop pointing either way
+	end
 	local changed = currentVote ~= id
 	currentVote = id
 	for _, t in tiles do
@@ -259,6 +274,34 @@ local function setVoters(tile: Tile, userIds: { number })
 	tile.shownVoters = fresh
 end
 
+-- nil clears. Safe before the tiles exist and safe to call twice; the previous pulse is always
+-- stopped first, or a re-open would leave two tweens fighting over one frame's size.
+function highlightTile(candidateId: string?)
+	if highlightStop then
+		highlightStop()
+		highlightStop = nil
+	end
+	if not candidateId then
+		return
+	end
+	for _, t in tiles do
+		if t.candidateId == candidateId then
+			highlightStop = UIAnim.pulse(t.frame, HIGHLIGHT_SCALE, HIGHLIGHT_PERIOD)
+			return
+		end
+	end
+end
+
+-- After the tiles are populated: point at the tutorial's recommended map. Not on a ballot that
+-- doesn't contain it, and never for a normal match.
+local function applyTutorialHint()
+	if Players.LocalPlayer:GetAttribute("InTutorial") ~= true then
+		highlightTile(nil)
+		return
+	end
+	highlightTile(TutorialConfig.MapName)
+end
+
 local function onOpenVote(payload: any)
 	-- Don't pop the vote grid under the join loading screen; BootGate.onRelease re-syncs so a vote
 	-- in progress opens then, with the server's remaining time.
@@ -327,6 +370,7 @@ local function onOpenVote(payload: any)
 	-- cast while the lobby is still choosing where to race.
 	GamepadNav.claimPointer()
 	InputGather.uiLocked = true
+	applyTutorialHint() -- tiles exist now; point at the tutorial's map
 end
 
 -- Everyone has voted, so the server cut the ballot short. The countdown loop reads voteEndsAt, so
@@ -375,6 +419,7 @@ end
 -- Guarded on isOpen so the zone backstop and a resolve can't both release: MatchBackdrop is
 -- refcounted, and a second hide() would steal the selection screen's scrim.
 local function releaseVote()
+	highlightTile(nil)
 	-- Cleared BEFORE the isOpen guard, like the training picker's close: these two are GLOBAL state, not
 	-- this screen's, so a release arriving when the vote is already down (the zone backstop, a second
 	-- resolve) is exactly when a leaked pointer or a stuck input lock needs clearing. The Selection
@@ -398,6 +443,7 @@ end
 -- state -- it fills exactly the gap it used to fall into.
 
 local function onVoteResolved(winner: string)
+	highlightTile(nil) -- the winner animation owns the tiles now; a pulse under it reads as a glitch
 	setSelected(winner)
 	-- The old code called releaseVote() on the very next line, so the "flash the winner" it claimed to
 	-- do was torn down in the same frame and no player ever saw which map won. Hold it, celebrate it,

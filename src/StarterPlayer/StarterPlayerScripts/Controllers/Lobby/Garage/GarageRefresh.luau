@@ -645,7 +645,11 @@ end
 
 -- The focused paint is a locked one worth a BUY panel? (owned paints / Default stay on the kart view.)
 local function lockedPaintFocus(): { name: string, color: Color3, price: number }?
-	if S.subMode ~= "paint" or S.selectedSkin == "Default" or Data.ownsSkin(S.selectedSkin) then
+	-- Scoped to the kart on screen: a paint won for ONE kart is still locked on every other, and the
+	-- BUY panel is how it gets unlocked everywhere.
+	local onKart = S.currentKart()
+	if S.subMode ~= "paint" or S.selectedSkin == "Default"
+		or Data.ownsSkin(S.selectedSkin, onKart and onKart.Id) then
 		return nil
 	end
 	local s = KartShopConfig.skinById(S.selectedSkin)

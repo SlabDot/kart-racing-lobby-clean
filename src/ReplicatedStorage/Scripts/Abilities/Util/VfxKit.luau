@@ -160,11 +160,22 @@ function VfxKit.draw(c: any, entry: any, victims: { any })
 	end
 end
 
+-- Where a full-screen victim overlay sits. UNDER the race HUD, deliberately: these used to be at 50,
+-- above everything, so a face full of slime hid the ability bar — including the one card that would
+-- have got it off your screen. An overlay is allowed to obscure the WORLD; it is never allowed to
+-- obscure the controls. InGameHud raises its own container above this (see AbilitySlots.mount), and
+-- the pair only make sense read together.
+VfxKit.VICTIM_OVERLAY_ORDER = 12
+
 -- Full-screen overlays a victim wears (slime, smoke, brake flash). They live only on the victim's
 -- own client, so tagging them is enough for Shield to wipe every one when the bubble goes up —
 -- an ability that no longer affects you must not still be blinding you.
+-- Also stamps the shared DisplayOrder, so a new overlay cannot reintroduce the bug by picking its own.
 function VfxKit.markVictimOverlay(gui: Instance)
 	CollectionService:AddTag(gui, VICTIM_OVERLAY_TAG)
+	if gui:IsA("ScreenGui") then
+		gui.DisplayOrder = VfxKit.VICTIM_OVERLAY_ORDER
+	end
 end
 
 function VfxKit.clearVictimOverlays()

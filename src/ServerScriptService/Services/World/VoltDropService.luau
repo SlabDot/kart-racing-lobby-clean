@@ -25,7 +25,7 @@ local Debris = game:GetService("Debris")
 local Config = require(ReplicatedStorage.Config.VoltDropConfig)
 local AnalyticsConfig = require(ReplicatedStorage.Config.AnalyticsConfig)
 local MatchScene = require(ReplicatedStorage.Scripts.MatchScene)
-local RoadPath = require(ServerScriptService.Services.Round.Race.RoadPath)
+local RoadPath = require(ReplicatedStorage.Scripts.RoadPath)
 local KartRegistry = require(ServerScriptService.Services.KartService.Registry)
 local Import = require(script:FindFirstAncestor("Services").Import)
 

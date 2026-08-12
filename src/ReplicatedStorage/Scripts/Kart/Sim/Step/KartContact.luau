@@ -11,6 +11,7 @@
 local CollectionService = game:GetService("CollectionService")
 local KartConfigs = require(script.Parent.Parent.Parent.Config.KartConfigs)
 local MathUtil = require(script.Parent.Parent.Parent.Util.MathUtil)
+local LiveAttr = require(script.Parent.Parent.Parent.Util.LiveAttr)
 local Wallcast = require(script.Parent.Parent.Wall.Wallcast)
 local WallClassify = require(script.Parent.Parent.Wall.WallClassify)
 local forwardFromYaw = MathUtil.forwardFromYaw
@@ -29,6 +30,21 @@ local RAM_KNOCKBACK_PER_CLOSING = 1.4
 local RAM_KNOCKBACK_MIN = 35
 local RAM_KNOCKBACK_MAX = 110
 local RAM_VICTIM_STUN_V2 = 3
+
+-- A ram opts out of the bump clamps so it can fling and redirect freely, but the knockback still
+-- lands as velocity, and a ram taken from BEHIND points it straight down the road: at full
+-- RAM_KNOCKBACK_MAX that was +110 studs/s of free speed off one bot contact (130 -> 240 on the HUD),
+-- which reads as a boost pad rather than a hit. The heading swing stays unclamped -- only the SPEED
+-- one ram may add is ceilinged, a shade over KartBumpMaxSpeedGain: a ram is meant to be felt as a
+-- shove off your line, and any real forward payout from it turns into free lap time.
+local RAM_MAX_SPEED_GAIN = 15
+
+-- How long after taking a fling before another ram may fling us. RAM_VICTIM_STUN_V2 is the ONLY
+-- thing that used to space them, and 3 ticks is 0.05s: a rammer whose window runs 2.6s and who stays
+-- overlapping re-flung the victim ~20 times a second, each one adding speed on top of the last. The
+-- ceiling above bounds a single hit; this bounds the train. Contacts inside the window aren't
+-- ignored -- they fall through to the ordinary bump path and its much tighter clamps.
+local RAM_REFRACTORY = 1.2
 
 local KartContact = {}
 
@@ -62,14 +78,19 @@ function KartContact.resolve(
 		-- Battering ram (Drift+Nitro): shrug off ALL kart contact (no impulse,
 		-- separation, or stun) so we plow through. The other kart is still knocked
 		-- away by our boost speed on its own client.
-		local iAmRamming = state.ramUntil ~= nil and workspace:GetServerTimeNow() < (state.ramUntil :: number)
+		local now = workspace:GetServerTimeNow()
+			local iAmRamming = state.ramUntil ~= nil and now < (state.ramUntil :: number)
 		-- Start-line grace (RoundConfig.StartNoBumpTime): separation still resolves, so nobody drives
 		-- through anybody, but no impulse/stun/ram -- the whole grid arriving at turn 1 together would
 		-- otherwise chain-react into the walls. collidedThisTick stays false, so no thud/sparks either.
-		local softContact = state.noBumpUntil ~= nil and workspace:GetServerTimeNow() < (state.noBumpUntil :: number)
+		-- Tuning.KartBumpForce puts EVERY contact on that same path, for the whole race. Read as
+		-- opt-IN (`== true`, not `~= false`) so a stats table that never carried the key fails to
+		-- "no force" -- the state this is meant to be in -- rather than silently doing nothing.
+		local softContact = stats.KartBumpForce ~= true
+			or (state.noBumpUntil ~= nil and now < (state.noBumpUntil :: number))
 		local fwdSelf = forwardFromYaw(prevYaw)
 		local rightSelfX, rightSelfZ = fwdSelf.Z, -fwdSelf.X
-		local logBounce = workspace:GetAttribute("Kart_BounceLog") == true
+		local logBounce = LiveAttr.bool("Kart_BounceLog", false)
 		local seenAnyProbe = false
 		local seenAnyInfo = false
 		-- A ram is meant to fling, so it opts out of the bump clamps below.
@@ -105,8 +126,9 @@ function KartContact.resolve(
 			local nz = nzRaw / nMag
 			-- Hit by a battering ram: fling away along the normal + stun regardless
 			-- of closing speed (skip the normal bump). Gated on not-already-stunned
-			-- so it launches once instead of compounding as the rammer passes through.
-			if info.ramming and not softContact and state.bounceStunTicksRemaining == 0 then
+			-- and on RAM_REFRACTORY, so it launches once instead of compounding while the rammer sits on us.
+			if info.ramming and not softContact and state.bounceStunTicksRemaining == 0
+					and now >= (state.ramHitUntil or 0) then
 				local knock = RAM_KNOCKBACK
 				local stun = RAM_VICTIM_STUN
 				local closing = -((selfVxPre - info.velocity.X) * nx + (selfVzPre - info.velocity.Z) * nz)
@@ -121,6 +143,7 @@ function KartContact.resolve(
 				state.collidedThisTick = true
 				state.collisionImpactSpeed = math.max(state.collisionImpactSpeed or 0, closing)
 				state.bounceStunTicksRemaining = stun
+				state.ramHitUntil = now + RAM_REFRACTORY
 				rammed = true
 				continue
 			end
@@ -209,12 +232,22 @@ function KartContact.resolve(
 						end
 					end
 					local keep = if rammed then 0 else (stats.KartBumpSpeedKeep or 0)
-					state.velocity = math.max(newSpeed, vBeforeSpeed * keep)
+					-- The COMPONENT along the heading we ended up with, not the magnitude of the
+					-- post-impulse vector: with the redirect clamped above, taking the magnitude turns
+					-- the discarded lateral energy into forward speed. Clip a kart at 140 with a 60
+					-- sideways shove and you drove away at 152 — faster than you arrived, still pointed
+					-- where you were going. An unclamped bump projects onto its own direction and is
+					-- unchanged, so only the clipped case moves.
+					local finalFwd = forwardFromYaw(newDir)
+					local along = vx * finalFwd.X + vz * finalFwd.Z
+					local gainCap = if rammed then RAM_MAX_SPEED_GAIN else (stats.KartBumpMaxSpeedGain or 0)
+					along = math.min(along, vBeforeSpeed + gainCap)
+					state.velocity = math.max(along, vBeforeSpeed * keep)
 					state.velDirAngle = newDir
 				else
 					state.velocity = if rammed then 0 else vBeforeSpeed * (stats.KartBumpSpeedKeep or 0)
 				end
-				if workspace:GetAttribute("Kart_BounceLog") == true then
+				if LiveAttr.bool("Kart_BounceLog", false) then
 					print(string.format(
 						"[KartBump] impulseMag=%7.1f dv=%6.1f sideness=%.2f vBefore=%6.1f vAfter=%6.1f  (Rk=%.2f stun=%d mass=%.1f)",
 						impulseMag, dvMag, sideness, vBeforeSpeed, state.velocity,

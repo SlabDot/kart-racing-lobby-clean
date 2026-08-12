@@ -10,6 +10,7 @@ local Wallcast = S.Wallcast
 local WallProbe = S.WallProbe
 local Steering = S.Steering
 local DebugFlags = S.DebugFlags
+local LiveAttr = S.LiveAttr
 local SPIN_STEER_MULT = S.SPIN_STEER_MULT
 local ACCEL_LAUNCH_MULT = S.ACCEL_LAUNCH_MULT
 local ACCEL_TOP_MULT = S.ACCEL_TOP_MULT
@@ -55,8 +56,7 @@ local SURFACE_MULT_FALL_RATE = 0.15
 -- Live suspension tuning override (per-authority: own kart reads the client's attr, bots read
 -- the server's). Absent -> the frozen stat. Same pattern as Kart_SuspGroundTau.
 local function readSuspNum(attr: string, default: number): number
-	local v = workspace:GetAttribute(attr)
-	return if typeof(v) == "number" then v else default
+	return LiveAttr.num(attr, default)
 end
 
 local GroundedStep = {}
@@ -163,11 +163,17 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 				state.sustainBonus + stats.SustainBoostRampUpRate * dt
 			)
 		end
-	else
+	elseif not state.drift then
 		state.sustainTimer = 0
 		state.sustainBonus = math.max(0, state.sustainBonus - stats.SustainBoostRampDownRate * dt)
 	end
-	local topSpeed = (stats.BaseTopSpeed + boostBonus + state.sustainBonus + state.catchupBonus) * coinFactor * speedMult
+	-- Drifting is the fast line, not a tax on it: the slide holds its earned sustain
+	-- (frozen above, like airtime) and stacks a tier-scaled bonus on top. Mirrored in
+	-- Kart/TopSpeed for the speedometer and the bots.
+	local driftBonus = if state.drift
+		then stats.DriftTopSpeedBonus + stats.DriftTopSpeedBonusPerTier * state.driftTier
+		else 0
+	local topSpeed = (stats.BaseTopSpeed + boostBonus + driftBonus + state.sustainBonus + state.catchupBonus) * coinFactor * speedMult
 	local v = state.velocity
 	-- Surface grip: scales how fast the kart bleeds/brakes to a stop. < 1 on loose
 	-- surfaces (sand/ice) so you slide and take longer to stop; 1 on road.
@@ -184,6 +190,9 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 		accelCurve = launch + (top - launch) * speedFrac
 	end
 	local accel = stats.BaseAccel * accelMult * accelCurve * (1 + state.catchupAccel)
+	if state.drift then
+		accel = accel * stats.DriftAccelMult
+	end
 
 	-- CutTheBrakes: while brakesCut is set, brake input is dead -- the kart only
 	-- coasts down via rolling friction, never hard-brakes or reverses. Throttle
@@ -262,10 +271,7 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 					-- so anything past ~8.5deg is unclimbable and the kart just slides back down. Real
 					-- tyres hold far more than that. Live Kart_RampRollbackMult so it can be dialed
 					-- without a resync; 0 = no rollback, 1 = the old frictionless pull.
-					local rbMult = workspace:GetAttribute("Kart_RampRollbackMult")
-					if typeof(rbMult) ~= "number" then
-						rbMult = stats.RampRollbackMultiplier
-					end
+					local rbMult = LiveAttr.num("Kart_RampRollbackMult", stats.RampRollbackMultiplier)
 					local accel = stats.Gravity * math.sin(slopeAngle) * rbMult
 					v = v + accel * along * dt
 				end
@@ -680,7 +686,7 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 			-- Fires on ANY change of support state, not just partialActive edges -- a kart frozen on one
 			-- wheel never toggles partialActive and never reaches the 2-wheel synth, so the earlier
 			-- probes were blind to exactly the case that needed watching.
-			if state.debugOwn == true and workspace:GetAttribute("Kart_TiltLog") == true then
+			if state.debugOwn == true and LiveAttr.bool("Kart_TiltLog", false) then
 				local src = surface.normalSource or "?"
 				local sig = string.format("%d|%d|%s|%s", nSup, surface.liveCount or -1, src, tostring(partialActive))
 				if sig ~= state.dbgTiltSig then
@@ -760,7 +766,7 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 				-- so a legitimate spring rebound (body at/below rest) is never rammed back into the road.
 				local aboveRest = state.chassisY - restVertical > 0
 				if groundVel < 0 and aboveRest and state.chassisYVel > groundVel
-					and workspace:GetAttribute("Kart_DownhillStick") ~= false
+					and LiveAttr.bool("Kart_DownhillStick", true)
 				then
 					state.chassisYVel = groundVel
 				end
@@ -804,7 +810,7 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 					-- past SuspSag, nSup drops to 2, and this clamp then flattens a correctly-pitched
 					-- body to 5deg -- the kart rides the hill looking level. Flat ground is unchanged
 					-- (ground gradient 0 -> the old +/-pm bound).
-					if workspace:GetAttribute("Kart_PartialTiltRelative") ~= false then
+					if LiveAttr.bool("Kart_PartialTiltRelative", true) then
 						pm += math.max(math.abs(groundPitch), math.abs(groundRoll))
 					end
 					maxPitch = math.min(maxPitch, pm)
@@ -852,7 +858,7 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 				-- alone can't match the surface, so the body separates and the gap keeps growing until
 				-- the wheels lose it entirely. Fall with the road instead.
 				if groundVel < 0 and state.chassisY - restVertical > 0 and state.chassisYVel > groundVel
-					and workspace:GetAttribute("Kart_DownhillStick") ~= false
+					and LiveAttr.bool("Kart_DownhillStick", true)
 				then
 					state.chassisYVel = groundVel
 				end
@@ -877,7 +883,7 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 			-- wheel FL/FR/BL/BR as L(ive raycast) / H(eld stale height, still counts as support for up to
 			-- WheelHoldMaxTicks) / -(miss), its ground Y, spring travel, force, then nSup + torques + the
 			-- resulting body pitch/roll. Reveals WHY a kart over an edge tilts (held wheels keeping nSup=4).
-			if state.debugOwn == true and workspace:GetAttribute("Kart_WHEEL_LOG") == true then
+			if state.debugOwn == true and LiveAttr.bool("Kart_WHEEL_LOG", false) then
 				local wl = surface.wheelLive
 				local wgy = surface.wheelGroundY
 				local names = { "FL", "FR", "BL", "BR" }
@@ -890,7 +896,7 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 				print(string.format("[WHEEL] t=%d nSup=%d | %s | pitchT=%+.0f rollT=%+.0f -> pitch=%+.3f roll=%+.3f chY=%.2f chYVel=%+.2f",
 					input.tick, nSup, table.concat(parts, "  "), pitchTorque, rollTorque, state.chassisPitch, state.chassisRoll, state.chassisY, state.chassisYVel))
 			end
-			local forceLog = workspace:GetAttribute("Kart_SUSP_LOG") == true
+			local forceLog = LiveAttr.bool("Kart_SUSP_LOG", false)
 			if forceLog and state.debugOwn == true
 				and (state.rampTickCount <= 12 or input.tick % 3 == 0)
 			then

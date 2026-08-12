@@ -62,9 +62,11 @@ local CollisionFX = Import("CollisionFX")
 local KartFace = Import("KartFace")
 local KartFumes = Import("KartFumes")
 local TankSlam = Import("TankSlam")
+local DriftRepel = Import("DriftRepel")
 local KartHaptics = Import("KartHaptics")
 local SkateHop = Import("SkateHop")
 local RemoteContactProvider = require(script.Parent:WaitForChild("RemoteContactProvider"))
+local KartPoseCache = require(script.Parent:WaitForChild("KartPoseCache"))
 local KartDebug = Import("KartDebug")
 local OwnKartViewUnstuck = require(script.Parent:WaitForChild("OwnKartView_Unstuck"))
 local DebugFlags = require(Kart:WaitForChild("Util"):WaitForChild("DebugFlags"))
@@ -96,12 +98,25 @@ local IMPACT_DOLLY = -2
 local IMPACT_COOLDOWN_S = 0.22
 local IMPACT_OVERRIDE_STEP = 0.25
 
--- Pose broadcast send rate (Hz). The sim ticks at 60Hz but spectators interpolate between snapshots
--- under a 100ms RENDER_DELAY buffer, so the wire rate is decoupled from both sim and render. Match
--- the server's rebroadcast rate (PoseBatcher DEFAULT_HZ): every upload then rides the very next flush
--- with uniform spacing, and 100ms holds ~3 snapshots. At 20 it was 2, so one dropped unreliable packet
--- starved the buffer and dropped the kart onto the extrapolation coast -- the judder on nearby karts.
-local POSE_SEND_HZ = 30
+-- POSE UPLOAD: every sim tick, with no rate limiter of our own. PoseBatcher's contract (read its
+-- header) is ENQUEUE FREELY -- the server rebroadcasts at its own rate and keeps the newest pose per
+-- kart, so a sender that outruns the flush costs the WIRE nothing and hands every flush a fresh pose.
+--
+-- This used to throttle to 30Hz to "match the server's rebroadcast rate", which is the one rate it must
+-- not be, and it is why bots looked smooth and players did not. Two independent 30Hz clocks BEAT: some
+-- flush intervals caught two uploads (latest-wins threw one away) and some caught none at all, so a
+-- player's snapshot stream carried 66ms holes while a bot -- which enqueues every server frame -- was
+-- delivered perfectly evenly. A hole is exactly what puts a remote kart on the extrapolation coast, and
+-- the correction when the next pose lands is the stutter. The viewer cannot fix this: it sizes its
+-- buffer off BATCH arrival, which was regular the whole time.
+--
+-- Worse on a phone, which is where it was reported: the old throttle compared os.clock() while the
+-- stamps are SIM instants, so at 30 fps two ticks ran inside one frame with near-identical real time
+-- and the second was skipped -- sim-time spacing alternating 33/50ms, jitter the sender manufactured
+-- for itself with a perfect connection.
+--
+-- Cost is upstream only (one small packet per tick per driver, and the server's own inbound work
+-- doubles -- PoseGuard.POSE_RATE_HZ is sized for it). Downstream is untouched: still one 30Hz batch.
 
 -- High-frequency driver-to-server pose updates, buffer-packed via Blink (Net).
 local Net = require(ReplicatedStorage:WaitForChild("Net"))
@@ -189,11 +204,9 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 	-- Monotonic outbound pose sequence; spectators discard out-of-order broadcasts
 	-- (KartPoseBroadcast is Unreliable).
 	local outSeq = 0
-	-- Pose send throttle (POSE_SEND_HZ). The sim runs at 60Hz but we only fire a subset
-	-- of ticks to the server. collidedPending OR-latches the collision flag across the
-	-- skipped ticks so a hit landing on a non-send tick still rides the next packet
-	-- (spectators trigger CollisionFX off it) instead of being dropped.
-	local lastPoseSendAt = 0
+	-- OR-latches the collision flag until it has actually been sent. Every tick uploads now, so this
+	-- only ever covers a tick the send was skipped on (no kart, no state) -- but the flag is an EVENT
+	-- and spectators trigger CollisionFX off it, so losing one is losing the hit.
 	local collidedPending = false
 
 	-- Wall-hit / collision pulse counters: spectators trigger one-frame VFX on the
@@ -237,26 +250,43 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 	-- a function defined at this point sees it as a nil global -- it compiles and then throws.
 	local groundedVertRate = 0
 
+	-- An attribute write is an engine round-trip plus a changed-signal fan-out, and every attribute
+	-- below is re-published at 60Hz while its value sits still for seconds. Compare first.
+	--
+	-- Seeded from what is ALREADY on the model, not from nil: the value we are about to skip writing
+	-- may be sitting there from the server or a previous mount, and a cache that assumed "unwritten
+	-- means absent" would leave a stale WallRideNormal in place for the rest of the race.
+	local publishedAttrs: { [string]: any } = {}
+	local attrSeeded: { [string]: boolean } = {}
+	local function setIfChanged(name: string, value: any)
+		if not attrSeeded[name] then
+			attrSeeded[name] = true
+			publishedAttrs[name] = kartModel:GetAttribute(name)
+		end
+		if publishedAttrs[name] == value then return end
+		publishedAttrs[name] = value
+		kartModel:SetAttribute(name, value)
+	end
+
 	local function publishContactAttributes()
-		-- Local-only attributes for this client's RemoteContactProvider; client-set
-		-- attrs don't replicate, so cross-client pose goes via KartPoseUpdate below.
+		-- Pose goes to this client's RemoteContactProvider through KartPoseCache, not through five
+		-- SetAttribute calls a tick: it is client-local data with one client consumer, and a client
+		-- attribute write doesn't replicate anyway. Cross-client pose goes via KartPoseUpdate below.
 		local cosA = math.cos(state.velDirAngle)
 		local sinA = math.sin(state.velDirAngle)
 		local velVec = Vector3.new(-cosA * state.velocity, 0, sinA * state.velocity)
-		kartModel:SetAttribute("SnapPosition", state.position)
-		kartModel:SetAttribute("SnapYaw", state.yaw)
-		kartModel:SetAttribute("SnapVelocity", velVec)
 		-- Server clock so a spectator computes a correct time-since-snapshot.
-		kartModel:SetAttribute("SnapTimestamp", workspace:GetServerTimeNow())
-		-- Speed as a LOCAL attribute (non-replicating): the server no longer replicates it (recv hog),
-		-- so the own client publishes it for its own consumers (checkpoint arrow, Karts.getSpeed).
-		kartModel:SetAttribute("Speed", math.round(state.velocity))
-		kartModel:SetAttribute("Drifting", state.drift)
-		kartModel:SetAttribute("OnGround", state.onGround)
-		kartModel:SetAttribute("BoostActive", state.boostTimer > 0)
+		KartPoseCache.publish(kartModel, state.position, state.yaw, velVec, 0, KartPoseCache.serverNow())
+		-- The rest stay attributes: they have consumers outside this pair of modules. Written only on
+		-- CHANGE -- every one of these is a flag that holds for whole seconds at a time, so at 60Hz
+		-- the writes were ~99% re-writes of the value already there.
+		setIfChanged("Speed", math.round(state.velocity))
+		setIfChanged("Drifting", state.drift)
+		setIfChanged("OnGround", state.onGround)
+		setIfChanged("BoostActive", state.boostTimer > 0)
 		-- Wall-ride state for cosmetics and spectator mirroring; normal is the wall face.
-		kartModel:SetAttribute("WallRide", state.wallRideActive)
-		kartModel:SetAttribute("WallRideNormal", state.wallRideNormal)
+		setIfChanged("WallRide", state.wallRideActive)
+		setIfChanged("WallRideNormal", state.wallRideNormal)
 		-- Only a wall hit with real closing speed thuds/sparks; a graze or scrape along
 		-- a wall sets wallHitFlag (for slide/steer) but stays under the FX threshold, so
 		-- barely nudging a wall is silent. Spectators mirror this via the gated pulse.
@@ -291,12 +321,10 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 			collidedPending = true
 		end
 
-		-- Stream pose to the server, throttled to POSE_SEND_HZ (spectators interpolate the
-		-- gaps). Tilt is per-client cosmetic (ChassisTilt's PivotOffset), computed locally on
-		-- each spectator, not sent over the wire. A pending collision forces the flag through.
+		-- Stream this tick's pose to the server (see the upload note at the top: no throttle here, the
+		-- server's flush is the wire rate). Tilt is per-client cosmetic (ChassisTilt's PivotOffset),
+		-- computed locally on each spectator, not sent over the wire.
 		local now = os.clock()
-		if now - lastPoseSendAt < (1 / POSE_SEND_HZ) then return end
-		lastPoseSendAt = now
 
 		-- Exact 3D sim velocity for the spectator stream. Spectators used to differentiate our
 		-- quantized positions to get this, which cost them ~+-7.5 studs/s of noise on wheel spin,
@@ -323,7 +351,15 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 			-- DriftTier is u8(0..3) in the Blink schema — clamp so a transient out-of-range never asserts.
 			DriftTier = math.clamp(math.floor((state.driftTier or 0) + 0.5), 0, 3),
 			Seq = outSeq,
-			SendTime = now,
+			-- The instant this pose DESCRIBES, which is not `now`: this runs inside the fixed-step loop,
+			-- so `accumulator` seconds of real time are still unsimulated and the state is up to one sim
+			-- step (16.7 ms) old. Every spectator builds its interpolation segments, its derived yaw rate
+			-- and its measured prediction error off this stamp, so a stamp that says "now" makes the kart
+			-- appear to speed up and slow down by whatever the remainder happened to be — up to ~4 studs
+			-- at racing pace, beating against the frame rate. Stamped this way, consecutive poses land an
+			-- exact multiple of the sim step apart. Inbound maps it onto the server clock and clamps the
+			-- age, so a stamp a few ms in the past is squarely inside what that mapping expects.
+			SendTime = now - accumulator,
 		})
 		collidedPending = false
 	end
@@ -581,6 +617,8 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 	local fumesHandle = KartFumes.attach(kartModel, state)
 	-- Ground smash when a heavy kart lands from a real fall (opt-in by model name).
 	local slamHandle = TankSlam.attach(kartModel, state)
+	-- Publishes the powerslide so BounceBallController can shove loose props out of the slide.
+	local driftRepelHandle = DriftRepel.attach(kartModel, state)
 	-- Controller rumble for driving: landings, drift tiers, boosts, wall grind, off-road, revving.
 	-- OWN kart only — the pad in your hands answers to the kart you are driving, not to a rival's.
 	local hapticsHandle = KartHaptics.attach(kartModel, state)
@@ -607,6 +645,7 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 	viewTrove:Add(function() wheelTrailsHandle.detach() end)
 	viewTrove:Add(function() fumesHandle.detach() end)
 	viewTrove:Add(function() slamHandle.detach() end)
+	viewTrove:Add(function() driftRepelHandle.detach() end)
 	viewTrove:Add(function() hapticsHandle.detach() end)
 	viewTrove:Add(function() skateHopHandle.detach() end)
 	viewTrove:Add(function() revFxHandle.detach() end)
@@ -663,6 +702,8 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 	local renderY = prevPos.Y
 	local renderYVel = 0
 	local Y_TAU = 0.015
+	local KART_VEL_HZ = 30
+	local lastKartVelAt = 0
 
 	-- Welded debug "tilt rod": a thin Part welded to Body so it inherits whatever tilt
 	-- PivotTo applies, making chassis lean visible in-world. Created lazily on first P-toggle.
@@ -697,12 +738,21 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 	end
 	local lastDebugOn = false
 	local lastHitboxOn = false
+	local debugRodsOn = workspace:GetAttribute("Kart_GroundY") == true
+	local hitboxVizOn = workspace:GetAttribute("Kart_HitboxViz") == true
+	viewTrove:Connect(workspace:GetAttributeChangedSignal("Kart_GroundY"), function()
+		debugRodsOn = workspace:GetAttribute("Kart_GroundY") == true
+	end)
+	viewTrove:Connect(workspace:GetAttributeChangedSignal("Kart_HitboxViz"), function()
+		hitboxVizOn = workspace:GetAttribute("Kart_HitboxViz") == true
+	end)
 	viewTrove:Add(destroyTiltRods)
 	viewTrove:BindToRenderStep(poseBindName, Enum.RenderPriority.Camera.Value - 2, function(dt)
 		if not kartModel.Parent or not rootPart.Parent then return end
 		-- Interp phase: sim-accumulator sub-tick leftover + sub-frame time since it was
 		-- sampled. Even spacing means no per-tick velocity ripple and zero added latency.
-		local phase = (accumulator + (os.clock() - lastHeartbeatClock)) / stats.FixedDt
+		local now = os.clock()
+		local phase = (accumulator + (now - lastHeartbeatClock)) / stats.FixedDt
 		local yawDelta = MathUtil.shortestArcDelta(state.yaw, prevYaw)
 		local targetPos, renderYaw
 		if phase <= 1 then
@@ -740,19 +790,26 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 		-- Smooth world velocity from sim state (LOCAL attr, non-replicating) for cosmetic rigs that
 		-- otherwise re-differentiate render position -- differentiating the interpolated pose beats
 		-- against the 60Hz sim ticks and jitters (visible as balloon-lean wobble when turning airborne).
-		if not state.onGround then
-			local ahv = state.airHorizontalVel or Vector3.zero
-			rootPart:SetAttribute("KartVel", Vector3.new(ahv.X, state.verticalVel, ahv.Z))
-		else
-			local fwd = MathUtil.forwardFromYaw(renderYaw)
-			rootPart:SetAttribute("KartVel", Vector3.new(fwd.X * state.velocity, renderYVel, fwd.Z * state.velocity))
+		-- Written at KART_VEL_HZ rather than per frame: an attribute write is an engine round-trip
+		-- plus a changed-signal fan-out, its one consumer (BalloonRig) smooths this over LEAN_TAU,
+		-- and the sim only produces a new velocity 60 times a second anyway.
+		if now - lastKartVelAt >= 1 / KART_VEL_HZ then
+			lastKartVelAt = now
+			if not state.onGround then
+				local ahv = state.airHorizontalVel or Vector3.zero
+				rootPart:SetAttribute("KartVel", Vector3.new(ahv.X, state.verticalVel, ahv.Z))
+			else
+				local fwd = MathUtil.forwardFromYaw(renderYaw)
+				rootPart:SetAttribute("KartVel", Vector3.new(fwd.X * state.velocity, renderYVel, fwd.Z * state.velocity))
+			end
 		end
 
 		-- Show/hide the welded debug rods on the P toggle (expose ChassisTilt's PivotOffset).
-		local debugOn = workspace:GetAttribute("Kart_GroundY") == true
-		if debugOn ~= lastDebugOn then
-			lastDebugOn = debugOn
-			if debugOn then
+		-- Both flags below ride change signals rather than a per-frame GetAttribute: they are debug
+		-- toggles that are off for the entire life of a normal session.
+		if debugRodsOn ~= lastDebugOn then
+			lastDebugOn = debugRodsOn
+			if debugRodsOn then
 				ensureTiltRods()
 			else
 				destroyTiltRods()
@@ -761,7 +818,7 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 
 		-- Hitbox viz: toggle _hitboxViz transparency on workspace.Kart_HitboxViz (H key).
 		-- Local-only debug -- only touch the model on the toggle edge, not every frame.
-		local hitboxOn = workspace:GetAttribute("Kart_HitboxViz") == true
+		local hitboxOn = hitboxVizOn
 		if hitboxOn ~= lastHitboxOn then
 			lastHitboxOn = hitboxOn
 			local hitboxViz = kartModel:FindFirstChild("_hitboxViz") :: BasePart?
@@ -787,8 +844,7 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 		if not kartModel.Parent then return end
 		-- Run if either viz flag is on; each block in KartDebug.update gates itself.
 		local vizOn = DebugFlags.read("Viz")
-		local groundOn = workspace:GetAttribute("Kart_GroundY") == true
-		if not vizOn and not groundOn then return end
+		if not vizOn and not debugRodsOn then return end
 		KartDebug.update({
 			state = state,
 			stats = stats,

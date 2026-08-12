@@ -33,6 +33,7 @@ local PhysicsGuard = require(ServerScriptService.Services.Core.PhysicsGuard)
 local MatchScene = require(game:GetService("ReplicatedStorage").Scripts.MatchScene)
 local MatchLayer = require(game:GetService("ReplicatedStorage").Scripts.MatchLayer)
 local Effects = require(game:GetService("ReplicatedStorage").Scripts.Abilities.Util.Effects)
+local Karts = require(game:GetService("ReplicatedStorage").Scripts.Abilities.Util.Karts)
 
 local InteractiblePropService = {}
 
@@ -435,13 +436,14 @@ local function kartsInfo(layer: string): { KartInfo }
 		end
 		local pos = KartRegistry.positionByUserId(uid) or model:GetPivot().Position
 		local speed = math.abs(KartRegistry.velocityByModel(model) or 0)
-		local extents = model:GetExtentsSize()
 		table.insert(out, {
 			model = model,
 			uid = uid,
 			pos = pos,
 			speed = speed,
-			reach = math.max(extents.X, extents.Z) / 2,
+			-- Bodywork only: a kart wearing an ability prop (balloons, a shield shell) measures far
+			-- wider than it can actually touch, and props were being knocked from studs away.
+			reach = Karts.chassisReach(model),
 		})
 	end
 	return out

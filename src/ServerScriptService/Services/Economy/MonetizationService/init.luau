@@ -41,6 +41,7 @@ local Signal = require(Shared.Signal)
 local Network = require(Shared.Network)
 local RateLimit = require(Shared.RateLimit)
 local AnalyticsConfig = require(ReplicatedStorage.Config.AnalyticsConfig)
+local PolicyConfig = require(ReplicatedStorage.Config.PolicyConfig)
 
 local PURCHASE_RATE = 2
 local GIFT_RATE = 1
@@ -66,7 +67,7 @@ function MonetizationService:Init()
 
 	for _, name in {
 		"RequestGamepass", "RequestProduct", "GiftGamepass", "GiftProduct",
-		"ShopPaymentFinished", "ProductPurchaseStatus",
+		"ShopPaymentFinished", "ProductPurchaseStatus", "PolicyRefused",
 		"GiftSent", "GiftFailed", "GiftReceived", "GiftValidationFailed",
 	} do
 		Network.getRemoteEvent(name)
@@ -102,6 +103,13 @@ function MonetizationService:Start()
 	Network.OnServerEvent("RequestProduct"):Connect(function(player, productName)
 		if not requestProductLimit:CheckRate(player) then return end
 		if type(productName) ~= "string" then return end
+		-- The prompt itself is the offer, so a paid random item is refused BEFORE Roblox is asked to
+		-- draw one. Not funnelled as a shown prompt either: nothing was shown.
+		if PolicyConfig.isRandomProduct(productName) and PolicyConfig.restricted(player) then
+			Network:FireClient("ShopPaymentFinished", player, false)
+			Network:FireClient("PolicyRefused", player, productName)
+			return
+		end
 		Network:FireClient("ProductPurchaseStatus", player, "Begin")
 		Analytics.funnel(player, "Purchase", "PromptShown", {
 			currency = AnalyticsConfig.CURRENCY_HARD,
@@ -135,6 +143,9 @@ function MonetizationService:Start()
 				ItemType = record.ItemType,
 				ItemName = record.ItemName,
 			})
+			-- A receipt carries a product NAME, never a (kind, id), so this line says what it knows and
+			-- stays in this server.
+			Import("ChatAnnounce").giftedNamed(record.GifterName, recipient, record.ItemName)
 		end,
 		OnValidationFailed = function(gifter, itemName, reason)
 			Network:FireClient("GiftValidationFailed", gifter, {

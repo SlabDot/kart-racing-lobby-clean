@@ -7,7 +7,11 @@
 
 export type Item = {
 	name: string,
-	icon: string,
+	icon: string, -- emoji: the fallback every item has
+	-- Real art, where an item has some. An emoji is what an item wears when nobody drew it one; a row
+	-- with an `image` renders as a picture instead, and the emoji stays as the fallback for any surface
+	-- that can only draw text. Must be an Image asset id, never a Decal (a Decal renders blank).
+	image: string?,
 	rarity: string,
 	kind: string,
 	value: number, -- Volts gained when sold
@@ -29,8 +33,10 @@ ItemConfig.Items = {
 	volt_cache = { name = "Volt Cache", icon = "💰", rarity = "Common", kind = "consumable", value = 50, maxStack = 999, desc = "Pops into 50 Volts when used." },
 	scrap = { name = "Scrap", icon = "⚙️", rarity = "Common", kind = "material", value = 10, maxStack = 999, desc = "Common crafting material." },
 
-	crate_basic = { name = "Basic Crate", icon = "📦", rarity = "Common", kind = "crate", value = 0, maxStack = 999, desc = "Open for a random reward." },
-	crate_gold = { name = "Gold Crate", icon = "🎁", rarity = "Epic", kind = "crate", value = 0, maxStack = 999, desc = "Better odds at rare loot." },
+	-- The two wheels wear the SAME art the shop shelf sells them with (the cards' CanvasGroup.Icon), so
+	-- the thing you bought and the thing in your bag are recognisably one object.
+	crate_basic = { name = "Basic Skin Wheel", icon = "📦", image = "rbxassetid://132449477716346", rarity = "Rare", kind = "crate", value = 0, maxStack = 999, desc = "Spin for a random kart spray." },
+	crate_gold = { name = "Exclusive Skin Wheel", icon = "🎁", image = "rbxassetid://78795702960791", rarity = "Legendary", kind = "crate", value = 0, maxStack = 999, desc = "Spin for a random ability skin." },
 
 	sticker_flame = { name = "Flame Sticker", icon = "🔥", rarity = "Rare", kind = "cosmetic", value = 120, maxStack = 1, desc = "A fiery kart sticker." },
 	sticker_bolt = { name = "Bolt Sticker", icon = "⚡", rarity = "Rare", kind = "cosmetic", value = 120, maxStack = 1, desc = "A lightning kart sticker." },

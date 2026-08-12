@@ -75,10 +75,10 @@ local function markerFolder(): Instance?
 end
 
 local function ownerNameFor(kart: Model): string
-	local owner = kart:GetAttribute("OwnerUserId")
-	if typeof(owner) ~= "number" then return kart.Name end
-	local p = Players:GetPlayerByUserId(owner)
-	return DisplayName.clip(if p then p.DisplayName else kart.Name)
+	-- Player display name, else the AI racer's rolled one. The model name is the last resort and reads
+	-- as "Kart3" over someone's head, which is the tell the persona exists to remove.
+	local display = DisplayName.forKart(kart)
+	return DisplayName.clip(display or kart.Name)
 end
 
 type Plate = { gui: BillboardGui, label: TextLabel, friend: UIGradient, enemy: UIGradient }

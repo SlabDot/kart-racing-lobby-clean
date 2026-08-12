@@ -27,10 +27,12 @@ local AdminAuth = Import("AdminAuth")
 local QuestService = Import("QuestService")
 local AbilityConfigs = require(ReplicatedStorage.Scripts.Abilities)
 local AbilityShopConfig = require(ReplicatedStorage.Config.AbilityShopConfig)
+local TutorialConfig = require(ReplicatedStorage.Config.TutorialConfig)
 local CatalogKinds = require(ReplicatedStorage.Config.CatalogKinds)
 local AnalyticsConfig = require(ReplicatedStorage.Config.AnalyticsConfig)
 local Analytics = Import("Analytics")
 local RateLimit = require(ReplicatedStorage.Scripts.RateLimit)
+local Network = require(ReplicatedStorage.Scripts.Network)
 local AbilitySlotConfig = require(ReplicatedStorage.Scripts.Abilities.Util.AbilitySlotConfig)
 local KartAnim = require(ReplicatedStorage.Scripts.Kart.KartAnim)
 local MatchLayer = require(ReplicatedStorage.Scripts.MatchLayer)
@@ -40,7 +42,21 @@ local KartRegistry = require(ServerScriptService.Services.KartService.Registry)
 
 local AbilityService = {}
 
+-- TWO CLOCKS, NOT ONE. `cooldowns` is the ability's own recharge, owned by casting. `holds` is an
+-- external lock — the tutorial teaching one ability at a time by making the other two unavailable.
+--
+-- They used to be the same number, and that is a bug you can feel: a hold placed over a running
+-- cooldown OVERWROTE it, so a 30s lesson lock on an ability you cast 2s ago erased its real 8s
+-- recharge, and releasing that lock (a "cooldown" of zero) handed the ability straight back. The
+-- card counted 8 → jumped to 30 → decayed → jumped to 30 again as the lesson topped it up → snapped
+-- to ready. Nothing was out of sync; the VALUE was incoherent, because two systems were writing one
+-- variable with different meanings. TutorialService needed a special case to avoid wiping a cast's
+-- cooldown with its own release, which was the design telling us it was wrong.
+--
+-- Kept apart, each is simple: a hold can never shorten a recharge, a release can never grant a free
+-- press, and what gates a press (and what the bar draws) is whichever runs longer — readyAt.
 local cooldowns: { [Player]: { [string]: number } } = {}
+local holds: { [Player]: { [string]: number } } = {}
 local cooldownScale: { [Player]: number } = {} -- admin cooldown%: 1 = normal, 0 = instant
 
 -- Fired for a REAL player cast only — past every gate in tryActivate, so bots and admin force-casts
@@ -51,10 +67,13 @@ function AbilityService.onCast(fn: (player: Player, abilityId: string) -> ())
 	table.insert(castListeners, fn)
 end
 
--- Per-player throttle on the cosmetic animation relay (anti-spam). Abilities are
--- cooldown-gated server-side anyway, so legitimate traffic is ~1 per several
--- seconds; this only caps a client spamming the relay directly.
-local ANIM_RELAY_MIN_INTERVAL = 0.15
+-- Per-player throttle on the cosmetic animation relay (anti-spam). This is the ONE remote where a
+-- client packet becomes N: every admitted anim is re-fired to each other viewer in the layer, so a
+-- full grid all spamming it costs grid x (grid-1) / interval events per second — 880/s at 12 karts on
+-- the old 0.15. Abilities are cooldown-gated, and the two anims that ride this (drift-nitro spin, jump
+-- flip) can't legitimately land faster than ~1/s, so the wider window costs nothing real and cuts the
+-- worst case by 60%.
+local ANIM_RELAY_MIN_INTERVAL = 0.4
 local animRelayLast: { [Player]: number } = {}
 
 -- A mode may pin one loadout slot for as long as a player is in it (football hands out Jump and lets
@@ -65,28 +84,33 @@ function AbilityService.setSlotLockHook(fn: (Player) -> number?)
 	slotLockHook = fn
 end
 
-local function ensureEventsFolder(): Folder
-	local folder = ReplicatedStorage:FindFirstChild("Events")
-	if not folder then
-		folder = Instance.new("Folder")
-		folder.Name = "Events"
-		folder.Parent = ReplicatedStorage
-	end
-	return folder :: Folder
-end
-
 local function ensureRemote(name: string): RemoteEvent
-	local folder = ensureEventsFolder()
-	local r = folder:FindFirstChild(name)
-	if r and r:IsA("RemoteEvent") then return r end
-	local fresh = Instance.new("RemoteEvent")
-	fresh.Name = name
-	fresh.Parent = folder
-	return fresh
+	return Network.getRemoteEvent(name)
 end
 
 local function getCooldownScale(player: Player): number
 	return cooldownScale[player] or 1
+end
+
+-- THE TUTORIAL RUNS AT FULL PRICE. Two dev knobs shorten cooldowns everywhere else: AbilityConfigs
+-- clamps every cfg.Cooldown to ~0.5s in Studio (BaseCooldown keeps the declared value), and an admin
+-- can scale them to zero. Either one turns the first race into a different game from the one it is
+-- teaching -- lessons hand the bar back before the player has read the cue, and "you used it" is
+-- indistinguishable from "it recharged".
+local function cooldownFor(player: Player, cfg: any): number
+	if player:GetAttribute("InTutorial") == true then
+		-- A tutorial-only override wins where one is given (TutorialConfig.AbilityCooldowns). The first
+		-- race is paced around having the answer in hand more often than a real race allows — Shield's
+		-- live 15s leaves a beginner unable to respond for most of it — and the tutorial holds the bots
+		-- off entirely while it is down, so a long cooldown there is also a long quiet stretch.
+		-- Scoped to InTutorial, so live balance is untouched.
+		local override = TutorialConfig.AbilityCooldowns and TutorialConfig.AbilityCooldowns[cfg.Id]
+		if type(override) == "number" and override > 0 then
+			return override
+		end
+		return cfg.BaseCooldown or cfg.Cooldown
+	end
+	return cfg.Cooldown * getCooldownScale(player)
 end
 
 local function getCooldown(player: Player, id: string): number
@@ -95,12 +119,40 @@ local function getCooldown(player: Player, id: string): number
 	return pc[id] or 0
 end
 
+local function getHold(player: Player, id: string): number
+	local ph = holds[player]
+	if not ph then return 0 end
+	return ph[id] or 0
+end
+
+-- When this ability can next be cast, in os.clock. The ONE answer the gate, the mirror and the HUD
+-- all use, so none of them can describe a different slot from the others.
+local function readyAt(player: Player, id: string): number
+	return math.max(getCooldown(player, id), getHold(player, id))
+end
+
+-- Is a LESSON LOCK on this slot? The bar draws a hold as a plain veiled card with no digits: a lock
+-- has no honest countdown (the tutorial extends it for as long as the lesson runs), and a number that
+-- jumps back up as it is topped up is exactly the "unsynced cooldown" this split exists to kill.
+--
+-- ANY live hold counts, even one shorter than the recharge underneath it. Comparing the two instead
+-- (`hold > cooldown`) made the flag flip mid-lesson: cast an ability with a 24s recharge, and the 30s
+-- lock over it read as "held" until the lock decayed past 24, at which point the same locked card
+-- started showing a countdown again. Whether the tutorial is holding a slot is not a question about
+-- how long the ability takes to recharge.
+local function isHeld(player: Player, id: string): boolean
+	return getHold(player, id) > os.clock()
+end
+
 -- SPECTATOR MIRROR — a lobby spectator receives none of this player's remotes (AbilityActivateResult /
 -- AbilityCooldownSet go to the driver alone), so the loadout and its cooldowns ride the KART as
 -- attributes, which replicate to anyone the match is streamed to. Server TIME, not os.clock: the
 -- reader is another machine. Same channel LapTracker's Place/Lap already use for the Tab board.
 local SLOT_ATTR = { "Ability1", "Ability2", "Ability3" }
 local SLOT_CD_ATTR = { "Cd1Until", "Cd2Until", "Cd3Until" }
+-- nil on every ordinary race: only a tutorial hold ever sets these, so no replication is paid for a
+-- flag nothing outside the first race uses.
+local SLOT_HOLD_ATTR = { "Cd1Held", "Cd2Held", "Cd3Held" }
 
 local function kartOf(player: Player): Instance?
 	return Karts.findByOwner(player.UserId)
@@ -122,35 +174,55 @@ function AbilityService.stampLoadout(player: Player, kart: Instance?)
 		local raw = if type(loadout) == "table" then loadout[i] else nil
 		local id = if type(raw) == "string" and #raw > 0 then raw else nil
 		model:SetAttribute(attrName, id)
-		local remain = if id then getCooldown(player, id) - now else 0
+		local remain = if id then readyAt(player, id) - now else 0
 		model:SetAttribute(SLOT_CD_ATTR[i], if remain > 0 then workspace:GetServerTimeNow() + remain else nil)
+		model:SetAttribute(SLOT_HOLD_ATTR[i], if id and isHeld(player, id) then true else nil)
 	end
 end
 
 -- A bot owns no profile and no cooldown gate, so nothing on the paths above ever reaches its kart --
--- which left a spectator who cycled onto one staring at an empty row. Its single cast ability rides
--- slot 1 of the same attributes, and BotDriver re-stamps the countdown each time it fires.
-function AbilityService.stampBotLoadout(kart: Instance, abilityId: string, cdSeconds: number?)
-	kart:SetAttribute(SLOT_ATTR[1], abilityId)
-	kart:SetAttribute(SLOT_CD_ATTR[1],
-		if cdSeconds and cdSeconds > 0 then workspace:GetServerTimeNow() + cdSeconds else nil)
-	for i = 2, #SLOT_ATTR do
-		kart:SetAttribute(SLOT_ATTR[i], nil)
-		kart:SetAttribute(SLOT_CD_ATTR[i], nil)
+-- which left a spectator who cycled onto one staring at an empty row. Its rack rides the same slot
+-- attributes a player's does, and BotDriver re-stamps the countdowns each time one fires.
+-- `cdSeconds[i]` pairs with `ids[i]`; a bot carries a clock per ability, not one for the rack.
+function AbilityService.stampBotLoadout(kart: Instance, ids: { string }, cdSeconds: { number }?)
+	local serverNow = workspace:GetServerTimeNow()
+	for i, attrName in SLOT_ATTR do
+		local id = ids[i]
+		kart:SetAttribute(attrName, id)
+		local remain = if id and cdSeconds then cdSeconds[i] else nil
+		kart:SetAttribute(SLOT_CD_ATTR[i],
+			if remain and remain > 0 then serverNow + remain else nil)
+		-- Bots are never lesson-held; clear the flag rather than leave a stale one on a reused kart.
+		kart:SetAttribute(SLOT_HOLD_ATTR[i], nil)
 	end
 end
 
-local function stampCooldown(player: Player, id: string, seconds: number)
+-- Write one ability's EFFECTIVE state to the kart. Called by every path that changes either clock, so
+-- the mirror cannot describe a slot the gate would answer differently.
+local function publish(player: Player, id: string)
 	local model = kartOf(player)
 	if not model then
 		return
 	end
-	local endsAt = workspace:GetServerTimeNow() + seconds
+	local remain = readyAt(player, id) - os.clock()
+	local endsAt = if remain > 0 then workspace:GetServerTimeNow() + remain else nil
+	local held = if isHeld(player, id) then true else nil
+	local wrote = false
 	for i, attrName in SLOT_ATTR do
 		if model:GetAttribute(attrName) == id then
 			model:SetAttribute(SLOT_CD_ATTR[i], endsAt)
+			model:SetAttribute(SLOT_HOLD_ATTR[i], held)
+			wrote = true
 		end
 	end
+	if wrote or not DataService:Get(player, "EquippedAbilities") then
+		return
+	end
+	-- The slot attributes weren't on this model yet, so the state had nowhere to land — a kart that
+	-- takes a cooldown before its loadout is published (a hold placed at the grid, a respawn stamped
+	-- after) would carry a rack the mirror never described. Harmless while the mirror was only a
+	-- backstop; not harmless now that the bar TRUSTS it, since a missing attribute reads as "ready".
+	AbilityService.stampLoadout(player, model)
 end
 
 local function setCooldown(player: Player, id: string, untilTime: number)
@@ -162,7 +234,78 @@ local function setCooldown(player: Player, id: string, untilTime: number)
 	pc[id] = untilTime
 	-- Every path that starts a cooldown comes through here (cast, race-start prime, admin scale), so
 	-- the mirror can't drift out of step with the real gate.
-	stampCooldown(player, id, untilTime - os.clock())
+	publish(player, id)
+end
+
+-- A lock, independent of the ability's own recharge. `untilTime` of 0 releases it and leaves whatever
+-- recharge was running underneath — which is the whole reason the two are separate.
+local function setHold(player: Player, id: string, untilTime: number)
+	local ph = holds[player]
+	if untilTime <= os.clock() then
+		if ph then
+			ph[id] = nil
+		end
+	else
+		if not ph then
+			ph = {}
+			holds[player] = ph
+		end
+		ph[id] = untilTime
+	end
+	publish(player, id)
+end
+
+-- Hold an ability unavailable, or release it (seconds = 0). The tutorial teaches one at a time by
+-- holding the other two: the player sees the ordinary veiled card rather than some bespoke "locked"
+-- state, and a press gets the ordinary "cooldown" refusal instead of silence. No new UI.
+--
+-- RELEASING IS NOT "COOLDOWN ZERO". It drops the lock and leaves the ability's own recharge running,
+-- so handing the bar back after a lesson can no longer gift a free press on something cast seconds
+-- ago — and the caller no longer has to remember to skip the ability that was just used.
+--
+-- The kart attributes are the SPECTATOR channel and the bar's source of truth; AbilityCooldownSet is
+-- the fast path to the driver's own HUD. Both carry the EFFECTIVE time, so a hold shorter than a
+-- running recharge correctly changes nothing. Deliberately unscaled and unclamped: this is a duration
+-- the caller chose, not an ability's cooldown.
+function AbilityService.holdAbility(player: Player, abilityId: string, seconds: number)
+	if type(abilityId) ~= "string" or #abilityId == 0 then
+		return
+	end
+	local dur = math.max(seconds, 0)
+	setHold(player, abilityId, os.clock() + dur)
+	ensureRemote("AbilityCooldownSet"):FireClient(player, abilityId,
+		math.max(readyAt(player, abilityId) - os.clock(), 0), isHeld(player, abilityId))
+end
+
+-- Make an ability castable RIGHT NOW: drop its lock and its recharge together. The tutorial's one
+-- legitimate use of this is opening a lesson — "press this" has to be true the moment it is said, and
+-- at GO primeRaceStart has just put every slot on its real cooldown. Distinct from releasing a hold,
+-- which deliberately leaves a recharge running; this is the tutorial explicitly granting the press.
+function AbilityService.readyAbility(player: Player, abilityId: string)
+	if type(abilityId) ~= "string" or #abilityId == 0 then
+		return
+	end
+	local pc = cooldowns[player]
+	if pc then
+		pc[abilityId] = nil
+	end
+	local ph = holds[player]
+	if ph then
+		ph[abilityId] = nil
+	end
+	publish(player, abilityId)
+	ensureRemote("AbilityCooldownSet"):FireClient(player, abilityId, 0, false)
+end
+
+-- Seconds left on the LESSON LOCK alone, ignoring any recharge running under it. The tutorial tops its
+-- holds up as they decay and has to ask about the hold itself: measuring the effective time instead
+-- meant a slot whose own recharge was longer than half the hold window never got topped up, so the
+-- lock lapsed and the card started drawing a countdown mid-lesson.
+function AbilityService.holdLeft(player: Player, abilityId: string): number
+	if type(abilityId) ~= "string" or #abilityId == 0 then
+		return 0
+	end
+	return math.max(getHold(player, abilityId) - os.clock(), 0)
 end
 
 -- Public: server-side dispatcher. Used by the AbilityActivateRequest
@@ -344,7 +487,7 @@ function AbilityService.tryActivate(player: Player, abilityId: string, act: any?
 		return refuse(player, abilityId, "not-equipped", 0)
 	end
 	local now = os.clock()
-	local cdUntil = getCooldown(player, abilityId)
+	local cdUntil = readyAt(player, abilityId)
 	if cdUntil > now then
 		return refuse(player, abilityId, "cooldown", cdUntil - now)
 	end
@@ -374,7 +517,8 @@ function AbilityService.tryActivate(player: Player, abilityId: string, act: any?
 			return refuse(player, abilityId, reason or "no-target", 0)
 		end
 	end
-	setCooldown(player, abilityId, now + cfg.Cooldown * getCooldownScale(player))
+	local cdDuration = cooldownFor(player, cfg)
+	setCooldown(player, abilityId, now + cdDuration)
 	local useAct = act or NEUTRAL_ACT
 	local activatedRemote = ensureRemote("AbilityActivated")
 	-- arg3 forcedVictimId stays nil on a self-cast; arg4 carries the activation
@@ -394,7 +538,7 @@ function AbilityService.tryActivate(player: Player, abilityId: string, act: any?
 			warn(string.format("[AbilityService] OnServerActivated for %s errored: %s", abilityId, tostring(err)))
 		end
 	end
-	return true, nil, cfg.Cooldown * getCooldownScale(player)
+	return true, nil, cdDuration
 end
 
 -- Public: admin "abuse" dispatcher. Force an ability's effects onto an
@@ -436,6 +580,9 @@ end
 -- calls this only on the transitions where it cannot be farmed — see PlayerReset.onZoneChanged.
 function AbilityService.clearCooldowns(player: Player)
 	cooldowns[player] = nil
+	-- Lesson locks go with them. A hold that outlived the race that placed it would follow the player
+	-- into the lobby with no coach left to release it.
+	holds[player] = nil
 end
 
 -- Put every equipped ability on cooldown the instant the race starts (GO), so nobody dumps their
@@ -449,7 +596,6 @@ function AbilityService.primeRaceStart(player: Player)
 		return
 	end
 	local now = os.clock()
-	local scale = getCooldownScale(player)
 	local sync = ensureRemote("AbilityCooldownSet")
 	local primed: { [string]: boolean } = {}
 	for _, id in loadout do
@@ -457,10 +603,12 @@ function AbilityService.primeRaceStart(player: Player)
 			primed[id] = true
 			local cfg = AbilityConfigs.get(id)
 			if cfg and not cfg.Disabled then
-				local dur = cfg.Cooldown * scale
+				local dur = cooldownFor(player, cfg)
 				if dur > 0 then
 					setCooldown(player, id, now + dur)
-					sync:FireClient(player, id, dur)
+					-- Effective, not `dur`: a lesson hold may already be sitting on this slot, and the
+					-- bar must never be told a shorter time than the gate will enforce.
+					sync:FireClient(player, id, math.max(readyAt(player, id) - os.clock(), 0), isHeld(player, id))
 				end
 			end
 		end
@@ -815,6 +963,7 @@ function AbilityService.BuyWithVolts(player: Player, abilityId: string): (boolea
 	Analytics.funnel(player, "Purchase", "PaymentFinished")
 	Analytics.funnel(player, "Purchase", "ItemGranted")
 	Analytics.reward(player, AnalyticsConfig.RewardKind.Ability, abilityId, AnalyticsConfig.RewardSource.Purchase)
+	Import("ChatAnnounce").bought(player, "Abilities", abilityId)
 	return true, "ok"
 end
 
@@ -845,7 +994,15 @@ function AbilityService:Start()
 	local devEquip = ensureRemote("AbilityDevSetEquipped")
 	ActionFeed.serve() -- accepts victim-side hit reports for the match action feed
 
+	-- The server cooldown already refuses a spammed cast, but it refuses it WITH a FireClient — so an
+	-- unlimited request stream turned this into a reflection amplifier. Drop silently past a rate no
+	-- keypress or button tap reaches; the client's own cooldown means a legitimate cast is far rarer.
+	local activateLimit = RateLimit.New(10)
+
 	requestRemote.OnServerEvent:Connect(function(player, abilityId, rawAct)
+		if not activateLimit:CheckRate(player) then
+			return
+		end
 		if type(abilityId) ~= "string" or #abilityId == 0 then
 			resultRemote:FireClient(player, false, "", "BadId", 0)
 			return
@@ -939,6 +1096,13 @@ function AbilityService:Start()
 		if type(owned) ~= "table" or not table.find(owned, abilityId) then
 			return shopReply(player, "equip", false, abilityId, "not-owned")
 		end
+		-- A tutorial race runs on a fixed three (TutorialConfig.AllowedAbilities). The picker already
+		-- offers only those, so this is the case where it was bypassed — a returning account with a
+		-- full catalogue firing the remote directly.
+		if player:GetAttribute("InTutorial") == true
+			and not table.find(TutorialConfig.AllowedAbilities, abilityId) then
+			return shopReply(player, "equip", false, abilityId, "tutorial-locked")
+		end
 		-- Preserve the player's current loadout WIDTH (admins can widen past 3);
 		-- clamp the requested slot into it and backfill any holes with slot 1's id.
 		local existing = DataService:Get(player, "EquippedAbilities")
@@ -1006,6 +1170,7 @@ function AbilityService:Start()
 
 	Players.PlayerRemoving:Connect(function(player)
 		cooldowns[player] = nil
+		holds[player] = nil
 		cooldownScale[player] = nil
 		animRelayLast[player] = nil
 	end)

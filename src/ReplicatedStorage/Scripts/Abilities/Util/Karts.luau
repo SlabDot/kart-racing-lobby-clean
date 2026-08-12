@@ -4,11 +4,14 @@
 -- their match's scene (MatchScene: workspace.Matches.<id>.Karts). Always go through MatchScene, never
 -- a hardcoded folder. Returns nil/empty rather than asserting — scenes are briefly empty mid-respawn.
 
+local CollectionService = game:GetService("CollectionService")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local MatchLayer = require(ReplicatedStorage.Scripts.MatchLayer)
 local MatchScene = require(ReplicatedStorage.Scripts.MatchScene)
+
+local KART_PROBE_TAG = "KartProbe"
 
 local Karts = {}
 
@@ -106,6 +109,44 @@ function Karts.getBody(kartModel: Model?): BasePart?
 	-- Central cached lookup (MatchScene indexes Body per scene kart); untracked models
 	-- fall through to a direct FindFirstChild inside bodyOf.
 	return MatchScene.bodyOf(kartModel)
+end
+
+-- The kart's own bodywork, in the Body's frame. Everything an ability parents INTO a kart -- the
+-- shield shell, a balloon bunch over the roof, a magnet prop -- is tagged KartProbe, so skipping that
+-- tag leaves the chassis. Model:GetBoundingBox() counts all of it, and every fit measured off the raw
+-- box therefore grew with whatever happened to be up: the shield sized itself to swallow the balloons,
+-- and the shell in turn doubled the reach that kart-extent reads hand to training props.
+function Karts.chassisBounds(kart: Model): (CFrame, Vector3)
+	local body = Karts.getBody(kart)
+	local base = if body then body.CFrame else kart:GetPivot()
+	local inv = base:Inverse()
+	local lo: Vector3?, hi: Vector3? = nil, nil
+	for _, d in kart:GetDescendants() do
+		if not d:IsA("BasePart") or CollectionService:HasTag(d, KART_PROBE_TAG) then
+			continue
+		end
+		local cf = inv * d.CFrame
+		local h = d.Size * 0.5
+		local r, u, l = cf.RightVector, cf.UpVector, cf.LookVector
+		local ext = Vector3.new(
+			math.abs(r.X) * h.X + math.abs(u.X) * h.Y + math.abs(l.X) * h.Z,
+			math.abs(r.Y) * h.X + math.abs(u.Y) * h.Y + math.abs(l.Y) * h.Z,
+			math.abs(r.Z) * h.X + math.abs(u.Z) * h.Y + math.abs(l.Z) * h.Z
+		)
+		local pLo, pHi = cf.Position - ext, cf.Position + ext
+		lo = if lo then lo:Min(pLo) else pLo
+		hi = if hi then hi:Max(pHi) else pHi
+	end
+	if not lo or not hi then
+		return kart:GetBoundingBox()
+	end
+	return base * CFrame.new((lo + hi) * 0.5), hi - lo
+end
+
+-- Horizontal half-extent of the bodywork: how far from its centre a kart can touch something.
+function Karts.chassisReach(kart: Model): number
+	local _, size = Karts.chassisBounds(kart)
+	return math.max(size.X, size.Z) * 0.5
 end
 
 -- Authoritative world position of a kart. Server: injected provider reads the sim state; client / no

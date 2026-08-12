@@ -105,7 +105,7 @@ local function balloonMountCFrame(kart: Model, body: BasePart, o): CFrame
 	-- fore/aft so a wide prop centres on the kart instead of hanging off the tail. o.lift/o.back
 	-- then read as nudges ON TOP of that rather than absolutes.
 	if o.roof then
-		local kcf, ksize = kart:GetBoundingBox()
+		local kcf, ksize = Karts.chassisBounds(kart)
 		lift += (kcf.Position.Y + ksize.Y * 0.5) - basePos.Y
 		back += (basePos - kcf.Position):Dot(dir)
 	end

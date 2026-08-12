@@ -162,7 +162,7 @@ return Runtime.compile({
 				gui.Name = "SmokeScreenOverlay"
 				gui.IgnoreGuiInset = true
 				gui.ResetOnSpawn = false
-				gui.DisplayOrder = 50
+				-- DisplayOrder is markVictimOverlay's to set (VfxKit.VICTIM_OVERLAY_ORDER): under the race HUD.
 				VfxKit.markVictimOverlay(gui)
 				gui.Parent = pg
 				local frame = Instance.new("Frame")

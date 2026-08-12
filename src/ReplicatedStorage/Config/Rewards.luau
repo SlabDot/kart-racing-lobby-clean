@@ -59,6 +59,9 @@ Rewards.Modes = {
 	["1v1"] = { win = 5, lose = 2, perLap = 2, overtime = 3, abilityHit = 1 },
 	["1v1v1"] = { win = 6, second = 4, lose = 2, perLap = 2, overtime = 4, abilityHit = 1 },
 	["2v2"] = { win = 7, lose = 3, perLap = 2, overtime = 4, abilityHit = 1 },
+	-- Tutorial 2v2. Pays a shade under a real 2v2 and its LOSE rate is generous on purpose: a first
+	-- race that ends in nothing is a first race that teaches nobody to come back.
+	["beginners"] = { win = 6, lose = 4, perLap = 2, overtime = 4, abilityHit = 1 },
 	["3v3"] = { win = 9, lose = 4, perLap = 2, overtime = 5, abilityHit = 1 },
 	["4v4"] = { win = 10, lose = 4, perLap = 2, overtime = 6, abilityHit = 1 },
 	["2v2v2"] = { win = 10, second = 7, lose = 3, perLap = 2, overtime = 5, abilityHit = 1 },

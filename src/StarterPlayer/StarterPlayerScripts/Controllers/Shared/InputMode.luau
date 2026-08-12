@@ -107,6 +107,21 @@ function InputMode.isTouch(): boolean
 	return mode == InputMode.TOUCH
 end
 
+-- Is this HARDWARE a touch device — as opposed to `isTouch()`, which is the mode the player is using
+-- *right now*? The two differ, and the difference is a real bug: `mode` follows LastInputType, so one
+-- keypress on a phone (or in Studio's emulator, where the keyboard still drives the kart) flips it to
+-- `keyboard` and everything gated on isTouch() starts offering keys the device does not have. That is
+-- how the tutorial ended up teaching "press E" mid-lesson on mobile.
+-- `not MouseEnabled` rather than `not KeyboardEnabled`, for the same reason bootMode uses it: phones
+-- and the emulator both report a keyboard. The forced-touch attribute counts too — it exists to say
+-- "treat this as a phone".
+function InputMode.isTouchDevice(): boolean
+	if forcedTouch() == true then
+		return true
+	end
+	return UserInputService.TouchEnabled and not UserInputService.MouseEnabled
+end
+
 function InputMode.isGamepad(): boolean
 	return mode == InputMode.GAMEPAD
 end

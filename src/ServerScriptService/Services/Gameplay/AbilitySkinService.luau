@@ -162,6 +162,7 @@ local function buyAbilitySkin(player: Player, skinId: string)
 	-- Through the grant rather than writing the list here, so a purchase and a crate drop land the
 	-- skin exactly the same way (and both are no-ops on a skin already owned).
 	AbilitySkinService.GrantAbilitySkin(player, skinId, AnalyticsConfig.RewardSource.Purchase)
+	Import("ChatAnnounce").bought(player, "AbilitySkins", skinId)
 	reply(player, "buyAbilitySkin", true, skinId)
 end
 

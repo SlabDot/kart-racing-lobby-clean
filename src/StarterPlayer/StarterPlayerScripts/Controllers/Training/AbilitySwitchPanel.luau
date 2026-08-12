@@ -85,9 +85,14 @@ local function lockedSlot(): number?
 	return if player:GetAttribute("FootballTeam") then FootballConfig.LockedSlot else nil
 end
 
--- Common first, Mythic last, then alphabetical — the same aisle the match picker and the garage rail use.
--- Ranked on the ability's OWN tier, not the equipped skin's, so a skin can't move the tile it's worn on.
+-- PinnedOrder leads, then Common first, Mythic last, then alphabetical — the same aisle the match picker
+-- and the garage rail use. Ranked on the ability's OWN tier, not the equipped skin's, so a skin can't
+-- move the tile it's worn on.
 local function byRarity(a, b): boolean
+	local pa, pb = AbilityShopConfig.pinRank(a.id), AbilityShopConfig.pinRank(b.id)
+	if pa or pb then
+		return if pa and pb then pa < pb else pa ~= nil
+	end
 	local ra, rb = RarityConfig.rank(AbilityShopConfig.rarityOf(a.id)), RarityConfig.rank(AbilityShopConfig.rarityOf(b.id))
 	if ra ~= rb then
 		return ra < rb
@@ -145,10 +150,12 @@ local function refreshTabIcons()
 end
 
 local function titleForSlot(index: number): string
+	local key = Keybinds.slotLabel(index) -- empty on touch: the card is the button, there is no key
 	if index == lockedSlot() then
-		return ("%s  %s  LOCKED FOR FOOTBALL"):format(Keybinds.slotLabel(index), FootballConfig.LockedAbility:upper())
+		local locked = ("%s  LOCKED FOR FOOTBALL"):format(FootballConfig.LockedAbility:upper())
+		return if #key > 0 then ("%s  %s"):format(key, locked) else locked
 	end
-	return ("CHANGE ABILITY  %s"):format(Keybinds.slotLabel(index))
+	return if #key > 0 then ("CHANGE ABILITY  %s"):format(key) else "CHANGE ABILITY"
 end
 
 local function selectTab(index: number)

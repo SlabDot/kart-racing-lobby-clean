@@ -1,0 +1,202 @@
+--!strict
+--@title: LobbyGuideController
+--[[@description:
+	Draws the arrow beam for whichever lobby beat the server put on the player (the LobbyGuide
+	attribute, written by Services/Round/Tutorial/LobbyGuideService): chevrons running from the player
+	to Armin's shelf ring, then to the nearest queue pad.
+
+	ONE STRAIGHT BEAM, deliberately. It points at the thing; it does not walk you there. A
+	PathfindingService version of this existed and was worse -- a route is a chain of beams, every
+	joint restarts the chevron tiling, and short legs mangle it. A single beam has no joints, needs no
+	re-routing as the player moves, and re-aims itself off its two attachments for free.
+
+	The straight line does pass through lobby geometry on the long queue run. That is the accepted
+	trade for a trail that reads cleanly.
+
+	STREAMING. Lobby parts arrive late and are REPLACED each time they re-enter range, so the target is
+	re-resolved whenever the attribute changes and re-armed off DescendantAdded -- never once at boot.
+]]
+
+local Players = game:GetService("Players")
+local Workspace = game:GetService("Workspace")
+
+local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
+-- By path, not Import(): the Step type below is read off this module, and Import() hands back `any`.
+local LobbyGuideConfig = require(game:GetService("ReplicatedStorage").Config:WaitForChild("LobbyGuideConfig"))
+local Notice = Import("Notice")
+local Log = Import("Scripts/Log")
+
+local LobbyGuideController = {}
+
+local player = Players.LocalPlayer
+local BEAM_NAME = "LobbyGuideBeam"
+local CFG = LobbyGuideConfig.Beam
+-- How often the target is re-checked: it is only a FindFirstChild and a distance compare, and it
+-- exists so walking toward a different queue station re-aims at the nearer pad.
+local RECHECK = 1
+
+local liveStep: string? = nil
+local liveTarget: BasePart? = nil
+local beam: Beam? = nil
+local originAttachment: Attachment? = nil
+local targetAttachment: Attachment? = nil
+local looping = false
+
+local function rootPart(): BasePart?
+	local character = player.Character
+	return character and character:FindFirstChild("HumanoidRootPart") :: BasePart?
+end
+
+-- The part to aim at: the CLOSEST descendant carrying the step's part name, because a landmark like
+-- "QUEUE 1" is a folder of eight stations and the useful one is the one they are standing nearest.
+-- Returns nil while the lobby chunk is still streaming in.
+local function resolveTarget(step: LobbyGuideConfig.Step, root: BasePart): BasePart?
+	local landmark = Workspace:FindFirstChild(step.landmark, true)
+	if not landmark then
+		return nil
+	end
+	if landmark:IsA("BasePart") and not step.part then
+		return landmark
+	end
+	local best: BasePart? = nil
+	local bestDistance = math.huge
+	for _, descendant in landmark:GetDescendants() do
+		if descendant:IsA("BasePart") and (not step.part or descendant.Name == step.part) then
+			local distance = (descendant.Position - root.Position).Magnitude
+			if distance < bestDistance then
+				best, bestDistance = descendant, distance
+			end
+		end
+	end
+	if best then
+		return best
+	end
+	return if landmark:IsA("Model") then landmark.PrimaryPart else nil
+end
+
+local function clearVisuals()
+	if beam then
+		beam:Destroy()
+		beam = nil
+	end
+	if originAttachment then
+		originAttachment:Destroy()
+		originAttachment = nil
+	end
+	if targetAttachment then
+		targetAttachment:Destroy()
+		targetAttachment = nil
+	end
+end
+
+local function draw(root: BasePart, target: BasePart)
+	clearVisuals()
+
+	local from = Instance.new("Attachment")
+	from.Name = BEAM_NAME .. "Origin"
+	from.Position = Vector3.new(0, CFG.Height, 0)
+	from.Parent = root
+
+	local to = Instance.new("Attachment")
+	to.Name = BEAM_NAME .. "Target"
+	to.Parent = target
+	-- World, not local: the lift has to be world-up, and a target like the shop ring is a rotated union
+	-- whose own Y is not.
+	to.WorldPosition = target.Position + Vector3.new(0, target.Size.Y * 0.5 + CFG.TargetHeight, 0)
+
+	local made = Instance.new("Beam")
+	made.Name = BEAM_NAME
+	made.Attachment0, made.Attachment1 = from, to
+	made.Texture = LobbyGuideConfig.ArrowTexture
+	made.TextureMode = Enum.TextureMode.Wrap
+	-- A WHOLE NUMBER OF CHEVRONS, so the far end lands on a complete arrow instead of a clipped one.
+	-- Rounded on the RATIO: stretching a chevron to 1.5x and squashing it to 0.75x look equally wrong,
+	-- but plain rounding always picks the stretch.
+	local span = (to.WorldPosition - from.WorldPosition).Magnitude
+	local ideal = CFG.Width * LobbyGuideConfig.ArrowAspect
+	local exact = math.max(span, ideal) / ideal
+	local lower = math.max(1, math.floor(exact))
+	local tiles = if math.abs(math.log(exact / lower)) <= math.abs(math.log(exact / (lower + 1)))
+		then lower
+		else lower + 1
+	made.TextureLength = span / tiles
+	-- CFG.Speed is STUDS/s; Beam.TextureSpeed is tiles/s.
+	made.TextureSpeed = CFG.Speed / made.TextureLength
+	made.Width0, made.Width1 = CFG.Width, CFG.Width
+	made.Color = ColorSequence.new(CFG.Color)
+	made.Transparency = NumberSequence.new(CFG.Transparency)
+	made.FaceCamera = true
+	made.LightEmission = 1
+	made.LightInfluence = 0
+	-- Straight. CurveSize control points run along each attachment's LOOK vector rather than up, so on
+	-- a target like the shop ring (look vector horizontal) any curve bows the ribbon sideways.
+	made.CurveSize0, made.CurveSize1 = 0, 0
+	made.ZOffset = 0.1
+	made.Parent = root
+
+	originAttachment, targetAttachment, beam = from, to, made
+	liveTarget = target
+end
+
+-- The beam re-aims itself off its attachments, so this is not an update loop: it only watches for the
+-- target being replaced by streaming, destroyed, or beaten by a nearer one.
+local function ensureLoop()
+	if looping then
+		return
+	end
+	looping = true
+	task.spawn(function()
+		while liveStep do
+			local root = rootPart()
+			local step = liveStep and LobbyGuideConfig.stepById(liveStep)
+			if root and step then
+				local target = resolveTarget(step, root)
+				local stale = beam == nil
+					or (liveTarget ~= nil and liveTarget.Parent == nil)
+					or (originAttachment ~= nil and originAttachment.Parent ~= root)
+				if target and (target ~= liveTarget or stale) then
+					draw(root, target)
+				end
+			end
+			task.wait(RECHECK)
+		end
+		looping = false
+		liveTarget = nil
+		clearVisuals()
+	end)
+end
+
+local function refresh()
+	local stepId = player:GetAttribute(LobbyGuideConfig.ATTR)
+	if typeof(stepId) ~= "string" or stepId == "" then
+		liveStep = nil
+		return
+	end
+	local step = LobbyGuideConfig.stepById(stepId)
+	if not step then
+		Log.printf("[LobbyGuide] unknown step %q", stepId)
+		return
+	end
+	if stepId ~= liveStep then
+		liveStep = stepId
+		liveTarget = nil
+		clearVisuals()
+		Notice.ok("Follow the arrows", step.label)
+	end
+	ensureLoop()
+end
+
+function LobbyGuideController:Init() end
+
+function LobbyGuideController:Start()
+	player:GetAttributeChangedSignal(LobbyGuideConfig.ATTR):Connect(refresh)
+	player.CharacterAdded:Connect(function()
+		task.wait(0.5)
+		liveTarget = nil
+		clearVisuals()
+		refresh()
+	end)
+	refresh()
+end
+
+return LobbyGuideController

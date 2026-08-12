@@ -1,0 +1,355 @@
+--@title: BotPilot
+--[[@description:
+	The race AI's driving brain: one fixed step of kart state + the map's racing line in, one
+	Types.Input out. BotDriver owns the karts, the pose stream and the lifetime; everything about HOW
+	a bot drives is here.
+
+	The model is the kart's own physics rather than a speed constant. A corner's radius comes from the
+	road nodes (RoadPath.bendAhead), and a kart holds a radius at v = radius * yawRate -- so the pilot
+	solves for the speed the corner allows and asks for it. Everything then runs through the bot's
+	tier: steering lags by its reaction time, its line sits a few studs off centre and wanders, and it
+	makes the occasional mistake. Without that last layer a bot is a rail, which is the tell no amount
+	of speed fixes.
+
+	BOTS DO NOT DRIFT. Deliberate, not missing: a bot mid-slide is the worst thing on the grid to read
+	-- it is sideways, it is scrubbing speed unless the drift was near-perfect, and as a teammate it is
+	a racing line nobody should copy. The pace it gave up is paid back in the corner solve (a bot
+	simply carries more speed through the bend) rather than in a mini-turbo. The kart sim's drift is
+	untouched; only the AI never asks for it.
+
+	Maps with no RoadNodes fall back to road-sensing (feel for drivable ground ahead) -- slower and
+	blinder, but it keeps a kart on an unauthored track.
+
+	Pure helper: no Init/Start, no state of its own (the caller owns each bot's `mind`). ]]
+
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local TopSpeed = require(ReplicatedStorage.Scripts.Kart.TopSpeed)
+
+local MathUtil = require(ReplicatedStorage.Scripts.Kart.Util.MathUtil)
+local BotConfig = require(ReplicatedStorage.Config.BotConfig)
+local Import = require(script:FindFirstAncestor("Services").Import)
+local RoadPath = Import("Scripts/RoadPath")
+
+local BotPilot = {}
+
+-- Corner solving. The bend is measured over this much road ahead — roughly 1.4s of travel at racing
+-- pace, which is where a driver is actually looking.
+--
+-- MUST span several road-node segments. Measured on Desert (80 nodes, 49-stud spacing) this was 55,
+-- i.e. 1.1 segments: the "bend" was the angle between two adjacent chords, which is node placement
+-- noise rather than the shape of a corner — it never read above 0.48 rad, so no threshold measured
+-- against it meant anything. Raise this, not the thresholds, if a map ever reads flat.
+local BEND_STUDS = 170
+-- Fixed steps between corner solves (~15Hz at a 60Hz sim). Cheap where it counts: the solve walks the
+-- node chain, the steering that uses its answer still runs every tick.
+local BEND_EVERY_TICKS = 4
+-- Yaw rate (rad/s) a kart is assumed to hold mid-corner. Sits between the kart's own
+-- HighSpeedYawRate (1.2) and LowSpeedYawRate (1.65): under 1.2 the pilot solved for a speed slower
+-- than the kart can hold anywhere, which is most of "the bots are slow". This is where a non-drifting
+-- bot's pace comes from, so it is the knob to move if the field reads slow through the twisty part.
+local CORNER_YAW_RATE = 1.32
+-- Floor on the solved corner speed: a hairpin is still taken at a speed, not a crawl.
+local MIN_CORNER_SPEED = 44
+-- Aim point: a fixed base plus this much of the current speed, so the faster it goes the further
+-- ahead it looks (a fixed lookahead weaves at speed and cuts corners when slow).
+local AIM_BASE_STUDS = 12
+local AIM_SPEED_SECONDS = 0.22
+-- Over target by this fraction = lift and brake into the corner.
+local BRAKE_MARGIN = 1.08
+-- BRAKING DISTANCE. The bend is measured over the road AHEAD, so applying its speed limit *now* had
+-- bots crawling the whole approach at hairpin speed — the single biggest reason they were slow. A
+-- driver instead arrives at the corner at its speed, which means they may still be going
+--     sqrt(vCorner^2 + 2*a*d)
+-- right now, `d` being how far away the corner is. The bend straddles the lookahead, so its entry
+-- sits about halfway along it.
+local CORNER_DISTANCE = BEND_STUDS * 0.5
+-- Fraction of the kart's real brake authority the AI trusts itself to use. Under 1 so it brakes a
+-- little early rather than sailing through the apex — the margin a human leaves.
+local BRAKE_USE = 0.72
+
+-- How far the personal line offset wanders and how often it resamples.
+local LINE_RESAMPLE = NumberRange.new(2.5, 6)
+local MISTAKE_SECONDS = 0.6
+local MISTAKE_STEER_BIAS = 0.45
+
+-- Road-sensing fallback (no RoadNodes): feelers probing for drivable ground ahead.
+local SENSE_LOOKAHEAD = 30
+local SENSE_FAN_DEGS = { 0, -16, 16, -34, 34, -54, 54, -78, 78 }
+local SENSE_DROP_TOL = 20
+local SENSE_CAST_UP = 12
+local SENSE_CAST_DOWN = 55
+
+-- FORM RESPONSE. How a governed bot's driving bends as BotGovernor moves its form (1 = its honest
+-- tier, lower = easing off). Deliberately spread across several behaviours: a bot that only lost top
+-- speed would still corner perfectly, and a car that brakes on the straight then nails the apex reads
+-- as scripted to anyone watching.
+-- Cornering is scaled far more gently than pace — a bot that loses its corner speed as fast as its
+-- straight-line speed just crawls, which looks broken rather than beaten.
+local FORM_CORNER_FLOOR = 0.82
+-- ...and the CEILING, which matters now that form goes well above 1 to chase a runaway player. Corner
+-- speed is solved from a yaw rate the kart has to actually hold; letting a chasing bot scale that by
+-- its full form just sent it into the wall, and a bot recovering from a crash is slower than one that
+-- never over-drove the corner in the first place. A chase is won on the straights.
+local FORM_CORNER_CEIL = 1.1
+-- Mistakes and reaction lag scale INVERSELY: an easing bot is sloppy, not just slow.
+local FORM_SLOP_MAX = 2.2
+
+export type Mind = {
+	tier: BotConfig.Tier,
+	-- Governed driving strength (BotGovernor). 1 = the rolled tier, driven honestly.
+	form: number,
+	-- Fixed steps between corner solves. A mode that wants the sharpest possible driving (the
+	-- tutorial) spends the CPU and sets this to 1; everything else re-solves a few times a second.
+	bendEvery: number,
+	nodeIdx: number,
+	bend: number, -- last solved corner ahead (radians over BEND_STUDS)
+	bendTick: number,
+	steer: number, -- lagged steering output, the thing reaction time acts on
+	lineOffset: number,
+	lineNextAt: number,
+	mistakeUntil: number,
+	mistakeBias: number,
+	mistakeNextAt: number,
+	launchAt: number?, -- release() stamps this: hold the brake (and rev) until then
+	lastDir: Vector3,
+	sense: RaycastParams?,
+	-- Scratch, reused every step. Both used to be freshly allocated per tick per bot: at 60Hz times a
+	-- grid that is thousands of short-lived tables a second handed to the GC for nothing. `out` is the
+	-- input table the caller feeds straight to Tick.run (which only reads it), and `formTier` is the
+	-- governed copy of the tier, rebuilt only when form actually moves.
+	out: any,
+	formTier: BotConfig.Tier?,
+	formAt: number,
+}
+
+local function forwardFromYaw(yaw: number): Vector3
+	return Vector3.new(-math.cos(yaw), 0, math.sin(yaw))
+end
+
+local function rotateY(v: Vector3, a: number): Vector3
+	local c, s = math.cos(a), math.sin(a)
+	return Vector3.new(v.X * c - v.Z * s, 0, v.X * s + v.Z * c)
+end
+
+local function randIn(range: NumberRange): number
+	return range.Min + math.random() * (range.Max - range.Min)
+end
+
+-- The speed this kart can ACTUALLY do right now, mirroring GroundedStep's own cap:
+--     (BaseTopSpeed + boost + sustain + catchup) * coinFactor * surfaceMult
+--
+-- The pilot used to size its target off BaseTopSpeed alone, which meant a bot sitting on a live nitro
+-- or a tier-3 drift turbo throttled OFF at its base pace and threw the boost away — the one thing that
+-- takes a kart from ~138 to the 230-250 a player actually runs. Reading the live cap is also what
+-- makes the target drop correctly off-road, where surfaceMult is 0.55.
+-- Was a third copy of the sim's top-speed formula. It now shares Scripts/Kart/TopSpeed with the
+-- speedometer, so a change to what raises a kart's ceiling reaches the bots and the HUD together
+-- instead of leaving one of them pacing against a number the kart no longer obeys.
+local function liveTopSpeed(state: any, stats: any): number
+	return TopSpeed.live(state, stats)
+end
+
+-- The bot's tier as its CURRENT form makes it drive. Every number BotPilot reads about skill comes
+-- through here, so there is exactly one place where "easing off" is defined.
+--
+-- Cached on the mind and rebuilt only when form MOVES. Form is slewed a fraction of a unit per second
+-- and read 60 times a second, so recomputing it per tick was allocating a table per bot per tick to
+-- arrive at the same numbers as the tick before.
+local function applyForm(mind: Mind, form: number): BotConfig.Tier
+	local tier = mind.tier
+	if math.abs(form - 1) < 1e-3 then
+		return tier -- ungoverned, or dead on its own pace
+	end
+	local cached = mind.formTier
+	if cached and math.abs(form - mind.formAt) < 1e-3 then
+		return cached
+	end
+	local slop = math.clamp(2 - form, 1, FORM_SLOP_MAX)
+	local out = cached or {} :: any
+	out.id = tier.id
+	out.weight = tier.weight
+	out.pace = tier.pace * form
+	out.corner = tier.corner * math.clamp(form, FORM_CORNER_FLOOR, FORM_CORNER_CEIL)
+	out.steerGain = tier.steerGain
+	out.reaction = tier.reaction * slop
+	out.lineOffset = tier.lineOffset * slop
+	out.mistakeRate = math.min(tier.mistakeRate * slop * slop, 0.5)
+	out.launchDelay = tier.launchDelay
+	mind.formTier = out
+	mind.formAt = form
+	return out
+end
+
+function BotPilot.newMind(tier: BotConfig.Tier, yaw: number, sense: RaycastParams?, nodeIdx: number, bendEvery: number?): Mind
+	local now = os.clock()
+	return {
+		tier = tier,
+		form = 1,
+		bendEvery = bendEvery or BEND_EVERY_TICKS,
+		nodeIdx = nodeIdx,
+		bend = 0,
+		bendTick = -math.huge,
+		steer = 0,
+		lineOffset = (math.random() * 2 - 1) * tier.lineOffset,
+		lineNextAt = now + randIn(LINE_RESAMPLE),
+		mistakeUntil = 0,
+		mistakeBias = 0,
+		mistakeNextAt = now + 1,
+		launchAt = nil,
+		lastDir = forwardFromYaw(yaw),
+		sense = sense,
+		out = { tick = 0, steer = 0, throttle = false, brake = false, drift = false, slow = false },
+		formTier = nil,
+		formAt = 1,
+	}
+end
+
+-- Fill the reused input table. Every return path in this module goes through here, so the caller can
+-- rely on all six fields being written every step (a stale `slow` from the previous tick is a bot
+-- that brakes on a straight).
+local function emit(mind: Mind, tick: number, steer: number, throttle: boolean, brake: boolean, slow: boolean): any
+	local out = mind.out
+	out.tick = tick
+	out.steer = steer
+	out.throttle = throttle
+	out.brake = brake
+	out.drift = false -- bots never drift; see the module header
+	out.slow = slow
+	return out
+end
+
+-- True if there's drivable ground ~SENSE_LOOKAHEAD studs along `dir`.
+local function roadAhead(pos: Vector3, dir: Vector3, params: RaycastParams?): boolean
+	local probe = pos + dir * SENSE_LOOKAHEAD
+	local hit = workspace:Raycast(probe + Vector3.new(0, SENSE_CAST_UP, 0), Vector3.new(0, -SENSE_CAST_DOWN, 0), params)
+	return hit ~= nil and math.abs(hit.Position.Y - pos.Y) <= SENSE_DROP_TOL
+end
+
+-- Steer that keeps drivable ground under the nose: probe a fan off the current heading, turn toward
+-- the first (closest-to-straight) direction that still has road.
+local function senseSteer(mind: Mind, state: any): (number, number)
+	local pos = state.position
+	local fwd = forwardFromYaw(state.yaw)
+	for _, deg in SENSE_FAN_DEGS do
+		local dir = rotateY(fwd, math.rad(deg))
+		if roadAhead(pos, dir, mind.sense) then
+			mind.lastDir = dir
+			local err = MathUtil.shortestArcDelta(state.yaw, math.atan2(dir.Z, -dir.X))
+			return math.clamp(err * mind.tier.steerGain, -1, 1), 0
+		end
+	end
+	-- Boxed in every way we look: keep turning the way we last turned to swing out.
+	return (if mind.steer >= 0 then 1 else -1), 0
+end
+
+-- Pure pursuit along the racing line, offset by this bot's personal line. Returns the raw steer and
+-- the bend (radians) of the corner it is entering.
+local function lineSteer(mind: Mind, state: any, path: RoadPath.Path, tick: number): (number, number)
+	local pos = state.position
+	mind.nodeIdx = RoadPath.track(path, pos, mind.nodeIdx, 10)
+	local aim = RoadPath.lookahead(path, mind.nodeIdx, AIM_BASE_STUDS + math.abs(state.velocity) * AIM_SPEED_SECONDS)
+	local dir = Vector3.new(aim.X - pos.X, 0, aim.Z - pos.Z)
+	if dir.Magnitude < 1e-3 then
+		return mind.steer, 0
+	end
+	dir = dir.Unit
+	-- The personal line: shift the aim point sideways so the bot runs its own few studs off centre.
+	local side = Vector3.new(-dir.Z, 0, dir.X)
+	local target = aim + side * mind.lineOffset
+	local toTarget = Vector3.new(target.X - pos.X, 0, target.Z - pos.Z)
+	if toTarget.Magnitude > 1e-3 then
+		dir = toTarget.Unit
+	end
+	mind.lastDir = dir
+	-- The corner solve walks the node chain twice, and a corner does not change shape between frames.
+	-- Resolved a few times a second and held; the STEERING still updates every tick.
+	if tick - mind.bendTick >= mind.bendEvery then
+		mind.bendTick = tick
+		mind.bend = RoadPath.bendAhead(path, mind.nodeIdx, BEND_STUDS)
+	end
+	local err = MathUtil.shortestArcDelta(state.yaw, math.atan2(dir.Z, -dir.X))
+	return math.clamp(err * mind.tier.steerGain, -1, 1), mind.bend
+end
+
+-- The speed this corner allows: a bend of `bend` radians over BEND_STUDS is a radius, and a kart
+-- holds a radius at v = radius * yawRate. Straight road solves to the tier's flat-out pace.
+local function cornerSpeed(bend: number, topSpeed: number, tier: BotConfig.Tier, brakeAccel: number): number
+	local flat = topSpeed * tier.pace
+	local turn = math.abs(bend)
+	if turn < 0.06 then
+		return flat
+	end
+	local radius = BEND_STUDS / turn
+	local yawRate = CORNER_YAW_RATE * tier.corner
+	local vCorner = math.max(radius * yawRate, MIN_CORNER_SPEED)
+	-- What it may be doing NOW and still make that speed by the time it gets there.
+	local allowed = math.sqrt(vCorner * vCorner + 2 * brakeAccel * BRAKE_USE * CORNER_DISTANCE)
+	return math.clamp(allowed, MIN_CORNER_SPEED, flat)
+end
+
+-- One step of driving. `state` is the bot's live sim state, `stats` its kart stats, `path` the map's
+-- racing line (nil = sense-drive). `locked` holds it on the grid; `launching` is the window between
+-- GO and this bot's own reaction, where it still holds the brake with the throttle on (a burnout,
+-- which the sim pays out as a launch kick the moment the brake comes off).
+function BotPilot.step(mind: Mind, state: any, stats: any, path: RoadPath.Path?, tick: number, locked: boolean): any
+	local now = os.clock()
+
+	if locked then
+		-- Held on the line. Brake with priority + throttle = the sim's rev/burnout, so a bot that has
+		-- been sitting there charges a launch exactly like a player holding both.
+		return emit(mind, tick, 0, true, false, true)
+	end
+
+	local launching = mind.launchAt ~= nil and now < (mind.launchAt :: number)
+	if launching then
+		return emit(mind, tick, 0, true, false, true)
+	end
+	mind.launchAt = nil
+
+	-- The tier AS GOVERNED. Everything below reads skill off this, never off mind.tier, so easing off
+	-- reaches the line, the corner speed and the mistakes and not just the throttle.
+	local tier = applyForm(mind, mind.form)
+
+	if now >= mind.lineNextAt then
+		mind.lineNextAt = now + randIn(LINE_RESAMPLE)
+		mind.lineOffset = (math.random() * 2 - 1) * tier.lineOffset
+	end
+
+	-- Mistakes: a held steering bias, which reads as a wide entry or a late correction rather than a
+	-- twitch. Rolled on an interval so mistakeRate stays a per-second probability.
+	if now >= mind.mistakeNextAt then
+		mind.mistakeNextAt = now + 1
+		if math.random() < tier.mistakeRate then
+			mind.mistakeUntil = now + MISTAKE_SECONDS
+			mind.mistakeBias = (if math.random() < 0.5 then -1 else 1) * MISTAKE_STEER_BIAS
+		end
+	end
+
+	local rawSteer, bend
+	if path then
+		rawSteer, bend = lineSteer(mind, state, path, tick)
+	else
+		rawSteer, bend = senseSteer(mind, state)
+	end
+
+	local speed = math.abs(state.velocity)
+	local target = cornerSpeed(bend, liveTopSpeed(state, stats), tier, stats.BrakeAccel or 100)
+
+	-- Reaction: the raw steer is a target the hand moves toward, never the output.
+	local tau = math.max(tier.reaction, 1e-3)
+	local alpha = 1 - math.exp(-(stats.FixedDt or 1 / 60) / tau)
+	mind.steer += (rawSteer - mind.steer) * alpha
+	local steer = math.clamp(mind.steer + (if now < mind.mistakeUntil then mind.mistakeBias else 0), -1, 1)
+
+	-- Slowing is `slow` (eases to 0, never reverses) rather than `brake`, which would put the kart in
+	-- reverse the moment it settled.
+	return emit(mind, tick, steer, speed < target, false, speed > target * BRAKE_MARGIN)
+end
+
+-- Reverse out of a wedge (nose in a wall, no speed for a while). Still steering, so it peels off.
+function BotPilot.unwedge(mind: Mind, tick: number): any
+	return emit(mind, tick, mind.steer, false, true, false)
+end
+
+return BotPilot

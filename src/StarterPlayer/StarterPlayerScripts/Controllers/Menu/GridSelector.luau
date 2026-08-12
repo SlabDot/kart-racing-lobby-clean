@@ -52,8 +52,15 @@ local Shared = script.Parent.Parent:WaitForChild("Shared")
 local ScreenManager = require(Shared:WaitForChild("ScreenManager"))
 local MatchBackdrop = require(Shared:WaitForChild("MatchBackdrop"))
 local UIAnim = require(Shared:WaitForChild("UIAnim"))
+local Pointer = require(Shared:WaitForChild("Pointer"))
 local UiSound = require(Shared:WaitForChild("UiSound"))
+local Log = require(game:GetService("ReplicatedStorage").Scripts.Log)
 local AbilityIcon = require(Shared:WaitForChild("AbilityIcon"))
+
+-- The attention pulse and its click icon both come from Shared/Pointer now, so a tile here and an
+-- ability card mid-race are the same instruction rather than two look-alikes with their own numbers.
+local highlightStop: (() -> ())? = nil
+local highlightedId: string? = nil
 local AbilityCard = require(Shared:WaitForChild("AbilityCard"))
 
 local GridSelector = {}
@@ -66,7 +73,13 @@ local DEAL_GAP = 0.03
 -- This widget owns its own click feedback, so training and the match Selection phase sound identical.
 -- Callers must not layer their own blip on a tab or a tile — that was a double-hit.
 local TAB_VOL, TAB_PITCH = 0.28, 1.12 -- navigation: lower and duller than committing to an ability
-local PICK_VOL, PICK_PITCH = 0.32, 1.35
+-- Committing to an ability plays the ability cue itself, not the navigation tick, and at a volume you
+-- can actually hear — it was the same quiet blip as changing tabs, so a pick never sounded like one.
+-- No pitch shift: this is a real sound rather than a repurposed one.
+local PICK_VOL, PICK_PITCH = 0.5, 1
+-- Refusing a card already in another slot. A distinct sound rather than a duller tick: "that one is
+-- spoken for" is a different answer from "nothing happened".
+local DENY_VOL = 0.4
 
 -- One beat per second of the phase clock, pitched up and louder once it turns urgent. Same cue and
 -- same numbers as the map vote's ballot clock, so the two screens tick identically.
@@ -106,9 +119,11 @@ local tabs: { Tab } = {}
 local activeTab = 0
 -- Each tile owns its shine stop, which MUST run before that tile is destroyed: the loop is only paused
 -- by an invisible host, never ended by one.
-type Tile = { tile: GuiObject, glow: GuiObject?, stop: () -> (), dimmed: boolean }
+type Tile = { tile: GuiObject, glow: GuiObject?, unbind: () -> (), stop: () -> (), dimmed: boolean }
 local tiles: { [string]: Tile } = {}
 local selectedId: string? = nil
+-- The caller has everything it asked for; the grid is a receipt now, not a menu (see setLocked).
+local locked = false
 
 local onSelectCb: ((string) -> ())? = nil
 local onTabCb: ((number) -> ())? = nil
@@ -340,31 +355,55 @@ local DIM_TIME = 0.18
 local function setTileDimmed(e: Tile, on: boolean)
 	if e.dimmed == on then return end
 	e.dimmed = on
-	UIAnim.fadeTree(e.tile, if on then DIM_ALPHA else 0, DIM_TIME)
+	UIAnim.fadeTree(e.tile, if on or locked then DIM_ALPHA else 0, DIM_TIME)
 	if on and e.glow then e.glow.Visible = false end
+end
+
+-- NOTHING LEFT TO PRESS. The last pick ends the screen, but the screen does not leave for another beat
+-- — and for that beat the card just taken sat there bright and hoverable next to two dimmed ones, which
+-- reads as a pick that did not register. Dimming the WHOLE grid, the fresh pick included, is the same
+-- language the taken-elsewhere cards already speak, and the hit targets go with it so a second click
+-- cannot land in the gap before the transition. Cleared by open(); the tiles are rebuilt anyway.
+function GridSelector.setLocked(on: boolean)
+	if locked == on then return end
+	locked = on
+	for _, e in tiles do
+		UIAnim.fadeTree(e.tile, if on or e.dimmed then DIM_ALPHA else 0, DIM_TIME)
+		if on then
+			e.unbind() -- drops hover/press feedback; `Active = false` blocks Activated but still swells
+			-- ...and that teardown STOPS the scale tween where it stands rather than releasing it, so the
+			-- card just clicked froze mid-press (and mid setSelected punch) at whatever size it had
+			-- reached. Settle every tile back to rest by hand — the lock is the end of the screen, and
+			-- nothing else is coming to finish that spring.
+			UIAnim.scaleTo(e.tile, 1)
+		end
+	end
 end
 
 local function buildTile(item, index: number): Tile
 	local tile = (tileProto :: GuiObject):Clone()
 	tile.Name = "Tile_" .. tostring(item.id)
+	local id = item.id
+	local button = clickTargetFor(tile)
 	local e: Tile = {
 		tile = tile,
 		glow = tile:FindFirstChild("Glow", true),
+		-- UIGridLayout positions by CellSize, so a tile's own UIScale can't disturb the grid
+		unbind = UIAnim.bindButton(button, { target = tile }),
 		stop = decorateTile(tile, item, index),
 		dimmed = false,
 	}
 	if e.glow then e.glow.Visible = false end
-	local id = item.id
-	local button = clickTargetFor(tile)
-	UIAnim.bindButton(button, { target = tile }) -- UIGridLayout positions by CellSize, so a
-	-- tile's own UIScale can't disturb the grid
 	button.Activated:Connect(function()
+		if locked then
+			return -- the loadout is set and the screen is leaving; a click here means nothing
+		end
 		if e.dimmed then
 			UIAnim.punch(tile, 0.94) -- squash, not a swell: this one is spoken for
-			UiSound.play(UiSound.TICK, TAB_VOL, 0.8)
+			UiSound.play(UiSound.DENIED, DENY_VOL)
 			return
 		end
-		UiSound.play(UiSound.TICK, PICK_VOL, PICK_PITCH)
+		UiSound.play(UiSound.ABILITY, PICK_VOL, PICK_PITCH)
 		if onSelectCb then onSelectCb(id) end
 	end)
 	tile.Parent = grid
@@ -374,6 +413,37 @@ end
 -- Diffed, not rebuilt. Tiles already on screen keep their instance (and their running shine), so a tab
 -- switch only re-dims and re-orders — nothing is destroyed, re-dealt or scrolled back to the top. Only
 -- genuinely new ability ids animate in.
+-- Draw the eye to ONE tile and hold it there until cleared. The tutorial's: a first-timer facing a
+-- full grid needs to be told which card, and pointing at the authored tile is the only honest way to
+-- do it — nothing is drawn or overlaid, the card they are about to click is the thing that moves.
+-- nil clears. Safe to call before the grid is populated; it re-applies on the next setItems.
+function GridSelector.highlight(id: string?)
+	-- One handle for the pulse AND the click icon (Pointer.attention), dropped up front so every
+	-- decline below is a plain `return` rather than a second thing to remember to tear down.
+	if highlightStop then
+		highlightStop()
+		highlightStop = nil
+	end
+	-- Every reason this can decline, named. The guards below are all legitimate, but from the outside
+	-- they look identical to the hint never being asked for at all.
+	local e = if id then tiles[id] else nil
+	Log.printf("[GridSelector] highlight %s | tile=%s selected=%s dimmed=%s",
+		tostring(id), tostring(e ~= nil), tostring(id ~= nil and id == selectedId),
+		tostring(e ~= nil and e.dimmed == true))
+	-- NEVER on the selected tile. The pulse drives the tile's UIScale, which is the same handle the
+	-- selection and hover visuals use — pointing at a card the player has already taken leaves two
+	-- animations writing one Scale every frame, and the selected card is the one seen throbbing.
+	--
+	-- ...and never a DIMMED tile. A card already sitting in another slot is drawn disabled and cannot
+	-- be clicked, so pointing at one is an instruction the player is unable to follow.
+	if not e or id == selectedId or e.dimmed then
+		highlightedId = nil
+		return
+	end
+	highlightedId = id
+	highlightStop = Pointer.attention(e.tile)
+end
+
 function GridSelector.setItems(items)
 	if not (grid and tileProto) then return end
 	local firstFill = next(tiles) == nil
@@ -410,6 +480,10 @@ function GridSelector.setItems(items)
 	if #fresh > 0 then
 		UIAnim.staggerIn(fresh, DEAL_GAP)
 	end
+	-- The tile a highlight was pointing at may have just been rebuilt; re-attach to the new one.
+	if highlightedId then
+		GridSelector.highlight(highlightedId)
+	end
 end
 
 -- Drop every tile so the next setItems deals a fresh grid. For a caller taking the widget over from a
@@ -425,6 +499,12 @@ end
 
 -- Selection is the authored `Glow` halo, which the design ships on so it can be seen in Studio.
 function GridSelector.setSelected(id: string?)
+	-- Selecting the card a hint was pointing at ends the hint here, not at the call site: every path
+	-- that selects (a click, a gamepad pick, a re-assert from the server) has to clear it, and only
+	-- this one is guaranteed to run on all of them.
+	if id and highlightedId == id then
+		GridSelector.highlight(nil)
+	end
 	local previous = selectedId
 	selectedId = id
 	for tid, e in tiles do
@@ -513,6 +593,7 @@ function GridSelector.open(config)
 	if not bound then return end
 	config = config or {}
 	onSelectCb, onTabCb, onCloseCb = config.onSelect, config.onTab, config.onClose
+	locked = false -- a lock belongs to the loadout that raised it, never to the next caller
 	GridSelector.clearItems() -- a new caller deals its own grid; only tab switches reuse tiles
 	if closeButton then
 		closeButton.Visible = onCloseCb ~= nil
@@ -545,6 +626,7 @@ function GridSelector.open(config)
 end
 
 function GridSelector.close()
+	GridSelector.highlight(nil) -- never leak an attention pulse into the next thing this widget shows
 	onSelectCb, onTabCb, onCloseCb = nil, nil, nil
 	activeTab = 0
 	if closeButton then

@@ -15,6 +15,8 @@
 
 local CollectionService = game:GetService("CollectionService")
 
+local LiveAttr = require(script.Parent.Parent.Parent.Util.LiveAttr)
+
 local WallClassify = {}
 
 -- Surfaces flatter than this drive; steeper ones are walls. 75 lets a steep jump ramp
@@ -101,8 +103,7 @@ end
 -- at 0 the wall-sweep volume is no longer lifted, so ramp entry lips / end-caps / curbs
 -- read as walls again -- the "fake wall at ramp entry" the band exists to prevent.
 function WallClassify.stepClimbHeight(): number
-	local v = workspace:GetAttribute("Kart_StepClimbHeight")
-	return if typeof(v) == "number" then v else WallClassify.STEP_CLIMB_HEIGHT
+	return LiveAttr.num("Kart_StepClimbHeight", WallClassify.STEP_CLIMB_HEIGHT)
 end
 
 return WallClassify

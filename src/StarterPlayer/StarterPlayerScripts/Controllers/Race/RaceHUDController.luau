@@ -15,6 +15,8 @@ local Config = ReplicatedStorage.Config
 
 local Network = require(Shared.Network)
 local Enums = require(Shared.Enums)
+local MatchScene = require(Shared.MatchScene)
+local DisplayName = require(Shared.DisplayName)
 local RoundConfig = require(Config.RoundConfig)
 
 local SharedUI = script.Parent.Parent:WaitForChild("Shared")
@@ -61,8 +63,8 @@ local raceDuration = RoundConfig.RaceDuration
 local graceEndsAt: number? = nil
 local myPosition: number? = nil
 local totalRacers = 0
--- Last received full ranked standings ({ {userId, name, lap, finished, finishPosition}, ... }).
-local lastOrder: { any } = {}
+-- Last received standings: userIds in rank order.
+local lastOrder: { number } = {}
 
 local function ordinal(n: number): string
 	local two = n % 100
@@ -87,12 +89,10 @@ local function renderPositionChip()
 	end
 end
 
--- The per-racer lap chip in the standings list: "FIN" when finished, else "L<lap>".
-local function rowLapText(entry: any): string
-	if entry.finished then
-		return "FIN"
-	end
-	return LapDisplay.chip(entry.lap)
+-- RacePositions carries the ORDER only; the row's name and lap live on the racer's kart (see
+-- LapTracker), which is also what feeds the spectator board.
+local function rowLapText(kart: Instance?): string
+	return LapDisplay.chip(kart and kart:GetAttribute("Lap"))
 end
 
 -- Rebuild the right-side standings list from `lastOrder`. Shows up to MAX_ROWS rows;
@@ -121,12 +121,13 @@ local function renderStandings()
 	-- If I'm ranked beyond the visible window, surrender the last visible slot to me.
 	local meOutside = myPosition ~= nil and myPosition > visibleCount
 
-	local function makeRow(entry: any, rank: number, order: number)
+	local function makeRow(userId: number, rank: number, order: number)
+		local kart = MatchScene.findByOwner(userId)
 		local clone = template:Clone()
 		clone.Name = "Row"
 		clone.Visible = true
 		clone.LayoutOrder = order
-		local isMe = tonumber(entry.userId) == player.UserId
+		local isMe = userId == player.UserId
 		clone.BackgroundColor3 = if isMe then ME_BG else ROW_BG
 		clone.BackgroundTransparency = if isMe then ME_BG_TRANSPARENCY else ROW_BG_TRANSPARENCY
 		local posLabel = clone:FindFirstChild("Pos")
@@ -136,13 +137,13 @@ local function renderStandings()
 			posLabel.Text = tostring(rank)
 		end
 		if nameLabel and nameLabel:IsA("TextLabel") then
-			nameLabel.Text = tostring(entry.name or "?")
+			nameLabel.Text = DisplayName.forKart(kart) or "?"
 			if isMe then
 				nameLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
 			end
 		end
 		if lapLabel and lapLabel:IsA("TextLabel") then
-			lapLabel.Text = rowLapText(entry)
+			lapLabel.Text = rowLapText(kart)
 		end
 		clone.Parent = frame
 	end
@@ -236,8 +237,8 @@ local function onRacePositions(payload: any)
 	lastOrder = payload.order
 	totalRacers = tonumber(payload.total) or #payload.order
 	myPosition = nil
-	for i, entry in payload.order do
-		if type(entry) == "table" and tonumber(entry.userId) == player.UserId then
+	for i, userId in payload.order do
+		if userId == player.UserId then
 			myPosition = i
 			break
 		end

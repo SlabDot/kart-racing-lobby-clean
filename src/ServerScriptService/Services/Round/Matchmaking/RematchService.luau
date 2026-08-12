@@ -177,6 +177,9 @@ local function relaunch(session: Session, players: { Player }, teams: { { number
 	local MatchLaunch = Import("MatchLaunch")
 
 	MatchLog.event(session.id, "rematch → relaunching with %d player(s)", #players)
+	for _, p in players do
+		Import("Analytics").funnel(p, "Match", "Requeued")
+	end
 	MatchLaunch.start({
 		players = players,
 		teams = teams,
@@ -205,6 +208,11 @@ local function requeue(session: Session, players: { Player }): boolean
 		return false
 	end
 	local ok = MatchmakingService.EnqueueGroup(players, modeId, "lobby")
+	if ok then
+		for _, p in players do
+			Import("Analytics").funnel(p, "Match", "Requeued")
+		end
+	end
 	MatchLog.event(session.id, "rematch → %d player(s) requeued for %s (%s)",
 		#players, modeId, if ok then "queued" else "not queueable")
 	return ok
@@ -238,6 +246,9 @@ function RematchService.open(matchId: string, players: { Player }, opts: {
 	-- is waiting on) before it draws the button, or it falls back to the "nothing to replay" variant —
 	-- which is the static "Rematch 0/1" that showed up in every mode.
 	broadcast(session)
+	for _, p in players do
+		Import("Analytics").funnel(p, "Match", "RematchOffered")
+	end
 end
 
 -- One player walking off the win screen (Leave). Same effect a quitter has — the bar drops by one —

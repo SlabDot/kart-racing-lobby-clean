@@ -98,9 +98,6 @@ UI.Huds = {
 	-- Parked until the authored exit UI lands: an empty `show` never matches a context, so the button
 	-- stays down everywhere. Leaving training is L (TrainingController) or the exit gate until then.
 	TrainingButton = { show = {} },
-	-- Legacy authored spectate HUD (the MatchOnly Race/SpectateController's): only while spectating,
-	-- so it can't sit orphaned in the lobby where its controller never loads.
-	SpectateHUD = { show = { spectate = true } },
 	-- Authored spectate bar (driven by MatchSpectateController, which binds its ◀/▶/exit + name) —
 	-- present only while actively spectating.
 	SpectateUI = { show = { spectate = true } },
@@ -131,9 +128,9 @@ UI.Huds = {
 -- Listing a ScreenGui here means "the units to reason about are my children, not me": an exclusive
 -- context hides those Frames individually rather than blanking the whole container (Scoreboard has to
 -- survive `spectate` while the rest of the match HUD hides).
--- StarterGui is eight ScreenGuis now, by z-band: LobbyUI(12) Actions(30) MatchUI(30) SharedUI(35)
--- ModalUI(41) WinPanel(60) DebugUI(100), plus KartsGarage (the garage — it stays standalone because
--- it's visible DURING its own `showcase` context, while everything "lobby" hides).
+-- StarterGui is nine ScreenGuis now, by z-band: LobbyUI(12) Actions(30) MatchUI(30) MatchTop(30)
+-- SharedUI(35) ModalUI(41) WinPanel(60) DebugUI(100), plus KartsGarage (the garage — it stays
+-- standalone because it's visible DURING its own `showcase` context, while everything "lobby" hides).
 -- These MUST be listed or an exclusive context blanks the whole container: `spectate` whitelists
 -- Scoreboard/SpectateUI, which are Frames inside MatchUI.
 UI.Containers = {
@@ -147,6 +144,14 @@ UI.Containers = {
 	-- reasons about stays the ActionFeed FRAME, as it was inside MatchUI — and so `enableContainers`
 	-- force-enables it, which is the one thing that survives someone toggling it off in Studio.
 	Actions = true,
+	-- RaceInfoHud's own ScreenGui, same z-band as MatchUI and split off it for ONE property:
+	-- ScreenInsets. MatchUI is CoreUISafeInsets so its whole coordinate space starts below the Roblox
+	-- topbar, which is right for MiniLeaderboard — that sits top-RIGHT, exactly where the topbar's own
+	-- buttons are. The lap/timer block is top-CENTRE, where the topbar is empty, and insetting it only
+	-- cost it the most valuable strip on the screen. ScreenInsets is per-ScreenGui, so wanting two
+	-- answers means wanting two ScreenGuis; the alternative is a negative offset in code, which is the
+	-- one thing docs/responsive-ui says never to write.
+	MatchTop = true,
 }
 
 local FOLDER_NAMES = { Lobby = true, Training = true, Match = true, Spectate = true, Shared = true }
@@ -162,7 +167,6 @@ local EXCLUSIVE = {
 	-- be mistaken for your own bar.
 	spectate = {
 		SpectateUI = true,
-		SpectateHUD = true,
 		LoadingScreen = true,
 		Scoreboard = true,
 		ScoreboardSolo = true,
@@ -188,7 +192,10 @@ local EXCLUSIVE = {
 	-- Notice rides along for the same reason it does in stockShop below: the rematch outcome ("starting
 	-- again", "searching for a match") is the ANSWER to the button the player just pressed, and it can
 	-- land before the phase packet that drops this context.
-	results = { Banner = true, Panels = true, Actions = true, RaceBanner = true, Notice = true },
+	-- HitVignette for the same reason as RaceBanner, one layer further out: it is the VICTORY/DEFEAT
+	-- wash that frames the banner, raised by the same packet this context blanks the screen for.
+	results = { Banner = true, Panels = true, Actions = true, RaceBanner = true, Notice = true,
+		HitVignette = true },
 	-- The garage is reachable from training (M), where the player keeps their kart — so unlike the
 	-- lobby, the driving HUD (ability bar, touch controls, training hint) is live and would sit on top
 	-- of the showroom. Blank to the garage itself; ScreenFade covers the open/close either way.
@@ -228,7 +235,12 @@ local EXCLUSIVE = {
 	-- to the button the player just pressed. Set by StockShopController.
 	-- GiftPicker + its scrim ride along too: the gift button is ON a shelf card, so the picker it opens
 	-- is part of the shop, not something that replaced it.
-	stockShop = { StockShop = true, Notice = true, GiftPicker = true, GiftScrim = true },
+	-- ModalBackgrounds for the same reason GarageBackground is listed under `showcase`: it is the art
+	-- MenuManager puts BEHIND any modal panel (DisplayOrder -1000), not a HUD, so blanking it read as
+	-- the backdrop never having been wired up -- and it flashed on the way out, when the context dropped
+	-- and the restore switched it back on underneath its own fade.
+	stockShop = { StockShop = true, Notice = true, GiftPicker = true, GiftScrim = true,
+		ModalBackgrounds = true },
 	-- Finishing the LAST daily task: the strip flies to screen centre over a blurred world for ~3s, so
 	-- for those seconds it is the only thing on screen. TasksScrim is its tint — a sibling Frame in the
 	-- SharedUI container (see LobbyUIController), so it is a unit of its own here and has to be listed
@@ -245,7 +257,22 @@ local function alwaysShown(name: string): boolean
 	-- behind whatever is on screen was never delivered. Two whitelists named it by hand (results,
 	-- stockShop) and every other context blanked it, so an announcement fired while anyone was in the
 	-- garage, the queue or a profile card simply did not exist for them.
-	return name == "SettingsPanel" or name == "Notice" or string.sub(name, 1, 6) == "Topbar"
+	-- ZoneCoverV2 is the transition cover, and it is the one screen whose whole job is to be in front
+	-- of everything else. Blanking it mid-transition switches off the very thing hiding the teleport --
+	-- which reads as the cover "flashing" and vanishing on the way into training, because entering
+	-- raises an exclusive and the pass took the cover down with the lobby chrome. ScreenFade is
+	-- whitelisted by hand under `showcase` for the same reason; this one has to hold under EVERY
+	-- context, so it belongs here rather than in six whitelists.
+	-- Pointer / KeyHint are the TEACHING overlays (Shared/Pointer, Shared/KeyHint): a click icon parked
+	-- on the very tile a screen is asking you to press, and the key caps beside it. Each builds its own
+	-- ScreenGui at runtime, and the pass hides every screen it does not recognise — so raising the
+	-- ability picker (`selection`, `abilityPick`) switched off the icon pointing INTO it, and creating
+	-- the screen mid-context blanked it on arrival (PlayerGui.ChildAdded re-runs this pass). They are
+	-- never up unless something is pointing, and Pointer mirrors its target's own visibility, so being
+	-- exempt cannot leave one stranded over a screen that has gone.
+	return name == "SettingsPanel" or name == "Notice" or name == "ZoneCoverV2"
+		or name == "Pointer" or name == "KeyHint"
+		or string.sub(name, 1, 6) == "Topbar"
 end
 
 -- Screens whose visibility is owned by ScreenManager. An exclusive context may blank them, but must
@@ -270,7 +297,6 @@ local HUD_GROUP = {
 	MiniLeaderboard = true,
 	Scoreboard = true,
 	ScoreboardSolo = true,
-	CheckpointArrow = true,
 	ActionFeed = true,
 	GunnerFire = true, -- the back-seat rider's fire button: gameplay control, not chrome
 }
@@ -302,6 +328,26 @@ local function gui(): Instance?
 	pg = pg or player:FindFirstChild("PlayerGui")
 	return pg
 end
+
+-- When the authored StarterGui batch arrived, stamped off the first CONTAINER to land (they all come
+-- over in one copy). Before that, a name missing from PlayerGui simply hasn't been copied yet; after
+-- it, that name is almost certainly never coming — and telling those two apart is the whole difference
+-- between a wait worth making and a timeout worth skipping. See UI.wait.
+local authoredAt: number? = nil
+
+local function markAuthored(node: Instance)
+	if authoredAt == nil and UI.Containers[node.Name] then
+		authoredAt = os.clock()
+	end
+end
+
+-- How long after the batch lands a straggler still gets. The copy is one engine operation, so its
+-- children land within a frame or two of each other; this is slack, not a real expectation.
+local MISSING_GRACE = 0.75
+
+-- Named once each, so a deleted screen is a line in the log instead of a controller that silently
+-- does nothing for the rest of the session.
+local reportedMissing: { [string]: boolean } = {}
 
 -- Resolved UI.Huds nodes. Zone flips are frequent enough now that a full recursive PlayerGui walk per
 -- registry entry per apply() is the hot cost. An entry is only trusted while it is still UNDER
@@ -342,8 +388,91 @@ function UI.wait(name: string, timeout: number?): Instance?
 		if found then
 			return found
 		end
+		-- The batch has landed and this name wasn't in it, so waiting out the rest of the timeout can
+		-- only ever return nil. That matters because every controller's Init runs on ONE synchronous
+		-- chain: a caller sitting out 10s for a screen that no longer exists charges those 10s to every
+		-- controller after it, and to the loading screen, which holds until the loader is done. Two
+		-- deleted GUIs were costing twenty seconds of every join between them.
+		if authoredAt and os.clock() - authoredAt >= MISSING_GRACE then
+			if not reportedMissing[name] then
+				reportedMissing[name] = true
+				warn(`[UI] {name} is not in PlayerGui and the authored batch has already landed — `
+					.. `its controller is disabled for this session`)
+			end
+			return nil
+		end
 	end
 	return nil
+end
+
+-- The non-blocking counterpart to UI.wait, and the one to reach for in new controllers. Two things it
+-- can express that UI.wait cannot:
+--   * It never sits on the Init chain. Every controller's Init runs in one synchronous chain, so a
+--     UI.wait that misses charges its whole timeout to every controller after it.
+--   * It survives a RE-COPY. ResetOnSpawn hands the screen back as a NEW instance; a controller that
+--     resolved once keeps writing to the destroyed one for the rest of the session (the thing
+--     `seenScreens` below can only warn about). onAppear runs again with the new instance.
+-- onAppear may return a cleanup function, run when that instance goes away — same shape as Streamable's
+-- observeChild, for the same reason: appearing and disappearing is the honest model for authored UI.
+type Observer = { name: string, fn: (Instance) -> (() -> ())?, node: Instance?, cleanup: (() -> ())? }
+
+local observers: { [number]: Observer } = {}
+local nextObserverId = 0
+
+local function dropObserved(entry: Observer)
+	local cleanup = entry.cleanup
+	entry.node, entry.cleanup = nil, nil
+	if cleanup then
+		task.spawn(cleanup)
+	end
+end
+
+local function refreshObserver(entry: Observer)
+	local g = gui()
+	if not g then
+		return
+	end
+	-- A destroyed frame keeps a non-nil Parent, so descendancy is the only honest liveness test — the
+	-- same reason resolveHud checks it rather than `.Parent`.
+	if entry.node and not entry.node:IsDescendantOf(g) then
+		dropObserved(entry)
+	end
+	if entry.node then
+		return
+	end
+	local found = g:FindFirstChild(entry.name, true)
+	if not found then
+		return
+	end
+	entry.node = found
+	local ok, cleanup = pcall(entry.fn, found)
+	if not ok then
+		warn(`[UI] observer for {entry.name} errored: {cleanup}`)
+		entry.cleanup = nil
+	else
+		entry.cleanup = if typeof(cleanup) == "function" then cleanup else nil
+	end
+end
+
+local function refreshObservers()
+	for _, entry in observers do
+		refreshObserver(entry)
+	end
+end
+
+function UI.observe(name: string, onAppear: (Instance) -> (() -> ())?): () -> ()
+	nextObserverId += 1
+	local id = nextObserverId
+	local entry: Observer = { name = name, fn = onAppear }
+	observers[id] = entry
+	refreshObserver(entry) -- already present is the common case; don't make the caller wait a frame for it
+	return function()
+		local live = observers[id]
+		if live then
+			observers[id] = nil
+			dropObserved(live)
+		end
+	end
 end
 
 -- VISIBILITY ----------------------------------------------------------------
@@ -797,6 +926,7 @@ local function hoist(child: Instance)
 	local g = gui()
 	if g and child:IsA("ScreenGui") then
 		table.clear(hudCache)
+		markAuthored(child)
 		child.Parent = g
 		-- A managed screen that (re)appears — e.g. ResetOnSpawn re-copies it into its folder — must
 		-- take its POLICY visibility, not whatever Enabled it was authored with, or it can leak.
@@ -807,6 +937,7 @@ local function hoist(child: Instance)
 			end
 		end
 		autoScale(child :: ScreenGui)
+		refreshObservers() -- a re-copy lands here; observers re-bind to the new instance
 	end
 end
 
@@ -850,6 +981,7 @@ function UI.init()
 	for _, node in g:GetDescendants() do
 		if node:IsA("ScreenGui") then
 			seenScreens[node.Name] = true
+			markAuthored(node) -- the batch can beat UI.init on a warm respawn
 		end
 	end
 	for _, node in g:GetChildren() do
@@ -861,8 +993,13 @@ function UI.init()
 	g.ChildAdded:Connect(function(node)
 		watchFolder(node)
 		if node:IsA("ScreenGui") then
+			markAuthored(node)
 			noteScreen(node)
 			autoScale(node)
+			-- A screen landing straight under PlayerGui (rather than in a folder, where hoist does it)
+			-- would otherwise keep whatever Enabled Studio authored until the next context flip.
+			applyHuds()
+			refreshObservers()
 		end
 	end)
 	enableContainers(g)
@@ -872,6 +1009,40 @@ function UI.init()
 		end
 	end
 	applyHuds()
+	refreshObservers()
+end
+
+-- The StarterGui copy is tied to the character, so it lands well AFTER UI.init and often after the last
+-- controller has Started. Until it does, PlayerGui holds none of the authored screens; the frame it
+-- arrives in, every one of them is at whatever Enabled/Visible Studio saved. Boot waits here (see
+-- ClientInit) so the loading overlay isn't lifted onto that frame. Returns false on timeout — the caller
+-- opens anyway rather than trapping the player behind a screen that will never come.
+function UI.waitForAuthored(timeout: number?): boolean
+	local g = pg or player:WaitForChild("PlayerGui")
+	pg = g
+
+	local function landed(): boolean
+		for name in UI.Containers do
+			if g:FindFirstChild(name, true) then
+				return true
+			end
+		end
+		return false
+	end
+
+	local deadline = os.clock() + (timeout or 10)
+	while not landed() and os.clock() < deadline do
+		task.wait(0.05)
+	end
+
+	local ok = landed()
+	if ok then
+		-- The copy arrives as one batch, but not in one frame; let the rest of it in before the pass.
+		task.wait(0.15)
+		enableContainers(g)
+	end
+	applyHuds()
+	return ok
 end
 
 return UI

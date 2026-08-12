@@ -409,6 +409,17 @@ return Runtime.compile({
 			end)
 		end
 
+		-- The hole opens BEHIND the caster, where the default trail camera can't see it. Pull the rig
+		-- back and up for the life of the cast; KartCamera's own dist/height smoothing eases both ends,
+		-- so this only has to say when.
+		if RunService:IsClient() and lp and lp.UserId == ownerId and activator then
+			local casterKart = activator
+			casterKart:SetAttribute("BlackHoleCamPull", 1)
+			scope:Add(function()
+				casterKart:SetAttribute("BlackHoleCamPull", 0)
+			end)
+		end
+
 		-- Collapse: stop the emitters so the particles fade, then free everything.
 		task.delay(CONFIG.SuctionDuration, function()
 			for _, inst in spawned do

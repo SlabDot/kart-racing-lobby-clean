@@ -1,8 +1,9 @@
 --!strict
 --@title: AdminGifts
 --[[@description:
-	Hand a player anything: Volts, inventory items, or any catalogue kind (karts, abilities, paints,
-	kart skins, ability skins). Serves both the admin panel's Gift tab and the /give chat command.
+	Hand a player anything: Volts, inventory items (the Skin Wheels are two of these), any catalogue
+	kind (karts, abilities, paints, kart skins, ability skins), or a gamepass (VIP, the bundles).
+	Serves both the admin panel's Gift tab and the /give chat command.
 
 	Every catalogue kind routes through the same Catalog verbs a purchase uses, so a gift lands
 	identically to a bought one -- ownership, analytics and replication included.
@@ -13,6 +14,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local CatalogKinds = require(ReplicatedStorage.Config.CatalogKinds)
 local ItemConfig = require(ReplicatedStorage.Config.ItemConfig)
+local ShopConfig = require(ReplicatedStorage.Config.ShopConfig)
 local AbilitySkinConfig = require(ReplicatedStorage.Config.AbilitySkinConfig)
 local AnalyticsConfig = require(ReplicatedStorage.Config.AnalyticsConfig)
 local Import = require(script:FindFirstAncestor("Services").Import)
@@ -23,10 +25,64 @@ local SOURCE = AnalyticsConfig.RewardSource.Admin
 local VOLTS_CAP = 1e9
 local QTY_CAP = 9999
 
--- The two granted-but-never-owned kinds come first; the rest are the catalogue's own order.
+-- The two granted-but-never-owned kinds come first; the rest are the catalogue's own order, with the
+-- gamepasses (VIP, the bundles) last -- those are not catalogue entries at all, see below.
 AdminGifts.List = { "Volts", "Items" }
 for _, kind in CatalogKinds.List do
 	table.insert(AdminGifts.List, kind)
+end
+table.insert(AdminGifts.List, "Passes")
+
+-- A pass is not something the game owns: Roblox does. What an admin can hand over is the SERVER's
+-- half -- the profile's owned flag (which every perk reads through Gamepasses.HasGamepass) and the
+-- one-time award that pays out the pass's grant. The player still won't hold the pass on the Roblox
+-- side, so the two bundles and VIP behave as bought here and nowhere else, which is exactly what a
+-- test grant should do.
+local function passRow(name: string): ShopConfig.Gamepass?
+	for _, row in ShopConfig.Gamepasses do
+		if row.name == name then
+			return row
+		end
+	end
+	return nil
+end
+
+local function givePass(target: Player, name: string): (boolean, string)
+	local row = passRow(name)
+	if not row then
+		return false, `unknown pass {name}`
+	end
+	local Gamepasses = Import("Gamepasses")
+	if Gamepasses.HasGamepass(target, name) then
+		return false, `{row.title} already owned`
+	end
+	Gamepasses.SetOwnedInProfile(target, name, true)
+	-- Clear first: a pass taken back leaves `awarded` set, and AwardIfNotAwarded would then mark the
+	-- grant as paid without paying it.
+	Gamepasses.SetAwardedInProfile(target, name, false)
+	Gamepasses.AwardIfNotAwarded(target, name)
+	return true, row.title
+end
+
+local function takePass(target: Player, name: string): (boolean, string)
+	local row = passRow(name)
+	if not row then
+		return false, `unknown pass {name}`
+	end
+	local Gamepasses = Import("Gamepasses")
+	Gamepasses.SetOwnedInProfile(target, name, false)
+	Gamepasses.SetAwardedInProfile(target, name, false)
+	-- The contents come off too, or "take" leaves the skins and abilities the pass paid for. Volts are
+	-- deliberately not clawed back: they have been spendable since the grant landed.
+	local Catalog = Import("Catalog")
+	for _, kind in CatalogKinds.List do
+		for _, id in ((row.grant or {}) :: any)[CatalogKinds.Kinds[kind].grantField] or {} do
+			Catalog.revoke(target, kind, id)
+		end
+	end
+	-- A REAL owner re-syncs on their next join (Gamepasses.SyncAll asks Roblox), so this is a test
+	-- reset, not a revoke.
+	return true, `{row.title} cleared`
 end
 
 -- Every id a kind can hand over. Volts has none (the amount is the payload). Deliberately the ADMIN
@@ -42,6 +98,13 @@ function AdminGifts.ids(kind: string): { string }
 			table.insert(out, id)
 		end
 		table.sort(out)
+		return out
+	end
+	if kind == "Passes" then
+		local out = {}
+		for _, row in ShopConfig.Gamepasses do
+			table.insert(out, row.name)
+		end
 		return out
 	end
 	return CatalogKinds.adminIds(kind)
@@ -66,6 +129,10 @@ function AdminGifts.give(target: Player, kind: string, id: string?, qty: number?
 
 	if type(id) ~= "string" or #id == 0 then
 		return false, "no id"
+	end
+
+	if kind == "Passes" then
+		return givePass(target, id)
 	end
 
 	if kind == "Items" then
@@ -121,6 +188,10 @@ function AdminGifts.take(target: Player, kind: string, id: string?, qty: number?
 
 	if type(id) ~= "string" or #id == 0 then
 		return false, "no id"
+	end
+
+	if kind == "Passes" then
+		return takePass(target, id)
 	end
 
 	if kind == "Items" then

@@ -176,13 +176,15 @@ function InventoryService:OpenCrate(player: Player, crateId: string): (boolean, 
 		return false, "not-a-crate"
 	end
 
-	local report = Grants.apply(player, drop, crateId, AnalyticsConfig.Transaction.CratePayout)
+	-- `true`: a spray out of a wheel unlocks on ONE of your karts, not the whole garage. Buying it in
+	-- the shop is still what covers every kart -- that split is what keeps the shop worth using.
+	local report = Grants.apply(player, drop, crateId, AnalyticsConfig.Transaction.CratePayout, true)
 
 	-- Anything the grant couldn't land -- a skin already owned, an item at its stack cap -- is paid
 	-- back, or the roll is simply lost and the reveal celebrates nothing.
 	local refund = 0
 	for _, missed in report.missed do
-		refund += math.floor(Grants.voltsValueOf(missed) * CrateConfig.DuplicateRefund)
+		refund += CrateConfig.refundFor(crateId, Grants.voltsValueOf(missed))
 	end
 	refund = payRefund(player, refund, crateId)
 
@@ -196,10 +198,26 @@ function InventoryService:OpenCrate(player: Player, crateId: string): (boolean, 
 	-- A missed reward is still what the crate rolled, so the card names it and says it was a
 	-- duplicate rather than showing an empty box.
 	for _, entry in report.missed do
-		table.insert(rewards, { kind = entry.kind, id = entry.id, qty = entry.qty, duplicate = true })
+		table.insert(rewards, { kind = entry.kind, id = entry.id, qty = entry.qty, kart = entry.kart, duplicate = true })
+	end
+
+	-- The payoff is a WHEEL thrown in the world, so the people standing around see it too. Watchers are
+	-- told straight away; the OWNER's copy rides the InventoryResult reply below instead, because that
+	-- is the message carrying the duplicate and the refund, and it is the one path that can fall back to
+	-- a flat card if the world reveal refuses to play. Told what the SERVER granted, never asked.
+	-- Watchers are told WHICH wheel it was so they see the same shell the opener does; the duplicate
+	-- and the refund are deliberately left out, being nobody else's business.
+	local headline = rewards[1]
+	if headline then
+		for _, other in Players:GetPlayers() do
+			if other ~= player then
+				Network:FireClient("WheelReveal", other, headline, player, { crate = crateId })
+			end
+		end
 	end
 
 	Analytics.funnel(player, "Crate", "RewardShown", { crateId = crateId, rarity = rewards[1] and rewards[1].id })
+	Import("ChatAnnounce").unboxed(player, rewards, crateId)
 	QuestService.AddProgress(player, "crates", 1)
 	return true, nil, { crateId = crateId, rewards = rewards, refund = refund }
 end
@@ -209,6 +227,9 @@ function InventoryService:Init()
 	Network.getRemoteEvent("ItemUseRequest")
 	Network.getRemoteEvent("ItemGiftRequest")
 	Network.getRemoteEvent("InventoryResult")
+	-- Also created by AdminCommands for /wheel. Declared here too so a crate open never depends on the
+	-- admin module having loaded first.
+	Network.getRemoteEvent("WheelReveal")
 end
 
 function InventoryService:Start()
@@ -249,6 +270,7 @@ function InventoryService:Start()
 			-- The recipient is told by name: an item appearing in the backpack with no sender reads as
 			-- a bug, and the thank-you is half the reason to gift.
 			reply(target, "gifted", true, nil, { itemId = itemId, from = player.DisplayName })
+			Import("ChatAnnounce").gifted(player, target, "Items", itemId, 1)
 		end
 	end)
 end

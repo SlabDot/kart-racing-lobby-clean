@@ -4,11 +4,19 @@
 	Reads the linked road-node chain a map author lays down with the RoadPath plugin (GameLogic.
 	RoadNodes -> Node1..NodeN, each with an Index attribute; folder carries a Loop flag) and exposes it
 	as an ordered position list plus progress helpers. Shared by BotDriver (the racing line the AI
-	follows) and LapTracker (fine-grained standings, denser than sparse Checkpoints).
+	follows), LapTracker (fine-grained standings, denser than sparse Checkpoints) and NavArrowController
+	(the way home for a lost driver).
+
+	In ReplicatedStorage because that last consumer is a CLIENT: the nodes are scrubbed invisible
+	(MapInstance.prepGameLogic) but they still replicate, so a client can read the same racing line
+	rather than re-deriving direction from the map's four sparse Checkpoints. Reach it as
+	Import("Scripts/RoadPath") from either side.
 
 	Positions are horizontal-only in intent — every helper compares on XZ so a kart that fell / drowned
 	still resolves against the track above it.
 ]]
+
+local RunService = game:GetService("RunService")
 
 local RoadPath = {}
 
@@ -16,31 +24,46 @@ export type Path = { positions: { Vector3 }, loop: boolean }
 
 -- Ordered node world-positions (by Index attribute, else the NodeN suffix) + loop flag from a map's
 -- GameLogic. nil when the map has no usable RoadNodes (fewer than 2).
+--
+-- MISSING INDICES ARE SKIPPED, not treated as the end of the chain. Walking 1,2,3.. until the first
+-- gap silently truncated the line to whatever preceded the hole, and a truncated LOOP is far worse
+-- than a sparse one: the seam wraps early, so LapTracker credits a lap partway round and BotDriver's
+-- lookahead teleports the racing line back to the grid. Studs' four missing nodes cut it to 17 of
+-- 46 that way. Two causes, both normal — an author deleting a node, and a client whose far-side nodes
+-- have not streamed in — so the gap is closed over and the segment across it is just a long one.
 function RoadPath.read(gameLogic: Instance?): Path?
 	local folder = gameLogic and gameLogic:FindFirstChild("RoadNodes")
 	if not folder then
 		return nil
 	end
 	local byIndex: { [number]: Vector3 } = {}
+	local indices: { number } = {}
 	for _, p in folder:GetChildren() do
 		if p:IsA("BasePart") then
 			local idx = p:GetAttribute("Index")
 			if typeof(idx) ~= "number" then
 				idx = tonumber(p.Name:match("^Node(%d+)$"))
 			end
-			if typeof(idx) == "number" then
+			if typeof(idx) == "number" and byIndex[idx] == nil then
 				byIndex[idx] = p.Position
+				table.insert(indices, idx)
 			end
 		end
 	end
-	local positions: { Vector3 } = {}
-	local i = 1
-	while byIndex[i] do
-		positions[i] = byIndex[i]
-		i += 1
-	end
-	if #positions < 2 then
+	if #indices < 2 then
 		return nil
+	end
+	table.sort(indices)
+	local positions: { Vector3 } = {}
+	for _, idx in indices do
+		table.insert(positions, byIndex[idx])
+	end
+	-- Server-side only: on a client the holes are just unstreamed geometry, so this would fire on
+	-- every map for every player. On the server it means the authored chain has nodes missing.
+	local holes = indices[#indices] - indices[1] + 1 - #indices
+	if holes > 0 and RunService:IsServer() then
+		warn(string.format("[RoadPath] '%s' RoadNodes has %d missing index(es) in 1..%d — closing the gaps; re-run the RoadPath plugin to renumber",
+			if folder.Parent and folder.Parent.Parent then folder.Parent.Parent.Name else "?", holes, indices[#indices]))
 	end
 	return { positions = positions, loop = folder:GetAttribute("Loop") == true }
 end
@@ -140,6 +163,18 @@ function RoadPath.progress(path: Path, pos: Vector3, idx: number): number
 	return idx + math.clamp(frac, 0, 1)
 end
 
+-- Shortest signed step between two progress coordinates on a loop of `n` nodes, so crossing the
+-- node-N -> node-1 seam reads as a small forward step rather than a big backward jump.
+function RoadPath.loopDelta(cur: number, prev: number, n: number): number
+	local d = cur - prev
+	if d > n / 2 then
+		d -= n
+	elseif d < -n / 2 then
+		d += n
+	end
+	return d
+end
+
 -- Mean stud distance between consecutive nodes (closing segment included when looping). The
 -- conversion factor between real speed and the node units `progress` counts in, which is what lets
 -- LapTracker cap a racer's credited travel against studs/sec. See docs/anticheat.md.
@@ -180,6 +215,51 @@ function RoadPath.lookahead(path: Path, idx: number, studs: number): Vector3
 		end
 	end
 	return positions[i]
+end
+
+-- Signed heading change (radians, + = left) over the next `studs` of road from `idx`, measured as the
+-- angle between the chord into the halfway point and the chord out of it. This is the corner ahead
+-- expressed as one number: divided into `studs` it gives the bend's radius, which is what BotPilot
+-- turns into a corner speed. Two chords rather than per-node tangents so node jitter doesn't read as
+-- a corner.
+function RoadPath.bendAhead(path: Path, idx: number, studs: number): number
+	local here = path.positions[idx]
+	if not here then
+		return 0
+	end
+	-- ONE walk for both points. Two lookahead calls meant the second re-walked everything the first
+	-- had already stepped over, and BotPilot re-solves this per bot per tick in the tutorial.
+	local positions = path.positions
+	local n = #positions
+	local half = studs * 0.5
+	local acc = 0
+	local i = idx
+	local mid: Vector3? = nil
+	while acc < studs do
+		local nextIdx = i + 1
+		if nextIdx > n then
+			if not path.loop then
+				break
+			end
+			nextIdx = 1
+		end
+		acc += (positions[nextIdx] - positions[i]).Magnitude
+		i = nextIdx
+		if not mid and acc >= half then
+			mid = positions[i]
+		end
+		if i == idx then
+			break -- walked the whole loop; avoid spinning
+		end
+	end
+	local far = positions[i]
+	mid = mid or far
+	local aX, aZ = mid.X - here.X, mid.Z - here.Z
+	local bX, bZ = far.X - mid.X, far.Z - mid.Z
+	if (aX * aX + aZ * aZ) < 1e-4 or (bX * bX + bZ * bZ) < 1e-4 then
+		return 0
+	end
+	return math.atan2(aX * bZ - aZ * bX, aX * bX + aZ * bZ)
 end
 
 return RoadPath

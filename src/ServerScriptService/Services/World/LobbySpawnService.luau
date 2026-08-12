@@ -168,9 +168,11 @@ function LobbySpawnService.returnToLobby(player: Player)
 		root.AssemblyLinearVelocity = Vector3.zero
 	end
 
-	-- Defer the pivot a frame: the kart unmount/weld teardown from the caller's despawn settles
-	-- next frame, and pivoting in the same one gets stomped (character stays in training/match).
-	task.delay(0.1, function()
+	-- Deferred for two reasons now. The kart unmount/weld teardown from the caller's despawn settles
+	-- next frame, and pivoting in the same one gets stomped (character stays in training/match). And
+	-- the zone attributes were cleared above, which is what starts the client's cover fading in --
+	-- this gives that fade time to land before the world changes underneath it.
+	task.delay(0.3, function()
 		local landing = lobbyLandingCFrame()
 		if not landing then
 			warn("[LobbySpawnService] no lobby spawn; " .. player.Name .. " left where the kart was")

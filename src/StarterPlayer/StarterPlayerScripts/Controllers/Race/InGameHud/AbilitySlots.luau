@@ -23,8 +23,11 @@ local Keybinds = Import("Keybinds")
 local PadHint = Import("PadHint")
 local UIAnim = Import("UIAnim")
 local UiSound = Import("UiSound")
+local Notice = Import("Notice")
 local MatchScene = Import("Scripts/MatchScene")
 local RemoteKartView = Import("RemoteKartView")
+local Pointer = Import("Pointer")
+local VfxKit = Import("Scripts/Abilities/Util/VfxKit")
 local PressFx = require(script.Parent:WaitForChild("PressFx"))
 
 local AbilitySlots = {}
@@ -33,6 +36,10 @@ local player = Players.LocalPlayer
 
 local READY_COLOR = Color3.fromRGB(120, 255, 190)
 local DENY_COLOR = Color3.fromRGB(255, 90, 90)
+
+-- Floor for the race HUD's own container, one step above VfxKit's victim overlays. Read that constant
+-- rather than repeating 12 here: the two numbers only mean anything relative to each other.
+local HUD_MIN_ORDER = VfxKit.VICTIM_OVERLAY_ORDER + 1
 
 -- The press answering itself. An ability's own audio (where it has any) belongs to its Apply and lands
 -- later, from the world — a keyboard cast was otherwise silent until the VFX caught up. Both resolve by
@@ -60,6 +67,13 @@ local VEIL_FADE_IN, VEIL_FADE_OUT = 0.08, 0.2
 local ICON_READY = Color3.fromRGB(255, 255, 255)
 local ICON_COOLING = Color3.fromRGB(154, 155, 155)
 
+-- The card's fill, rim and name are authored WHITE and coloured by their rarity UIGradient, which
+-- multiplies — so draining these drains the whole card without touching the gradient AbilityCard.dress
+-- owns. A half-transparent veil alone left a bright Mythic card still reading as usable at a glance,
+-- which is exactly the mistake a tutorial hold has to be impossible to make.
+local CARD_READY = Color3.fromRGB(255, 255, 255)
+local CARD_COOLING = Color3.fromRGB(112, 114, 120)
+
 type Slot = {
 	frame: Frame,
 	body: Frame, -- the card's Main art: everything scaled/punched goes here, so the row never reflows
@@ -76,7 +90,7 @@ type Slot = {
 	abilityId: string?,
 	cooling: boolean,
 	cdEndsAt: number,
-	cdTotal: number,
+	held: boolean, -- a tutorial lock rather than a recharge: veiled, but with no countdown to show
 }
 
 local slots: { Slot } = {}
@@ -89,6 +103,8 @@ local isTouchFn: (() -> boolean)? = nil
 -- the per-driver remotes), and the cards go inert: nothing here can be cast.
 local SLOT_ATTR = { "Ability1", "Ability2", "Ability3" }
 local SLOT_CD_ATTR = { "Cd1Until", "Cd2Until", "Cd3Until" }
+-- Set only by a tutorial hold: this slot is LOCKED, not recharging, so the veil shows no countdown.
+local SLOT_HOLD_ATTR = { "Cd1Held", "Cd2Held", "Cd3Held" }
 -- Held as a userId, not a Model: streaming can swap the kart model out from under us mid-race, and a
 -- captured reference would leave the row stuck empty until the spectator cycled away and back.
 local mirrorUserId: number? = nil
@@ -215,6 +231,46 @@ local function punchCard(slot: Slot, mult: number)
 	UIAnim.punch(slot.label, mult, CARD_SPRING)
 end
 
+-- THE TUTORIAL POINTER. WHEN to show it is owned here, because this is the only module that knows
+-- whether a card is castable right now — a breathing card on a slot the server is refusing is worse
+-- than no pointer at all. WHAT it looks like belongs to Shared/Pointer, which the picker uses too, so
+-- the same instruction cannot read as two different UIs depending on where you meet it.
+--
+-- Never the glow: setGlow already pulses that, and pulse drives UIScale directly, so a second one on
+-- the same node fights it.
+local highlightSlot: number? = nil
+-- One handle for the pulse AND the click icon; Pointer.attention owns both.
+local attentionStop: (() -> ())? = nil
+
+-- THE ARROW lives in Shared/Pointer: it is the same arrow the ability picker uses, and the tracking
+-- and motion it needs are identical in both places. What stays HERE is the only part that is this
+-- module's business -- deciding whether a card is worth pointing at at all.
+local function applyHighlight()
+	if attentionStop then
+		attentionStop()
+		attentionStop = nil
+	end
+	-- Never point at a card that isn't ours to press: while mirroring, the row is a spectator readout.
+	local slot = if highlightSlot and not mirrorUserId then slots[highlightSlot] else nil
+	if not (slot and slot.abilityId and not slot.cooling and slot.frame.Visible) then
+		return
+	end
+	-- The icon tracks the card FRAME, but the pulse rides its sibling ART layers: a UIListLayout
+	-- measures the frame, so scaling that reflows the whole row.
+	local nodes: { GuiObject } = { slot.body, slot.label }
+	if slot.outer then
+		table.insert(nodes, slot.outer)
+	end
+	attentionStop = Pointer.attention(slot.frame, { pulse = nodes })
+end
+
+-- nil clears. Suspends itself while that slot is cooling and resumes when it comes back, so a lesson
+-- that outlives a cast still points at the right card.
+function AbilitySlots.highlight(slot: number?)
+	highlightSlot = slot
+	applyHighlight()
+end
+
 local function castCue(accepted: boolean)
 	if accepted then
 		UiSound.playWithFallback(CAST_CUE, CAST_FALLBACK, 0.5, 1.1)
@@ -230,7 +286,7 @@ local function fireSlot(i: number)
 	local id = equippedFor(i)
 	if not id or not AbilityConfigs.get(id) then return end
 	if os.clock() < slot.cdEndsAt then
-		castCue(false) -- dropped here, so no server verdict is coming to answer the tap
+		AbilitySlots.deny(id, slot.cdEndsAt - os.clock())
 		return
 	end
 	local req = findRemote("AbilityActivateRequest")
@@ -293,12 +349,71 @@ local function pressKeybind(slot: Slot, accepted: boolean)
 	end
 end
 
--- The sheet is the card's own art, so it arrives and leaves by fading rather than blinking on: the
--- veil covers the whole card, name included, which is why nothing else here dims the label.
-local function setVeil(slot: Slot, on: boolean)
+-- The cue and the squash answer every refused press; the toast only names the reason once in a while.
+-- Mashing a key while a 20s ability recharges is ordinary play, and a card per press would paper the
+-- screen with news the player already has.
+local COOLDOWN_TOAST_GAP = 5
+local lastCooldownToast = -math.huge
+
+local function isHeldAbility(abilityId: string?): boolean
+	for _, slot in slots do
+		if slot.abilityId == abilityId and slot.held then
+			return true
+		end
+	end
+	return false
+end
+
+local function cooldownToast(abilityId: string?, remain: number?)
+	local now = os.clock()
+	if now - lastCooldownToast < COOLDOWN_TOAST_GAP then
+		return
+	end
+	lastCooldownToast = now
+	local name = AbilityIcon.name(abilityId) or "That ability"
+	-- A lesson lock is not a cooldown and must not quote one: the seconds the server would report are
+	-- the current top-up, not a wait the player can plan around.
+	if isHeldAbility(abilityId) then
+		Notice.fail("Not this one", string.format("%s is locked for now", name))
+		return
+	end
+	Notice.fail("On cooldown", if remain and remain > 0
+		then string.format("%s is ready in %.1fs", name, remain)
+		else string.format("%s isn't ready yet", name))
+end
+
+-- A press the local gate dropped before the server ever heard it: no AbilityActivateResult is coming to
+-- answer it, so the refusal has to be staged here — the same squash + cue a server refusal wears, so the
+-- two verdicts look alike. Public because it is also the KEYBOARD path's only surface: AbilityClient
+-- owns that press and can't move a card.
+function AbilitySlots.deny(abilityId: string?, remain: number?)
+	castCue(false)
+	for _, slot in slots do
+		if slot.abilityId ~= nil and (abilityId == nil or slot.abilityId == abilityId) then
+			pressKeybind(slot, false)
+			punchCard(slot, 0.94)
+			UIAnim.flash(slot.frame, DENY_COLOR)
+		end
+	end
+	cooldownToast(abilityId, remain)
+end
+
+local function paintCooling(slot: Slot, on: boolean)
 	if slot.icon then
 		slot.icon.ImageColor3 = if on then ICON_COOLING else ICON_READY
 	end
+	local tint = if on then CARD_COOLING else CARD_READY
+	slot.body.BackgroundColor3 = tint
+	local rim = slot.body:FindFirstChildOfClass("UIStroke")
+	if rim then
+		rim.Color = tint
+	end
+	slot.label.TextColor3 = tint
+end
+
+-- The sheet is the card's own art, so it arrives and leaves by fading rather than blinking on.
+local function setVeil(slot: Slot, on: boolean)
+	paintCooling(slot, on)
 	local veil = slot.veil
 	if not veil then
 		return
@@ -317,6 +432,7 @@ local function onCoolStart(slot: Slot)
 	setVeil(slot, true)
 	setGlow(slot, false)
 	setKeybindLive(slot, false)
+	applyHighlight()
 end
 
 local function onCoolEnd(slot: Slot)
@@ -327,6 +443,7 @@ local function onCoolEnd(slot: Slot)
 		punchCard(slot, 1.14)
 		UIAnim.flash(slot.frame, READY_COLOR)
 	end
+	applyHighlight()
 end
 
 -- Swap a card to its ability's tier. The authored bar ships one tier's art on every slot, so a Mythic
@@ -352,9 +469,9 @@ local function renderSlot(i: number)
 	local changed = slot.abilityId ~= id
 	slot.abilityId = id
 	slot.label.Text = AbilityIcon.name(id) or "—"
+	paintCooling(slot, slot.cooling) -- a repaint mustn't relight a cooling card
 	if slot.icon then
 		slot.icon.BackgroundTransparency = 1
-		slot.icon.ImageColor3 = if slot.cooling then ICON_COOLING else ICON_READY -- a repaint mustn't relight a cooling card
 		local image = AbilityIcon.image(id)
 		if type(image) == "string" and #image > 0 then
 			slot.icon.Image = image
@@ -410,6 +527,7 @@ local function applyActive()
 	if #revealed > 0 then
 		UIAnim.staggerIn(revealed, 0.06)
 	end
+	applyHighlight() -- a card that just appeared (or went) changes whether the pointer can be drawn
 end
 
 -- Called by the HUD coordinator when the bar itself flies in at the start of a race: deal the equipped
@@ -427,13 +545,15 @@ local DEAL_SPRING = { 0.5, 2.6 } -- matches the bar's own settle; loose enough t
 -- rebuilt, so a race left mid-cooldown would otherwise deal its cards in still veiled and counting.
 function AbilitySlots.reset()
 	for _, slot in slots do
-		slot.cdEndsAt, slot.cdTotal, slot.cooling = 0, 0, false
+		slot.cdEndsAt, slot.cooling, slot.held = 0, false, false
 		if slot.veil then
 			slot.veil.Visible = false
 			UIAnim.clearFade(slot.veil) -- park the authored sheet back at its own transparency
 		end
 		setKeybindLive(slot, true)
 	end
+	highlightSlot = nil -- a lesson never survives the race it was taught in
+	applyHighlight()
 	renderAll() -- glow, icon, name and tier all follow the equipped loadout from here
 end
 
@@ -445,7 +565,7 @@ function AbilitySlots.setMirror(userId: number?)
 	end
 	mirrorUserId = userId
 	for _, slot in slots do
-		slot.cdEndsAt, slot.cdTotal = 0, 0
+		slot.cdEndsAt, slot.held = 0, false
 	end
 	applyActive()
 	renderAll()
@@ -466,6 +586,7 @@ local function pollMirror()
 		local endsAt = kart and kart:GetAttribute(SLOT_CD_ATTR[i])
 		local remain = if type(endsAt) == "number" then endsAt - now else 0
 		slot.cdEndsAt = if remain > 0 then os.clock() + remain else 0
+		slot.held = remain > 0 and kart ~= nil and kart:GetAttribute(SLOT_HOLD_ATTR[i]) == true
 	end
 	if changed then
 		applyActive()
@@ -490,12 +611,41 @@ function AbilitySlots.dealIn()
 	end
 end
 
-local function startCooldown(abilityId: string, dur: number)
-	for _, slot in slots do
-		if slot.abilityId == abilityId then
-			slot.cdTotal = dur
-			slot.cdEndsAt = os.clock() + dur
+-- ONE WRITER. The kart attributes are the whole truth for what a slot is doing, read fresh every
+-- frame — the same channel, and now the same code path, that a spectator's row already used.
+--
+-- There used to be three writers: AbilityActivateResult, AbilityCooldownSet, and this. Each was
+-- "authoritative" over some cases and deferential in others, arbitrated by a rule about which value
+-- was larger and how recently a remote had spoken. That is what the flicker WAS. A remote is a
+-- one-shot with its own latency, so the two channels routinely disagreed for a moment, and the
+-- arbitration decided the disagreement differently depending on which arrived first — a card would
+-- count down, jump to blank when the mirror won, then show a number again when the next push landed.
+--
+-- No arbitration is needed, because the server writes the attribute BEFORE it fires the remote on
+-- every path (setCooldown/setHold both publish first). Reading them each frame is three GetAttribute
+-- calls per slot and leaves nothing to disagree with: the remotes now only drive FEEDBACK — the
+-- punch, the cue, the refusal toast — which is what they were always good for.
+local warnedNoKart = false
+
+local function syncOwn()
+	local kart = MatchScene.findByOwner(player.UserId)
+	if not kart then
+		-- Once, not per frame. The row keeps its last known state rather than flashing ready: a missing
+		-- kart is a streaming/respawn gap, not the server saying every ability is available.
+		if not warnedNoKart and activeCount > 0 then
+			warnedNoKart = true
+			warn("[InGameHud.AbilitySlots] no local kart in the scene index; ability cooldowns are stale")
 		end
+		return
+	end
+	warnedNoKart = false
+	local serverNow = workspace:GetServerTimeNow()
+	local now = os.clock()
+	for i, slot in slots do
+		local endsAt = kart:GetAttribute(SLOT_CD_ATTR[i])
+		local remain = if type(endsAt) == "number" then endsAt - serverNow else 0
+		slot.cdEndsAt = if remain > 0 then now + remain else 0
+		slot.held = remain > 0 and kart:GetAttribute(SLOT_HOLD_ATTR[i]) == true
 	end
 end
 
@@ -519,6 +669,15 @@ function AbilitySlots.mount(ctx: any)
 		return
 	end
 	isTouchFn = ctx.isTouch -- set before the first render so the touch gate is right from frame one
+	local hudScreen = show:FindFirstAncestorWhichIsA("ScreenGui")
+	-- THE CONTROLS OUTRANK THE DECORATION. A victim overlay (slime, smoke) is a full-screen sheet, and
+	-- at its old DisplayOrder it buried this row — including the one card that would have cleared the
+	-- thing off your face. Raised, never lowered, so an authored order already above this is left
+	-- alone; and only just above VfxKit's, so the race HUD stays well under the modals (40+), the
+	-- match backdrop (39) and the results screen (60), which are all still meant to cover it.
+	if hudScreen and hudScreen.DisplayOrder < HUD_MIN_ORDER then
+		hudScreen.DisplayOrder = HUD_MIN_ORDER
+	end
 
 	local frames: { Frame } = {}
 	for _, child in show:GetChildren() do
@@ -603,7 +762,7 @@ function AbilitySlots.mount(ctx: any)
 			abilityId = nil,
 			cooling = false,
 			cdEndsAt = 0,
-			cdTotal = 0,
+			held = false,
 		}
 	end
 
@@ -643,10 +802,19 @@ function AbilitySlots.mount(ctx: any)
 		renderAll()
 	end)
 
-	bindRemote("AbilityActivateResult", function(success, abilityId, _reason, cdRemain)
+	bindRemote("AbilityActivateResult", function(success, abilityId, reason, cdRemain)
 		if type(abilityId) ~= "string" or #abilityId == 0 then return end
 		-- Confirm the cast on the card that fired it (and squash-reject a refused one) — the server's
 		-- verdict is otherwise invisible on a keyboard cast, where the button never even moved.
+		-- The lesson was "press THIS one", and they did: drop the pointer on the local verdict rather
+		-- than waiting for the server's next cue. That cue is a poll behind (TutorialService samples at
+		-- 0.5s, plus the round trip), which is exactly the second or two of card still breathing after
+		-- a cast that made the pointer and the cooldown look like they disagreed.
+		local lit = if highlightSlot then slots[highlightSlot] else nil
+		if success and lit and lit.abilityId == abilityId then
+			highlightSlot = nil
+			applyHighlight()
+		end
 		local owned = false
 		for _, slot in slots do
 			if slot.abilityId == abilityId then
@@ -663,27 +831,27 @@ function AbilitySlots.mount(ctx: any)
 		if owned then
 			castCue(not not success)
 		end
-		if not success then return end
-		local cfg = AbilityConfigs.get(abilityId)
-		if not cfg then return end
-		local dur = if type(cdRemain) == "number" and cdRemain > 0 then cdRemain else math.max(0.05, cfg.Cooldown)
-		startCooldown(abilityId, dur)
-	end)
-	bindRemote("AbilityCooldownSet", function(abilityId, dur)
-		if type(abilityId) ~= "string" or #abilityId == 0 then return end
-		local d = tonumber(dur)
-		if d and d > 0 then
-			startCooldown(abilityId, d)
+		-- The server's own cooldown clock said no. Same toast as the local refusal, sharing its throttle.
+		-- No cooldown is STARTED here: syncOwn already has it from the kart, which the server stamped
+		-- before it sent this. A second writer is what made the card argue with itself.
+		if not success and reason == "cooldown" then
+			cooldownToast(abilityId, tonumber(cdRemain))
 		end
 	end)
+
+	-- AbilityCooldownSet is deliberately NOT bound. It carries the same value syncOwn reads a frame
+	-- later off the kart, and binding it made this row a second writer racing the first. AbilityClient
+	-- still needs it: that module gates the KEYBOARD press and keeps no mirror of its own.
 
 	-- Only the drain itself is per-frame; entering and leaving cooldown are edge-triggered, so the
 	-- springs they start aren't restarted (and fought) every frame.
 	RunService.RenderStepped:Connect(function()
+		local now = os.clock()
 		if mirrorUserId then
 			pollMirror()
+		else
+			syncOwn()
 		end
-		local now = os.clock()
 		for _, slot in slots do
 			local remain = slot.cdEndsAt - now
 			local cooling = remain > 0
@@ -691,9 +859,13 @@ function AbilitySlots.mount(ctx: any)
 				slot.cooling = cooling
 				if cooling then onCoolStart(slot) else onCoolEnd(slot) end
 			end
-			-- Seconds, spelled the way the card spells them ("30s").
+			-- Seconds, spelled the way the card spells them ("30s"). A HELD slot shows none: a lesson
+			-- lock has no honest countdown — it lasts as long as the lesson does and is topped up
+			-- while it runs, so a number there would tick down and then jump back up.
 			if cooling and slot.veilText then
-				slot.veilText.Text = if remain >= 1 then string.format("%ds", math.ceil(remain)) else string.format("%.1fs", remain)
+				slot.veilText.Text = if slot.held then ""
+					elseif remain >= 1 then string.format("%ds", math.ceil(remain))
+					else string.format("%.1fs", remain)
 			end
 		end
 	end)

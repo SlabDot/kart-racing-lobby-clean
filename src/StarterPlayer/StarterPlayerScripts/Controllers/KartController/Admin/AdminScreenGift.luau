@@ -14,6 +14,7 @@ local Import = require(Controllers.Shared.Import)
 local StateArt = require(Controllers.Shared.StateArt)
 local CatalogKinds = Import("Config/CatalogKinds")
 local ItemConfig = Import("Config/ItemConfig")
+local ShopConfig = Import("Config/ShopConfig")
 local AbilityConfigs = Import("Scripts/Abilities")
 local AbilityCard = Import("AbilityCard")
 local AdminKit = require(script.Parent.AdminKit)
@@ -29,6 +30,10 @@ local KIND_OF_LABEL = {
 	["Kart Skins"] = "ModelSkins",
 	["Ab. Skins"] = "AbilitySkins",
 	["Items"] = "Items",
+	-- Not authored in the Categories grid (it is three-wide and exactly two rows deep); a tile for it
+	-- is built below, the same way the GIVE/TAKE arm is. Bound by label all the same, so authoring a
+	-- real one later takes over from the built one.
+	["Passes"] = "Passes",
 }
 
 type Entry = { id: string, name: string, image: string?, rarity: string? }
@@ -38,6 +43,12 @@ local function entriesOf(kind: string): { Entry }
 	if kind == "Items" then
 		for id, item in ItemConfig.Items do
 			table.insert(out, { id = id, name = item.name })
+		end
+	elseif kind == "Passes" then
+		-- VIP and the two bundles. The card names the pass, not what is inside it -- the grant is the
+		-- server's business (AdminGifts), and it is what actually lands.
+		for _, row in ShopConfig.Gamepasses do
+			table.insert(out, { id = row.name, name = row.title, rarity = row.rarity })
 		end
 	else
 		-- adminIds, not ids: the admin-only abilities and the personal karts are exactly what this screen
@@ -61,20 +72,23 @@ local function boxIn(parent: Instance, name: string): TextBox?
 	return if holder then holder:FindFirstChildWhichIsA("TextBox") else nil
 end
 
--- The GIVE/TAKE arm, built from a spare category tile because that is the only widget on this screen
--- that ships the Selected/Unselected pair an armed toggle needs. Parented to the SCREEN rather than
--- the Categories grid: the grid is authored three-wide and exactly two rows deep, so a seventh cell
--- would start a third row hanging over the item list.
-local TOGGLE_POS = UDim2.fromScale(0.16, 1.0169) -- the footer row, left of the authored Back button
-local TOGGLE_SIZE = UDim2.fromScale(0.24, 0.1089)
+-- Footer widgets, built from a spare category tile because that is the only thing on this screen that
+-- ships the Selected/Unselected pair. Parented to the SCREEN rather than the Categories grid: the
+-- grid is authored three-wide and exactly two rows deep, so a seventh cell would start a third row
+-- hanging over the item list. The footer row is free either side of the centred Back button
+-- (x 0.29..0.71), which is what these two x positions are.
+local FOOTER_Y = 1.0169
+local TILE_SIZE = UDim2.fromScale(0.24, 0.1089)
+local TOGGLE_X = 0.16
+local PASSES_X = 0.84
 
-local function makeModeToggle(screen: Frame, template: GuiObject): (GuiObject, TextLabel?)
+local function makeFooterTile(screen: Frame, template: GuiObject, name: string, x: number): (GuiObject, TextLabel?)
 	local tile = template:Clone()
-	tile.Name = "GiveTakeToggle"
+	tile.Name = name
 	tile.Visible = true
 	tile.AnchorPoint = Vector2.new(0.5, 0)
-	tile.Position = TOGGLE_POS
-	tile.Size = TOGGLE_SIZE
+	tile.Position = UDim2.fromScale(x, FOOTER_Y)
+	tile.Size = TILE_SIZE
 	tile.Parent = screen
 	return tile, AdminKit.title(tile)
 end
@@ -182,8 +196,24 @@ function AdminScreenGift.build(screen: Frame, ctx: AdminKit.Ctx)
 		end))
 	end
 
+	-- The passes (VIP, the bundles) have no authored tile, so one is built next to the arm. Skipped if
+	-- a "Passes" tile is ever authored into the grid -- that one is already bound above.
+	if categoryTile and not tiles.Passes then
+		local tile, label = makeFooterTile(screen, categoryTile, "PassesCategory", PASSES_X)
+		ctx.track(tile)
+		if label then
+			label.Text = "Passes"
+		end
+		tiles.Passes = tile
+		local btn = AdminKit.clicker(tile)
+		ctx.motion(btn)
+		ctx.bind(btn.Activated:Connect(function()
+			setKind("Passes")
+		end))
+	end
+
 	if categoryTile then
-		local toggle, toggleLabel = makeModeToggle(screen, categoryTile)
+		local toggle, toggleLabel = makeFooterTile(screen, categoryTile, "GiveTakeToggle", TOGGLE_X)
 		ctx.track(toggle)
 		local function paintMode()
 			if toggleLabel then

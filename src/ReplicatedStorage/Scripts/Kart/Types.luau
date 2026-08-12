@@ -169,6 +169,9 @@ export type KartState = {
 	-- shrugs off all kart-vs-kart contact and plows through. The other kart is still
 	-- bumped by this kart's boost speed on its own client. nil = off.
 	ramUntil: number?,
+	-- Refractory deadline (shared server clock) after being flung by someone else's ram, so one
+	-- rammer sitting on us can't re-fling every few ticks for its whole window. See KartContact.
+	ramHitUntil: number?,
 	-- Start-line grace deadline on the SHARED server clock (mirrored from the kart's NoBumpUntil):
 	-- kart contact separates but never bumps until it passes. nil / past = normal contact.
 	noBumpUntil: number?,

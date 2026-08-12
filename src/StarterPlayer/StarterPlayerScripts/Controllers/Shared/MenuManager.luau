@@ -26,6 +26,7 @@ local UserInputService = game:GetService("UserInputService")
 
 local BootGate = require(script.Parent:WaitForChild("BootGate"))
 local UIAnim = require(script.Parent:WaitForChild("UIAnim"))
+local ModalBackdrop = require(script.Parent:WaitForChild("ModalBackdrop"))
 local Blur = require(script.Parent:WaitForChild("Blur"))
 local UI = require(script.Parent:WaitForChild("UI"))
 local UiSound = require(script.Parent:WaitForChild("UiSound"))
@@ -72,6 +73,12 @@ export type MenuDef = {
 	-- The garage is the deliberate exception (it raises `showcase` itself): its context has to change
 	-- under the fade it tears down beneath, which is a full second away from MenuManager's edges.
 	exclusive: string?,
+	-- Authored full-screen art shown BEHIND this panel: the name of a Frame in the ModalBackgrounds
+	-- screen. Every `modal` panel gets DEFAULT_BACKDROP without asking — the treatment already clears
+	-- the screen for the panel, and the backdrop is what fills what it cleared. Name another frame to
+	-- differ, or `false` to opt out: the garage's panels are modal but sit over a 3D showcase, and a
+	-- full-bleed backdrop hides the kart you opened them to look at.
+	backdrop: (string | boolean)?,
 	-- Sits ON TOP of whatever panel is up instead of replacing it (the invite panel, the gift picker,
 	-- the item close-up), so it deliberately has NO group -- closing it has to hand you back to the
 	-- panel underneath. Set this so the group's exclusivity can still reach it: without it, swapping
@@ -194,7 +201,12 @@ local function render(id: string, entry: Entry, open: boolean)
 				pendingCloses = math.max(0, pendingCloses - 1)
 			end
 		end
-		local ok, err = pcall(entry.def.setOpen, open, onDone)
+		-- xpcall, not pcall: a panel's setOpen is a whole entrance, and the message alone ("X is not a
+		-- valid member of Y") names the instance that blew up but nothing about WHERE -- which leaves
+		-- the reader grepping a dozen controllers for a property write. The stack is the answer.
+		local ok, err = xpcall(entry.def.setOpen, function(e)
+			return debug.traceback(tostring(e), 2)
+		end, open, onDone)
 		if not ok then
 			warn(string.format("[MenuManager] setOpen for %q errored: %s", id, tostring(err)))
 			if onDone then
@@ -262,6 +274,56 @@ local function reconcileModal()
 				UI.setContext(MODAL_CONTEXT, false, "MenuManager")
 			end
 		end)
+	end)
+end
+
+-- BACKDROPS (MenuDef.backdrop) -- the ModalBackgrounds screen holds one authored full-bleed art frame
+-- per look, all hidden, and a panel names the one it wants. Its DisplayOrder puts it under every other
+-- screen, so it fills the space the modal treatment just cleared rather than covering anything.
+-- Topmost-wins rather than refcounted: two backdrops on screen at once is two pieces of art fighting,
+-- and the panel the player is actually looking at is the one whose look should win.
+local DEFAULT_BACKDROP = "GreenBackground"
+local activeBackdrop: string? = nil
+local backdropQueued = false
+
+local function backdropOf(def: MenuDef): string?
+	local named = def.backdrop
+	if type(named) == "string" then
+		return named
+	end
+	if named == false then
+		return nil
+	end
+	return if def.modal then DEFAULT_BACKDROP else nil
+end
+
+-- Deferred and coalesced for the same reason reconcileModal is: a grouped swap closes the outgoing
+-- panel before it opens the incoming one, and a direct call would see nothing open in between.
+local function reconcileBackdrop()
+	if backdropQueued then
+		return
+	end
+	backdropQueued = true
+	task.defer(function()
+		backdropQueued = false
+		local want: string? = nil
+		for i = #openStack, 1, -1 do
+			local entry = entries[openStack[i]]
+			local named = if entry and entry.open then backdropOf(entry.def) else nil
+			if named then
+				want = named
+				break
+			end
+		end
+		if want == activeBackdrop then
+			return
+		end
+		activeBackdrop = want
+		if want then
+			ModalBackdrop.show(want)
+		else
+			ModalBackdrop.hide()
+		end
 	end)
 end
 
@@ -501,6 +563,7 @@ local function setOpen(id: string, open: boolean, silent: boolean?)
 
 	entry.open = open
 	reconcileModal()
+	reconcileBackdrop() -- deferred, so it reads the openStack updated further down, not this frame's
 	reconcileExclusives() -- before render: the screen it blanks must already be gone as the panel rises
 	reconcileMovement()
 	if not silent and entry.def.cue ~= false then

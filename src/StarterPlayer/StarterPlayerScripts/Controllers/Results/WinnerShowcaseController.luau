@@ -10,7 +10,10 @@
 
 	What the banner LOOKS like is Studio's: font, size, stroke, gradient, placement. Wording and the
 	per-team colour are attributes on the Banner frame, so they are editable there too:
-	  TeamTitleFormat "{TEAM} TEAM WINS" · SoloTitleFormat "{NAME} WINS" · SoloSubtitle · NameSeparator
+	  YourTeamTitle "YOUR TEAM WINS" (blue, YourTeamColor) · EnemyTeamTitle "ENEMY TEAM WINS"
+	  (red, EnemyTeamColor) — the
+	  TeamTitleFormat "{TEAM} TEAM WINS" naming is only for a viewer who was in no team (a spectator)
+	  SoloTitleFormat "{NAME} WINS" · SoloSubtitle · NameSeparator
 	  Team1..4Name / Team1..4Color · SoloColor · RiseOffset
 	Delete a colour attribute and the authored colour stands. A missing banner only disables the
 	banner — the camera move and the kart freeze still run.
@@ -58,6 +61,9 @@ local FADE_OUT = 0.45
 local STING, STING_VOL = "Finish", 0.55
 local FANFARE, FANFARE_VOL, FANFARE_DELAY = "Summon Rarity 4", 0.5, 0.06
 local TITLE_TILT = 2.5 -- degrees the title comes in off-square
+-- The result, not the side: blue you won, red you lost, whichever team you were put on.
+local YOUR_TEAM_COLOR = Color3.fromRGB(64, 156, 255)
+local ENEMY_TEAM_COLOR = Color3.fromRGB(255, 62, 62)
 
 local WinnerShowcaseController = {}
 
@@ -179,6 +185,31 @@ local function teamName(teamId: any): string
 	return if authored ~= "" then authored else `TEAM {tostring(teamId or "?")}`
 end
 
+local function localWon(payload: any): boolean
+	for _, w in payload.winners or {} do
+		if tonumber(w.userId) == player.UserId then
+			return true
+		end
+	end
+	return false
+end
+
+-- A team result is read from where the viewer sat, not by its colour: "YOUR TEAM" / "ENEMY TEAM" is
+-- the only phrasing that means anything to the player who just raced. `payload.teams` is the whole
+-- roster (the showcase is ONE broadcast, so the side has to be worked out per client). nil = we
+-- weren't in it -- a spectator has no team, and the authored TEAM name is the honest answer there.
+local function teamStance(payload: any): string?
+	if localWon(payload) then
+		return "yours"
+	end
+	local roster = payload.teams
+	local mine = if type(roster) == "table" then roster[tostring(player.UserId)] else nil
+	if mine == nil then
+		return nil
+	end
+	return if tostring(mine) == tostring(payload.teamId) then "yours" else "enemy"
+end
+
 -- Title / subtitle / tint from the payload, spelled with the authored formats.
 local function bannerText(payload: any): (string, string, Color3?)
 	local winners = payload.winners or {}
@@ -187,12 +218,22 @@ local function bannerText(payload: any): (string, string, Color3?)
 		table.insert(names, DisplayName.clip(tostring(w.name)))
 	end
 	if payload.isTeam then
-		local team = teamName(payload.teamId)
 		local n = tonumber(payload.teamId)
 		local color = (if n then attrColor(`Team{n}Color`) else nil) or attrColor("SoloColor")
-		local title = attrString("TeamTitleFormat", "{TEAM} TEAM WINS"):gsub("{TEAM}", function()
-			return team
-		end)
+		local stance = teamStance(payload)
+		local title
+		if stance == "yours" then
+			title = attrString("YourTeamTitle", "YOUR TEAM WINS")
+			color = attrColor("YourTeamColor") or YOUR_TEAM_COLOR
+		elseif stance == "enemy" then
+			title = attrString("EnemyTeamTitle", "ENEMY TEAM WINS")
+			color = attrColor("EnemyTeamColor") or ENEMY_TEAM_COLOR
+		else
+			local team = teamName(payload.teamId)
+			title = (attrString("TeamTitleFormat", "{TEAM} TEAM WINS"):gsub("{TEAM}", function()
+				return team
+			end))
+		end
 		return title, table.concat(names, attrString("NameSeparator", "   ·   ")), color
 	end
 	local who = names[1] or "WINNER"
@@ -200,15 +241,6 @@ local function bannerText(payload: any): (string, string, Color3?)
 		return who
 	end)
 	return title, attrString("SoloSubtitle", "VICTORY"), attrColor("SoloColor")
-end
-
-local function localWon(payload: any): boolean
-	for _, w in payload.winners or {} do
-		if tonumber(w.userId) == player.UserId then
-			return true
-		end
-	end
-	return false
 end
 
 local function hideBanner()
