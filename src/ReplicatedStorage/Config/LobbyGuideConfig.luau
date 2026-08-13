@@ -43,12 +43,22 @@ export type Step = {
 	landmark: string,
 	part: string?,
 	label: string,
+	-- Set where the beat ends in a purchase: while the ability wall is open the guide parks its click
+	-- icon on this item's buy button, because a beam that stops at the shelf has nothing to say once
+	-- the player is looking at a wall of twenty cards.
+	shopItem: string?,
 }
 
 LobbyGuideConfig.Steps = {
 	-- Armin's stand. GroupRing is the floor ring that opens the shelf, so the beam lands on the spot
 	-- they have to physically stand in rather than on the mesh behind it.
-	{ id = "merchant", landmark = "AbilityShop", part = "GroupRing", label = "Buy Mini Mode" },
+	{
+		id = "merchant",
+		landmark = "AbilityShop",
+		part = "GroupRing",
+		label = "Buy Mini Mode",
+		shopItem = LobbyGuideConfig.ShopItem,
+	},
 	-- A Teleporter volume is the artist saying "a player stands here" (see Scripts/QueueLayout), so
 	-- the pads are aimed at through those rather than through the station's art.
 	{ id = "queue", landmark = "QUEUE 1", part = "Teleporter", label = "Race here" },

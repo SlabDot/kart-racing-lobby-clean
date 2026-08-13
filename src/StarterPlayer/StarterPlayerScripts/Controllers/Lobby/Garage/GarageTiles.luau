@@ -89,6 +89,11 @@ end
 local DEFAULT_BODY = Color3.fromRGB(248, 248, 248)
 local DEFAULT_TRIM = Color3.fromRGB(17, 17, 17)
 
+-- The angle StarterGui.KartsGarage's SlotHolder ships on all three of its rarity gradients (BG,
+-- BG.InnerStroke, OuterGlow). Written rather than left alone so a tier repaint can't inherit whatever a
+-- re-import leaves behind, and one number so the three layers of a tile can never disagree.
+local TILE_ROTATION = 90
+
 
 local ctx: Ctx
 
@@ -105,25 +110,45 @@ function GarageTiles.init(c: Ctx)
 	end
 end
 
--- Re-hue the authored tile art to the item's accent. The template is a single hard-coded orange, so
--- without this every kart, ability and skin card looks identical whatever its tier. The palette is
--- built from `accent`, which every strip already supplies (rarity colour for karts/skins, shape colour
--- for abilities, the paint's own colour). Colour only: the gradients are never rotated — a sweeping
--- halo under the selected tile read as a spinning smear, not as "you are here".
-local function paintRarity(tile: Instance, accent: Color3, trim: Color3?)
-	local function setGradient(node: Instance?, seq: ColorSequence)
+-- Re-hue the authored tile art. The template is a single hard-coded orange, so without this every
+-- kart, ability and skin card looks identical whatever its tier.
+--
+-- A tile that HAS a tier wears RarityConfig.cardArt — the same body/rim/halo the in-race ability bar
+-- and the Selection picker paint through AbilityCard — so a Legendary reads as the same Legendary
+-- wherever the player meets it. Only the ones with no row on the ladder (a paint, the "None" skin) fall
+-- back to re-hueing their own accent, because their colour IS the product and no tier describes it.
+--
+-- The tier path takes the card's COLOURS but the rail's own angle: a tile is short and wide, so the
+-- card's 40 crosses it corner to corner and drags the tier's dark ends across the icon. The accent
+-- fallback keeps whatever angle the art shipped. Static either way — nothing here ANIMATES rotation,
+-- which is what once made the selected tile's halo read as a spinning smear rather than "you are here".
+local function paintRarity(tile: Instance, accent: Color3, trim: Color3?, rarity: string?)
+	local function setGradient(node: Instance?, seq: ColorSequence, rotation: number?)
 		local gradient = node and node:FindFirstChildOfClass("UIGradient")
 		if gradient then
 			gradient.Color = seq
+			if rotation then
+				gradient.Rotation = rotation
+			end
 		end
 	end
+	local art = if rarity then RarityConfig.cardArt(rarity) else nil
 	local bg = tile:FindFirstChild("BG", true)
 	-- An item with TWO colours (Default is white bodywork over black trim) paints its card as the ramp
-	-- BETWEEN them, so the tile shows what the can shows. Everything else has one accent and gets the
-	-- tier ramp built from it.
-	setGradient(bg, if trim then ColorSequence.new(accent, trim) else RarityConfig.cardGradient(accent))
-	setGradient(bg and bg:FindFirstChild("InnerStroke"), RarityConfig.rimGradient(accent))
-	setGradient(tile:FindFirstChild("OuterGlow", true), RarityConfig.glowGradient(accent))
+	-- BETWEEN them, so the tile shows what the can shows — that wins over a tier it doesn't have.
+	local body = if trim
+		then ColorSequence.new(accent, trim)
+		elseif art then art.body
+		else RarityConfig.cardGradient(accent)
+	setGradient(bg, body, art and TILE_ROTATION)
+	local rim = if art then art.rim else RarityConfig.rimGradient(accent)
+	setGradient(bg and bg:FindFirstChild("InnerStroke"), rim, art and TILE_ROTATION)
+	-- The sheet gives the rim and the halo one ramp; only the accent-derived path has a glow of its own.
+	setGradient(
+		tile:FindFirstChild("OuterGlow", true),
+		if art then art.rim else RarityConfig.glowGradient(accent),
+		art and TILE_ROTATION
+	)
 end
 
 -- Every tab (karts / abilities / paint / skins) builds through this so styling, arrows and scroll
@@ -217,7 +242,7 @@ function GarageTiles.makeTile(order: number, title: string, sub: string, opts: {
 	-- made every locked card identical, which is the one thing this rail cannot afford: the authored
 	-- slot has nowhere to print a rarity word (makeTile takes a `sub` and drops it), so colour is the
 	-- only rarity signal a tile has.
-	paintRarity(tile, opts.accent, opts.trim)
+	paintRarity(tile, opts.accent, opts.trim, opts.rarity)
 	local shine = tile:FindFirstChild("Shine", true)
 	-- Captured per node: the art does not ship uniformly white, and unlocking has to put back what the
 	-- designer chose rather than a guess.

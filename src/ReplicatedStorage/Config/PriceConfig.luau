@@ -67,30 +67,10 @@ PriceConfig.Volts = {
 		CloneCar = 550,
 	} :: { [string]: number },
 
-	-- Chassis colour skins, offered on every kart.
-	-- Two tiers. The plain colours are cheap everyday paint; the textured ones cost more because a
-	-- finish reads as rarer than a hue -- and the gem/metal ones sit at the top of that.
-	Paints = {
-		Crimson = 300,
-		Citrus = 400,
-		Emerald = 500,
-		Cobalt = 600,
-		Amethyst = 800,
-
-		Studs = 600,
-		Fabricator = 700,
-		Timber = 800,
-		Hazard = 900,
-		Error404 = 1000,
-		Slime = 1200,
-		Malachite = 1400,
-		Glacier = 1500,
-		SugarRush = 1600,
-		Nether = 2200,
-		Diamond = 2600,
-		Rainbow = 3000,
-		VIP = 4000,
-	} :: { [string]: number },
+	-- Chassis colour skins (the garage's "sprays"). Filled by RARITY, not by hand -- see
+	-- VoltsByRarity.Paints and stampByRarity. A row written here is an OVERRIDE for one spray and wins
+	-- over its tier.
+	Paints = {} :: { [string]: number },
 
 	-- SKINS ARE NOT SOLD FOR VOLTS. Both skin economies are Robux-or-crate: you either pay real money
 	-- (see PriceConfig.Robux) or you pull one out of a crate. An empty table means every skin id falls
@@ -100,6 +80,19 @@ PriceConfig.Volts = {
 	-- Re-adding a row here is all it takes to put one back on the Volts shelf.
 	ModelSkins = {} :: { [string]: number },
 	AbilitySkins = {} :: { [string]: number },
+}
+
+-- Kinds priced by TIER rather than per id: every spray of a tier costs the same, so a new one is
+-- priced by giving it a rarity and nothing else. The ladder is deliberately cheap next to the karts
+-- above -- a spray is the small, repeatable buy a player makes between them.
+PriceConfig.VoltsByRarity = {
+	Paints = {
+		Common = 25,
+		Rare = 50,
+		Epic = 100,
+		Legendary = 175,
+		Mythic = 300,
+	} :: { [string]: number },
 }
 
 -- What an id with no row above is worth. Abilities are the exception: the roster is priced by band,
@@ -160,8 +153,10 @@ PriceConfig.Robux = {
 		Kart4_BananaDenis = 1399, -- Legendary
 	} :: { [string]: number },
 
-	-- Same ladder one tier down, because these drop far more often: Rare 299 / Epic 499 / Legendary 799
-	-- / Mythic 1199. Shield_Crimson is admin-granted and deliberately has no row.
+	-- Same ladder one tier down, because these drop far more often: Rare 299 / Epic 499 / Legendary 999
+	-- / Mythic 1199. Legendary sits at double Epic rather than 1.6x it -- the Exclusive Wheel rolls one
+	-- at 2%, so the buy has to be the expensive way to skip a crate, not the sensible way.
+	-- Shield_Crimson is admin-granted and deliberately has no row.
 	AbilitySkins = {
 		Magnetizer_Voidpull = 299, -- Rare
 		NitroBoost_Blue = 299, -- Rare (Blue Flame)
@@ -171,11 +166,11 @@ PriceConfig.Robux = {
 		Jump_Chopper = 499, -- Epic
 		Shield_Aegis = 499, -- Epic (Guardian)
 		BalloonBoost_Paraglider = 499, -- Epic
-		BlackHole_Tornado = 499, -- Epic
-		Rocket_Wingman = 799, -- Legendary
-		DiscoFever_Sun = 799, -- Legendary (The Sun)
-		BlackHole_Singularity = 799, -- Legendary
+		Rocket_Wingman = 999, -- Legendary
+		DiscoFever_Sun = 999, -- Legendary (The Sun)
+		BlackHole_Tornado = 999, -- Legendary
 		UFO_Mothership = 1199, -- Mythic
+		BlackHole_Singularity = 1199, -- Mythic
 	} :: { [string]: number },
 }
 
@@ -224,6 +219,26 @@ function PriceConfig.stampPrices(kind: Kind, entries: { any })
 	for _, entry in entries do
 		if type(entry) == "table" and type(entry.Id) == "string" then
 			entry.Price = PriceConfig.voltsOr(kind, entry.Id)
+		end
+	end
+end
+
+-- Same stamp for a kind priced by tier. `rarityOf` comes from the caller because rarity is the domain
+-- config's to decide, not this file's -- KartShopConfig lists a spray's tier by hand rather than
+-- banding it off price, so it is the only module that can answer.
+--
+-- The resolved prices are written back into Volts[kind] so `volts`/`voltsOr`/`robux` agree with the
+-- stamped `entry.Price` -- otherwise the Robux conversion would work off DefaultVolts and quote a
+-- different number than the Volts shelf charges. That does mean Volts[kind] is empty until the domain
+-- config has been required; every reader of a tier-priced kind goes through that config anyway.
+function PriceConfig.stampByRarity(kind: Kind, entries: { any }, rarityOf: (string) -> string)
+	local ladder = (PriceConfig.VoltsByRarity :: any)[kind]
+	local prices = (PriceConfig.Volts :: any)[kind]
+	for _, entry in entries do
+		if type(entry) == "table" and type(entry.Id) == "string" then
+			local override = prices[entry.Id]
+			entry.Price = override or ladder[rarityOf(entry.Id)] or (PriceConfig.DefaultVolts :: any)[kind] or 0
+			prices[entry.Id] = entry.Price
 		end
 	end
 end

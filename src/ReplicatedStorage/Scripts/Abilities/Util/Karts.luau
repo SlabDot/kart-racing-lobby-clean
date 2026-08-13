@@ -116,13 +116,40 @@ end
 -- tag leaves the chassis. Model:GetBoundingBox() counts all of it, and every fit measured off the raw
 -- box therefore grew with whatever happened to be up: the shield sized itself to swallow the balloons,
 -- and the shell in turn doubled the reach that kart-extent reads hand to training props.
+--
+-- The tag is opt-in and callers forget it, so structure backstops it: a kart is loose parts plus
+-- colour/effect FOLDERS and never nests a Model (true of all 23 templates), which makes any Model
+-- inside one somebody's prop -- a garage showpiece, a gunner rig, a decoy twin. Untagged, those
+-- lifted the shield dome 1.4-3.5 studs off the chassis it is supposed to be centred on.
+local function isChassisPart(kart: Model, part: BasePart): boolean
+	if CollectionService:HasTag(part, KART_PROBE_TAG) then
+		return false
+	end
+	-- A part that cannot collide, be touched OR be queried is not something the kart can touch
+	-- anything WITH: it is a VFX carrier (every effect scrubs all three on the way in -- nitro
+	-- plumes weld theirs straight onto the Body, where the Model rule below never sees them).
+	-- Every kart template's bodywork sets all three; the one part that doesn't is the Seat, which
+	-- sits inside the box anyway.
+	if not part.CanCollide and not part.CanTouch and not part.CanQuery then
+		return false
+	end
+	local node: Instance? = part.Parent
+	while node and node ~= kart do
+		if node:IsA("Model") or (node:IsA("Folder") and node.Name:sub(-9) == "Showpiece") then
+			return false
+		end
+		node = node.Parent
+	end
+	return true
+end
+
 function Karts.chassisBounds(kart: Model): (CFrame, Vector3)
 	local body = Karts.getBody(kart)
 	local base = if body then body.CFrame else kart:GetPivot()
 	local inv = base:Inverse()
 	local lo: Vector3?, hi: Vector3? = nil, nil
 	for _, d in kart:GetDescendants() do
-		if not d:IsA("BasePart") or CollectionService:HasTag(d, KART_PROBE_TAG) then
+		if not d:IsA("BasePart") or not isChassisPart(kart, d) then
 			continue
 		end
 		local cf = inv * d.CFrame
@@ -143,10 +170,22 @@ function Karts.chassisBounds(kart: Model): (CFrame, Vector3)
 	return base * CFrame.new((lo + hi) * 0.5), hi - lo
 end
 
--- Horizontal half-extent of the bodywork: how far from its centre a kart can touch something.
-function Karts.chassisReach(kart: Model): number
-	local _, size = Karts.chassisBounds(kart)
-	return math.max(size.X, size.Z) * 0.5
+-- The bodywork's flat FOOTPRINT -- its box and half extents -- for "can the kart touch this" tests.
+-- A kart is twice as long as it is wide, so the single radius these used to take (max(length, width)
+-- / 2, a circle drawn round the longest axis) reached a whole kart length out to the SIDE, where the
+-- bodywork stops half that far: props were knocked over by a kart that drove past them.
+function Karts.chassisFootprint(kart: Model): (CFrame, Vector3)
+	local cf, size = Karts.chassisBounds(kart)
+	return cf, size * 0.5
+end
+
+-- Flat (XZ) gap from `point` to that box: 0 anywhere inside it, else the distance to its nearest
+-- face or corner. Cheap enough per prop; the box itself is what costs, so callers cache it.
+function Karts.flatGap(cf: CFrame, half: Vector3, point: Vector3): number
+	local p = cf:PointToObjectSpace(point)
+	local dx = math.max(math.abs(p.X) - half.X, 0)
+	local dz = math.max(math.abs(p.Z) - half.Z, 0)
+	return math.sqrt(dx * dx + dz * dz)
 end
 
 -- Authoritative world position of a kart. Server: injected provider reads the sim state; client / no

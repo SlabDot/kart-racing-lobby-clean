@@ -10,6 +10,7 @@ local Debris = game:GetService("Debris")
 local Karts = require(script.Parent.Util:WaitForChild("Karts"))
 local Assets = require(script.Parent.Util:WaitForChild("Assets"))
 local MatchScene = require(script.Parent.Parent:WaitForChild("MatchScene"))
+local Threat = require(script.Parent.Util:WaitForChild("Threat"))
 
 local CONFIG = {
 	SpawnBehind = 14,
@@ -321,6 +322,11 @@ return Runtime.compile({
 
 		primary.CFrame = startCFrame * spin
 		root.Parent = MatchScene.localPropsParent()
+		-- Marked on `primary`, not `root`: the authored version's root is a Model whose pivot sits at the
+		-- authored origin while the slab is tweened up from below it, so the pivot is not where the wall
+		-- actually is. This is also the one hazard that physically BLOCKS rather than trips, which is
+		-- exactly what makes the distance readout worth having.
+		Threat.mark(primary, ownerId)
 
 		mountBewareVfx(primary, skinId)
 		Assets.playSound("BEWARE", "Spawn", primary, 0.85, skinId)

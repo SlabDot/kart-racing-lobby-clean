@@ -188,19 +188,24 @@ end
 
 -- Bodywork only, and re-measured rarely: GetExtentsSize counted whatever an ability had parented
 -- into the kart, so a raised shield shell tripled the reach and props flew off from studs away.
+-- Cached in the kart's OWN frame (pivot offset + half extents) so it rides a kart that is moving and
+-- turning between refreshes.
 local reachKart: Model? = nil
-local reachStuds = 0
+local reachOffset = Vector3.zero
+local reachHalf = Vector3.zero
 local reachAt = 0
 local REACH_REFRESH = 0.25
 
-local function reachOf(kart: Model): number
+local function footprintOf(kart: Model, pivot: CFrame): (Vector3, Vector3)
 	local now = os.clock()
 	if kart ~= reachKart or now - reachAt > REACH_REFRESH then
 		reachKart = kart
 		reachAt = now
-		reachStuds = Karts.chassisReach(kart)
+		local cf, half = Karts.chassisFootprint(kart)
+		reachOffset = pivot:PointToObjectSpace(cf.Position)
+		reachHalf = half
 	end
-	return reachStuds
+	return reachOffset, reachHalf
 end
 
 -- Half-extent of a prop, cached: this is read for every owned prop every frame purely to reject
@@ -239,20 +244,27 @@ local function shove(prop: BasePart, p: Profile, dir: Vector3, desired: number)
 	end
 end
 
-local function kick(prop: BasePart, p: Profile, kartPos: Vector3, kartReach: number, kartVel: Vector3, kartLook: Vector3)
+local function kick(prop: BasePart, p: Profile, kartPos: Vector3, kartBox: CFrame, kartHalf: Vector3, kartVel: Vector3, kartLook: Vector3)
 	local propPos = prop.Position
 	local radius = radiusOf(prop)
+	local outer = math.max(kartHalf.X, kartHalf.Z)
 	-- Squared reject before anything else: most props are nowhere near the kart, and the two
-	-- Magnitude calls this replaces were the whole per-prop cost for them.
+	-- Magnitude calls this replaces were the whole per-prop cost for them. Round the LONGEST axis,
+	-- so it only ever rejects props the box test would have rejected anyway.
 	local ax = propPos.X - kartPos.X
 	local az = propPos.Z - kartPos.Z
 	local awayDist2 = ax * ax + az * az
-	local reach = radius + kartReach + p.contactMargin
+	local reach = radius + outer + p.contactMargin
 	if awayDist2 > reach * reach then
 		return
 	end
 	-- Vertical band: don't re-kick a prop flying overhead (avoids mid-air jitter).
-	if math.abs(propPos.Y - kartPos.Y) > radius + kartReach then
+	if math.abs(propPos.Y - kartPos.Y) > radius + outer then
+		return
+	end
+	-- ...and now the shape it actually has: a prop level with the kart's flank is a hit, the same
+	-- prop the same distance off its side is the kart driving past it.
+	if Karts.flatGap(kartBox, kartHalf, propPos) > radius + p.contactMargin then
 		return
 	end
 
@@ -445,7 +457,8 @@ local function step(dt: number)
 		local pos = pivot.Position
 		local vel = if lastKartPos and dt > 0 then (pos - lastKartPos) / dt else Vector3.zero
 		lastKartPos = pos
-		local kartReach = reachOf(kart)
+		local kartOffset, kartHalf = footprintOf(kart, pivot)
+		local kartBox = pivot * CFrame.new(kartOffset)
 		local look = pivot.LookVector
 		local drifting = DriftRepel.active(kart)
 		for prop, profile in owned do
@@ -453,7 +466,7 @@ local function step(dt: number)
 				if drifting then
 					repel(prop, profile, pos)
 				end
-				kick(prop, profile, pos, kartReach, vel, look)
+				kick(prop, profile, pos, kartBox, kartHalf, vel, look)
 			end
 		end
 	else

@@ -52,20 +52,19 @@ local function apply(label: TextLabel?, seq: ColorSequence, rotation: number, cy
 	end
 end
 
--- `rotation` overrides the sheet's angle for a label the angle doesn't suit: the stock shop's tier
--- line is a short word in a tight slot, where a raked ramp crosses it diagonally and reads as a
--- gradient on a slant rather than as the tier. The COLOURS are still the sheet's, so the tier is the
--- same one the garage shows -- only the angle is local to the surface. The scroll runs either way:
--- it travels along the band, whichever way the band points.
+-- The ramps all run flat now, so `rotation` is only for a label whose slot wants its own rake. The
+-- COLOURS stay the sheet's either way, so the tier is the same one the garage shows -- only the angle
+-- is local to the surface. The scroll travels along the band, whichever way the band points.
 function RarityText.paint(label: TextLabel?, rarity: string?, rotation: number?)
 	local ramp = RarityConfig.tierRamp(rarity)
 	apply(label, ramp.color, rotation or ramp.rotation, ramp.cycle)
 end
 
 -- The same rim SHAPE re-hued onto an arbitrary accent, for a label naming something the tier list has
--- no row for: a kart paint (its colour IS the product) or a locked item.
+-- no row for: a kart paint (its colour IS the product) or a locked item. Flat, like every tier ramp --
+-- this is still text.
 function RarityText.tint(label: TextLabel?, accent: Color3)
-	apply(label, RarityConfig.rimGradient(accent), RarityConfig.RIM_ROTATION)
+	apply(label, RarityConfig.rimGradient(accent), 0)
 end
 
 return RarityText

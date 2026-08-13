@@ -950,6 +950,13 @@ function AbilityService.BuyWithVolts(player: Player, abilityId: string): (boolea
 	if volts < price then
 		return false, "not-enough-volts"
 	end
+	-- Every Volts door onto an ability goes through here, so the rotation is enforced here rather than
+	-- at one caller: the stock shop keys its buy by shelf slot and can't be off-shelf, but the garage's
+	-- ability tab sells the same catalogue by id and would otherwise ignore the shelf entirely. Lazy,
+	-- like KartShopService's kart-shelf check, for the same sibling-service reason.
+	if not Import("StockShopService").canBuy(abilityId) then
+		return false, "not-on-shelf"
+	end
 	Analytics.funnel(player, "Purchase", "PromptShown", {
 		currency = AnalyticsConfig.CURRENCY_SOFT,
 		itemKind = "ability",

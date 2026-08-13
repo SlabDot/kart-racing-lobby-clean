@@ -1,8 +1,9 @@
 --@title: GiftPickerController
 --[[@description: Who to gift to: the authored StarterGui.ModalUI.GiftPicker, one authored Slot per
-	other player in this server (headshot + name). `Choose(title, onPick)` is the general form — the
-	picker only asks WHO, and the caller decides what that means. Two callers today: an inventory item
-	(Open, which fires ItemGiftRequest) and the stock shop's shelf ability (a Robux gift product).
+	other player in this server (avatar + level + name + a GIFT button). `Choose(title, onPick)` is the
+	general form — the picker only asks WHO, and the caller decides what that means. Two callers today:
+	an inventory item (Open, which fires ItemGiftRequest) and the stock shop's shelf ability (a Robux
+	gift product).
 
 	Owns the whole gifting story on the client — the picker, the sender's answer, and the notice the
 	RECIPIENT gets, which has to arrive whether or not any panel is open. ]]
@@ -71,15 +72,8 @@ local pending: { title: string, pick: (number, string) -> () }? -- what the pick
 
 local setText = ShadowText.set
 
-local function headshot(image: ImageLabel, userId: number)
-	task.spawn(function()
-		local ok, content = pcall(function()
-			return Players:GetUserThumbnailAsync(userId, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size150x150)
-		end)
-		if ok and type(content) == "string" and image.Parent then
-			image.Image = content
-		end
-	end)
+local function avatarUrl(userId: number): string
+	return `rbxthumb://type=AvatarHeadShot&id={userId}&w=150&h=150`
 end
 
 -- Dims whatever the picker opened over, and swallows the presses aimed at it: Active means a stray
@@ -130,12 +124,28 @@ local function others(): { Candidate }
 	return out
 end
 
+-- Public on every player (DataService.PUBLIC_ATTRS), so a row can show it without asking the server.
+-- Studio mocks have no Player, and a badge reading "0" reads as a real level — hide it instead.
+local function paintLevel(slot: ImageButton, userId: number)
+	local badge = slot:FindFirstChild("Level", true)
+	if not (badge and badge:IsA("GuiObject")) then
+		return
+	end
+	local p = Players:GetPlayerByUserId(userId)
+	local level = p and tonumber(p:GetAttribute("Level"))
+	badge.Visible = (level or 0) > 0
+	if level then
+		setText(badge:FindFirstChild("Level"), tostring(level))
+	end
+end
+
 local function fill()
 	if not (list and template) then
 		return
 	end
+	-- Only the rows: the list also holds authored PaddingTop/PaddingBottom spacers and the layout.
 	for _, child in list:GetChildren() do
-		if child:IsA("GuiObject") and child ~= template then
+		if child:IsA("ImageButton") and child ~= template then
 			child:Destroy()
 		end
 	end
@@ -146,12 +156,13 @@ local function fill()
 		slot.LayoutOrder = i
 		setText(slot:FindFirstChild("DisplayName", true), DisplayName.clip(other.name))
 		setText(slot:FindFirstChild("Username", true), DisplayName.clipUser(other.user))
-		local head = slot:FindFirstChild("Head", true)
-		if head and head:IsA("ImageLabel") then
-			headshot(head, other.userId)
+		local avatar = slot:FindFirstChild("Avatar", true)
+		if avatar and avatar:IsA("ImageLabel") then
+			avatar.Image = avatarUrl(other.userId)
 		end
-		UIAnim.bindButton(slot)
-		slot.Activated:Connect(function()
+		paintLevel(slot, other.userId)
+
+		local function choose()
 			local job = pending
 			if not job then
 				return
@@ -159,7 +170,21 @@ local function fill()
 			UiSound.play(UiSound.TICK, 0.3, 1.35)
 			MenuManager.close(MENU_ID)
 			job.pick(other.userId, other.name)
-		end)
+		end
+		-- The row's GIFT button sits ON the row and swallows its own presses, so both have to be bound
+		-- for "tap anywhere on the person" and "press the button" to mean the same thing.
+		local gift = slot:FindFirstChild("Main", true)
+		if gift and gift:IsA("GuiButton") then
+			local widget = gift.Parent :: GuiObject
+			local glow = widget:FindFirstChild("Glow")
+			UIAnim.bindButton(gift, {
+				target = widget,
+				lights = if glow and glow:IsA("GuiObject") then { glow } else nil,
+			})
+			gift.Activated:Connect(choose)
+		end
+		UIAnim.bindButton(slot)
+		slot.Activated:Connect(choose)
 		slot.Parent = list
 		-- Rows FADE in, staggered — they are UIListLayout children, so scaling one shoves the rest.
 		UIAnim.fadeTree(slot, 1, 0)
@@ -209,10 +234,10 @@ function GiftPickerController:Init()
 	panel.ZIndex = PICKER_Z
 	scrim = ensureScrim(panel.Parent :: Instance)
 
-	local scroll = panel:FindFirstChild("List")
+	local scroll = panel:FindFirstChild("PlayerList")
 	local slot = scroll and scroll:FindFirstChild("Slot")
 	if not (scroll and scroll:IsA("ScrollingFrame") and slot and slot:IsA("ImageButton")) then
-		warn("[GiftPicker] layout incomplete (List.Slot); gifting is disabled")
+		warn("[GiftPicker] layout incomplete (PlayerList.Slot); gifting is disabled")
 		panel = nil
 		return
 	end
@@ -221,6 +246,12 @@ function GiftPickerController:Init()
 	-- original meant any second pass through Init found no template and disabled the picker outright.
 	template = slot :: ImageButton
 	template.Visible = false
+	-- The rest of the authored lineup is filler showing the designer what six rows look like.
+	for _, child in list:GetChildren() do
+		if child:IsA("ImageButton") and child ~= template then
+			child:Destroy()
+		end
+	end
 
 	titleLabel = panel:FindFirstChild("GifterName") :: TextLabel?
 

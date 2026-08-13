@@ -76,37 +76,46 @@ ShopConfig.Tabs = {
 -- Bottom). A pack only reaches the shelf once a developer product of the SAME name exists on the
 -- dashboard: Storefront lists by name, so a typo here is an invisible card rather than a broken one.
 ShopConfig.Products = {
+	-- `product` is the DASHBOARD name (VoltPack1..5) and `title` is what the card says. They were the
+	-- same string until the products were actually made, which left five cards all reading "Volts Pack"
+	-- at five different prices -- the amount is the whole difference between them, so it belongs in the
+	-- title rather than only in the grant.
 	{
-		product = "80 Volts",
-		title = "Volts Pack",
+		product = "VoltPack1",
+		id = 3612562066,
+		title = "80 Volts",
 		icon = "⚡",
 		rarity = "Common",
 		grant = { volts = 80 },
 	},
 	{
-		product = "250 Volts",
-		title = "Volts Pack",
+		product = "VoltPack2",
+		id = 3625481139,
+		title = "250 Volts",
 		icon = "⚡",
 		rarity = "Common",
 		grant = { volts = 250 },
 	},
 	{
-		product = "525 Volts",
-		title = "Volts Pack",
+		product = "VoltPack3",
+		id = 3625482465,
+		title = "525 Volts",
 		icon = "⚡",
 		rarity = "Rare",
 		grant = { volts = 525 },
 	},
 	{
-		product = "1200 Volts",
-		title = "Volts Pack",
+		product = "VoltPack4",
+		id = 3625483727,
+		title = "1200 Volts",
 		icon = "⚡",
 		rarity = "Epic",
 		grant = { volts = 1200 },
 	},
 	{
-		product = "2500 Volts",
-		title = "Volts Pack",
+		product = "VoltPack5",
+		id = 3625484738,
+		title = "2500 Volts",
 		icon = "💛",
 		tag = "BEST VALUE",
 		rarity = "Legendary",
@@ -136,14 +145,14 @@ ShopConfig.Products = {
 		grant = { items = { crate_gold = 3 } },
 	},
 	{
-		product = "Five Exclusive Wheels",
+		product = "Eight Exclusive Wheels",
 		id = 3697214128,
-		title = "Exclusive Skin Wheel ×5",
+		title = "Exclusive Skin Wheel ×8",
 		icon = "🎁",
 		tag = "BEST VALUE",
 		rarity = "Legendary",
 		shelf = "wheels",
-		grant = { items = { crate_gold = 5 } },
+		grant = { items = { crate_gold = 8 } },
 	},
 	-- Retired ladders. A dashboard product cannot be deleted, only taken off sale, and an unhandled
 	-- receipt is retried forever -- so every product ever sold keeps a row here to be honoured on

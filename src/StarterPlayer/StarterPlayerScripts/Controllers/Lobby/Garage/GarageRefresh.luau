@@ -2,7 +2,7 @@
 --@title: GarageRefresh
 --[[@description:
 	Paints the garage HUD from GarageState: the right-hand info panel (kart / ability / locked-skin BUY
-	views), the level card, the CTA slots, and the rail + chooser highlighting. `refresh` is the single
+	views), the level card, the CTA cluster, and the rail + chooser highlighting. `refresh` is the single
 	entry point every interaction calls after mutating state.
 ]]
 
@@ -41,11 +41,8 @@ local GarageShowroom = require(script.Parent:WaitForChild("GarageShowroom"))
 local SprayPreview = require(script.Parent:WaitForChild("SprayPreview"))
 local GarageStock = require(script.Parent:WaitForChild("GarageStock"))
 local S = require(script.Parent:WaitForChild("GarageState"))
-local W = require(script.Parent:WaitForChild("GarageWidgets"))
 
 local Sel = Cfg.TileIcon
-local INK, INK2, TEXT, SUBTLE = W.INK, W.INK2, W.TEXT, W.SUBTLE
-local GOLD, GREEN, BLUE = W.GOLD, W.GREEN, W.BLUE
 local setDual = GarageHud.setDual
 
 local GarageRefresh = {}
@@ -53,12 +50,6 @@ local GarageRefresh = {}
 -- Volts prices wear the real currency mark, the same art the shop cards and the lobby pill use.
 local function setVolts(label: TextLabel?, amount: number)
 	IconBadge.prefix(label, IconConfig.VOLTS, IconConfig.VOLTS_GLYPH, tostring(amount))
-end
-
--- The SAME slot also says OWNED / EQUIPPED / LOCKED, so a word goes through the painter too: written
--- straight to .Text it would keep the bolt from the last price hanging next to it.
-local function setWord(label: TextLabel?, text: string)
-	IconBadge.prefix(label, nil, nil, text)
 end
 
 -- Tile art for a kart. `desc.Icon` is an EMOJI glyph ("🚗"), never an asset — passing it as the
@@ -413,34 +404,6 @@ local function refreshKart()
 	setStat("Brake", desc.BrakeAccel)
 	setStat("Mass", desc.Mass or 0)
 
-	-- Locked karts show BUY + price; owned karts show EQUIP. One slot, toggled by ownership.
-	if not owned then
-		local price = KartShopConfig.priceOf(kartId) or 0
-		local can = Data.coins() >= price
-		setVolts(S.priceLabel, price)
-		S.actionBtn.Visible = false
-		if S.buyBtn then
-			S.buyBtn.Visible = true
-			S.buyBtn.Text = "BUY"
-			S.buyBtn.BackgroundColor3 = if can then GOLD else Color3.fromRGB(70, 64, 46)
-			S.buyBtn.TextColor3 = if can then INK else SUBTLE
-		end
-	else
-		if S.buyBtn then S.buyBtn.Visible = false end
-		S.actionBtn.Visible = true
-		if equipped then
-			setWord(S.priceLabel, "EQUIPPED ✓")
-			S.actionBtn.Text = "EQUIPPED ✓"
-			S.actionBtn.BackgroundColor3 = GREEN
-			S.actionBtn.TextColor3 = INK
-		else
-			setWord(S.priceLabel, "OWNED")
-			S.actionBtn.Text = "EQUIP"
-			S.actionBtn.BackgroundColor3 = BLUE
-			S.actionBtn.TextColor3 = INK
-		end
-	end
-
 	updateLevelCard(kartId)
 
 	-- The customise-rail highlight (PAINT / SKINS / ABILITIES) + the bottom strip's tile highlight and
@@ -505,45 +468,10 @@ local function refreshAbility()
 	if S.iconLabel then IconBadge.apply(S.iconLabel, look.image, look.emoji) end
 	setDual(S.descLabel, S.descShadow, desc.Description or "")
 
-	if not owned then
-		local price = AbilityShopConfig.priceOf(id)
-		local can = Data.coins() >= price
-		setVolts(S.priceLabel, price)
-		S.actionBtn.Visible = false
-		if S.buyBtn then
-			S.buyBtn.Visible = true
-			S.buyBtn.Text = "BUY"
-			S.buyBtn.BackgroundColor3 = if can then GOLD else Color3.fromRGB(70, 64, 46)
-			S.buyBtn.TextColor3 = if can then INK else SUBTLE
-		end
-	else
-		if S.buyBtn then S.buyBtn.Visible = false end
-		S.actionBtn.Visible = true
-		setWord(S.priceLabel, "OWNED")
-		S.actionBtn.Text = "▶ PREVIEW"
-		S.actionBtn.BackgroundColor3 = BLUE
-		S.actionBtn.TextColor3 = INK
-	end
 end
 
--- The authored CTA has TWO slots, each holding a mutually-exclusive pair at equal ZIndex: EQUIP/BUY
--- share the left one, CUSTOMISE/BACK the right. Ability skins are the only mode needing two actions
--- at once, and BACK owns the right slot in customise — so EQUIP and PREVIEW split the left slot in
--- half here, and every other mode restores the authored full-slot geometry via resetCtaSlots.
-local function resetCtaSlots()
-	if not S.ctaSlot.size then
-		return
-	end
-	if S.actionBtn then
-		S.actionBtn.Size, S.actionBtn.Position = S.ctaSlot.size, S.ctaSlot.equipPos
-	end
-	if S.buyBtn then
-		S.buyBtn.Size, S.buyBtn.Position = S.ctaSlot.size, S.ctaSlot.buyPos
-	end
-end
-
--- ABILITY SKINS CTA: refreshAbility fills the info panel, then this claims both halves of the left
--- slot — EQUIP on the outer half, PREVIEW on the inner.
+-- ABILITY SKINS CTA: refreshAbility fills the info panel, then this re-states it for the focused SKIN
+-- — EQUIP when it is yours, PREVIEW alongside it.
 local function refreshAbilitySkinCTA()
 	local id = S.currentAbility()
 	local st = AbilitySkins.stateFor(id)
@@ -570,42 +498,6 @@ local function refreshAbilitySkinCTA()
 	local accent = RarityConfig.color(st.rarity)
 	setRarityTier(st.rarity)
 	setAccent(accent)
-	if S.priceLabel then
-		setWord(S.priceLabel, if not st.owned then "🔒 LOCKED" elseif st.equipped then "EQUIPPED" else "OWNED")
-	end
-
-	-- Split the left slot so both fit side by side instead of stacking on top of each other.
-	local half = if S.ctaSlot.size then S.ctaSlot.size.X.Scale * 0.48 else 0.23
-	local gap = if S.ctaSlot.size then S.ctaSlot.size.X.Scale * 0.04 else 0.02
-
-	S.actionBtn.Visible = true
-	S.actionBtn.Size = UDim2.new(half, 0, S.ctaSlot.size and S.ctaSlot.size.Y.Scale or 0.62, 0)
-	S.actionBtn.Position = S.ctaSlot.equipPos or S.actionBtn.Position
-	if not st.owned then
-		S.actionBtn.Text = "🔒 LOCKED"
-		S.actionBtn.BackgroundColor3 = Color3.fromRGB(58, 60, 72)
-		S.actionBtn.TextColor3 = SUBTLE
-	elseif st.equipped then
-		S.actionBtn.Text = "EQUIPPED ✓"
-		S.actionBtn.BackgroundColor3 = GREEN
-		S.actionBtn.TextColor3 = INK
-	else
-		S.actionBtn.Text = "EQUIP"
-		S.actionBtn.BackgroundColor3 = BLUE
-		S.actionBtn.TextColor3 = INK
-	end
-
-	if S.buyBtn then
-		S.buyBtn.Visible = true
-		S.buyBtn.Size = S.actionBtn.Size
-		S.buyBtn.Position = UDim2.new(
-			(S.ctaSlot.equipPos and S.ctaSlot.equipPos.X.Scale or 0) + half + gap, 0,
-			(S.ctaSlot.equipPos and S.ctaSlot.equipPos.Y.Scale or 1), 0
-		)
-		S.buyBtn.Text = "▶ PREVIEW"
-		S.buyBtn.BackgroundColor3 = INK2
-		S.buyBtn.TextColor3 = TEXT
-	end
 end
 
 -- A locked skin is focused (tapped in the paint/skins strip): swap the right panel to a BUY view for
@@ -632,15 +524,6 @@ local function refreshSkinBuy(name: string, subtitle: string, rarity: string?, a
 		setRarityAccent(accent)
 	end
 	setAccent(accent)
-	local can = Data.coins() >= price
-	setVolts(S.priceLabel, price)
-	S.actionBtn.Visible = false
-	if S.buyBtn then
-		S.buyBtn.Visible = true
-		S.buyBtn.Text = "BUY"
-		S.buyBtn.BackgroundColor3 = if can then GOLD else Color3.fromRGB(70, 64, 46)
-		S.buyBtn.TextColor3 = if can then INK else SUBTLE
-	end
 end
 
 -- The focused paint is a locked one worth a BUY panel? (owned paints / Default stay on the kart view.)
@@ -1000,22 +883,10 @@ function GarageRefresh.paintStock(owned: boolean, inStock: boolean)
 	end
 end
 
--- CUSTOMISE only makes sense on an OWNED kart (you can't customise a locked one), so it shows in the
--- browse stage AND only when the focused kart is unlocked; BACK shows in customise. Re-run on every
--- refresh so cycling to a locked/owned kart (or buying one) updates it live.
+-- BACK shows in customise and nowhere else. Re-run on every refresh so cycling between karts (or
+-- buying one) updates it live.
 function GarageRefresh.updateStageButtons()
 	local browse = S.card.stage ~= "customise"
-	local desc = S.currentKart()
-	local owned = desc ~= nil and Data.ownedKartSet()[desc.Id] == true
-	-- Both tabs customise: a kart into its paints + skins, an ability into its skins. Only the KART side
-	-- carries the ownership condition — you can't repaint one you don't own, where ability skins are
-	-- owned globally and browsing them costs nothing. BACK carries no condition at all: whatever got you
-	-- into customise, you must be able to leave.
-	--
-	-- On the ability side this button is BACK and nothing else: its CUSTOMIZE face would open the skins
-	-- strip, which is what the SKINS button in the same row already does (see styleRailButtons), so it
-	-- stays out of browse entirely rather than offering the same door twice.
-	local abilities = S.mode == "abilities"
 	local toggle = S.card.customiseToggle
 	if toggle then
 		-- BACK is the way OUT and nothing else now, so it exists only inside a strip — on both tabs.
@@ -1023,14 +894,6 @@ function GarageRefresh.updateStageButtons()
 		-- has to show in browse on the kart side and no longer carries the ownership condition.
 		toggle.Visible = not browse
 		paintCustomiseToggle()
-	end
-	-- The CTA's separate pair predates that toggle and does the same two jobs; it only shows while the
-	-- toggle is absent, so both can't be on screen at once.
-	if S.card.customiseBtn then
-		S.card.customiseBtn.Visible = not toggle and browse and owned and S.mode ~= "abilities"
-	end
-	if S.card.backBtn then
-		S.card.backBtn.Visible = not toggle and not browse
 	end
 end
 
@@ -1136,7 +999,6 @@ function GarageRefresh.refresh()
 	local dir = if ord == lastFocusOrdinal then 1 else (if ord > lastFocusOrdinal then 1 else -1)
 	lastFocusKey = key
 	lastFocusOrdinal = ord
-	resetCtaSlots() -- ability skins halve the left CTA slot; every other mode wants it whole again
 	if S.mode == "abilities" then
 		refreshAbility()
 		if S.subMode == "abilitySkins" then
@@ -1157,10 +1019,10 @@ function GarageRefresh.refresh()
 			refreshKart()
 		end
 	end
-	-- Karts are the only thing the shelf rotates (GarageStock); abilities, paints and model skins have
-	-- no shelf, so they always read as available rather than borrowing the kart's answer. The readout
-	-- only ever describes what the CTA would buy -- which is also why OWNERSHIP is read from the same
-	-- item and not from the kart in the background.
+	-- Karts and abilities each rotate on their OWN shelf (GarageStock); paints, model skins and ability
+	-- skins have none, so they always read as available rather than borrowing the kart's answer. The
+	-- readout only ever describes what the CTA would buy -- which is also why OWNERSHIP is read from the
+	-- same item and not from the kart in the background.
 	local stockKart = if S.mode ~= "abilities" and S.subMode ~= "paint" and S.subMode ~= "skins"
 		then S.currentKart()
 		else nil
@@ -1170,7 +1032,10 @@ function GarageRefresh.refresh()
 		then Data.ownedKartSet()[stockKart.Id] == true
 		elseif stockAbility then Data.owns("Abilities", stockAbility)
 		else false
-	GarageRefresh.paintStock(owned, GarageStock.inStock(stockId))
+	local available = if stockAbility
+		then GarageStock.abilityInStock(stockAbility)
+		else GarageStock.inStock(stockId)
+	GarageRefresh.paintStock(owned, available)
 	-- The level card is the focused KART's progression — its level, its XP bar, its next Volts reward.
 	-- It belongs to the kart view alone: over the ability browser or a paint/skin strip it reads as
 	-- belonging to whatever is on screen, which is something else entirely. Owned here rather than in

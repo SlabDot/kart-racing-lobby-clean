@@ -33,6 +33,7 @@ local Players = game:GetService("Players")
 local Karts = require(script.Parent:WaitForChild("Karts"))
 local MatchScene = require(script.Parent.Parent.Parent:WaitForChild("MatchScene"))
 local Assets = require(script.Parent:WaitForChild("Assets"))
+local Threat = require(script.Parent:WaitForChild("Threat"))
 local VFX = require(script.Parent:WaitForChild("VFX"))
 local Traps = require(script.Parent:WaitForChild("Traps"))
 local Effects = require(script.Parent:WaitForChild("Effects"))
@@ -504,7 +505,11 @@ end
 
 -- Floating "!!" over an inbound rocket, parented to the projectile so it rides along (the
 -- missile is CFrame-driven, same as TNTDrop's fuse label). Pulses so it reads as urgent.
-local function attachWarning(proj: BasePart): TextLabel
+local function attachWarning(proj: BasePart, ownerId: number?): TextLabel
+	-- The same moment, for the off-screen readout: this is where the game already knows a missile is
+	-- aimed at THIS player, and the "!!" can only be read once the rocket is in shot.
+	Threat.mark(proj, ownerId)
+
 	local gui = Instance.new("BillboardGui")
 	gui.Name = "RocketWarning"
 	gui.Size = UDim2.fromOffset(CONFIG.WarnSizePx.X, CONFIG.WarnSizePx.Y)
@@ -643,7 +648,7 @@ local function fireMissile(ownerId: number, launcherKart: Model, startCF: CFrame
 	-- Warn the racer being shot at, and only them. Re-checked on re-acquire below, so a missile
 	-- that switches onto you mid-flight still announces itself.
 	local warned = isLocalKart(lockedKart)
-	if warned then attachWarning(proj) end
+	if warned then attachWarning(proj, ownerId) end
 
 	local pos = startCF.Position + Vector3.new(0, C.MissileSpawnUpStuds, 0)
 	-- Launch straight at the target, not along the muzzle's facing (else it U-turns via
@@ -715,7 +720,7 @@ local function fireMissile(ownerId: number, launcherKart: Model, startCF: CFrame
 			lockedKart = if nearest then nearest.kart else nil
 			if not warned and isLocalKart(lockedKart) then
 				warned = true
-				attachWarning(proj)
+				attachWarning(proj, ownerId)
 			end
 		end
 

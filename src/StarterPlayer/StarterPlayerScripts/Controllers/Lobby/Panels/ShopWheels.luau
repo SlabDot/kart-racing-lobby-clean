@@ -29,6 +29,7 @@ local UIAnim = require(SharedUI:WaitForChild("UIAnim"))
 local UiSound = require(SharedUI:WaitForChild("UiSound"))
 local Money = require(SharedUI:WaitForChild("Money"))
 local AbilityCard = require(SharedUI:WaitForChild("AbilityCard"))
+local IconBadge = require(SharedUI:WaitForChild("IconBadge"))
 local Telemetry = require(SharedUI:WaitForChild("Telemetry"))
 local Notice = require(SharedUI:WaitForChild("Notice"))
 local Monetization = require(Controllers:WaitForChild("Monetization"):WaitForChild("MonetizationController"))
@@ -65,7 +66,15 @@ local WHEEL_BOB = {
 local SHEEN_PULSE, SHEEN_PERIOD = 1.05, 3.2
 -- Authored button order per card. A Volts tier is ONE request carrying a quantity, not N requests: the
 -- server rate-limits buys, so an eight-tap loop would be throttled halfway through.
-local BULK_TIERS = { 1, 3, 5 }
+local BULK_TIERS = { 1, 3, 8 }
+-- The authored "+N more" tile. Kept in the art but never shown: the row cycles through the whole pool
+-- now, so there is nothing left over for it to stand for. Named here so it stays out of the ranking.
+local EXTRA_TILE = "AdditionalSlots"
+-- How often the cycler wakes to see whose turn it is, and the offset between neighbouring lanes' first
+-- turn. Lanes have different dwells, so they drift apart on their own -- the stagger is only so the
+-- opening seconds don't flip several at once.
+local LANE_TICK = 0.25
+local LANE_STAGGER = 0.8
 
 -- What each wheel is bought WITH. The Basic Skin Wheel is the Volts crate and the Exclusive one is paid,
 -- which is what stops the second shelf being the same purchase at a second price. A Robux tier is its
@@ -75,7 +84,7 @@ local CRATE_PRODUCT: { [string]: { [number]: string } } = {
 	crate_gold = {
 		[1] = "One Exclusive Wheel",
 		[3] = "Three Exclusive Wheels",
-		[5] = "Five Exclusive Wheels",
+		[8] = "Eight Exclusive Wheels",
 	},
 }
 
@@ -90,7 +99,7 @@ local CHIP_GLEAM_GAP = 3.4
 local CHIP_SHINE = { amount = 0.22, period = 3.1 }
 local TOP_TIER_PULSE, TOP_TIER_PERIOD = 1.05, 1.9
 
-type Tier = { chip: GuiObject, qty: number, label: TextLabel?, product: string?, affordable: boolean? }
+type Tier = { chip: GuiObject, qty: number, label: TextLabel?, count: TextLabel?, product: string?, affordable: boolean? }
 type Pip = { gradients: { UIGradient }, phase: number }
 type Slot = {
 	card: GuiObject,
@@ -99,6 +108,8 @@ type Slot = {
 	wheel: GuiObject?,
 	wheelIcon: GuiObject?,
 	sheen: GuiObject?,
+	tiles: { GuiObject },
+	lanes: { Lane },
 	pips: { Pip },
 	unavailable: GuiObject?,
 }
@@ -115,8 +126,10 @@ local pipRoute: { [GuiButton]: any } = {}
 local warnedNoOverlay: { [GuiObject]: boolean } = setmetatable({}, { __mode = "k" }) :: any
 -- Spray cans are mounted on first OPEN, not at bind. SprayPreview frames the can off the host's
 -- AbsoluteSize, and the shop binds while the panel is still hidden -- where every pip measures zero
--- and every can would be framed against nothing.
+-- and every can would be framed against nothing. Once that open has happened the row is laid out, so
+-- every later repaint mounts its own cans directly and this queue stays empty.
 local pendingSprays: { { host: GuiObject, skinId: string } } = {}
+local laidOut = false
 
 -- What actually floats on a card. Found by searching for the Icon at ANY depth and then walking back
 -- out to the card's own child, so wrapping the art (in a CanvasGroup, say) moves the whole wrapper
@@ -163,8 +176,9 @@ function ShopWheels.iconFor(reward: any): string?
 end
 
 -- The authored pip is an ImageLabel holding one sample icon, so a drop with no art of its own would
--- otherwise wear whatever the designer happened to paste. Blank the image and show the emoji instead.
--- Built on demand rather than authored, the same way IconBadge makes its own overlay.
+-- otherwise wear whatever the designer happened to paste. Blank the image and show the authored Glyph
+-- instead -- a spray has no icon of its own, and its Pattern is a tiling wrap that reads as noise at
+-- pip size.
 local function paintIcon(slot: ImageLabel, image: string?, emoji: string?)
 	local glyph = slot:FindFirstChild("Glyph") :: TextLabel?
 	if image then
@@ -176,27 +190,19 @@ local function paintIcon(slot: ImageLabel, image: string?, emoji: string?)
 		return
 	end
 	slot.ImageTransparency = 1
-	if not glyph then
-		local made = Instance.new("TextLabel")
-		made.Name = "Glyph"
-		made.BackgroundTransparency = 1
-		made.Size = UDim2.fromScale(1, 1)
-		made.AnchorPoint = Vector2.new(0.5, 0.5)
-		made.Position = UDim2.fromScale(0.5, 0.5)
-		made.TextScaled = true
-		made.Text = ""
-		made.ZIndex = slot.ZIndex + 1
-		made.Parent = slot
-		glyph = made
+	if glyph then
+		glyph.Text = emoji or "❔"
+		glyph.Visible = true
 	end
-	;(glyph :: TextLabel).Text = emoji or "❔"
-	;(glyph :: TextLabel).Visible = true
 end
 
 -- Where a drop LIVES. Clicking a pip takes you to the surface that owns it rather than trying to sell
 -- it here: a crate preview is a look at the pool, and the answer to "what is that?" is the garage
 -- strip it sits on. Volts has no such home, so it goes to the packs on this same page.
 type Hooks = { toVolts: (() -> ())?, armReturn: (() -> ())? }
+-- Held rather than passed down: the drop row repaints on its own clock now, so the paint is no longer
+-- reached only from bind's argument list.
+local boundHooks: Hooks? = nil
 
 -- The kinds whose home is the garage, i.e. the ones that take the player OFF this page.
 local LEAVES_SHOP = { Paints = true, AbilitySkins = true, Abilities = true, ModelSkins = true, Karts = true }
@@ -228,8 +234,8 @@ local function goTo(reward: any, hooks: Hooks?)
 	end
 end
 
--- Rarest first: with seven pips against a nine-to-thirteen drop table, the ones worth showing are the
--- ones you are hoping for. Ties break on rarity so two 1% drops still sort Mythic above Epic.
+-- The whole table, rarest first. That order is what each lane then walks, so a lane shows its best
+-- before its worst. Ties break on odds, so two Mythics sort the longer shot first.
 local function previewDrops(crateId: string)
 	local drops = CrateConfig.dropsFor(crateId)
 	if not drops then
@@ -249,6 +255,7 @@ local function previewDrops(crateId: string)
 				emoji = look.icon,
 				image = ShopWheels.iconFor(reward),
 				spray = if reward.kind == "Paints" then reward.id else nil,
+				isSkin = reward.kind == "AbilitySkins" or reward.kind == "ModelSkins",
 			})
 		end
 	end
@@ -262,50 +269,192 @@ local function previewDrops(crateId: string)
 	return rows
 end
 
+-- Authored tiles numbered by RANK -- the drop pips are Slot1..SlotN (1 wears the rarest drop, the last
+-- one the commonest) and the buy chips are Buy1..BuyN in BULK_TIERS order. Sorted on that number rather
+-- than taken in child order: the rows lay out on LayoutOrder and every tile ships 0, so ties fall back
+-- to the order the designer happened to add them in, which is neither the authored numbering nor stable
+-- across an edit. Stamping the rank as the LayoutOrder is what makes the row read in its own order.
+--
+-- Quantity is deliberately NOT in a chip's name. The art said "Claim 8" while the shelf sold five, and
+-- a name that can disagree with what is charged is worse than no name at all; BULK_TIERS is the only
+-- place a tier's size is written.
+local function rankedTiles(holder: Instance, mirrored: boolean?): ({ GuiObject }, GuiObject?)
+	local ranked: { { node: GuiObject, rank: number } } = {}
+	local extra: GuiObject? = nil
+	for _, child in guiChildren(holder) do
+		local rank = tonumber(string.match(child.Name, "(%d+)$"))
+		if child.Name == EXTRA_TILE then
+			extra = child
+		elseif rank then
+			table.insert(ranked, { node = child, rank = rank })
+		end
+	end
+	table.sort(ranked, function(a, b)
+		return a.rank < b.rank
+	end)
+	-- A UIListLayout always lays ascending LayoutOrder left to right, so a row that READS right to left
+	-- is the same order counted down from zero.
+	local step = if mirrored then -1 else 1
+	local out: { GuiObject } = {}
+	for i, entry in ranked do
+		entry.node.LayoutOrder = step * i
+		table.insert(out, entry.node)
+	end
+	if extra then
+		extra.LayoutOrder = step * (#out + 1) -- the overflow count belongs after the drops it stands for
+	end
+	return out, extra
+end
+
+-- Which way the drop row READS. The two cards are mirror images of each other -- Basic's row hangs off
+-- the right of its wheel and Golden's off the left -- so rank 1 sits at the end the row is packed
+-- against and the row runs away from the art, which is also where the overflow tile has to land.
+-- Taken off the layout's own alignment rather than a per-card list here: it is the same property that
+-- decides which side the row is on, so re-hanging a card in Studio moves its reading order with it.
+--
+-- Only the DROPS mirror. The buy chips run x1 → x5 left to right on both cards even where their row is
+-- right-aligned, because that one reads as a size ladder rather than as a strip hung off the art.
+local function readsRightToLeft(holder: Instance): boolean
+	local layout = holder:FindFirstChildOfClass("UIListLayout")
+	return layout ~= nil
+		and layout.FillDirection == Enum.FillDirection.Horizontal
+		and layout.HorizontalAlignment == Enum.HorizontalAlignment.Right
+end
+
+-- The row is a LADDER and each tile owns one rung of it for good, RAREST FIRST: Slot1 is the Mythic
+-- skins and it is always the Mythic skins, then Legendary, Epic and Rare skins, then the sprays down
+-- to the Rare ones on the last tile. A tile never shows another band's drop, so the top of the ladder
+-- is a fixed place you look rather than wherever a shuffle put it this second.
+--
+-- Slot1 leading is not the same as Slot1 being on the LEFT: the Basic card's row is right-aligned and
+-- reads right to left (see readsRightToLeft), so its rank 1 sits at the end the row is packed against.
+-- The order below is in RANK, and the layout decides which side that is.
+--
+-- Commons are never previewed. They are two thirds of the Basic Wheel, so showing them in proportion
+-- would fill five of seven tiles with the thing you get anyway; the row is what you are hoping for.
+local BAND_ORDER = {
+	{ rarity = "Mythic", skins = true },
+	{ rarity = "Legendary", skins = true },
+	{ rarity = "Epic", skins = true },
+	{ rarity = "Rare", skins = true },
+	{ rarity = "Mythic", skins = false },
+	{ rarity = "Legendary", skins = false },
+	{ rarity = "Epic", skins = false },
+	{ rarity = "Rare", skins = false },
+}
+
+-- A lane turns its whole band over in about this long WHATEVER the band's size, which is the point:
+-- the seven epic skins flick past while the two mythics sit still long enough to be looked at. One
+-- shared period would either race through the mythics or freeze the epics.
+local BAND_CYCLE = 40
+local DWELL_MIN, DWELL_MAX = 5, 18
+
+type Lane = { tile: GuiObject, rows: { any }, at: number, dwell: number, nextAt: number }
+
+-- One lane per tile. Bands are taken in ladder order and the empty ones drop out, so the Exclusive
+-- Wheel -- which has no sprays at all -- starts its row at the skins instead of showing three blanks.
+local function lanesFor(rows: { any }, tiles: { GuiObject }): { Lane }
+	local pools: { { any } } = {}
+	for _, band in BAND_ORDER do
+		local members = {}
+		for _, row in rows do
+			if row.rarity == band.rarity and (row.isSkin == true) == band.skins then
+				table.insert(members, row)
+			end
+		end
+		if #members > 0 then
+			table.insert(pools, members)
+		end
+	end
+	-- Fewer bands than tiles: the spare tiles go to whichever band is most crowded, and that band then
+	-- SPLITS its members between them (every t-th one) rather than showing the same drop twice.
+	local shares = table.create(#pools, 1)
+	for _ = 1, #tiles - #pools do
+		local best, bestScore = 0, 0
+		for i, members in pools do
+			local score = #members / (shares[i] + 1)
+			if score > bestScore then
+				best, bestScore = i, score
+			end
+		end
+		if best == 0 then
+			break
+		end
+		shares[best] += 1
+	end
+
+	local lanes: { Lane } = {}
+	for i, members in pools do
+		for j = 1, shares[i] do
+			local tile = tiles[#lanes + 1]
+			if not tile then
+				break
+			end
+			local slice = {}
+			for k = j, #members, shares[i] do
+				table.insert(slice, members[k])
+			end
+			table.insert(lanes, {
+				tile = tile,
+				rows = slice,
+				at = 1,
+				dwell = math.clamp(BAND_CYCLE / math.max(1, #slice), DWELL_MIN, DWELL_MAX),
+				-- Staggered on the way in, or every lane whose dwell happens to divide evenly flips on
+				-- the same frame and the row reads as one board rather than seven.
+				nextAt = 0,
+			})
+		end
+	end
+	return lanes
+end
+
 -- Each pip is one drop: its real icon where a config has one, its odds, and its tier in the art.
 -- The pip ships the ability card's exact tree (Main + its rim stroke + a Glow halo) drawn in
 -- Legendary, so the tier goes on through AbilityCard rather than being hand-tinted here -- one drop
 -- reads the same colour in the crate preview as it will in the garage.
-local function paintPips(card: GuiObject, crateId: string, hooks: Hooks?): { Pip }
-	local painted: { Pip } = {}
-	local items = card:FindFirstChild("Items")
-	if not items then
-		return painted
-	end
-	local pips = guiChildren(items)
-	local rows = previewDrops(crateId)
-	for i, pip in pips do
-		local row = rows[i]
+local function paintPip(pip: GuiObject, row: any, index: number): Pip?
+	do
 		if not row then
 			pip.Visible = false
-			continue
+			return nil
 		end
 		pip.Visible = true
 		local chance = pip:FindFirstChild("Chance")
 		if chance and chance:IsA("TextLabel") then
-			chance.Text = if row.odds < 1 then string.format("%.1f%%", row.odds) else string.format("%d%%", math.round(row.odds))
+			-- Precision follows the number down. The kart-skin tail runs to 0.002%, and a fixed one or
+			-- two decimals prints that as "0.0%" -- which reads as impossible rather than as rare, and
+			-- is the one thing an odds label must never do.
+			chance.Text = if row.odds < 0.01
+				then string.format("%.3f%%", row.odds)
+				elseif row.odds < 0.1 then string.format("%.2f%%", row.odds)
+				elseif row.odds < 1 then string.format("%.1f%%", row.odds)
+				else string.format("%d%%", math.round(row.odds))
 		end
 
 		local main = pip:FindFirstChild("Main")
-		local slot = main and main:FindFirstChild("AbilityIcon")
+		local icon = main and main:FindFirstChild("AbilityIcon")
 		if main then
 			local can = main:FindFirstChild("SprayViewport")
 			if row.spray then
 				-- The can IS the icon; the flat slot underneath would show through it.
-				if slot and slot:IsA("ImageLabel") then
-					slot.ImageTransparency = 1
-					local glyph = slot:FindFirstChild("Glyph")
+				if icon and icon:IsA("ImageLabel") then
+					icon.ImageTransparency = 1
+					local glyph = icon:FindFirstChild("Glyph")
 					if glyph then
 						glyph.Visible = false
 					end
 				end
-				table.insert(pendingSprays, { host = main, skinId = row.spray })
+				if laidOut then
+					SprayPreview.mount(main :: GuiObject, row.spray)
+				else
+					table.insert(pendingSprays, { host = main, skinId = row.spray })
+				end
 			else
 				if can then
 					can:Destroy()
 				end
-				if slot and slot:IsA("ImageLabel") then
-					paintIcon(slot, row.image, row.emoji)
+				if icon and icon:IsA("ImageLabel") then
+					paintIcon(icon, row.image, row.emoji)
 				end
 			end
 		end
@@ -323,20 +472,19 @@ local function paintPips(card: GuiObject, crateId: string, hooks: Hooks?): { Pip
 			glow.ImageColor3 = Color3.new(1, 1, 1)
 		end
 
-		-- The pip is a Frame, so the pointer needs something to land on. Built once and reused: a repaint
-		-- re-tints the same tile rather than rebuilding the row, so a second Hit would stack a second
-		-- set of handlers on it.
+		-- The pip is a Frame, so the pointer needs something to land on: an authored transparent `Hit`
+		-- button filling it. Bound once, on the first paint that sees it -- a repaint re-tints the same
+		-- tile rather than rebuilding the row, so binding every time would stack handlers on it.
 		local hit = pip:FindFirstChild("Hit") :: TextButton?
 		if not hit then
-			local made = Instance.new("TextButton")
-			made.Name = "Hit"
-			made.Size = UDim2.fromScale(1, 1)
-			made.BackgroundTransparency = 1
-			made.Text = ""
-			made.ZIndex = 50
-			made.Parent = pip
-			hit = made
-			UIAnim.bindButton(made, {
+			warn(`[ShopWheels] {pip.Name} has no Hit button; that drop cannot be clicked`)
+			return {
+				gradients = AbilityCard.paint(pip, row.rarity),
+				phase = AbilityCard.phaseFor(index),
+			}
+		end
+		if pipRoute[hit] == nil then
+			UIAnim.bindButton(hit, {
 				target = pip,
 				hover = PIP_MOTION.hover,
 				press = PIP_MOTION.press,
@@ -354,20 +502,60 @@ local function paintPips(card: GuiObject, crateId: string, hooks: Hooks?): { Pip
 				end
 				UIAnim.punch(pip, 1.12)
 				UiSound.play(UiSound.TICK, 0.4, 1.5)
-				goTo(route, hooks)
+				goTo(route, boundHooks)
 			end)
 		end
 		pipRoute[hit] = row.reward
 
-		table.insert(painted, {
+		return {
 			gradients = AbilityCard.paint(pip, row.rarity),
-			phase = AbilityCard.phaseFor(i),
-		})
+			phase = AbilityCard.phaseFor(index),
+		}
 	end
-	if #rows > #pips then
-		print(`[ShopWheels] {crateId}: {#pips} pips for {#rows} drops — the {#rows - #pips} commonest are not previewed`)
+end
+
+-- Every lane at once, for the first draw and for a rebind. A lane TICK repaints only its own tile.
+local function paintPips(slot: Slot): { Pip }
+	local painted: { Pip } = {}
+	for i, tile in slot.tiles do
+		local lane = slot.lanes[i]
+		local pip = paintPip(tile, if lane then lane.rows[lane.at] else nil, i)
+		if pip then
+			table.insert(painted, pip)
+		end
 	end
 	return painted
+end
+
+-- ONE loop for the whole card, ticking lanes as their own dwell comes up rather than a thread each:
+-- seven timers that mostly have nothing to do is seven threads to leak when the panel closes.
+-- The swap carries no motion. The row is a reference strip you read, and something popping or fading
+-- on a timer pulls the eye off whatever the player was actually looking at.
+local function cyclePips(slot: Slot): () -> ()
+	local alive = true
+	task.spawn(function()
+		local now = os.clock()
+		for i, lane in slot.lanes do
+			lane.nextAt = now + lane.dwell + i * LANE_STAGGER
+		end
+		while alive do
+			task.wait(LANE_TICK)
+			now = os.clock()
+			for i, lane in slot.lanes do
+				if #lane.rows > 1 and now >= lane.nextAt then
+					lane.at = (lane.at % #lane.rows) + 1
+					lane.nextAt = now + lane.dwell
+					local pip = paintPip(lane.tile, lane.rows[lane.at], i)
+					if pip then
+						slot.pips[i] = pip
+					end
+				end
+			end
+		end
+	end)
+	return function()
+		alive = false
+	end
 end
 
 -- Affordability is a look, not a lock: the button stays live so the server still answers, and the
@@ -376,9 +564,9 @@ end
 -- a guess would read as unavailable.
 local function paintAffordability(volts: number)
 	for _, slot in slots do
-		local cost = ItemShopConfig.costOf(slot.crateId)
 		for _, tier in slot.buttons do
-			local canAfford = tier.product ~= nil or cost == nil or volts >= cost * tier.qty
+			local total = ItemShopConfig.totalCostOf(slot.crateId, tier.qty)
+			local canAfford = tier.product ~= nil or total == nil or volts >= total
 			-- Only on a change: Volts ticks on every earn, and re-firing a fade each tick restarts it
 			-- mid-flight and parks the chip at whatever alpha it had reached.
 			if tier.affordable ~= canAfford then
@@ -427,12 +615,24 @@ local function paintPrices()
 			else
 				tier.chip.Visible = true -- put the Volts chip back when the restriction lifts
 			end
+			-- The chip says PRICE and quantity in two authored slots, not one "BUY 3 ⚡900" string: the
+			-- number you are deciding on is the price, and a count welded to the front of it is what made
+			-- the row read as three buttons all called BUY.
+			if tier.count then
+				(tier.count :: TextLabel).Text = `x{tier.qty}`
+			end
 			if tier.label then
-				local amount = if tier.product
-					then (if price then Money.robux(price) else nil)
-					elseif cost then `{IconConfig.VOLTS_GLYPH}{Money.comma(cost * tier.qty)}`
-					else nil
-				;(tier.label :: TextLabel).Text = if amount then `BUY {tier.qty} {amount}` else `BUY {tier.qty}`
+				local label = tier.label :: TextLabel
+				if tier.product then
+					-- Robux rides Roblox's own inline glyph, so it needs no mark parked beside it.
+					IconBadge.prefix(label, nil, nil, if price then Money.robux(price) else "…")
+				elseif cost then
+					-- The tier's own total, never unit x qty: three wheels are 139, not 147.
+					IconBadge.prefix(label, IconConfig.VOLTS, IconConfig.VOLTS_GLYPH,
+						Money.comma(ItemShopConfig.totalCostOf(slot.crateId, tier.qty) or 0))
+				else
+					IconBadge.prefix(label, nil, nil, "—")
+				end
 			end
 		end
 		if slot.unavailable then
@@ -461,11 +661,13 @@ end
 -- Called once the panel is on screen and laid out. mount() reuses its own SprayViewport child, so a
 -- second open re-frames the cans rather than stacking another set.
 function ShopWheels.mountSprays()
+	laidOut = true
 	for _, pending in pendingSprays do
 		if pending.host.Parent then
 			SprayPreview.mount(pending.host, pending.skinId)
 		end
 	end
+	table.clear(pendingSprays)
 end
 
 -- Ambient motion, held to the frames the section is actually on screen. Called by the controller from
@@ -485,6 +687,12 @@ function ShopWheels.setActive(on: boolean)
 	for _, slot in slots do
 		for _, pip in slot.pips do
 			table.insert(motionStops, UIAnim.shine(pip.gradients, { phase = pip.phase }))
+		end
+		for _, lane in slot.lanes do
+			if #lane.rows > 1 then
+				table.insert(motionStops, cyclePips(slot))
+				break -- one loop drives every lane on the card
+			end
 		end
 		local bob = WHEEL_BOB[slot.crateId]
 		if slot.wheel and bob then
@@ -524,6 +732,9 @@ end
 function ShopWheels.bind(section: GuiObject, hooks: Hooks?)
 	ShopWheels.setActive(false)
 	table.clear(slots)
+	table.clear(pendingSprays)
+	laidOut = false
+	boundHooks = hooks
 	for index, card in guiChildren(section) do
 		local title = card:FindFirstChild("Title")
 		local named = CRATE_BY_NAME[card.Name]
@@ -556,6 +767,15 @@ function ShopWheels.bind(section: GuiObject, hooks: Hooks?)
 			warn(`[ShopWheels] {card.Name} has no Icon anywhere under it; its wheel will not float`)
 		end
 		local unavailable = card:FindFirstChild("Unavailable")
+		local items = card:FindFirstChild("Items")
+		local tiles: { GuiObject } = {}
+		if items then
+			local extra
+			tiles, extra = rankedTiles(items, readsRightToLeft(items))
+			if extra then
+				extra.Visible = false
+			end
+		end
 		local slot: Slot = {
 			card = card,
 			crateId = crateId,
@@ -563,12 +783,14 @@ function ShopWheels.bind(section: GuiObject, hooks: Hooks?)
 			wheel = if wheel and wheel:IsA("GuiObject") then wheel else nil,
 			wheelIcon = if wheelIcon and wheelIcon:IsA("GuiObject") then wheelIcon else nil,
 			sheen = if sheen and sheen:IsA("GuiObject") then sheen else nil,
+			tiles = tiles,
+			lanes = lanesFor(previewDrops(crateId), tiles),
 			pips = {},
 			unavailable = if unavailable and unavailable:IsA("GuiObject") then unavailable else nil,
 		}
 
 		local buttons = card:FindFirstChild("Buttons")
-		for tierIndex, chip in (if buttons then guiChildren(buttons) else {}) do
+		for tierIndex, chip in (if buttons then (rankedTiles(buttons)) else {}) do
 			local qty = BULK_TIERS[tierIndex]
 			local hit = chip:FindFirstChild("Main")
 			if not (qty and hit and hit:IsA("GuiButton")) then
@@ -576,6 +798,7 @@ function ShopWheels.bind(section: GuiObject, hooks: Hooks?)
 				continue
 			end
 			local label = chip:FindFirstChild("Title")
+			local count = chip:FindFirstChild("BuyCount")
 			local product = if products then products[qty] else nil
 
 			local glow = chip:FindFirstChild("Glow")
@@ -613,11 +836,12 @@ function ShopWheels.bind(section: GuiObject, hooks: Hooks?)
 				chip = chip,
 				qty = qty,
 				label = if label and label:IsA("TextLabel") then label else nil,
+				count = if count and count:IsA("TextLabel") then count else nil,
 				product = product,
 			})
 		end
 
-		slot.pips = paintPips(card, crateId, hooks)
+		slot.pips = paintPips(slot)
 		table.insert(slots, slot)
 	end
 	paintPrices()

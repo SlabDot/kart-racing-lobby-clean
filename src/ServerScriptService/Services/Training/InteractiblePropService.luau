@@ -425,7 +425,7 @@ local function checkReturn(prop: Prop)
 	end
 end
 
-type KartInfo = { model: Model, uid: number, pos: Vector3, speed: number, reach: number }
+type KartInfo = { model: Model, uid: number, pos: Vector3, speed: number, cf: CFrame, half: Vector3 }
 
 local function kartsInfo(layer: string): { KartInfo }
 	local out: { KartInfo } = {}
@@ -436,14 +436,16 @@ local function kartsInfo(layer: string): { KartInfo }
 		end
 		local pos = KartRegistry.positionByUserId(uid) or model:GetPivot().Position
 		local speed = math.abs(KartRegistry.velocityByModel(model) or 0)
+		-- Bodywork only: a kart wearing an ability prop (balloons, a shield shell) measures far
+		-- wider than it can actually touch, and props were being knocked from studs away.
+		local cf, half = Karts.chassisFootprint(model)
 		table.insert(out, {
 			model = model,
 			uid = uid,
 			pos = pos,
 			speed = speed,
-			-- Bodywork only: a kart wearing an ability prop (balloons, a shield shell) measures far
-			-- wider than it can actually touch, and props were being knocked from studs away.
-			reach = Karts.chassisReach(model),
+			cf = cf,
+			half = half,
 		})
 	end
 	return out
@@ -525,9 +527,11 @@ local function fuse(prop: Prop)
 	end)
 end
 
--- Closest approach of the barrel to the kart's travel SEGMENT, not to where it happened to be at
--- sample time: this runs at DETONATE_INTERVAL and a kart covers >10 studs between samples.
-local function flatSegDist(a: Vector3, b: Vector3, p: Vector3): number
+-- Where along the kart's travel SEGMENT it passed closest to the barrel, rather than where it
+-- happened to be at sample time: this runs at DETONATE_INTERVAL and a kart covers >10 studs between
+-- samples. The footprint is carried to that point so the test is against the bodywork that swept
+-- past, not against a circle round the sample.
+local function sweptClosest(a: Vector3, b: Vector3, p: Vector3): Vector3
 	local dx, dz = b.X - a.X, b.Z - a.Z
 	local len2 = dx * dx + dz * dz
 	local t = 0
@@ -536,8 +540,7 @@ local function flatSegDist(a: Vector3, b: Vector3, p: Vector3): number
 	elseif len2 > 1e-6 then
 		t = 1
 	end
-	local cx, cz = a.X + dx * t - p.X, a.Z + dz * t - p.Z
-	return math.sqrt(cx * cx + cz * cz)
+	return a:Lerp(b, t)
 end
 
 -- Explosive-only: light the fuse the moment a kart touches it; the client kick keeps it rolling until
@@ -565,9 +568,10 @@ local function checkDetonate(prop: Prop, karts: { KartInfo }, prev: { [number]: 
 	end
 
 	for _, k in karts do
-		local flat = flatSegDist(prev[k.uid] or k.pos, k.pos, origin)
+		local at = sweptClosest(prev[k.uid] or k.pos, k.pos, origin)
+		local gap = Karts.flatGap(k.cf + (at - k.pos), k.half, origin)
 		local vert = math.abs(k.pos.Y - origin.Y)
-		if flat <= radius + k.reach + CONTACT_PAD and vert <= prop.part.Size.Y / 2 + VERT_PAD then
+		if gap <= radius + CONTACT_PAD and vert <= prop.part.Size.Y / 2 + VERT_PAD then
 			fuse(prop)
 			return
 		end

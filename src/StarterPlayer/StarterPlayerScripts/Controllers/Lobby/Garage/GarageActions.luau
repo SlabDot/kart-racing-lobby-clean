@@ -240,7 +240,11 @@ function GarageActions.onAction()
 			GarageActions.previewAbilityLocal(id, true) -- owned → preview the effect
 		else
 			local price = AbilityShopConfig.Prices[id] or AbilityShopConfig.DefaultPrice
-			if Data.coins() >= price then
+			-- Same shelf the StockShop panel sells off, and the same split the kart branch below makes:
+			-- out of stock is not a money problem, so it gets the stock refusal rather than the wallet.
+			if not GarageStock.abilityInStock(id) then
+				GarageRefresh.denyStock()
+			elseif Data.coins() >= price then
 				Network:FireServer("AbilityBuyRequest", id)
 				GarageAudio.bought()
 			else

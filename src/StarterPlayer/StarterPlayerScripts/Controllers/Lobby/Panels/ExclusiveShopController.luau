@@ -34,6 +34,7 @@ local DataController = require(Controllers:WaitForChild("DataController"))
 local ShopCodes = require(script.Parent:WaitForChild("ShopCodes"))
 local ShopWheels = require(script.Parent:WaitForChild("ShopWheels"))
 local ShopBundles = require(script.Parent:WaitForChild("ShopBundles"))
+local ShopHourly = require(script.Parent:WaitForChild("ShopHourly"))
 
 local ExclusiveShopController = {}
 
@@ -55,18 +56,18 @@ local TAB_ANCHOR: { [string]: string } = {
 	Bundles = "BundlesText",
 	Volts = "VoltsText",
 	Codes = "CodesText",
-	Daily = "DailyText",
+	Hourly = "HourlyText",
 }
 -- The bundles BODY is authored as "Bundles1" while every other section is named after its tab. Listed
 -- rather than renamed in Studio: the art is the designer's, and a section this code cannot find is a
 -- shelf that silently never binds -- which is exactly what happened to the bundle cards.
 local BUNDLE_SECTION = "Bundles1"
--- Rail order, which is also the authored child order. Daily is authored on the fullscreen rail with no
--- section on the page; it stays hidden until one exists rather than lighting up and going nowhere.
-local TAB_ORDER = { "Wheels", "Bundles", "Volts", "Codes", "Daily" }
+-- Rail order, which is also the authored child order. A tab whose section the art doesn't ship stays
+-- hidden rather than lighting up and going nowhere.
+local TAB_ORDER = { "Wheels", "Bundles", "Hourly", "Volts", "Codes" }
 local SECTION_NAMES = {
-	"WheelsText", "Wheels", "BundlesText", BUNDLE_SECTION, "VoltsText", "Volts", "CodesText", "Codes",
-	"DailyText", "Daily",
+	"WheelsText", "Wheels", "BundlesText", BUNDLE_SECTION, "HourlyText", "Hourly",
+	"VoltsText", "Volts", "CodesText", "Codes",
 }
 local DEFAULT_TAB = "Wheels"
 
@@ -757,12 +758,19 @@ local function setOpen(open: boolean)
 		paint("wheel stock", function()
 			ShopWheels.refresh(tonumber(DataController:Get("Coins")) or 0)
 		end)
+		paint("hourly shelf", ShopHourly.refresh)
+		paint("hourly stock", function()
+			ShopHourly.refreshAffordability(tonumber(DataController:Get("Coins")) or 0)
+		end)
 		paint("glows", startGlows)
 		paint("wheel motion", function()
 			ShopWheels.setActive(true)
 		end)
 		paint("bundle motion", function()
 			ShopBundles.setActive(true)
+		end)
+		paint("hourly motion", function()
+			ShopHourly.setActive(true)
 		end)
 		Telemetry.step("Purchase", "ShopOpened")
 	else
@@ -775,6 +783,9 @@ local function setOpen(open: boolean)
 		end)
 		paint("bundle motion", function()
 			ShopBundles.setActive(false)
+		end)
+		paint("hourly motion", function()
+			ShopHourly.setActive(false)
 		end)
 		pageOut()
 		-- The ground starts leaving while the last of the page is still on it, and outlasts it: the page
@@ -885,6 +896,9 @@ function ExclusiveShopController:Init()
 		if sections[BUNDLE_SECTION] then
 			ShopBundles.bind(sections[BUNDLE_SECTION])
 		end
+		if sections.Hourly then
+			ShopHourly.bind(sections.Hourly)
+		end
 		if sections.Volts then
 			bindPacks(sections.Volts)
 		end
@@ -920,8 +934,9 @@ function ExclusiveShopController:Init()
 			end
 		end
 		-- A tab the page has no section for goes DOWN rather than lighting up and scrolling nowhere.
-		-- Daily is authored on the fullscreen rail ahead of its shelf; the day it exists on the page it
-		-- appears here with no Studio change.
+		-- This is why the Hourly shelf was invisible for so long: the art was renamed Daily -> Hourly
+		-- and the names here were not, so the button hid itself and the section never bound. A tab that
+		-- disappears means the two names disagree, not that the art is missing.
 		for _, child in railFrame:GetChildren() do
 			local anchor = sections[TAB_ANCHOR[child.Name] or ""]
 			if child:IsA("ImageButton") and TAB_ANCHOR[child.Name] and not anchor then
@@ -978,9 +993,11 @@ function ExclusiveShopController:Start()
 
 	DataController:OnReady(function()
 		ShopWheels.refresh(tonumber(DataController:Get("Coins")) or 0)
+		ShopHourly.refreshAffordability(tonumber(DataController:Get("Coins")) or 0)
 		repaintPrices()
 		DataController:OnChange("Coins", function(new)
 			ShopWheels.refresh(tonumber(new) or 0)
+			ShopHourly.refreshAffordability(tonumber(new) or 0)
 		end)
 		DataController:OnChange("OwnedGamepasses", function()
 			repaintPrices()

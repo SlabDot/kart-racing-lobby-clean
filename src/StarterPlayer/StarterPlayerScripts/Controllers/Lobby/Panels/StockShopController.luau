@@ -822,6 +822,30 @@ function StockShopController.IsOpen(): boolean
 	return panel ~= nil and (panel :: Frame).Visible
 end
 
+-- The thing to press to buy an ability, scrolled into view. The lobby guide parks its click icon on
+-- what this returns; the wall is taller than the window, so a card sitting three screens down would
+-- otherwise be pointed at off-screen. Falls back to the card when the Volts button is not the live
+-- one (off-shelf, or already owned), which is still the right thing to look at.
+function StockShopController.reveal(abilityId: string): GuiObject?
+	local card = cards[abilityId]
+	if not (card and scroll) then
+		return nil
+	end
+	local list = scroll :: ScrollingFrame
+	local offset = card.AbsolutePosition.Y - list.AbsolutePosition.Y + list.CanvasPosition.Y
+	local centred = offset - (list.AbsoluteWindowSize.Y - card.AbsoluteSize.Y) * 0.5
+	local span = math.max(0, list.AbsoluteCanvasSize.Y - list.AbsoluteWindowSize.Y)
+	list.CanvasPosition = Vector2.new(list.CanvasPosition.X, math.clamp(centred, 0, span))
+
+	local body = card:FindFirstChild("Body")
+	local buttons = body and body:FindFirstChild("ButtonsHolder")
+	local volts = buttons and buttons:FindFirstChild("BuyButton")
+	if volts and volts:IsA("GuiObject") and volts.Visible and volts.Active then
+		return volts
+	end
+	return card
+end
+
 function StockShopController:Init()
 	local found = UI.wait("StockShop", 10)
 	if not (found and found:IsA("Frame")) then

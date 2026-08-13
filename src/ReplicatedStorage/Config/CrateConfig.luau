@@ -25,18 +25,16 @@ export type Drop = ShopConfig.Grant & { weight: number }
 
 local CrateConfig = {}
 
--- Fraction of a drop's own Volts price paid back when it can't be granted -- a spray already owned, an
--- item at its stack cap. Without it the roll is simply lost: the crate is consumed, the grant no-ops,
--- and the reveal still plays. Under 1 so a duplicate stays a disappointment, not a farm.
+-- Half the WHEEL, paid back when a roll can't be granted -- a spray already owned, an item at its
+-- stack cap. Without it the roll is simply lost: the crate is consumed, the grant no-ops, and the
+-- reveal still plays.
+--
+-- The wheel, never the DROP. What was spent is the only honest measure of what a lost roll cost you:
+-- the drop's own price says a duplicate Legendary spray is worth more than the 49-Volt wheel that
+-- rolled it, and both skin economies are Robux-or-crate (PriceConfig.Volts.AbilitySkins is
+-- deliberately empty) so half their price is half of nothing. Under 1 so a wheel full of things you
+-- already own can never pay for the next wheel.
 CrateConfig.DuplicateRefund = 0.5
-
--- And what a duplicate is worth when the drop has NO Volts price. Both skin economies are
--- Robux-or-crate (PriceConfig.Volts.AbilitySkins is deliberately empty), so half of nothing is
--- nothing: every duplicate ability skin out of the Exclusive Wheel used to pay back zero, which is the
--- one drop in that crate a player is most likely to already own. Valued off the WHEEL instead -- what
--- was actually spent to roll it -- at a rate that has to stay UNDER 1, or a wheel full of owned skins
--- pays for the next wheel and the crate becomes a Volts printer.
-CrateConfig.DuplicateWheelShare = 0.8
 
 -- One wheel's worth in Volts. A wheel with a shelf price is worth it directly; a Robux-only one is
 -- converted at the same rate the rest of the economy uses (PriceConfig.Conversion).
@@ -49,80 +47,164 @@ function CrateConfig.wheelWorth(crateId: string): number
 	return if robux then robux * PriceConfig.Conversion.VoltsPerRobux else 0
 end
 
--- What one ungrantable drop pays back. `voltsValue` is the drop's own price (Grants.voltsValueOf); 0
--- means the kind isn't sold for Volts at all, which is the skins' case and the whole reason for the
--- wheel-share rule.
---
--- THE CEILING IS WHAT KEEPS THIS HONEST, and it is not decoration. A drop can be worth far more than
--- the wheel that rolled it -- the Basic Wheel costs 250 and can roll a 3000-Volt spray -- so paying a
--- flat half of the ITEM turns a player who already owns the pool into a Volts printer: every open
--- returns more than it cost (measured at +119 a pull). Capping the pay-out at the same share of the
--- WHEEL means a duplicate can, at worst, nearly refund the pull and never beat it.
-function CrateConfig.refundFor(crateId: string, voltsValue: number): number
-	local ceiling = math.floor(CrateConfig.wheelWorth(crateId) * CrateConfig.DuplicateWheelShare)
-	if voltsValue > 0 then
-		return math.min(math.floor(voltsValue * CrateConfig.DuplicateRefund), ceiling)
-	end
-	return ceiling
+-- What one ungrantable drop pays back: half the wheel, whatever the drop was. Every pull costs the
+-- same, so every wasted pull is worth the same -- and a rarer duplicate paying more would make owning
+-- the good half of the pool the profitable state.
+function CrateConfig.refundFor(crateId: string): number
+	return math.floor(CrateConfig.wheelWorth(crateId) * CrateConfig.DuplicateRefund)
 end
 
--- NO KART SKINS in either crate. A kart model skin is sold or earned, never rolled.
+-- The two crates hold the SAME ability skins, and are not in competition for it. What separates them
+-- is ODDS, by two orders of magnitude: the Exclusive Wheel rolls a Rare skin 17 pulls in 20 and a
+-- Mythic one in 100, where the Basic Wheel's whole skin tail is under half a percent. Paying Robux
+-- buys the rate, not the catalogue -- which is a cleaner line than a split pool, because it can't be
+-- undone by adding a skin to the wrong table.
 --
--- The two crates split the cosmetic pool rather than sharing it: the Basic Skin Wheel is the spray
--- shelf, the Exclusive Skin Wheel is the ability-skin shelf. That is what makes the second price point mean
--- something -- the same table behind both would leave the dearer crate selling nothing new.
+-- Kart model skins are the Basic Wheel's alone, and it is the ONLY door onto most of them: a
+-- Source == "Crate" skin in KartSkinConfig has no price and no shelf, so one that no crate rolls is
+-- unobtainable rather than rare. Two stay out and always will -- a "Gamepass" skin would undercut a
+-- pass, and an `Owners` skin is personal, won off its owner in a 1v1 and never dropped.
+--
+-- HoverKart is in the table but pays nothing back: it is a leaderboard reward with no price at all,
+-- so a duplicate refunds the wheel-share floor like any unpriced drop.
+--
+-- NOTHING A BUNDLE SELLS. The Slime and VIP bundles are priced on the exact cosmetics they hand over,
+-- so a crate that can roll one of them is a cheaper door onto a Robux purchase -- and the player who
+-- rolls it after buying the bundle gets a duplicate refund for a thing they paid real money for. The
+-- rule is enforced below rather than left to whoever edits these tables next.
+--
+-- NO VOLTS EITHER. A wheel is bought to get a cosmetic; a currency drop is the pull that reads as
+-- nothing happening, and in the paid crate it was 10% of the table doing it.
 CrateConfig.Crates = {
-	-- SPRAYS ONLY, banded by the tiers in KartShopConfig.Rarities. Weights total 100, so each one IS
-	-- its percentage: Common 60 (12x5), Rare 24 (6x4), Epic 12 (3x4), Legendary 3 (1x3), Mythic 1.
-	-- VIP is the one spray left out -- the gamepass grants it, and a crate must not undercut a pass.
+	-- SPRAYS (99.6%), banded by the tiers in KartShopConfig.Rarities, over a hair-thin tail holding
+	-- EVERY skin in the game bar the ones that are somebody's property. Weights are out of 933800:
+	-- Common 14% x5, Rare spray 5% x4, Epic spray 2% x3, Legendary spray 0.6% x3 and Rainbow at 0.2%
+	-- (Legendary is the paint ceiling, so Rainbow is simply the rarest of them); then the 13 ability
+	-- skins from 0.04% (Rare) to 0.002% (Mythic) and the 8 kart skins from 0.03% to 0.004%.
+	--
+	-- THE SKIN ODDS ARE SET BY EXPECTED VALUE, not by feel, and that is why they look so small. A Rare
+	-- ability skin is 299 R$ -- 1495 Volts against a 49-Volt wheel, THIRTY wheels for one drop -- so
+	-- every hundredth of a percent here is worth more than a whole common spray. Held where they are,
+	-- the table averages ~49 Volts, which is the wheel's price. Move one and the wheel's value moves
+	-- with it: re-run the EV before you do.
 	crate_basic = {
-		{ weight = 12, paints = { "Crimson" } },
-		{ weight = 12, paints = { "Citrus" } },
-		{ weight = 12, paints = { "Emerald" } },
-		{ weight = 12, paints = { "Cobalt" } },
-		{ weight = 12, paints = { "Amethyst" } },
+		{ weight = 130000, paints = { "Crimson" } },
+		{ weight = 130000, paints = { "Citrus" } },
+		{ weight = 130000, paints = { "Emerald" } },
+		{ weight = 130000, paints = { "Cobalt" } },
+		{ weight = 130000, paints = { "Amethyst" } },
 
-		{ weight = 6, paints = { "Studs" } },
-		{ weight = 6, paints = { "Fabricator" } },
-		{ weight = 6, paints = { "Timber" } },
-		{ weight = 6, paints = { "Hazard" } },
+		{ weight = 50000, paints = { "Studs" } },
+		{ weight = 50000, paints = { "Fabricator" } },
+		{ weight = 50000, paints = { "Timber" } },
+		{ weight = 50000, paints = { "Hazard" } },
 
-		{ weight = 3, paints = { "Error404" } },
-		{ weight = 3, paints = { "Slime" } },
-		{ weight = 3, paints = { "Malachite" } },
-		{ weight = 3, paints = { "Glacier" } },
+		{ weight = 20000, paints = { "Error404" } },
+		{ weight = 20000, paints = { "Malachite" } },
+		{ weight = 20000, paints = { "Glacier" } },
 
-		{ weight = 1, paints = { "SugarRush" } },
-		{ weight = 1, paints = { "Nether" } },
-		{ weight = 1, paints = { "Diamond" } },
+		{ weight = 6000, paints = { "SugarRush" } },
+		{ weight = 6000, paints = { "Nether" } },
+		{ weight = 6000, paints = { "Diamond" } },
 
-		{ weight = 1, paints = { "Rainbow" } },
+		{ weight = 2000, paints = { "Rainbow" } },
+
+		{ weight = 4000, abilitySkins = { "NitroBoost_Blue" } },
+		{ weight = 4000, abilitySkins = { "Magnetizer_Voidpull" } },
+		{ weight = 4000, abilitySkins = { "TNTDrop_TimeBomb" } },
+		{ weight = 4000, abilitySkins = { "BEWARE_Industrial" } },
+
+		{ weight = 1900, abilitySkins = { "SlimeThrow_Tomato" } },
+		{ weight = 1900, abilitySkins = { "Jump_Chopper" } },
+		{ weight = 1900, abilitySkins = { "Shield_Aegis" } },
+		{ weight = 1900, abilitySkins = { "BalloonBoost_Paraglider" } },
+
+		{ weight = 600, abilitySkins = { "Rocket_Wingman" } },
+		{ weight = 600, abilitySkins = { "DiscoFever_Sun" } },
+		{ weight = 600, abilitySkins = { "BlackHole_Tornado" } },
+
+		{ weight = 200, abilitySkins = { "UFO_Mothership" } },
+		{ weight = 200, abilitySkins = { "BlackHole_Singularity" } },
+
+		{ weight = 2800, modelSkins = { "Kart7_RoadHog" } },
+
+		{ weight = 2000, modelSkins = { "Kart2_Voltquad" } },
+		{ weight = 2000, modelSkins = { "Kart3_Ambulance" } },
+		{ weight = 2000, modelSkins = { "Kart4_ApexGT" } },
+
+		{ weight = 1000, modelSkins = { "Kart5_HotShot" } },
+		{ weight = 1000, modelSkins = { "Kart6_Hypercar" } },
+		{ weight = 1000, modelSkins = { "Kart4_BananaDenis" } },
+
+		{ weight = 400, modelSkins = { "Kart1_HoverKart" } },
 	},
-	-- ABILITY SKINS. Weights are out of 1500 so the authored bands land exactly: Rare 60% (225x4),
-	-- Epic 24% (72x5), Legendary 5% (25x3), Mythic 1% (15), and 10% (150) rolls Volts instead so the
-	-- four printed percentages stay literally true rather than being normalised up to fill the gap.
-	-- Shield_Crimson is deliberately absent: it is AdminOnly.
+	-- ABILITY SKINS, and nothing else -- every pull is a skin. Weights are out of 10000, so each row IS
+	-- its percentage over 100: Rare 17% x4, Epic 6% x4, Legendary 2% x3, Mythic 1% x2. Shield_Crimson is
+	-- deliberately absent: it is AdminOnly.
 	crate_gold = {
-		{ weight = 225, abilitySkins = { "Magnetizer_Voidpull" } },
-		{ weight = 225, abilitySkins = { "NitroBoost_Blue" } },
-		{ weight = 225, abilitySkins = { "TNTDrop_TimeBomb" } },
-		{ weight = 225, abilitySkins = { "BEWARE_Industrial" } },
+		{ weight = 1700, abilitySkins = { "Magnetizer_Voidpull" } },
+		{ weight = 1700, abilitySkins = { "NitroBoost_Blue" } },
+		{ weight = 1700, abilitySkins = { "TNTDrop_TimeBomb" } },
+		{ weight = 1700, abilitySkins = { "BEWARE_Industrial" } },
 
-		{ weight = 72, abilitySkins = { "SlimeThrow_Tomato" } },
-		{ weight = 72, abilitySkins = { "Jump_Chopper" } },
-		{ weight = 72, abilitySkins = { "Shield_Aegis" } },
-		{ weight = 72, abilitySkins = { "BalloonBoost_Paraglider" } },
-		{ weight = 72, abilitySkins = { "BlackHole_Tornado" } },
+		{ weight = 600, abilitySkins = { "SlimeThrow_Tomato" } },
+		{ weight = 600, abilitySkins = { "Jump_Chopper" } },
+		{ weight = 600, abilitySkins = { "Shield_Aegis" } },
+		{ weight = 600, abilitySkins = { "BalloonBoost_Paraglider" } },
 
-		{ weight = 25, abilitySkins = { "Rocket_Wingman" } },
-		{ weight = 25, abilitySkins = { "DiscoFever_Sun" } },
-		{ weight = 25, abilitySkins = { "BlackHole_Singularity" } },
+		{ weight = 200, abilitySkins = { "Rocket_Wingman" } },
+		{ weight = 200, abilitySkins = { "DiscoFever_Sun" } },
+		{ weight = 200, abilitySkins = { "BlackHole_Tornado" } },
 
-		{ weight = 15, abilitySkins = { "UFO_Mothership" } },
-
-		{ weight = 150, volts = 250 },
+		{ weight = 100, abilitySkins = { "UFO_Mothership" } },
+		{ weight = 100, abilitySkins = { "BlackHole_Singularity" } },
 	},
 } :: { [string]: { Drop } }
+
+local COSMETIC_FIELDS = { "karts", "abilities", "paints", "modelSkins", "abilitySkins" }
+
+-- The two rules above, enforced at load rather than left to review. Both are quiet failures otherwise:
+-- a bundle cosmetic that slips into a crate looks like a generous drop table until someone notices the
+-- Robux bundle has a 250-Volt back door, and a Volts row looks like a drop until you pull it.
+do
+	local sold: { [string]: string } = {}
+	for _, pass in ShopConfig.Gamepasses do
+		for _, field in COSMETIC_FIELDS do
+			for _, id in ((pass.grant :: any) or {})[field] or {} do
+				sold[`{field}:{id}`] = pass.name
+			end
+		end
+	end
+	for crateId, drops in CrateConfig.Crates do
+		for i = #drops, 1, -1 do
+			local drop = drops[i] :: any
+			local cosmetics = 0
+			for _, field in COSMETIC_FIELDS do
+				local list = drop[field]
+				if list then
+					local keep = {}
+					for _, id in list do
+						local bundle = sold[`{field}:{id}`]
+						if bundle then
+							warn(`[CrateConfig] {crateId} rolls {id}, which the {bundle} bundle sells; dropped`)
+						else
+							table.insert(keep, id)
+						end
+					end
+					drop[field] = if #keep > 0 then keep else nil
+					cosmetics += #keep
+				end
+			end
+			if drop.volts then
+				warn(`[CrateConfig] {crateId} has a Volts drop; wheels roll cosmetics only`)
+				drop.volts = nil
+			end
+			if cosmetics == 0 and not (drop.items or drop.fn) then
+				table.remove(drops, i)
+			end
+		end
+	end
+end
 
 function CrateConfig.dropsFor(crateId: string): { Drop }?
 	return CrateConfig.Crates[crateId]

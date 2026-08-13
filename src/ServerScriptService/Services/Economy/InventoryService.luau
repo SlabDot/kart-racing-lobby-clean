@@ -183,8 +183,8 @@ function InventoryService:OpenCrate(player: Player, crateId: string): (boolean, 
 	-- Anything the grant couldn't land -- a skin already owned, an item at its stack cap -- is paid
 	-- back, or the roll is simply lost and the reveal celebrates nothing.
 	local refund = 0
-	for _, missed in report.missed do
-		refund += CrateConfig.refundFor(crateId, Grants.voltsValueOf(missed))
+	for _, _missed in report.missed do
+		refund += CrateConfig.refundFor(crateId)
 	end
 	refund = payRefund(player, refund, crateId)
 

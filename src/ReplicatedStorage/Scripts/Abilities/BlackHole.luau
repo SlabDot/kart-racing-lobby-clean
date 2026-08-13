@@ -10,6 +10,7 @@ local Karts = require(script.Parent.Util:WaitForChild("Karts"))
 local Scope = require(script.Parent.Util:WaitForChild("Scope"))
 local Assets = require(script.Parent.Util:WaitForChild("Assets"))
 local Effects = require(script.Parent.Util:WaitForChild("Effects"))
+local Threat = require(script.Parent.Util:WaitForChild("Threat"))
 local MatchScene = require(script.Parent.Parent:WaitForChild("MatchScene"))
 local ActionFeed = require(script.Parent.Parent:WaitForChild("ActionFeed"))
 
@@ -313,6 +314,7 @@ return Runtime.compile({
 		local lensing = not (vfxFolder and vfxFolder:GetAttribute("Lensing") == false)
 
 		holder.Parent = MatchScene.localVfxParent()
+		Threat.mark(holder, ownerId)
 		scope:Add(holder)
 
 		-- Ramp every emitter's particle SIZE up over GrowTime; ScaleTo doesn't reliably
@@ -406,17 +408,6 @@ return Runtime.compile({
 				if localKart then
 					localKart:SetAttribute("BlackHoleWarpFov", t * CONFIG.DistortMaxFov)
 				end
-			end)
-		end
-
-		-- The hole opens BEHIND the caster, where the default trail camera can't see it. Pull the rig
-		-- back and up for the life of the cast; KartCamera's own dist/height smoothing eases both ends,
-		-- so this only has to say when.
-		if RunService:IsClient() and lp and lp.UserId == ownerId and activator then
-			local casterKart = activator
-			casterKart:SetAttribute("BlackHoleCamPull", 1)
-			scope:Add(function()
-				casterKart:SetAttribute("BlackHoleCamPull", 0)
 			end)
 		end
 

@@ -447,14 +447,11 @@ local function onCoolEnd(slot: Slot)
 end
 
 -- Swap a card to its ability's tier. The authored bar ships one tier's art on every slot, so a Mythic
--- and a starter looked identical mid-race. The palette is RarityConfig.CardArt — the "NEW ABILITY
--- COLORS" sheet verbatim — so a card here is the sheet's card, not an approximation of it. Tier comes
--- from AbilityIcon (equipped skin first, then the ability's own), the same source the garage cards use.
--- Only colour + rotation move: transparency belongs to the cooldown + ready animations above, and
--- writing it here would fight them. An empty slot keeps Common's silver, the sheet's own blank look.
--- Tier art + its shine, through the shared AbilityCard painter so this card and the picker's cannot
--- drift apart. Tier comes from AbilityIcon (equipped skin first, then the ability's own), the same
--- source the garage cards use; an empty slot keeps Common's silver, the sheet's own blank look.
+-- and a starter looked identical mid-race. Tier art + its shine go on through the shared AbilityCard
+-- painter, so this card and the picker's cannot drift apart; tier comes from AbilityIcon (equipped
+-- skin first, then the ability's own), the same source the garage cards use, and an empty slot falls
+-- back to Common. Only colour + rotation move: transparency belongs to the cooldown + ready animations
+-- above, and writing it here would fight them.
 -- Restarted per repaint, and staggered per slot so the row does not breathe as one block.
 local function paintRarity(slot: Slot, index: number)
 	if slot.shine then

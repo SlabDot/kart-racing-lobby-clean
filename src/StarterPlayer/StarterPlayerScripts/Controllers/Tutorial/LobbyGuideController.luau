@@ -24,6 +24,8 @@ local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 -- By path, not Import(): the Step type below is read off this module, and Import() hands back `any`.
 local LobbyGuideConfig = require(game:GetService("ReplicatedStorage").Config:WaitForChild("LobbyGuideConfig"))
 local Notice = Import("Notice")
+local Pointer = Import("Pointer")
+local MenuManager = Import("MenuManager")
 local Log = Import("Scripts/Log")
 
 local LobbyGuideController = {}
@@ -37,6 +39,7 @@ local RECHECK = 1
 
 local liveStep: string? = nil
 local liveTarget: BasePart? = nil
+local pointedNode: GuiObject? = nil
 local beam: Beam? = nil
 local originAttachment: Attachment? = nil
 local targetAttachment: Attachment? = nil
@@ -72,6 +75,34 @@ local function resolveTarget(step: LobbyGuideConfig.Step, root: BasePart): BaseP
 		return best
 	end
 	return if landmark:IsA("Model") then landmark.PrimaryPart else nil
+end
+
+-- THE BEAM ENDS AT THE SHELF; the click icon carries it the rest of the way. Once the wall is open the
+-- player is looking at twenty cards, and "the one you were sent here for" is not something a beam
+-- outside the UI can say.
+--
+-- Pointer is a SINGLETON shared with the ability picker and the tutorial's touch cues, so this only
+-- ever clears an icon it can still see is its own.
+local function updateShopPointer()
+	local step = liveStep and LobbyGuideConfig.stepById(liveStep)
+	local item = step and step.shopItem
+	-- Lazily: the ability wall is a lobby panel that loads well after this controller, and requiring it
+	-- at the top would pull the whole shop into this module's boot.
+	local StockShop = if item then Import("StockShopController") else nil
+	local node = if StockShop and StockShop.IsOpen() then StockShop.reveal(item) else nil
+	if node then
+		if node ~= pointedNode or not Pointer.isOn(node) then
+			Pointer.attention(node)
+			pointedNode = node
+		end
+		return
+	end
+	if pointedNode then
+		if Pointer.isOn(pointedNode) then
+			Pointer.clear()
+		end
+		pointedNode = nil
+	end
 end
 
 local function clearVisuals()
@@ -158,11 +189,15 @@ local function ensureLoop()
 					draw(root, target)
 				end
 			end
+			-- Here as well as off MenuManager: the wall rebuilds its cards on a shelf rotation, so the
+			-- node the icon is parked on can be destroyed under it while the panel stays open.
+			updateShopPointer()
 			task.wait(RECHECK)
 		end
 		looping = false
 		liveTarget = nil
 		clearVisuals()
+		updateShopPointer()
 	end)
 end
 
@@ -170,6 +205,7 @@ local function refresh()
 	local stepId = player:GetAttribute(LobbyGuideConfig.ATTR)
 	if typeof(stepId) ~= "string" or stepId == "" then
 		liveStep = nil
+		updateShopPointer()
 		return
 	end
 	local step = LobbyGuideConfig.stepById(stepId)
@@ -190,6 +226,11 @@ function LobbyGuideController:Init() end
 
 function LobbyGuideController:Start()
 	player:GetAttributeChangedSignal(LobbyGuideConfig.ATTR):Connect(refresh)
+	-- Immediate, where the loop below is only the safety net: the icon has to be on the card by the
+	-- time the open animation settles, not up to a second later.
+	MenuManager.observe(function()
+		updateShopPointer()
+	end)
 	player.CharacterAdded:Connect(function()
 		task.wait(0.5)
 		liveTarget = nil

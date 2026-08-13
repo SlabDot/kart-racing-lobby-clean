@@ -100,13 +100,27 @@ local function bind(player: Player)
 	end
 end
 
--- Seconds between the landing pivot and each re-assert of it.
-local REASSERT_DELAYS = { 0.4, 0.8 }
--- A re-assert is only for a pivot that did NOT take, and one that didn't leaves the character back
--- where the kart was -- training is ~1900 studs from the lobby spawn, a match arena ~100k. Inside
--- this radius the landing worked and any drift is the player WALKING, so re-pivoting them is a
--- second teleport they didn't ask for. 35 studs/s over the 1.3s window is ~46 studs, well clear.
+-- How long after the landing the settle watchdog keeps looking, and how often it looks.
+local SETTLE_WINDOW = 6
+local SETTLE_STEP = 0.25
+-- A pivot that did NOT take leaves the character back where the kart was -- training is ~1900 studs
+-- from the lobby spawn, a match arena ~100k. Inside this radius the landing worked and any drift is
+-- the player WALKING, so re-pivoting them is a second teleport they didn't ask for.
 local REASSERT_RADIUS = 250
+-- ...but a landing that beat the stream in fails the OTHER way: right XZ, no floor, falling. That
+-- reads as "inside the radius" to the check above, which is why the radius alone left players under
+-- the lobby. Small, because the first check runs a quarter second after the pivot and a character in
+-- free fall has only made it ~6 studs by then.
+local FALL_THROUGH_DROP = 5
+
+-- Did the landing hold? Two ways it can fail and they need different tests: the pivot never took
+-- (character still where the kart was), or it took onto a floor that had not replicated yet
+-- (character at the pad's XZ, sinking through it).
+local function landingHeld(character: Model, landing: CFrame): boolean
+	local at = character:GetPivot().Position
+	return (at - landing.Position).Magnitude <= REASSERT_RADIUS
+		and at.Y > landing.Position.Y - FALL_THROUGH_DROP
+end
 
 -- One landing attempt. False = the character went away under us (the caller stops re-asserting).
 local function place(player: Player, character: Model, root: BasePart?, landing: CFrame): boolean
@@ -168,6 +182,22 @@ function LobbySpawnService.returnToLobby(player: Player)
 		root.AssemblyLinearVelocity = Vector3.zero
 	end
 
+	-- Started BEFORE the pivot, not after it: this is what makes the lobby floor exist to be landed on,
+	-- and the garage is the case that needs it -- a showroom session holds a replication focus 2000
+	-- studs away (GarageStreaming), so the lobby around the spawn is the first thing the client's
+	-- streaming budget evicts and the last thing back. It still runs off-thread rather than gating the
+	-- pivot: it can yield for seconds, and a rider left hanging over a despawned kart for that long is
+	-- what other clients render as a body frozen in mid-air. The settle watchdog below is what covers a
+	-- landing that beats it home.
+	task.spawn(function()
+		local landing = lobbyLandingCFrame()
+		if landing then
+			pcall(function()
+				player:RequestStreamAroundAsync(landing.Position, 3)
+			end)
+		end
+	end)
+
 	-- Deferred for two reasons now. The kart unmount/weld teardown from the caller's despawn settles
 	-- next frame, and pivoting in the same one gets stomped (character stays in training/match). And
 	-- the zone attributes were cleared above, which is what starts the client's cover fading in --
@@ -181,30 +211,29 @@ function LobbySpawnService.returnToLobby(player: Player)
 		if not place(player, character, root, landing) then
 			return
 		end
-		-- Roblox's documented teleport pattern: prefetch the destination, then pivot. A match return is
-		-- a ~100k-stud jump out of an arena that is streaming out behind us, so without this the client
-		-- can arrive before the lobby floor does and fall. Best-effort by contract, not a guarantee --
-		-- Workspace.StreamingIntegrityMode is what actually holds the character while it lands. The
-		-- pivot above already ran: the prefetch can yield for seconds, and a rider left hanging over a
-		-- despawned kart for that long is what other clients render as a body frozen in mid-air.
-		pcall(function()
-			player:RequestStreamAroundAsync(landing.Position, 3)
-		end)
-		-- Re-assert: spectators pin a mounted driver's HRP locally every frame (RemoteKartView), and a
-		-- pin that outlives our pivot leaves their copy stranded at the seat pose with no further
-		-- replication to correct it -- the leaver is standing still, so nothing else moves them again.
-		for _, gap in REASSERT_DELAYS do
-			task.wait(gap)
+		-- Settle watchdog. Two failures to catch and neither announces itself: spectators pin a mounted
+		-- driver's HRP locally every frame (RemoteKartView) and a pin that outlives our pivot strands
+		-- their copy at the seat pose, and a pivot onto a floor that has not replicated drops the player
+		-- through the world. The second one only shows up on a slow link, so it kept its own player
+		-- under the lobby while every local test landed fine.
+		local elapsed = 0
+		while elapsed < SETTLE_WINDOW do
+			task.wait(SETTLE_STEP)
+			elapsed += SETTLE_STEP
 			if player.Character ~= character or not character.Parent then
 				return
 			end
-			if (character:GetPivot().Position - landing.Position).Magnitude <= REASSERT_RADIUS then
-				return -- the landing took; any drift from here is the player walking off the pad
+			-- The FIRST held check ends the watchdog for good. That is what keeps it from fighting a
+			-- player who lands fine and then walks somewhere lower: only someone who has been off the
+			-- pad continuously since the pivot is still being watched a second later.
+			if landingHeld(character, landing) then
+				return
 			end
 			if not place(player, character, root, landing) then
 				return
 			end
 		end
+		warn(`[LobbySpawnService] {player.Name} never settled on the lobby spawn within {SETTLE_WINDOW}s`)
 	end)
 end
 

@@ -398,41 +398,6 @@ function GarageHud.build()
 		end, { scale = 0.62 })
 	end
 
-	local cta = carFrame:FindFirstChild("CTA", true)
-	if cta then
-		S.actionBtn = cta:FindFirstChild("EquipButton", true) :: TextButton
-		S.buyBtn = cta:FindFirstChild("BuyButton", true) :: TextButton?
-		S.priceLabel = cta:FindFirstChild("PriceLabel", true) :: TextLabel?
-		if not S.actionBtn then
-			-- Loud, because GarageRefresh indexes S.actionBtn unguarded and the symptom otherwise lands
-			-- there as a bare nil index with nothing naming the CTA.
-			warn("[KartShowcase] CTA.EquipButton missing — the equip/buy slot is dead for this session")
-		end
-		-- Authored slot geometry, captured before any mode reshapes it (see resetCtaSlots).
-		if S.actionBtn then
-			S.ctaSlot.size = S.actionBtn.Size
-			S.ctaSlot.equipPos = S.actionBtn.Position
-			S.ctaSlot.buyPos = if S.buyBtn then S.buyBtn.Position else S.actionBtn.Position
-		end
-		bindBtn(S.actionBtn, Actions.onAction)
-		-- Secondary slot: BUY everywhere else, PREVIEW on the ability-skins sub-mode (no buy path yet).
-		bindBtn(S.buyBtn, function()
-			if S.mode == "abilities" and S.subMode == "abilitySkins" then
-				Actions.previewAbilitySkin()
-			else
-				Actions.onAction() -- buys when locked, equips when owned
-			end
-		end)
-		S.card.customiseBtn = cta:FindFirstChild("CustomiseBtn", true)
-		S.card.backBtn = cta:FindFirstChild("BackBtn", true)
-		bindBtn(S.card.customiseBtn, function()
-			Nav.setStage("customise")
-		end)
-		bindBtn(S.card.backBtn, function()
-			Nav.setStage("browse")
-		end)
-	end
-
 	-- The stock pair. Both ship their two looks as authored gradients, so binding them is all this
 	-- does; GarageRefresh.paintStock picks the half to show.
 	S.stockLabel = carFrame:FindFirstChild("Stock", true) :: TextLabel?

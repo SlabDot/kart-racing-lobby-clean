@@ -20,6 +20,7 @@ local VFX = require(script.Parent:WaitForChild("VFX"))
 local Assets = require(script.Parent:WaitForChild("Assets"))
 local Scope = require(script.Parent:WaitForChild("Scope"))
 local Traps = require(script.Parent:WaitForChild("Traps"))
+local Threat = require(script.Parent:WaitForChild("Threat"))
 local Status = require(script.Parent:WaitForChild("StatusTracker"))
 
 local Runtime = {}
@@ -355,6 +356,7 @@ Runtime.registerPrim("projectile", "client", function(ctx)
 	proj.CanTouch = false
 	proj.CFrame = CFrame.lookAt(startPos, startPos + dir)
 	proj.Parent = MatchScene.vfxFolderForOwner(ctx.ownerId)
+	Threat.mark(proj, ctx.ownerId)
 
 	-- Optional authored rig riding the projectile: its launch burst fires once at spawn and
 	-- its trail rides the flight. Cloned from AbilityAssets/<id>/VFX/<projVfx>; the plain

@@ -12,6 +12,7 @@ local Assets = require(script.Parent.Util:WaitForChild("Assets"))
 local Effects = require(script.Parent.Util:WaitForChild("Effects"))
 local ActionFeed = require(script.Parent.Parent:WaitForChild("ActionFeed"))
 local Scope = require(script.Parent.Util:WaitForChild("Scope"))
+local Threat = require(script.Parent.Util:WaitForChild("Threat"))
 
 local ABILITY_ID = "DiscoFever"
 
@@ -399,6 +400,9 @@ return {
 		local zone = zoneOrigin(ctx, epicentreId)
 		-- Life passed explicitly: a nil life now means "caller owns it", which is the garage showpiece.
 		local ball = if zone then launchBallAt(zone, skinId) else dropBallAbove(body, skinId, CONFIG.Duration)
+		-- The ball IS the zone (a drift-cast one is left hanging where it was thrown), so it is the thing
+		-- worth marking rather than the caster who has driven off.
+		Threat.mark(ball, ownerId)
 		playMusic(if zone and ball then ballHost(ball) or body else body, skinId)
 
 		-- The notes track the AURA, not the cast: karts driving into the party pick them up, karts

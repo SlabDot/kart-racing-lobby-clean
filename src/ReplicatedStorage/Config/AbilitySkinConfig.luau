@@ -144,10 +144,10 @@ local SKINS: { [string]: { AbilitySkin } } = {
 	BlackHole = {
 		-- Tornado needs its own bed: inheriting the base singularity Hum puts a black-hole
 		-- drone under a funnel cloud. Singularity IS the original look, so it inherits.
-		{ Id = "BlackHole_Tornado", Name = "Tornado", Rarity = "Epic", Price = 1500,
+		{ Id = "BlackHole_Tornado", Name = "Tornado", Rarity = "Legendary", Price = 1500,
 		  Description = "A funnel cloud instead of a collapse. Throws racers up, not in.",
 		  Icon = "rbxassetid://94089048631294", Needs = { "Sounds/Hum" } },
-		{ Id = "BlackHole_Singularity", Name = "Singularity", Rarity = "Legendary", Price = 3000,
+		{ Id = "BlackHole_Singularity", Name = "Singularity", Rarity = "Mythic", Price = 3000,
 		  Description = "The original collapse, lensing warp and all.",
 		  Icon = "rbxassetid://113920066076578" },
 	},
