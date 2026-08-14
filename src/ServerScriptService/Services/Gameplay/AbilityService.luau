@@ -36,6 +36,7 @@ local Network = require(ReplicatedStorage.Scripts.Network)
 local AbilitySlotConfig = require(ReplicatedStorage.Scripts.Abilities.Util.AbilitySlotConfig)
 local KartAnim = require(ReplicatedStorage.Scripts.Kart.KartAnim)
 local MatchLayer = require(ReplicatedStorage.Scripts.MatchLayer)
+local Zones = require(ReplicatedStorage.Scripts.Zones)
 local Karts = require(ReplicatedStorage.Scripts.Abilities.Util.Karts)
 local ActionFeed = require(ReplicatedStorage.Scripts.ActionFeed)
 local KartRegistry = require(ServerScriptService.Services.KartService.Registry)
@@ -443,6 +444,13 @@ function AbilityService.tryActivate(player: Player, abilityId: string, act: any?
 	-- during the podium would dirty the victory shot.
 	if player:GetAttribute("AbilitiesLocked") == true then
 		return refuse(player, abilityId, "race-over", 0)
+	end
+	-- The showroom is up. The gate above passes for the whole time it is open from training (Training
+	-- outranks Garage, so InTraining never drops), which is how a player browsing the garage was still
+	-- casting into the training area behind it. The flag is client-asserted, but the only thing lying
+	-- about it buys is casting in training — which they are allowed to do anyway.
+	if player:GetAttribute(Zones.GARAGE_ATTR) == true then
+		return refuse(player, abilityId, "in-garage", 0)
 	end
 	-- Locked on the start-line grid (pre-GO countdown): the kart can't move, so it can't cast either.
 	-- Parked clears at GO (KartService:SetLockedForRound(false)); training / free-roam karts are never

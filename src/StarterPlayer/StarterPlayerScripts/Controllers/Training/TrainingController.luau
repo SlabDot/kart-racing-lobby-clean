@@ -69,6 +69,19 @@ local function applyHud()
 	end
 end
 
+-- `inTraining` only drops when the server answers, so a mashed L fires the leave once per keypress for
+-- the whole round trip — a rate-limit strike on the way out, and a second exit landing after a re-entry.
+local LEAVE_COOLDOWN = 0.75
+local lastLeave = -math.huge
+
+local function requestLeave()
+	if os.clock() - lastLeave < LEAVE_COOLDOWN then
+		return
+	end
+	lastLeave = os.clock()
+	Network:FireServer("TrainingLeave")
+end
+
 local function setInTraining(state: boolean)
 	inTraining = state
 	applyHud()
@@ -111,10 +124,8 @@ function TrainingController:Start()
 		if (gameProcessed and not pad) or not inTraining then
 			return
 		end
-		if input.KeyCode == LEAVE_KEY then
-			Network:FireServer("TrainingLeave")
-		elseif pad and input.KeyCode == LEAVE_PAD then
-			Network:FireServer("TrainingLeave")
+		if input.KeyCode == LEAVE_KEY or (pad and input.KeyCode == LEAVE_PAD) then
+			requestLeave()
 		end
 	end)
 end

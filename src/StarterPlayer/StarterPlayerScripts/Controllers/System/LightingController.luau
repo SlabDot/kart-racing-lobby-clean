@@ -24,6 +24,7 @@ local MapConfig = require(ReplicatedStorage:WaitForChild("Config"):WaitForChild(
 local Zones = require(Shared:WaitForChild("Zones"))
 local PlayerState = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("PlayerState"))
 local PerfMode = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("PerfMode"))
+local InputMode = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("InputMode"))
 
 local TRANSITION_TIME = 0.6
 
@@ -40,6 +41,16 @@ local PERF_HEAVY_FX = {
 -- it. It rides the same preset as the lobby, so this is a per-zone override rather than a preset of
 -- its own -- and it has to be applied separately, because applyPreset no-ops when the name is unchanged.
 local GARAGE_BLOOM = 0.1
+
+-- Bloom is per-pixel fill rate, which is exactly what a phone has none of, and the map presets' 1.0
+-- washes the screen out at phone resolution anyway. Held at zero on touch for every preset, whatever
+-- the perf-mode toggle says -- perf mode is the player's choice, this is the device's.
+local function bloomTarget(preset: number?): number?
+	if InputMode.isTouchDevice() then
+		return 0
+	end
+	return preset
+end
 
 -- Lobby only: alternate the night ("Lobby") and day ("LobbyDay") presets on this period. Phased off
 -- server time so everyone in a server sees the same half of the cycle.
@@ -193,6 +204,9 @@ local function applyPreset(name: string)
 
 	local bloom = Lighting:FindFirstChildOfClass("BloomEffect")
 	presetBloom = bloom and bloom.Intensity or nil
+	if bloom then
+		bloom.Intensity = bloomTarget(bloom.Intensity) or bloom.Intensity
+	end
 end
 
 -- The FLAG, not the zone: the garage is reachable from training too, and there Training outranks
@@ -207,7 +221,7 @@ local function applyGarageBloom()
 	if not bloom then
 		return
 	end
-	local target = if garageOpen() then GARAGE_BLOOM else presetBloom
+	local target = bloomTarget(if garageOpen() then GARAGE_BLOOM else presetBloom)
 	if not target or math.abs(bloom.Intensity - target) < 0.001 then
 		return
 	end

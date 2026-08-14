@@ -18,6 +18,7 @@ local TweenService = game:GetService("TweenService")
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local Network = Import("Scripts/Network")
 local Notice = Import("Notice")
+local IconConfig = Import("Config/IconConfig")
 
 local TeleportScreen = {}
 
@@ -213,7 +214,7 @@ local function onLaunchStatus(payload: any)
 	elseif state == "failed" then
 		TeleportScreen.lower()
 		Notice.fail("Couldn't start the match",
-			FAIL_LINES[tostring(payload.reason)] or "Something went wrong. Try again.", { duration = 6 })
+			FAIL_LINES[tostring(payload.reason)] or "Something went wrong. Try again.", { duration = 6, icon = IconConfig.FLAG })
 	end
 end
 

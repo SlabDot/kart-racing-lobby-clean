@@ -21,6 +21,7 @@ local PoseBatcher = require(script.Parent:WaitForChild("PoseBatcher"))
 local PoseGuard = require(script.Parent:WaitForChild("PoseGuard"))
 local KartRegistry = require(script.Parent.Parent:WaitForChild("Registry"))
 local Net = require(ReplicatedStorage:WaitForChild("Net"))
+local Log = require(Shared:WaitForChild("Log"))
 local ItemStats = require(script:FindFirstAncestor("Services").Import)("ItemStatsService")
 
 -- All kart/ability networking is on vanilla RemoteEvents under
@@ -335,7 +336,7 @@ function Network.attach(ctx: Context)
 		-- credits is dt-weighted, so the rate change costs it nothing.
 		ItemStats.drive(player, inst.kartId, velocity, collidedBool == true, data.Drift == true, data.OnGround == true)
 		if collidedBool and flags.Kart_CollisionLog == true then
-			print(string.format("[CollisionFX/Server] broadcast collided=true for ownerId=%d", player.UserId))
+			Log.printf("[CollisionFX/Server] broadcast collided=true for ownerId=%d", player.UserId)
 		end
 	end)
 

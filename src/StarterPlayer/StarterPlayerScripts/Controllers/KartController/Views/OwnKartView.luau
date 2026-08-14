@@ -70,6 +70,7 @@ local KartPoseCache = require(script.Parent:WaitForChild("KartPoseCache"))
 local KartDebug = Import("KartDebug")
 local OwnKartViewUnstuck = require(script.Parent:WaitForChild("OwnKartView_Unstuck"))
 local DebugFlags = require(Kart:WaitForChild("Util"):WaitForChild("DebugFlags"))
+local Log = Import("Scripts/Log")
 
 -- Cap sim ticks per Heartbeat so one long hitch doesn't burn CPU catching up;
 -- dropped ticks are skipped (the kart just doesn't move during the hitch).
@@ -169,8 +170,8 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 		or KartSkinConfig.findTemplate(ReplicatedStorage.KartTemplates, kartId)
 	local stats = KartConfigs.resolveForModel(kartId, templateModel or kartModel)
 	if DebugFlags.read("RIDE_LOG") then
-		print(string.format("[OwnKartView] RIDE-HEIGHT kartId=%s modelName=%s template=%s RestingYOffset=%.3f",
-			kartId, kartModel.Name, templateModel and templateModel.Name or "nil(live model)", stats.RestingYOffset))
+		Log.printf("[OwnKartView] RIDE-HEIGHT kartId=%s modelName=%s template=%s RestingYOffset=%.3f",
+			kartId, kartModel.Name, templateModel and templateModel.Name or "nil(live model)", stats.RestingYOffset)
 	end
 	local state = Tick.initialState(rootPart.CFrame, 0)
 	state.debugOwn = true -- gates sim debug logs to just this (own) kart, not bots/remotes
@@ -298,7 +299,7 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 			if faceHandle then faceHandle.hit() end
 			impactReaction(state.wallImpactSpeed, -travelDir())
 			if workspace:GetAttribute("Kart_CollisionLog") == true then
-				print(string.format("[CollisionFX] WALL HIT → trigger() (impact=%.1f)", state.wallImpactSpeed or 0))
+				Log.printf("[CollisionFX] WALL HIT → trigger() (impact=%.1f)", state.wallImpactSpeed or 0)
 			end
 		end
 		if state.collidedThisTick then
@@ -313,7 +314,7 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 			impactReaction(state.collisionImpactSpeed,
 				if push.Magnitude > 1e-3 then push else -travelDir())
 			if workspace:GetAttribute("Kart_CollisionLog") == true then
-				print("[CollisionFX] KART HIT → trigger()")
+				Log.print("[CollisionFX] KART HIT → trigger()")
 			end
 		end
 		-- Latch a collision landing on any tick so the throttle below can't drop it.
@@ -475,35 +476,36 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 	local function printStuckDiagnostic(input: Types.Input)
 		local CollectionService = game:GetService("CollectionService")
 		warn("[StuckDiag] ===== Kart stuck despite input, dumping state =====")
-		print(string.format(
+		if not Log.isVerbose() then return end
+		Log.printf(
 			"[StuckDiag] tick=%d pos=(%.2f, %.2f, %.2f) yaw=%.3f",
-			input.tick, state.position.X, state.position.Y, state.position.Z, state.yaw))
-		print(string.format(
+			input.tick, state.position.X, state.position.Y, state.position.Z, state.yaw)
+		Log.printf(
 			"[StuckDiag] state: onGround=%s v=%.2f vY=%.2f velDirAngle=%.3f drift=%s wallHit=%s collided=%s",
 			tostring(state.onGround), state.velocity, state.verticalVel or 0,
 			state.velDirAngle, tostring(state.drift),
-			tostring(state.wallHitFlag), tostring(state.collidedThisTick)))
-		print(string.format(
+			tostring(state.wallHitFlag), tostring(state.collidedThisTick))
+		Log.printf(
 			"[StuckDiag] state: bounceStun=%d surfaceName=%s lastGroundNormal=(%.2f, %.2f, %.2f)",
 			state.bounceStunTicksRemaining or 0,
 			state.surfaceName or "nil",
-			state.lastGroundNormal.X, state.lastGroundNormal.Y, state.lastGroundNormal.Z))
-		print(string.format(
+			state.lastGroundNormal.X, state.lastGroundNormal.Y, state.lastGroundNormal.Z)
+		Log.printf(
 			"[StuckDiag] input: thr=%s brk=%s drift=%s steer=%.2f",
 			tostring(input.throttle), tostring(input.brake),
-			tostring(input.drift), input.steer))
+			tostring(input.drift), input.steer)
 
 		-- Live ground raycast.
 		local groundOrigin = state.position + Vector3.new(0, 4, 0)
 		local groundRes = workspace:Raycast(groundOrigin, Vector3.new(0, -50, 0), world.rcParams)
 		if groundRes then
-			print(string.format(
+			Log.printf(
 				"[StuckDiag] ground ray HIT: %s d=%.2f normal=(%.2f, %.2f, %.2f)",
 				groundRes.Instance.Name,
 				(groundRes.Position - state.position).Magnitude,
-				groundRes.Normal.X, groundRes.Normal.Y, groundRes.Normal.Z))
+				groundRes.Normal.X, groundRes.Normal.Y, groundRes.Normal.Z)
 		else
-			print("[StuckDiag] ground ray MISS (no floor within 50 studs)")
+			Log.print("[StuckDiag] ground ray MISS (no floor within 50 studs)")
 		end
 
 		-- Forward probe (same direction as integrator's sweep).
@@ -512,19 +514,19 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 		local fwdRes = workspace:Raycast(fwdOrigin, fwd * 8, world.rcParams)
 		if fwdRes then
 			local isWall = fwdRes.Normal.Y <= 0.7
-			print(string.format(
+			Log.printf(
 				"[StuckDiag] FWD ray HIT: %s d=%.2f normal=(%.2f, %.2f, %.2f) classified=%s",
 				fwdRes.Instance.Name, fwdRes.Distance,
 				fwdRes.Normal.X, fwdRes.Normal.Y, fwdRes.Normal.Z,
-				if isWall then "WALL" else "floor"))
+				if isWall then "WALL" else "floor")
 		else
-			print("[StuckDiag] FWD ray clear")
+			Log.print("[StuckDiag] FWD ray clear")
 		end
 
 		-- Overlapping parts + isWallPart classification (same logic as server).
 		if overlapProbe and overlapProbe.Parent then
 			local parts = workspace:GetPartsInPart(overlapProbe, world.overlapParams)
-			print(string.format("[StuckDiag] %d part(s) overlapping the probe:", #parts))
+			Log.printf("[StuckDiag] %d part(s) overlapping the probe:", #parts)
 			for _, part in parts do
 				if part == overlapProbe then continue end
 				if CollectionService:HasTag(part, "KartProbe") then continue end
@@ -543,12 +545,12 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 						classification = "WALL (raycast missed — kart may be inside part)"
 					end
 				end
-				print(string.format(
+				Log.printf(
 					"[StuckDiag]   - %s at (%.1f, %.1f, %.1f) sz=(%.1f, %.1f, %.1f) -> %s (nY=%.2f)",
 					part.Name,
 					part.Position.X, part.Position.Y, part.Position.Z,
 					part.Size.X, part.Size.Y, part.Size.Z,
-					classification, nY))
+					classification, nY)
 			end
 		end
 		warn("[StuckDiag] ===== end =====")
@@ -584,7 +586,7 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 			end
 		else
 			if stuckDiagPrinted and moved > STUCK_MIN_DELTA * 4 then
-				print(string.format("[StuckDiag] unstuck after %d ticks", stuckTicks))
+				Log.printf("[StuckDiag] unstuck after %d ticks", stuckTicks)
 				stuckDiagPrinted = false
 			end
 			stuckTicks = 0

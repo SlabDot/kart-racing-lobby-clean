@@ -24,6 +24,7 @@ local MatchLayer = require(Shared:WaitForChild("MatchLayer"))
 local MatchScene = require(Shared:WaitForChild("MatchScene"))
 local Karts = require(Shared:WaitForChild("Abilities"):WaitForChild("Util"):WaitForChild("Karts"))
 local KartPoseCache = require(script.Parent:WaitForChild("KartPoseCache"))
+local Log = require(Shared:WaitForChild("Log"))
 
 local KART_BODY_TAG = "Kart"
 
@@ -365,13 +366,13 @@ function RemoteContactProvider.new(opts: Options): Provider
 
 			-- Kart_ContactLog: dump contact geometry to spot a kart whose effective
 			-- hitbox ballooned past expected (compare rHalfLength/rHalfWidth).
-			if trigger and workspace:GetAttribute("Kart_ContactLog") == true then
-				print(string.format(
+			if trigger and workspace:GetAttribute("Kart_ContactLog") == true and Log.isVerbose() then
+				Log.printf(
 					"[Contact] %s  dims=(%.2f x %.2f)  rOwn=%.2f rRemote=%.2f  dist=%.2f  threshold=%.2f  ownV=%.1f",
 					model.Name,
 					rHalfLength * 2, rHalfWidth * 2,
 					rOwn, rRemote, dist, rOwn + rRemote + bm,
-					ownState.velocity))
+					ownState.velocity)
 			end
 		end
 	end

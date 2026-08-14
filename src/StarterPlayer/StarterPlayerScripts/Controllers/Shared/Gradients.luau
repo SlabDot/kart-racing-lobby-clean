@@ -21,7 +21,7 @@ local CollectionService = game:GetService("CollectionService")
 
 local Import = require(script.Parent.Import)
 local RarityConfig = Import("Config/RarityConfig")
-local UIAnim = Import("UIAnim")
+local RarityPaint = Import("RarityPaint")
 
 local Gradients = {}
 
@@ -45,32 +45,18 @@ local function rampFor(tag: string): any
 	return if tier then RarityConfig.tierRamp(tier) else TIERLESS[tag]
 end
 
-local riding: { [UIGradient]: () -> () } = setmetatable({}, { __mode = "k" }) :: any
+local release = RarityPaint.release
 
-local function release(gradient: UIGradient)
-	local stop = riding[gradient]
-	if stop then
-		riding[gradient] = nil
-		stop()
-	end
-end
-
+-- The rail is a TAG on someone else's art, so nothing here whitens the host the way a card or a label
+-- would: what the gradient sits on belongs to whoever tagged it.
 local function ride(inst: Instance, tag: string)
 	if not inst:IsA("UIGradient") then
 		return
 	end
-	local gradient = inst :: UIGradient
 	local ramp = rampFor(tag)
-	if not ramp then
-		return
+	if ramp then
+		RarityPaint.ramp(inst, nil, { ramp = ramp })
 	end
-	-- Stop first, so the base `cycle` captures below is the ramp at rest rather than whatever frame a
-	-- previous rail happened to die on — the same ordering RarityText.apply needs.
-	release(gradient)
-	gradient.Color = ramp.color
-	gradient.Rotation = ramp.rotation
-	gradient.Enabled = true
-	riding[gradient] = UIAnim.cycle(gradient, ramp.cycle)
 end
 
 function Gradients:Init()

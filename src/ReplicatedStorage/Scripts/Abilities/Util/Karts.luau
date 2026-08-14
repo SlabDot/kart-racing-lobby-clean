@@ -233,6 +233,46 @@ function Karts.getSpeed(kart: Model?): number
 	return if typeof(attr) == "number" then attr else 0
 end
 
+-- AIR DODGE. Ground-level attacks (the black hole throat, a rocket blast, a thrown gob) test flat
+-- XZ distance, which grips a kart that has jumped clean over them. A kart this far above the
+-- attack's own plane has cleared it: the ability jump tops out ~17 studs and a balloon float ~42,
+-- so both counter, while a curb or a ramp crest does not.
+Karts.AIR_DODGE_STUDS = 10
+
+-- Height above the road, for the callers with no natural plane to measure against (see
+-- Runtime's `airDodge`). Measured from the sim position, i.e. the body centre, so a grounded kart
+-- reads its ride height rather than 0. Cached because the callers are per-tick effect applies.
+local AIR_PROBE_STUDS = 300
+local AIR_CACHE_SEC = 0.1
+local roadCache: { [Model]: { at: number, y: number? } } = setmetatable({}, { __mode = "k" }) :: any
+
+-- Y of the road under `kart`, nil over a void. The whole match scene is excluded so other karts
+-- and their VFX never read as ground.
+function Karts.roadY(kart: Model?): number?
+	if not kart then return nil end
+	local cached = roadCache[kart]
+	local t = os.clock()
+	if cached and t - cached.at < AIR_CACHE_SEC then return cached.y end
+	local pos = Karts.getPos(kart)
+	if not pos then return nil end
+	local rcp = RaycastParams.new()
+	rcp.FilterType = Enum.RaycastFilterType.Exclude
+	rcp.IgnoreWater = true
+	local sceneRoot = workspace:FindFirstChild(MatchScene.MATCHES_ROOT)
+	rcp.FilterDescendantsInstances = if sceneRoot then { sceneRoot } else {}
+	local hit = workspace:Raycast(pos, Vector3.new(0, -AIR_PROBE_STUDS, 0), rcp)
+	local y = if hit then hit.Position.Y else nil
+	roadCache[kart] = { at = t, y = y }
+	return y
+end
+
+function Karts.airHeight(kart: Model?): number
+	local y = Karts.roadY(kart)
+	if not y then return 0 end
+	local pos = Karts.getPos(kart)
+	return if pos then pos.Y - y else 0
+end
+
 -- Resolve (kart, body) for OnActivated. Prefers dispatcher-supplied kartModel, falls
 -- back to owner lookup. (nil, nil) if either is missing.
 function Karts.onActivatedSetup(ownerId: number, kartModel: Model?): (Model?, BasePart?)

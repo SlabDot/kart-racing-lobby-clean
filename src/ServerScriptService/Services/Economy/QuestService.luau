@@ -212,12 +212,21 @@ local function payAchievement(player: Player, ladder: QuestConfig.Ladder, tier: 
 	if spray then
 		grantSpray(player, tier.sprayKart :: string, spray)
 	end
+	-- The wheel lands in the backpack UNSPUN: opening it is the payoff, and a step that rolled it for
+	-- you would spend the reveal on a toast nobody was looking at. Lazily imported — InventoryService
+	-- credits the "crates" stat back through this module.
+	local crateQty = if tier.crate then math.max(1, tier.crateQty or 1) else 0
+	if tier.crate and crateQty > 0 then
+		Import("InventoryService"):AddItem(player, tier.crate, crateQty, AnalyticsConfig.RewardSource.Quest)
+	end
 	Network:FireClient("QuestCompleted", player, {
 		id = id,
 		title = QuestConfig.ladderTitle(ladder, tier),
 		reward = tier.volts,
 		spray = spray,
 		sprayKart = tier.sprayKart,
+		crate = tier.crate,
+		crateQty = if crateQty > 0 then crateQty else nil,
 		achievement = true,
 	})
 end
@@ -238,6 +247,12 @@ local function evaluateAchievements(player: Player)
 	local silent = not baselined and not QuestConfig.GrantRetroactive
 	local changed = false
 
+	-- CLAIMED FIRST, PAID AFTER (docs/economy-security.md, "claim before you grant"). Paying inside the
+	-- loop meant the profile still read UNCLAIMED across every yield payAchievement can take — the crate
+	-- grant goes through InventoryService — so anything that re-entered here in that window (a gain
+	-- landing from another feeder) saw the same step unclaimed, and paid and announced it a second time.
+	local earned: { { ladder: QuestConfig.Ladder, tier: QuestConfig.Tier } } = {}
+
 	for _, ladder in QuestConfig.Achievements do
 		local have = lifetimeOf(player, ladder.stat)
 		for _, tier in ladder.tiers do
@@ -251,7 +266,7 @@ local function evaluateAchievements(player: Player)
 				claimed[id] = true
 				changed = true
 				if not silent then
-					payAchievement(player, ladder, tier)
+					table.insert(earned, { ladder = ladder, tier = tier })
 				end
 			end
 		end
@@ -262,6 +277,10 @@ local function evaluateAchievements(player: Player)
 	end
 	if not baselined then
 		DataService:Set(player, "AchievementsBaselined", true)
+	end
+
+	for _, step in earned do
+		payAchievement(player, step.ladder, step.tier)
 	end
 end
 
@@ -285,6 +304,11 @@ local function applyGains(player: Player, gains: { [string]: number })
 	local changed = false
 	local streakCount = streakCountOf(player)
 
+	-- Collected, not paid on the spot: the claim has to reach the profile BEFORE anything that can yield
+	-- (see evaluateAchievements). Paying inside the loop left every completion unclaimed on the profile
+	-- until the Set below, so a gain arriving in that window completed the same quest again.
+	local finished: { QuestConfig.Quest } = {}
+
 	for _, id in quests.Set do
 		local quest = QuestConfig.get(id)
 		if not quest or claimed[id] then
@@ -298,7 +322,7 @@ local function applyGains(player: Player, gains: { [string]: number })
 		changed = true
 		if progress[id] >= quest.target then
 			claimed[id] = true
-			payAndAnnounce(player, quest, streakCount)
+			table.insert(finished, quest)
 		end
 	end
 
@@ -309,6 +333,10 @@ local function applyGains(player: Player, gains: { [string]: number })
 			Progress = progress,
 			Claimed = claimed,
 		})
+	end
+
+	for _, quest in finished do
+		payAndAnnounce(player, quest, streakCount)
 	end
 
 	-- Lifetime ladders ride the same gains. The four native counters are bumped by their own owners
@@ -514,8 +542,8 @@ function QuestService.DevComplete(player: Player, id: string): boolean
 	local progress = table.clone(quests.Progress or {})
 	progress[id] = quest.target
 	claimed[id] = true
-	payAndAnnounce(player, quest, streakCountOf(player))
 	DataService:Set(player, "Quests", { Day = quests.Day, Set = quests.Set, Progress = progress, Claimed = claimed })
+	payAndAnnounce(player, quest, streakCountOf(player)) -- claim first, exactly as the real feed does
 	return true
 end
 
@@ -534,11 +562,14 @@ function QuestService.DevSetProgress(player: Player, id: string, amount: number)
 	local progress = table.clone(quests.Progress or {})
 	local claimed = table.clone(quests.Claimed or {})
 	progress[id] = math.clamp(math.floor(amount), 0, quest.target)
-	if progress[id] >= quest.target and not claimed[id] then
+	local completed = progress[id] >= quest.target and not claimed[id]
+	if completed then
 		claimed[id] = true
-		payAndAnnounce(player, quest, streakCountOf(player))
 	end
 	DataService:Set(player, "Quests", { Day = quests.Day, Set = quests.Set, Progress = progress, Claimed = claimed })
+	if completed then
+		payAndAnnounce(player, quest, streakCountOf(player)) -- claim first, exactly as the real feed does
+	end
 	return true
 end
 

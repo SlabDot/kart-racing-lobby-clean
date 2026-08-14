@@ -16,6 +16,7 @@ local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Icon = require(ReplicatedStorage.Scripts.Utilities.ClientModuleUtils._Icon) -- TopbarPlus v3
+local IconConfig = require(ReplicatedStorage.Config.IconConfig)
 
 local Controllers = script:FindFirstAncestor("Controllers")
 local StateArt = require(Controllers.Shared.StateArt)
@@ -194,9 +195,9 @@ function AdminPanel.attach(): Handle
 	-- `_good`), which is why "Type a message first" arrived looking exactly like "+500 Volts → Bob".
 	local function setStatus(msg: string, good: boolean?)
 		if good == false then
-			Notice.fail(msg)
+			Notice.fail(msg, nil, { icon = IconConfig.GEAR })
 		else
-			Notice.ok(msg)
+			Notice.ok(msg, nil, { icon = IconConfig.CHECK })
 		end
 	end
 
@@ -523,7 +524,8 @@ function AdminPanel.attach(): Handle
 		if isAdmin then
 			-- freeze = false: the panel is a tool you keep open while driving/walking around to see what an
 			-- action did, not somewhere you go.
-			MenuManager.register("AdminPanel", { key = TOGGLE_KEY, group = "panel", freeze = false, setOpen = setOpen })
+			MenuManager.register("AdminPanel", { key = TOGGLE_KEY, group = "panel", freeze = false,
+				roots = { gui :: Instance }, setOpen = setOpen })
 		else
 			setOpen(false)
 			MenuManager.unregister("AdminPanel")

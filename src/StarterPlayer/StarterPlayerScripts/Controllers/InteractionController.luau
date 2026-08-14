@@ -378,8 +378,14 @@ end
 function InteractionController.setContext(id: string, prompt: string?, action: string?)
 	if prompt and action then
 		contexts[id] = { prompt = prompt, action = action }
-	else
-		contexts[id] = nil
+		return
+	end
+	contexts[id] = nil
+	-- Disarmed HERE and not left to the 150ms refresh poll: a context is cleared as its zone ends, and
+	-- that window is long enough to press its key once more — M opening the garage from the lobby, on
+	-- the way out of training.
+	if not activePart and not firstContext() then
+		activeAction = nil
 	end
 end
 

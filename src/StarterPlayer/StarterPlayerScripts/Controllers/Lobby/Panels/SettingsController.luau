@@ -1304,6 +1304,7 @@ function SettingsController:Init()
 	-- at DisplayOrder 80 and overlap them).
 	MenuManager.register("Settings", {
 		group = "panel",
+		roots = { root :: Instance },
 		modal = true,
 		-- Reachable from the topbar in every zone and it's an overlay, not somewhere you go — so you
 		-- keep walking while it's open instead of being pinned in place to change the volume.

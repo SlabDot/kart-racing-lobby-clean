@@ -473,6 +473,21 @@ local function stripToVisual(model: Model, keep: BasePart?)
 	end
 end
 
+-- What a kart RESTS on, which is the pedestal's own top surface -- not the bottom of SlotCFrame. That
+-- slot was captured off each stand's authored placeholder kart and placed by hand, so it agrees with
+-- the pedestal on one stand and buries the wheels a fraction on the others. Measuring the plinth means
+-- a stand that gets moved or rebuilt still lands its kart on top of itself.
+local function groundY(stand: Instance): number?
+	local pedestal = stand:FindFirstChild("Stand")
+	if pedestal and pedestal:IsA("Model") then
+		local bb, size = pedestal:GetBoundingBox()
+		return bb.Position.Y + size.Y / 2
+	end
+	local slot = stand:GetAttribute("SlotCFrame") :: CFrame?
+	local slotSize = stand:GetAttribute("SlotSize") :: Vector3?
+	return if slot and slotSize then slot.Position.Y - slotSize.Y / 2 else nil
+end
+
 local function build(stand: Instance, kartId: string): Model?
 	local templates = ReplicatedStorage:FindFirstChild("KartTemplates")
 	local base = templates and templates:FindFirstChild("Base")
@@ -503,7 +518,8 @@ local function build(stand: Instance, kartId: string): Model?
 	local bb, size = clone:GetBoundingBox()
 	local pivot = clone:GetPivot()
 	local face = math.rad((stand:GetAttribute("FaceYaw") :: number?) or 90)
-	local rest = CFrame.new(slot.Position.X, slot.Position.Y - slotSize.Y / 2 + size.Y / 2, slot.Position.Z)
+	local ground = groundY(stand) or (slot.Position.Y - slotSize.Y / 2)
+	local rest = CFrame.new(slot.Position.X, ground + size.Y / 2, slot.Position.Z)
 		* CFrame.fromOrientation(0, face - forwardOffset(clone), 0)
 	-- PivotTo moves the PIVOT, so convert the target (a bbox-centre pose) through the model's own
 	-- pivot→bbox offset before handing it over.
@@ -591,6 +607,34 @@ local function capture(stand: Instance)
 		cz = bb.Position.Z,
 		rate = (stand:GetAttribute(SPIN_ATTR) :: number?) or DEFAULT_SPIN,
 	}
+end
+
+-- The plinth is a seven-mesh model that streams in a piece at a time, so the surface measured while
+-- the kart was being built can be a half-arrived pedestal -- which lands the kart a fraction inside
+-- the finished one. Re-measured on the sweep and nudged in place rather than rebuilt: the model is
+-- right, only its height is stale. A no-op the moment the pedestal is all there.
+local GROUND_EPSILON = 0.005
+
+local function reground(stand: Instance)
+	local t = turning[stand]
+	local ground = if t then groundY(stand) else nil
+	if not (t and ground) then
+		return
+	end
+	-- The spin is yaw-only, so the model's box stays upright and its bottom is the kart's lowest point
+	-- whatever the turntable has done to it since.
+	local bb, size = t.model:GetBoundingBox()
+	local delta = ground - (bb.Position.Y - size.Y / 2)
+	if math.abs(delta) < GROUND_EPSILON then
+		return
+	end
+	local lift = Vector3.new(0, delta, 0)
+	t.rest += lift
+	if t.root then
+		t.root.CFrame += lift
+	else
+		t.model:PivotTo(t.model:GetPivot() + lift)
+	end
 end
 
 -- The rainbow repaint walks every fixture on the stand, and the ramp takes seconds to travel: at
@@ -730,6 +774,7 @@ function KartStandDisplay:Start()
 			gleamSigns()
 			for _, stand in CollectionService:GetTagged(TAG) do
 				rebuild(stand)
+				reground(stand)
 			end
 			task.wait(1)
 		end

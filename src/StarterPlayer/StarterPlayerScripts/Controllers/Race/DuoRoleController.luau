@@ -17,6 +17,7 @@ local RunService = game:GetService("RunService")
 local Network = require(ReplicatedStorage.Scripts.Network)
 local Enums = require(ReplicatedStorage.Scripts.Enums)
 local DuoConfig = require(ReplicatedStorage.Config.DuoConfig)
+local IconConfig = require(ReplicatedStorage.Config.IconConfig)
 
 local Controllers = script:FindFirstAncestor("Controllers")
 local SharedUI = Controllers:WaitForChild("Shared")
@@ -238,11 +239,11 @@ local function onState(payload: any)
 	local role = payload.role
 	local partner = if type(payload.partnerName) == "string" and payload.partnerName ~= "" then payload.partnerName else nil
 	if type(payload.notice) == "string" and payload.notice ~= "" then
-		Notice.flash(payload.notice)
+		Notice.flash(payload.notice, { icon = IconConfig.FLAG })
 	elseif role == DuoConfig.Shooter then
-		Notice.flash(if partner then `You're the GUNNER — {partner} drives` else "You're the GUNNER")
+		Notice.flash((if partner then `You're the GUNNER — {partner} drives` else "You're the GUNNER"), { icon = IconConfig.ABILITY })
 	elseif role == DuoConfig.Driver then
-		Notice.flash(if partner then `You're DRIVING — {partner} is on the launcher` else "You're DRIVING")
+		Notice.flash((if partner then `You're DRIVING — {partner} is on the launcher` else "You're DRIVING"), { icon = IconConfig.KART })
 	end
 end
 

@@ -17,11 +17,12 @@ local RunService = game:GetService("RunService")
 
 local ModuleLoader = require(ReplicatedStorage.ModuleLoader)
 local MatchmakingConfig = require(ReplicatedStorage.Config.MatchmakingConfig)
+local Log = require(ReplicatedStorage.Scripts.Log)
 
 -- The server half of the same marker ClientInit prints; see there for why it exists. Keep the two
 -- strings equal — a session where they disagree is one where only one side got the sync.
 local BUILD = "2026-08-11 tutorial-arrival-9"
-print(`[ServerInit] build {BUILD} | place={game.PlaceId} reserved={game.PrivateServerId ~= ""}`)
+Log.print(`[ServerInit] build {BUILD} | place={game.PlaceId} reserved={game.PrivateServerId ~= ""}`)
 
 -- The map/match services only matter on a reserved match server in the configured match place. The
 -- lobby place (MatchmakingConfig not pointed here) skips Init/Start for anything attributed

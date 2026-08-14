@@ -588,7 +588,7 @@ function GridSelector.setTitle(text: string)
 end
 
 function GridSelector.open(config)
-	warn(("[SelProbe] GridSelector.open bound=%s tabs=%d screenNow=%s"):format(
+	Log.print(("[SelProbe] GridSelector.open bound=%s tabs=%d screenNow=%s"):format(
 		tostring(bound), #tabs, tostring(ScreenManager.getCurrent())))
 	if not bound then return end
 	config = config or {}
@@ -617,7 +617,7 @@ function GridSelector.open(config)
 	-- with an eased dip instead of a full-black snap between two lit screens.
 	ScreenManager.show(SCREEN, true)
 	task.delay(1.5, function()
-		warn(("[SelProbe] +1.5s screen=%s SelectorUI.Visible=%s KartSelector.Visible=%s blockedBy=%s tiles=%d"):format(
+		Log.print(("[SelProbe] +1.5s screen=%s SelectorUI.Visible=%s KartSelector.Visible=%s blockedBy=%s tiles=%d"):format(
 			tostring(ScreenManager.getCurrent()),
 			tostring(gui and gui.Visible), tostring(frame and frame.Visible),
 			tostring(gui and require(Shared:WaitForChild("UI")).blockedBy(gui)),
@@ -632,16 +632,17 @@ function GridSelector.close()
 	if closeButton then
 		closeButton.Visible = false
 	end
-	if ScreenManager.getCurrent() ~= SCREEN then return end
+	-- isActive, NOT getCurrent: a close spammed within a wipe of its own open (T mashed in training)
+	-- reads the screen as not-yet-current, returns here, and the wipe then lands a picker nothing is
+	-- left to take down — the selector stranded over the lobby.
+	if not ScreenManager.isActive(SCREEN) then return end
 	-- Sink the picker away first so it LEAVES rather than being cut off by the hide, then hide soft
 	-- (no cover) — the karts behind are already on screen and need no masking.
 	if frame and frame.Visible then
 		UIAnim.sinkOut(frame, 26)
 	end
 	task.delay(0.05, function()
-		if ScreenManager.getCurrent() == SCREEN then
-			ScreenManager.requestHide(SCREEN, true)
-		end
+		ScreenManager.requestHide(SCREEN, true)
 	end)
 end
 

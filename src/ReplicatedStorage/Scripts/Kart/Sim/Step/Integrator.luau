@@ -16,6 +16,7 @@ local Types = require(script.Parent.Parent.Parent.Types)
 local KartConfigs = require(script.Parent.Parent.Parent.Config.KartConfigs)
 local MathUtil = require(script.Parent.Parent.Parent.Util.MathUtil)
 local DebugFlags = require(script.Parent.Parent.Parent.Util.DebugFlags)
+local Log = require(script.Parent.Parent.Parent.Parent.Log)
 local KartStepShared = require(script.Parent.KartStepShared)
 local LiveAttr = KartStepShared.LiveAttr
 local GroundedStep = require(script.Parent.GroundedStep)
@@ -167,8 +168,8 @@ function Integrator.step(
 				-- the seat looks exactly like the kart leaping upward off a downhill.
 				state.verticalVel = climbVY
 				if state.debugOwn == true and DebugFlags.read("AIR_LOG") then
-					print(string.format("[AIR] DETACH tick=%d climbVY=%.1f posY=%.2f v=%.1f",
-						input.tick, climbVY, state.position.Y, state.velocity))
+					Log.printf("[AIR] DETACH tick=%d climbVY=%.1f posY=%.2f v=%.1f",
+						input.tick, climbVY, state.position.Y, state.velocity)
 				end
 			else
 				grounded = true
@@ -199,14 +200,14 @@ function Integrator.step(
 	end
 	state.justLeftGround = prevGrounded and not grounded
 	if state.justLeftGround and groundDebugEnabled() then
-		print(string.format(
+		Log.printf(
 			"[AIR-TRANSITION] tick=%d posY=%.3f vY=%.3f lastNormal=(%.3f,%.3f,%.3f) surface=%s",
 			input.tick,
 			state.position.Y,
 			state.verticalVel or 0,
 			state.lastGroundNormal.X, state.lastGroundNormal.Y, state.lastGroundNormal.Z,
 			surface.surfaceName or "nil"
-		))
+		)
 	end
 
 	local kartXPre = state.position.X
@@ -271,7 +272,7 @@ function Integrator.step(
 				state.wallRideNormal = n
 				state.wallRideGrace = WALL_RIDE_GRACE_TICKS
 				if wallRideLogEnabled() then
-					print(string.format("[WallRide] START (ground) v=%.1f along=%.1f wall=%s", state.velocity, alongSpeed, hit.Instance.Name))
+					Log.printf("[WallRide] START (ground) v=%.1f along=%.1f wall=%s", state.velocity, alongSpeed, hit.Instance.Name)
 				end
 			end
 		end
@@ -325,15 +326,15 @@ function Integrator.step(
 			grounded = false
 			state.wallPushSource = "engulf"
 			if DebugFlags.read("WALL_LOG") then
-				print(string.format("[ENGULF] tick=%d inside=%s lift=%.2f posY=%.2f",
-					input.tick, engulfPart and engulfPart.Name or "?", lift, state.position.Y))
+				Log.printf("[ENGULF] tick=%d inside=%s lift=%.2f posY=%.2f",
+					input.tick, engulfPart and engulfPart.Name or "?", lift, state.position.Y)
 			end
 		end
 	end
 
 	if groundDebugEnabled() then
 		local groundYStr = if surface.groundY then string.format("%.2f", surface.groundY) else "nil"
-		print(string.format(
+		Log.printf(
 			"[STATE] tick=%d onGround=%s prevGrounded=%s surface=%s groundY=%s queryPos=(%.2f,%.2f,%.2f) vY=%.2f predicted=(%.2f,%.2f,%.2f) normal=(%.3f,%.3f,%.3f)",
 			input.tick,
 			tostring(grounded),
@@ -344,7 +345,7 @@ function Integrator.step(
 			vYPre,
 			state.position.X, state.position.Y, state.position.Z,
 			state.lastGroundNormal.X, state.lastGroundNormal.Y, state.lastGroundNormal.Z
-		))
+		)
 	end
 
 	-- Anti-tunneling rollback when an overlap loop exhausted its budget.
@@ -454,7 +455,7 @@ function Integrator.step(
 		local n = state.wallContactNormal or Vector3.zero
 		local dist = state.wallContactDist or 0
 		local farTag = if dist > 6 then string.format(" **FAR(%.1f)**", dist) else ""
-		print(string.format(
+		Log.printf(
 			"[STOP] tick=%d v=%.1f→%.1f dv=%+.2f reason=%s slide=%s push=%s part=%s d=%.1f%s wallN=(%.2f,%.2f,%.2f) yaw=%.0fdeg vDir=%.0fdeg",
 			input.tick, preTickVel, postVel, dv, reason,
 			state.wallSlideSource or "-",
@@ -462,7 +463,7 @@ function Integrator.step(
 			state.wallContactPart or "-",
 			dist, farTag,
 			n.X, n.Y, n.Z,
-			math.deg(state.yaw), math.deg(state.velDirAngle)))
+			math.deg(state.yaw), math.deg(state.velDirAngle))
 	end
 end
 

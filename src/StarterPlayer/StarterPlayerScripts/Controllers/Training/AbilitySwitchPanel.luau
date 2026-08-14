@@ -28,6 +28,7 @@ local GridSelector = require(script.Parent.Parent:WaitForChild("Menu"):WaitForCh
 local DataController = require(script.Parent.Parent.DataController)
 local InteractionController = require(script.Parent.Parent.InteractionController)
 local UI = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("UI"))
+local MenuManager = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("MenuManager"))
 local AssetPreload = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("AssetPreload"))
 local Keybinds = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("Keybinds"))
 local GamepadNav = require(script.Parent.Parent:WaitForChild("System"):WaitForChild("GamepadNavController"))
@@ -48,6 +49,12 @@ AbilitySwitchPanel.OPEN_KEY, AbilitySwitchPanel.OPEN_PAD = OPEN_KEY, OPEN_PAD
 -- Beat between an auto-advancing pick and the next tab, so the selection reads before it moves.
 local ADVANCE_DELAY = 0.18
 
+-- Minimum spacing between T presses. The screen behind this is a WIPE (ScreenManager), so a toggle
+-- faster than one is asking the manager to reverse a transition still on its way out; longer than the
+-- wipe by a margin, and short enough that a deliberate open-close-open never feels blocked.
+local TOGGLE_COOLDOWN = 0.35
+local lastToggle = -math.huge
+
 local player = Players.LocalPlayer
 local inTraining = false
 local isOpen = false
@@ -55,11 +62,13 @@ local activeSlot = 1
 local close -- forward decl: onPick auto-advances into it, and open() wires the close button
 
 -- NOT a MenuManager menu, unlike every other screen that raises an exclusive context. It would have to
--- join the "panel" group to be mutually exclusive with the garage, and UIController closeGroup("panel")s
+-- join the "panel" group to be mutually exclusive with the garage, and UIController closes every menu
 -- whenever the player leaves the LOBBY SIDE — which training is not. Entering training is both the
 -- thing that fires that close and the thing that opens this picker, so membership would race the two.
--- The collision it would solve is barely reachable (opening this suppresses the M prompt that reaches
--- the garage), and the Transitions backstop at the bottom already covers a stranded context.
+-- The collision it WOULD have solved is real, though — the M prompt is not the only way into the garage,
+-- and two screens that each hold an exclusive context stacked cleanly. Mutual exclusion is done by hand
+-- instead: open() stands down while a menu is up, and the observe() in Start closes this for one that
+-- opens over it. The Transitions backstop at the bottom covers a stranded context.
 
 local function loadout(): { string }
 	local l = DataController:Get("EquippedAbilities")
@@ -201,6 +210,14 @@ end
 
 local function open()
 	if isOpen or not inTraining or not GridSelector.isBound() then return end
+	-- Never on top of a menu. Not being one itself, this panel is invisible to MenuManager's exclusivity
+	-- AND exempt from its own blanking (an open menu's roots are whitelisted), so a garage opened on M
+	-- and a picker opened on T simply stack — and whichever is torn down first takes its context with it.
+	if MenuManager.anyOpen() then return end
+	-- A panel that was closed a moment ago (the garage, on the T that got us here) is still tearing
+	-- down behind its own fade. Rising into that fade is what left the two screens interleaved.
+	MenuManager.awaitPending()
+	if isOpen or not inTraining or MenuManager.anyOpen() then return end -- re-asked: the wait yields
 	isOpen = true
 	local start = firstEditableSlot()
 	activeSlot = start
@@ -268,6 +285,9 @@ function AbilitySwitchPanel:Start()
 					AssetPreload.warmAbility(id)
 				end
 				if not isOpen then
+					-- A lobby panel still up (the zone change closes them, but this remote can beat
+					-- that observer) would make open() stand down and skip the entry picker entirely.
+					MenuManager.closeAll()
 					open()
 				end
 			end)
@@ -295,6 +315,14 @@ function AbilitySwitchPanel:Start()
 		end,
 	})
 
+	-- The other half of the open() guard above: a menu reached while this is up (the garage on M, the
+	-- backpack from the hotbar, a gamepad shortcut) hands the screen over rather than sharing it.
+	MenuManager.observe(function(_, menuOpen)
+		if menuOpen and isOpen then
+			close()
+		end
+	end)
+
 	UserInputService.InputBegan:Connect(function(input, gameProcessed)
 		-- Pad presses reach past gameProcessed, as everywhere else a controller has to: the flag rides
 		-- every face button while anything is selectable, and a pad has no typing to protect.
@@ -305,9 +333,18 @@ function AbilitySwitchPanel:Start()
 		if input.KeyCode ~= OPEN_KEY and not (pad and input.KeyCode == OPEN_PAD) then
 			return
 		end
+		if not inTraining and not isOpen then
+			return -- T is an ability CAST key outside here (KeybindConfig.ABILITY_KEYS)
+		end
+		if os.clock() - lastToggle < TOGGLE_COOLDOWN then
+			return
+		end
+		lastToggle = os.clock()
 		if isOpen then
 			close()
-		elseif inTraining then
+		elseif MenuManager.anyOpen() then
+			MenuManager.closeAll() -- one press, one screen change; the next T opens the picker
+		else
 			open()
 		end
 	end)

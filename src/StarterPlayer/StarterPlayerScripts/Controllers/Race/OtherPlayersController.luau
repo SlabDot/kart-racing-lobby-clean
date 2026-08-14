@@ -9,17 +9,18 @@
 	BEHIND, never "near". A sign is up only while the target is on the wrong side of YOUR kart's nose;
 	the moment they overtake you it goes. Ahead-of-you is what the windscreen already shows.
 
-	The sign is a pin that points DOWN at what it marks, so placement is a bearing: it slides along the
-	bottom band by the camera-relative angle to the target (dead behind = centre, level with you = the
-	screen edge) and tilts its tip toward them. Camera-relative for the DRAWING, kart-relative for the
+	The sign is a pin that points DOWN at what it marks, so placement is a bearing: the camera-relative
+	angle to the target picks a side and how far out along that side's MARGIN it sits (level with you =
+	the screen edge, dead behind = as far in as it ever comes), and tilts its tip toward them. It never
+	crosses into the middle, which is the road. Camera-relative for the DRAWING, kart-relative for the
 	behind/ahead GATE — the gate is a fact about the race, the placement is a fact about the view, and
 	tying both to the camera made the marker vanish whenever the player looked around.
 
 	Hazards arrive through the shared `Threat` tag, so this file knows no ability by name: traps, thrown
 	projectiles, rockets, the BlackHole and the Disco zone each mark themselves with their CASTER at the
-	point they enter the world. Whose it is, is the whole question — colour says friend or foe, and a
-	hazard of your own or a team-mate's is dropped rather than drawn, because friendly fire is off
-	everywhere and a marker for something that cannot touch you is a warning about nothing.
+	point they enter the world. Whose it is, is the whole question: a hazard of your own or a team-mate's
+	is dropped rather than drawn, because friendly fire is off everywhere and a marker for something that
+	cannot touch you is a warning about nothing.
 ]]
 
 local Players = game:GetService("Players")
@@ -34,7 +35,6 @@ local Enums = Import("Scripts/Enums")
 local Karts = Import("Scripts/Abilities/Util/Karts")
 local Threat = Import("Scripts/Abilities/Util/Threat")
 local DisplayName = Import("Scripts/DisplayName")
-local RarityText = Import("RarityText")
 local InputMode = Import("InputMode")
 local UI = Import("UI")
 
@@ -56,11 +56,15 @@ local STUDS_PER_METRE = 1
 local BEHIND_ENTER = -0.02
 local BEHIND_EXIT = 0.14
 
--- THE BAND. x is driven by bearing: dead behind sits at centre, abeam pins to +/- EDGE_X. y sits above
--- the 0.97-anchored bottom clusters (AbilityBar tops out at 0.85 — see docs/responsive-ui).
+-- THE BAND, and it is two MARGINS, not a strip across the screen: a sign lives in the outer INNER_X..
+-- EDGE_X of its own side and never enters the middle, where it sits over the road the player is reading.
+-- Bearing picks the side and how far out along it — abeam pins to EDGE_X, dead behind eases in to
+-- INNER_X. y is the SCREEN BOTTOM, outboard of the AbilityBar (which tops out at 0.85 — see
+-- docs/responsive-ui) rather than above it.
 local EDGE_X = 0.42
-local FAR_Y, NEAR_Y = 0.74, 0.78
-local MIN_GAP = 0.13 -- two targets on the same bearing are pushed apart rather than stacked
+local INNER_X = 0.28
+local FAR_Y, NEAR_Y = 0.9, 0.93
+local MIN_GAP = 0.08 -- two targets on the same side are pushed apart rather than stacked
 local MAX_TILT = 22 -- degrees the pin leans toward its target at the edge
 
 -- SIZE = proximity x fit x device, all through the UIScale, which docs/responsive-ui names as the one
@@ -76,26 +80,20 @@ local MAX_TILT = 22 -- degrees the pin leans toward its target at the edge
 --     the same fraction of height reads as far bigger there. isTouchDevice(), not isTouch(): this is a
 --     question about the HARDWARE, not about which input the player last used.
 --
--- Together: ~10% of screen height at closest on a desktop, ~8% on a phone or tablet, roughly half that
+-- Together: ~16% of screen height at closest on a desktop, ~13% on a phone or tablet, roughly half that
 -- out at 100 studs.
-local FAR_SCALE, NEAR_SCALE = 0.45, 0.8
+local FAR_SCALE, NEAR_SCALE = 0.72, 1.25
 local SCALE_EASE = 1.5
-local MAX_HEIGHT = 0.13 -- of viewport height, at NEAR_SCALE
+local MAX_HEIGHT = 0.2 -- of viewport height, at NEAR_SCALE
 local MIN_FIT = 0.3
-local TOUCH_SHRINK = 0.8
+local TOUCH_SHRINK = 0.85
 
 local SMOOTH_RATE = 12 -- exponential follow on x/y; a kart weaving behind you swings the bearing hard
 
--- WHOSE IT IS, not how close: blue for your own team, red for an enemy and for anything an enemy threw.
--- Colour answers friend-or-foe and nothing else — the SIZE already carries urgency (it swells as the
--- target closes) and the number itself is the distance, so spending colour on range too would say the
--- same thing twice and leave the one question a glance has to answer unanswered.
---
--- Both are tier ramps off the one authored sheet (RarityConfig, via RarityText), scrolling on UIAnim's
--- shared rail — borrowed for their PALETTE, not their meaning. Inventing a blue and a red here would be
--- a second sheet to keep in step with that one.
-local TIER_ALLY = "Rare" -- cyan → blue
-local TIER_ENEMY = "Mythic" -- red → black
+-- WHITE and flat. A number that changes every frame is read at a glance from the corner of the eye, and
+-- a scrolling ramp over three or four glyphs is movement where the only movement that should mean
+-- anything is the digits themselves.
+local DISTANCE_COLOR = Color3.new(1, 1, 1)
 
 local player = Players.LocalPlayer
 
@@ -114,7 +112,6 @@ type Sign = {
 	avatar: ImageLabel,
 	distance: TextLabel,
 	scale: UIScale,
-	tier: string?,
 	x: number?,
 	y: number?,
 }
@@ -140,14 +137,11 @@ local function viewportFit(viewport: Vector2): number
 	return if InputMode.isTouchDevice() then fit * TOUCH_SHRINK else fit
 end
 
--- NOT BEFORE GO. On the grid the field is packed and stationary, so every kart is "behind" someone and
--- the screen fills with markers about a race that has not started. In a match that means the Racing
--- phase; training and lobby free-roam have no phases at all, so there is nothing to wait for there.
+-- A RACE ONLY, and not before GO. Training and lobby free-roam are not a contest, so a warning about
+-- who is on your tail there is noise; and on the grid the field is packed and stationary, so every kart
+-- is "behind" someone and the screen would fill with markers about a race that has not started.
 local function armed(): boolean
-	if MatchLayer.isMatch(MatchLayer.viewLayer(player)) then
-		return racing
-	end
-	return true
+	return MatchLayer.isMatch(MatchLayer.viewLayer(player)) and racing
 end
 
 local function newSign(): Sign?
@@ -169,8 +163,15 @@ local function newSign(): Sign?
 	local scale = root:FindFirstChildOfClass("UIScale") or Instance.new("UIScale")
 	scale.Parent = root
 
-	-- The gradient itself is RarityText's to create and own; it also whitens the text, which a ramp has
-	-- to sit over to read true.
+	-- Any authored (or previously painted) ramp has to go: a UIGradient left on the label multiplies the
+	-- TextColor3 set here, so white would come out as the ramp.
+	for _, child in distance:GetDescendants() do
+		if child:IsA("UIGradient") then
+			child:Destroy()
+		end
+	end
+	distance.TextColor3 = DISTANCE_COLOR
+
 	local sign: Sign = { root = root, avatar = avatar, distance = distance, scale = scale }
 	table.insert(pool, sign)
 	return sign
@@ -231,9 +232,8 @@ local function collect(myKart: Model, myPos: Vector3, nose: Vector3): { Target }
 		end
 		local ownerId = Threat.ownerOf(inst)
 		local ownerKart = if ownerId then MatchScene.findByOwner(ownerId) else nil
-		-- Your own and a team-mate's are skipped outright rather than drawn in the ally colour: friendly
-		-- fire is off everywhere (Karts.isFriendly), so neither can touch you and a marker for one is a
-		-- warning about nothing.
+		-- Your own and a team-mate's are skipped outright: friendly fire is off everywhere
+		-- (Karts.isFriendly), so neither can touch you and a marker for one is a warning about nothing.
 		if ownerId == player.UserId or Karts.areAllies(myKart, ownerKart) then
 			behind[inst] = nil
 			continue
@@ -252,7 +252,7 @@ local function collect(myKart: Model, myPos: Vector3, nose: Vector3): { Target }
 end
 
 local targets: { Target } = {}
-local placed: { number } = {}
+local placed: { { side: number, out: number } } = {}
 
 local function refresh(dt: number)
 	local myKart = MatchScene.findByOwner(player.UserId)
@@ -324,24 +324,31 @@ local function refresh(dt: number)
 		end
 		live[target.key] = true
 
-		-- 0 = dead ahead, +/-180 = dead behind. Everything from abeam forward pins to the edge.
+		-- 0 = dead ahead, +/-180 = dead behind. Everything from abeam forward pins to the outer edge; dead
+		-- behind eases in only as far as INNER_X, so the sign stays on its margin.
 		local bearing = math.deg(math.atan2(dir:Dot(right), dir:Dot(look)))
+		local side = if bearing >= 0 then 1 else -1
 		local swing = 1 - math.clamp((math.abs(bearing) - 90) / 90, 0, 1)
-		local x = 0.5 + (if bearing >= 0 then 1 else -1) * swing * EDGE_X
+		local out = INNER_X + (EDGE_X - INNER_X) * swing
 
+		-- Spacing is resolved along the margin, never across it: two targets on the same side slide apart
+		-- inside that side's band rather than one of them drifting into the middle.
 		for _, other in placed do
-			local gap = x - other
-			if math.abs(gap) < MIN_GAP then
-				x += (MIN_GAP - math.abs(gap)) * (if gap >= 0 then 1 else -1)
+			if other.side == side and math.abs(out - other.out) < MIN_GAP then
+				out += MIN_GAP - math.abs(out - other.out)
 			end
 		end
-		x = math.clamp(x, 0.5 - EDGE_X, 0.5 + EDGE_X)
-		table.insert(placed, x)
+		out = math.clamp(out, INNER_X, EDGE_X)
+		table.insert(placed, { side = side, out = out })
+		local x = 0.5 + side * out
 
 		local closeness = (1 - math.clamp(target.dist / RANGE_STUDS, 0, 1)) ^ SCALE_EASE
 		local y = FAR_Y + (NEAR_Y - FAR_Y) * closeness
 
-		sign.x = if sign.x then sign.x + (x - sign.x) * alpha else x
+		-- Easing ACROSS the centre would walk the sign through the middle every time a target crosses dead
+		-- behind, which is the one place it must never be — a side change snaps.
+		local crossed = sign.x ~= nil and ((sign.x :: number) - 0.5) * side < 0
+		sign.x = if sign.x and not crossed then sign.x + (x - sign.x) * alpha else x
 		sign.y = if sign.y then sign.y + (y - sign.y) * alpha else y
 
 		local root = sign.root
@@ -362,11 +369,6 @@ local function refresh(dt: number)
 			then `rbxthumb://type=AvatarHeadShot&id={target.avatarId}&w=150&h=150`
 			else ""
 
-		local tier = if target.ally then TIER_ALLY else TIER_ENEMY
-		if sign.tier ~= tier then
-			sign.tier = tier
-			RarityText.paint(sign.distance, tier)
-		end
 		root.Visible = true
 	end
 
@@ -405,7 +407,7 @@ function OtherPlayersController:Init()
 	holder.Parent = screen
 	layer = holder
 
-	UI.register(SCREEN_NAME, { show = { match = true, training = true } })
+	UI.register(SCREEN_NAME, { show = { match = true } })
 end
 
 function OtherPlayersController:Start()

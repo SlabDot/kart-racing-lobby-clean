@@ -16,6 +16,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 
 local ShopConfig = require(ReplicatedStorage.Config.ShopConfig)
+local IconConfig = require(ReplicatedStorage.Config.IconConfig)
 local PolicyConfig = require(ReplicatedStorage.Config.PolicyConfig)
 local Network = require(ReplicatedStorage.Scripts.Network)
 
@@ -28,9 +29,11 @@ local MenuManager = require(SharedUI:WaitForChild("MenuManager"))
 local PadHint = require(SharedUI:WaitForChild("PadHint"))
 local Money = require(SharedUI:WaitForChild("Money"))
 local Notice = require(SharedUI:WaitForChild("Notice"))
+local RewardNotice = require(SharedUI:WaitForChild("RewardNotice"))
 local Telemetry = require(SharedUI:WaitForChild("Telemetry"))
 local Monetization = require(Controllers:WaitForChild("Monetization"):WaitForChild("MonetizationController"))
 local DataController = require(Controllers:WaitForChild("DataController"))
+local ShopAudio = require(script.Parent:WaitForChild("ShopAudio"))
 local ShopCodes = require(script.Parent:WaitForChild("ShopCodes"))
 local ShopWheels = require(script.Parent:WaitForChild("ShopWheels"))
 local ShopBundles = require(script.Parent:WaitForChild("ShopBundles"))
@@ -58,10 +61,10 @@ local TAB_ANCHOR: { [string]: string } = {
 	Codes = "CodesText",
 	Hourly = "HourlyText",
 }
--- The bundles BODY is authored as "Bundles1" while every other section is named after its tab. Listed
+-- The bundles BODY is authored as "Bundle" (singular) while its tab and heading are "Bundles". Listed
 -- rather than renamed in Studio: the art is the designer's, and a section this code cannot find is a
 -- shelf that silently never binds -- which is exactly what happened to the bundle cards.
-local BUNDLE_SECTION = "Bundles1"
+local BUNDLE_SECTION = "Bundle"
 -- Rail order, which is also the authored child order. A tab whose section the art doesn't ship stays
 -- hidden rather than lighting up and going nowhere.
 local TAB_ORDER = { "Wheels", "Bundles", "Hourly", "Volts", "Codes" }
@@ -123,7 +126,7 @@ local backdropScreen: ScreenGui?
 -- from this on every open is what makes it look the same every time.
 local backdropRest: { { inst: Instance, prop: string, value: number } } = {}
 -- Held so a backdrop found after registration can still claim itself; MenuManager reads this table live.
-local menuRoots: { GuiObject } = {}
+local menuRoots: { Instance } = {}
 local body: ScrollingFrame?
 local categories: { [string]: ImageButton } = {}
 local sections: { [string]: GuiObject } = {}
@@ -337,14 +340,18 @@ end
 
 -- pulse() runs a loop per node, so the whole set is started on open and dropped on close: leaving them
 -- running would stack another set on every open.
+--
+-- The Volt packs sit this out: their Glow is a full-card wash rather than a halo behind an item, so
+-- breathing it reads as the row flickering instead of as five cards catching the light.
 local function startGlows()
 	stopGlows()
 	local scroll = body
 	if not scroll then
 		return
 	end
+	local still = sections.Volts
 	for _, d in scroll:GetDescendants() do
-		if d:IsA("ImageLabel") and d.Name == "Glow" then
+		if d:IsA("ImageLabel") and d.Name == "Glow" and not (still and d:IsDescendantOf(still)) then
 			table.insert(glowStops, UIAnim.pulse(d, GLOW_PULSE, GLOW_PERIOD))
 		end
 	end
@@ -401,6 +408,44 @@ local function repaintPrices()
 	end
 end
 
+-- Whether the payment result landing next is OURS. Every Robux path in the game reports through the
+-- same signal, so without this the shop would congratulate you for a kart bought in the garage. Same
+-- guard, and the same reason, as GarageActions.hookRobuxResult.
+--
+-- A pack is the one purchase on this page with nothing to watch for: a crate answers on ShopResult, a
+-- bundle and an hourly skin both land in an owned-list the panel is already listening to -- but a pack
+-- grants Volts, and the balance ticking up looks exactly like finishing a race. So it is reported here
+-- or nowhere, which is why buying one used to be completely silent.
+local packPending: string? = nil
+local packHooked = false
+-- The RESULT, never the prompt call: false covers a refusal AND the player closing the dialog, and
+-- sounding "bought" at prompt time announces a purchase that never happened.
+local PACK_ARM_TIMEOUT = 90
+
+local function hookPackResult()
+	if packHooked then
+		return
+	end
+	packHooked = true
+	Monetization.OnPaymentFinished:Connect(function(success)
+		local product = packPending
+		if not product then
+			return
+		end
+		packPending = nil
+		if not success then
+			-- DELIBERATELY SILENT. The overwhelmingly common "false" here is the player closing the Robux
+			-- dialog, which is a decision rather than a failure -- scolding them for changing their mind
+			-- is worse than saying nothing, and there is no way to tell that apart from a real refusal.
+			return
+		end
+		-- The CUE only. What was bought is said by the receipt itself (RewardGranted -> RewardNotice), which
+		-- is the half that knows the grant actually landed; a second toast written here would announce a
+		-- payout on a payment Roblox has confirmed but the server has not yet processed.
+		ShopAudio.bought()
+	end)
+end
+
 -- The art hand-lays five cards (three on Top, two on Bottom) but the roster is data. Fill in order and
 -- hide the rest, so adding a pack to the config lights a card with no art work.
 local function bindPacks(voltsSection: GuiObject)
@@ -446,6 +491,15 @@ local function bindPacks(voltsSection: GuiObject)
 			-- TICK pitched up, which is how this codebase spells "click" — there is no CLICK cue.
 			UiSound.play(UiSound.TICK, 0.45, 1.6)
 			Telemetry.step("Purchase", "ItemViewed", { itemId = pack.product })
+			hookPackResult()
+			packPending = pack.product
+			-- A prompt the server never hears the end of must not leave the flag armed, or the next
+			-- unrelated purchase anywhere in the game plays this panel's cue.
+			task.delay(PACK_ARM_TIMEOUT, function()
+				if packPending == pack.product then
+					packPending = nil
+				end
+			end)
 			Monetization:PromptProduct(pack.product)
 		end)
 	end
@@ -690,6 +744,27 @@ function ExclusiveShopController.armReturn()
 	returnMark = { canvas = (body :: ScrollingFrame).CanvasPosition, tab = activeTab }
 end
 
+-- Open the shop parked on one category. The garage's spray strip is the caller that matters: a spray
+-- comes out of a Wheel, so its BUY is a trip to that shelf rather than a price.
+-- HELD, not selected here: MenuManager may still be closing the panel we were called from (the garage
+-- leaves under a fade, and its close is async), and selectTab measures where a heading landed -- which
+-- a page that has not been shown yet does not have.
+local pendingTab: string? = nil
+
+function ExclusiveShopController.OpenTo(tab: string?)
+	-- ALREADY UP is its own case, not a smaller version of opening. MenuManager.open() returns early on
+	-- a panel that is already open, so parking the request in pendingTab there does nothing now and then
+	-- yanks the page to this tab the NEXT time the shop is opened from somewhere else entirely. The
+	-- refusal jump lands here constantly (running out of Volts on the wheel shelf is a press inside this
+	-- very panel), so it is the common path rather than the corner.
+	if tab and MenuManager.isOpen(MENU_ID) then
+		selectTab(tab)
+		return
+	end
+	pendingTab = tab
+	MenuManager.open(MENU_ID)
+end
+
 -- Named so a shelf that throws says WHICH shelf, instead of one anonymous stack in the middle of an
 -- open. Never fatal: the panel is already on screen by the time any of these run.
 local function paint(what: string, fn: () -> ())
@@ -747,6 +822,7 @@ local function setOpen(open: boolean)
 		-- After Visible, and deferred once more: the spray cans are framed off each pip's AbsoluteSize,
 		-- which is still zero until the layout has run for a frame.
 		task.defer(ShopWheels.mountSprays)
+		task.defer(ShopHourly.mountSprays)
 
 		-- PAINT LAST, AND SEPARATELY. Every one of these reads a shelf's own data and can throw on art
 		-- or config it doesn't like; setOpen used to run them first, so one bad shelf meant the panel was
@@ -755,13 +831,7 @@ local function setOpen(open: boolean)
 		paint("prices", repaintPrices)
 		paint("wheel prices", ShopWheels.refreshPrices)
 		paint("bundle prices", ShopBundles.refreshPrices)
-		paint("wheel stock", function()
-			ShopWheels.refresh(tonumber(DataController:Get("Coins")) or 0)
-		end)
 		paint("hourly shelf", ShopHourly.refresh)
-		paint("hourly stock", function()
-			ShopHourly.refreshAffordability(tonumber(DataController:Get("Coins")) or 0)
-		end)
 		paint("glows", startGlows)
 		paint("wheel motion", function()
 			ShopWheels.setActive(true)
@@ -773,6 +843,17 @@ local function setOpen(open: boolean)
 			ShopHourly.setActive(true)
 		end)
 		Telemetry.step("Purchase", "ShopOpened")
+		local want = pendingTab
+		pendingTab = nil
+		if want then
+			-- After the sections have been revealed, for the same reason the return breadcrumb defers:
+			-- targetFor reads a heading's canvas position and the page is still being laid out here.
+			task.defer(function()
+				paint("deep link", function()
+					selectTab(want)
+				end)
+			end)
+		end
 	else
 		setRailShadow(false)
 		-- Same reasoning as the open, one worse: a shelf that throws on the way out would leave the panel
@@ -992,17 +1073,33 @@ function ExclusiveShopController:Start()
 	end)
 
 	DataController:OnReady(function()
-		ShopWheels.refresh(tonumber(DataController:Get("Coins")) or 0)
-		ShopHourly.refreshAffordability(tonumber(DataController:Get("Coins")) or 0)
 		repaintPrices()
-		DataController:OnChange("Coins", function(new)
-			ShopWheels.refresh(tonumber(new) or 0)
-			ShopHourly.refreshAffordability(tonumber(new) or 0)
-		end)
-		DataController:OnChange("OwnedGamepasses", function()
-			repaintPrices()
-			ShopBundles.refreshPrices()
-		end)
+		-- Watched as a SUBTREE, not as a field. Replica:OnSet is keyed by the exact path string, and a
+		-- pass is written at OwnedGamepasses/<name>/owned -- so a listener on "OwnedGamepasses" is never
+		-- called for the write that matters, and the shelf only caught up when the panel was reopened.
+		-- The catch-all reports the path, so anything under that branch counts.
+		local replica = DataController:GetReplica()
+		if replica then
+			-- Every owned-list the shop draws from, watched in one place. A Robux purchase is a dashboard
+			-- product: the server grants it and the list replicates back with nothing to tell a panel it
+			-- happened, so an hourly skin kept its buy chip until the shop was reopened.
+			local WATCHED = {
+				OwnedGamepasses = true,
+				OwnedAbilitySkins = true,
+				OwnedKartModelSkins = true,
+				OwnedKartSkins = true,
+			}
+			replica:OnChange(function(_action, path)
+				if not (path and WATCHED[path[1]]) then
+					return
+				end
+				if path[1] == "OwnedGamepasses" then
+					repaintPrices()
+					ShopBundles.refreshPrices()
+				end
+				ShopHourly.refreshOwned()
+			end)
+		end
 	end)
 
 	-- Coming back from a deep-link. Deferred twice over: once so the garage's own close finishes its
@@ -1037,14 +1134,22 @@ function ExclusiveShopController:Start()
 		end
 		local count = tonumber(qty) or 1
 		if ok then
-			UiSound.play(UiSound.REWARD, 0.55, nil, true)
-			Notice.ok("Purchased", if count > 1 then `{label} ×{count}` else label)
+			ShopAudio.bought()
+			-- Through the shared composer rather than a line written here: a wheel bought for Volts and
+			-- the same wheel bought for Robux must say the same thing, and only one of those two is
+			-- answered on this remote.
+			RewardNotice.one("Items", itemId, count)
 		elseif reason == "policy" then
+			ShopAudio.denied()
 			-- Its own toast, not "Can't buy <thing>": the answer is about the account, not the item, and
 			-- naming the crate reads as "try a different one".
-			Notice.fail(PolicyConfig.REFUSAL_TITLE, PolicyConfig.REFUSAL_BODY)
+			Notice.fail(PolicyConfig.REFUSAL_TITLE, PolicyConfig.REFUSAL_BODY, { icon = IconConfig.LOCK })
+		elseif reason == "not-enough-volts" then
+			ShopAudio.denied()
+			RewardNotice.shortOnVolts() -- and down the page to the packs
 		else
-			Notice.fail("Can't buy", if reason == "not-enough-volts" then "Not enough Volts." else label)
+			ShopAudio.denied()
+			Notice.fail("Can't buy", label, { icon = IconConfig.CRATE })
 		end
 	end)
 end

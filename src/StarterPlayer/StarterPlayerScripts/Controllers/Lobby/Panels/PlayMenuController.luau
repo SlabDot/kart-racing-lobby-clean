@@ -16,6 +16,7 @@ local Shared = ReplicatedStorage.Scripts
 local Config = ReplicatedStorage.Config
 local Network = require(Shared.Network)
 local MatchModes = require(Config.MatchModes)
+local IconConfig = require(Config.IconConfig)
 local Controllers = script:FindFirstAncestor("Controllers")
 local SharedFolder = Controllers:WaitForChild("Shared")
 local UIAnim = require(SharedFolder:WaitForChild("UIAnim"))
@@ -333,7 +334,7 @@ local function holdsTicket(quiet: boolean?): boolean
 	end
 	if not quiet then
 		UiSound.play(DENY_CUE, DENY_VOL, DENY_PITCH)
-		Notice.fail(TITLE, `Only {PartyController.leaderName() or "the party leader"} can do that`)
+		Notice.fail(TITLE, `Only {PartyController.leaderName() or "the party leader"} can do that`, { icon = IconConfig.LOCK })
 	end
 	return false
 end
@@ -357,13 +358,13 @@ local function joinQueue(modeId: string, tile: GuiButton?)
 	local tooBig = partyTooBig(mode)
 	if tooBig then
 		UiSound.play(DENY_CUE, DENY_VOL, DENY_PITCH)
-		Notice.fail(TITLE, `{tooBig} of you — {mode.label} is {mode.teamSize} per team`)
+		Notice.fail(TITLE, `{tooBig} of you — {mode.label} is {mode.teamSize} per team`, { icon = IconConfig.FLAG })
 		return
 	end
 	local who, what = busyMember()
 	if who then
 		UiSound.play(DENY_CUE, DENY_VOL, DENY_PITCH)
-		Notice.fail(TITLE, `{who} is {what}`)
+		Notice.fail(TITLE, `{who} is {what}`, { icon = IconConfig.FLAG })
 		return
 	end
 	UiSound.play(COMMIT_CUE, COMMIT_VOL)
@@ -570,7 +571,7 @@ local function onStatus(payload: any)
 		-- the request that would have taken us out was refused.
 		UiSound.play(DENY_CUE, DENY_VOL, DENY_PITCH)
 		local who = if typeof(payload.name) == "string" then payload.name else "the party leader"
-		Notice.fail(TITLE, `Only {who} can do that`)
+		Notice.fail(TITLE, `Only {who} can do that`, { icon = IconConfig.LOCK })
 	elseif payload.state == "party" or payload.state == "member" then
 		-- Both are refusals the press normally catches first, so reaching here means the roster changed
 		-- underneath it — a member accepting an invite, or walking into a match, while the picker was up.
@@ -579,10 +580,10 @@ local function onStatus(payload: any)
 		UiSound.play(DENY_CUE, DENY_VOL, DENY_PITCH)
 		if payload.state == "party" then
 			local m = if type(payload.modeId) == "string" then MatchModes.byId(payload.modeId) else nil
-			Notice.fail(TITLE, `{payload.partySize or "You"} of you — {m and m.label or "that mode"} is {payload.teamSize or "fewer"} per team`)
+			Notice.fail(TITLE, `{payload.partySize or "You"} of you — {m and m.label or "that mode"} is {payload.teamSize or "fewer"} per team`, { icon = IconConfig.FLAG })
 		else
 			local who = if typeof(payload.name) == "string" then payload.name else "A party member"
-			Notice.fail(TITLE, `{who} is {PartyController.busyLine(payload.why)}`)
+			Notice.fail(TITLE, `{who} is {PartyController.busyLine(payload.why)}`, { icon = IconConfig.FLAG })
 		end
 	elseif payload.state == "error" then
 		searchActive = false
@@ -790,7 +791,7 @@ function PlayMenuController:Start()
 		group = "panel",
 		-- GamemodeHolder only: the search banner outlives the picker (you stay queued after it closes),
 		-- so its visibility is not this menu's to answer for.
-		roots = { menu :: GuiObject },
+		roots = { menu :: Instance },
 		modal = true,
 		freeze = false,
 		setOpen = function(open)
@@ -843,7 +844,7 @@ function PlayMenuController:Start()
 	-- the moment every matchmaking reason is definitely over. Without this the reason stays held,
 	-- `matchmaking` stays raised, and its whitelist keeps the queue chrome on screen through TRAINING
 	-- with everything else blanked behind it — the picker that "gets stuck on the screen".
-	-- The picker itself is not cleared here: UIController closeGroup("panel")s on the same transition,
+	-- The picker itself is not cleared here: UIController closes every menu on the same transition,
 	-- and clearing the reason out from under a menu that is somehow still up would drop the context
 	-- while its UI is still on screen.
 	Transitions.register("PlayMenuSearch", {
@@ -880,7 +881,7 @@ function PlayMenuController:Start()
 		addTileEntry(rankedButton) -- last beat of the deal, sitting beside the two mode rows
 		rankedButton.Activated:Connect(function()
 			UiSound.play(DENY_CUE, DENY_VOL, DENY_PITCH)
-			Notice.fail("Ranked is coming soon.")
+			Notice.fail("Ranked is coming soon.", nil, { icon = IconConfig.TROPHY })
 		end)
 	end
 

@@ -33,6 +33,7 @@ local Players = game:GetService("Players")
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local Network = Import("Scripts/Network")
 local Notice = Import("Notice")
+local IconConfig = Import("Config/IconConfig")
 local Keybinds = Import("Keybinds")
 local InputMode = Import("InputMode")
 local UIAnim = Import("UIAnim")
@@ -348,7 +349,7 @@ function drawCue(payload: any)
 	-- No key on this device (steering on a stick) and no button to point at: the authored panel if
 	-- there is one, else a glyph toast.
 	if not (cueFrame and cueKey) then
-		Notice.flash(glyph, { duration = duration })
+		Notice.flash(glyph, { duration = duration, icon = IconConfig.KART })
 		UiSound.play(UiSound.TICK, CUE_VOLUME, CUE_PITCH)
 		return
 	end

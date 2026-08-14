@@ -36,6 +36,7 @@ local Import = require(script:FindFirstAncestor("Services").Import)
 local Gamepasses = require(script.Gamepasses)
 local Products = require(script.Products)
 local Gifts = require(script.Gifts)
+local Notify = require(script.Notify)
 local Storefront = require(script.Storefront)
 local Signal = require(Shared.Signal)
 local Network = require(Shared.Network)
@@ -58,6 +59,12 @@ function MonetizationService:Init()
 	Analytics = Import("Analytics")
 
 	Gamepasses.Init(DataService, require(script.GamepassList), require(script.GamepassAwards))
+	-- The VIP chat tag is a ROLE read live off pass ownership, so it has to be re-asked the moment
+	-- ownership moves rather than at the next join. Wired from this side because Gamepasses is handed
+	-- its dependencies and has no importer of its own.
+	Gamepasses.OwnershipChanged = function(player)
+		Import("RoleService").refreshFor(player)
+	end
 	Products.Init(DataService, require(script.ProductHandlers))
 	Gifts.Init(DataService, Gamepasses, Products)
 	Storefront.Init(Products, Gamepasses)
@@ -69,6 +76,7 @@ function MonetizationService:Init()
 		"RequestGamepass", "RequestProduct", "GiftGamepass", "GiftProduct",
 		"ShopPaymentFinished", "ProductPurchaseStatus", "PolicyRefused",
 		"GiftSent", "GiftFailed", "GiftReceived", "GiftValidationFailed",
+		Notify.REMOTE,
 	} do
 		Network.getRemoteEvent(name)
 	end
@@ -85,6 +93,15 @@ function MonetizationService:Start()
 	Network.OnServerEvent("RequestGamepass"):Connect(function(player, gamepassName)
 		if not requestGamepassLimit:CheckRate(player) then return end
 		if type(gamepassName) ~= "string" then return end
+		-- The same bar the products path applies below, for the same reason: a pass that hands over a
+		-- WHEEL is a paid random item however it is sold. No pass grants one today, which is exactly why
+		-- this belongs here now -- the day one does, the gate is already shut rather than being one more
+		-- thing somebody has to remember.
+		if PolicyConfig.isRandomGamepass(gamepassName) and PolicyConfig.restricted(player) then
+			Network:FireClient("ShopPaymentFinished", player, false)
+			Network:FireClient("PolicyRefused", player, gamepassName)
+			return
+		end
 		Network:FireClient("ProductPurchaseStatus", player, "Begin")
 		Analytics.funnel(player, "Purchase", "PromptShown", {
 			currency = AnalyticsConfig.CURRENCY_HARD,

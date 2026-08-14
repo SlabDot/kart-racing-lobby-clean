@@ -1,9 +1,9 @@
 --!strict
 --@title: ShopCodes
 --[[@description:
-	The shop's Codes section (LobbyUI.Shop.Main.Codes): the input box, the Claim button and the social
-	links under them. Its own module rather than more of ExclusiveShopController, which is already at
-	its length budget and is about the PAGE, not about any one section on it.
+	The shop's Codes section (LobbyUI.Shop.Main.Codes): the input box and the Claim button. Its own
+	module rather than more of ExclusiveShopController, which is already at its length budget and is
+	about the PAGE, not about any one section on it.
 
 	The server owns every decision (CodeService.redeem). This types, asks, and reacts -- it never
 	decides whether a code is good, and it deliberately does not keep a client-side list of codes to
@@ -14,14 +14,15 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local TweenService = game:GetService("TweenService")
 
 local CodeConfig = require(ReplicatedStorage.Config.CodeConfig)
+local IconConfig = require(ReplicatedStorage.Config.IconConfig)
 local Network = require(ReplicatedStorage.Scripts.Network)
 
 local Controllers = script:FindFirstAncestor("Controllers")
 local SharedUI = Controllers:WaitForChild("Shared")
 local UIAnim = require(SharedUI:WaitForChild("UIAnim"))
-local UiSound = require(SharedUI:WaitForChild("UiSound"))
 local Notice = require(SharedUI:WaitForChild("Notice"))
 local Money = require(SharedUI:WaitForChild("Money"))
+local ShopAudio = require(script.Parent:WaitForChild("ShopAudio"))
 
 local ShopCodes = {}
 
@@ -82,8 +83,8 @@ local function answer(result: any)
 		if (result.given or 0) > 0 then
 			table.insert(won, `{result.given} item(s)`)
 		end
-		Notice.ok("Code redeemed", #won > 0 and table.concat(won, " + ") or nil)
-		UiSound.play(UiSound.TICK, 0.6, 1.5)
+		Notice.ok("Code redeemed", #won > 0 and table.concat(won, " + ") or nil, { icon = IconConfig.GIFT })
+		ShopAudio.redeemed()
 		if box then
 			box.Text = ""
 		end
@@ -93,7 +94,8 @@ local function answer(result: any)
 	else
 		flashStroke(BAD)
 		nudge()
-		Notice.fail(result.reason or "That code did not work")
+		ShopAudio.denied()
+		Notice.fail(result.reason or "That code did not work", nil, { icon = IconConfig.GIFT })
 	end
 end
 
@@ -120,40 +122,17 @@ local function submit()
 		end
 		if not ok or type(result) ~= "table" then
 			flashStroke(BAD)
-			Notice.fail("Could not reach the server — try again")
+			ShopAudio.denied()
+			Notice.fail("Could not reach the server — try again", nil, { icon = IconConfig.HOURGLASS })
 			return
 		end
 		answer(result)
 	end)
 end
 
--- The three authored link rows all carry the same name, so they are taken in layout order and read
--- their own @handle off their Title. Clicking shows the handle as a toast: an experience cannot open
--- an arbitrary URL, so the honest thing is to make it readable rather than fake a button that leads
--- nowhere.
-local function bindLinks(section: Instance)
-	local links = section:FindFirstChild("Links")
-	if not links then
-		return
-	end
-	for _, row in links:GetChildren() do
-		if row:IsA("GuiObject") and row.Name == "Frame" then
-			local title = row:FindFirstChild("Title")
-			local handle = if title and title:IsA("TextLabel") then title.Text else ""
-			if handle ~= "" then
-				UIAnim.bindButton(row :: any, { target = row, hover = 1.05, press = 0.95 })
-				row.Active = true
-				row.InputBegan:Connect(function(input)
-					if input.UserInputType == Enum.UserInputType.MouseButton1
-						or input.UserInputType == Enum.UserInputType.Touch then
-						UiSound.play(UiSound.TICK, 0.4)
-						Notice.ok(handle, "Find us for new codes")
-					end
-				end)
-			end
-		end
-	end
-end
+-- The authored `Links` rows are deliberately NOT bound. Pointing players at an off-platform social
+-- account is against Roblox's rules, and a row that toasts the @handle is the same directive with an
+-- extra step. The art may still ship the frame; nothing here makes it pressable.
 
 -- `section` is Shop.Main.Codes. Safe to call twice: ExclusiveShopController binds once at Init.
 function ShopCodes.bind(section: Instance)
@@ -161,13 +140,19 @@ function ShopCodes.bind(section: Instance)
 	stroke = findFirst(section, "OuterStroke", "UIStroke")
 
 	local claimFrame = section:FindFirstChild("Claim")
-	claim = if claimFrame then findFirst(claimFrame, "Main", "TextButton") else nil
+	-- Claim may BE the button (which is how the art ships now) or hold an invisible `Main` hit target
+	-- over its own background. Asking only for `Main` left the button drawn, hovering and completely
+	-- inert -- typing a code and pressing Claim did nothing, with only Enter still working.
+	claim = if claimFrame and claimFrame:IsA("GuiButton")
+		then claimFrame :: GuiButton
+		elseif claimFrame then findFirst(claimFrame, "Main", "GuiButton")
+		else nil
 
 	if not box then
 		warn("[ShopCodes] Shop.Main.Codes has no TextBox; the code field is dead")
 	end
 	if not claim then
-		warn("[ShopCodes] Shop.Main.Codes.Claim has no Main TextButton; the claim button is dead")
+		warn("[ShopCodes] Shop.Main.Codes.Claim is neither a button nor holds one; the claim button is dead")
 	end
 
 	if claim then
@@ -184,8 +169,6 @@ function ShopCodes.bind(section: Instance)
 			end
 		end)
 	end
-
-	bindLinks(section)
 end
 
 return ShopCodes

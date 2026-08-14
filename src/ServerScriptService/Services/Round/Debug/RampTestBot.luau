@@ -12,8 +12,10 @@
 	Debug only: does nothing at all until armed, and tears the dummy down when disarmed.
 ]]
 
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 
+local Log = require(ReplicatedStorage.Scripts.Log)
 local Import = require(script:FindFirstAncestor("Services").Import)
 
 local RampTestBot = {}
@@ -62,7 +64,7 @@ local function stop()
 	ownerId = nil
 	if id then
 		Import("BotDriver").despawnDummy(id)
-		print("[RampTestBot] stopped")
+		Log.print("[RampTestBot] stopped")
 	end
 end
 
@@ -88,7 +90,7 @@ local function start()
 	end
 	ownerId = id
 	running = true
-	print(string.format("[RampTestBot] driving dummy %d between A and B — arm Kart_RemoteYLog on the watching client", id))
+	Log.printf("[RampTestBot] driving dummy %d between A and B — arm Kart_RemoteYLog on the watching client", id)
 
 	task.spawn(function()
 		local headingToB = true

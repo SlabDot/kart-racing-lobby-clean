@@ -1,7 +1,7 @@
 --!strict
 --@title: StockText
 --[[@description:
-	The three answers a stock readout can give -- OWNED, IN STOCK!, NOT IN STOCK! -- in one place.
+	The three answers a stock readout can give -- OWNED, In Stock!, No Stock! -- in one place.
 
 	Shared by the garage panel, the lobby kart pedestals and the ability shelf, so the same state can
 	never be worded two ways across three surfaces. The WORDS live here; which of the two authored
@@ -12,10 +12,11 @@
 local StockText = {}
 
 StockText.OWNED = "OWNED"
-StockText.IN_STOCK = "IN STOCK!"
-StockText.NO_STOCK = "NOT IN STOCK!"
--- What a dead BUY button says in place of a price it can't charge.
-StockText.NO_STOCK_SHORT = "NO STOCK"
+StockText.IN_STOCK = "In Stock!"
+StockText.NO_STOCK = "No Stock!"
+-- What a dead BUY button says in place of a price it can't charge. Same words as the readout now, but
+-- kept separate: a button has a width a readout doesn't, and that is what would shorten first.
+StockText.NO_STOCK_SHORT = "No Stock!"
 
 -- `shelved` = buyable right now: on the rotating shelf, or not shelf-gated at all. Owning it outranks
 -- the shelf -- something already in your inventory is not an offer, whatever the rotation says, and

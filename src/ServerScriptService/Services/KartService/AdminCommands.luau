@@ -571,6 +571,18 @@ local function cmdGrantAbilitySkin(_deps: Deps, player: Player, args: { string }
 		skinId, skin.Rarity, abilityId, target.Name))
 end
 
+-- /resetdots [player] — forget every "seen" mark, so each owned cosmetic goes back to being NEW and
+-- the garage lights its whole trail again. Repairs a profile whose seen list outlived its wardrobe.
+local function cmdResetDots(_deps: Deps, player: Player, args: { string })
+	local target = resolveTarget(player, args[1])
+	if not target then
+		warn(string.format("%s /resetdots no player matching %q", tag(player), tostring(args[1])))
+		return
+	end
+	local n = Import("CosmeticSeenService").ResetSeen(target)
+	print(string.format("%s /resetdots %s — %d owned cosmetic(s) are NEW again", tag(player), target.Name, n))
+end
+
 -- /banner <kind> [off] — slam a race banner (overtime / victory / defeat / lap1) onto YOUR screen.
 -- Case-insensitive; matched against Config.BannerConfig so a new banner needs no command change.
 local function cmdBanner(_deps: Deps, player: Player, args: { string })
@@ -920,11 +932,12 @@ local function cmdDuo(_deps: Deps, player: Player, args: { string })
 	end
 end
 
--- /testwin [n] [team] [cam] [karts [map]] [off] — put the authored win screen on YOUR screen without
--- racing. Fires the real ShowBanner + WinnerShowcase + Scoreboard remotes at the caller only, so the
--- VICTORY slam, the banner, the stat cards and the rematch bar each run their real reveal against fake
--- rows.
---   n      1-8 racers to fake (default 3); you always finish 1st, the rest are other players then CPUs
+-- /testwin [n] [lose] [team] [cam] [karts [map]] [off] — put the authored win screen on YOUR screen
+-- without racing. Fires the real ShowBanner + WinnerShowcase + Scoreboard remotes at the caller only,
+-- so the VICTORY slam, the banner, the stat cards and the rematch bar each run their real reveal
+-- against fake rows.
+--   n      1-8 racers to fake (default 3); you finish 1st, the rest are other players then CPUs
+--   lose   finish LAST instead — the defeat half of the screen (red wash, "YOU LOST", no fanfare)
 --   team   split them into two teams — the team-match layout (Slot1 only, "{TEAM} TEAM WINS")
 --   karts  stage the WORLD showcase too: load a map, pose placeholder karts on its podium Spots and
 --          use the payload PodiumShowcase built from them, so the cards are checked against the real
@@ -1097,6 +1110,9 @@ local function cmdTestWin(_deps: Deps, player: Player, args: { string })
 	if isTeam then
 		count = math.max(count, 4) -- FFA is decided by team SIZE: below 4 every team still has one member
 	end
+	if flags.lose then
+		count = math.max(count, 2) -- somebody has to finish ahead of you
+	end
 
 	local pool: { Player } = { player }
 	for _, p in Players:GetPlayers() do
@@ -1121,6 +1137,17 @@ local function cmdTestWin(_deps: Deps, player: Player, args: { string })
 			coins = math.max(25, 260 - (i - 1) * 55),
 			raceTime = 74.5 + (i - 1) * 6.3,
 		})
+	end
+
+	-- `lose` puts you in last place instead of first, by trading identities with the back row — the only
+	-- way to see the defeat half of the end screen (red wash, "YOU LOST", no fanfare) without losing one.
+	if flags.lose then
+		local first, last = results[1], results[#results]
+		first.userId, last.userId = last.userId, first.userId
+		first.name, last.name = last.name, first.name
+		if not isTeam then
+			first.teamId, last.teamId = last.teamId, first.teamId -- in FFA a racer's team IS their id
+		end
 	end
 
 	-- `karts` stages the real thing: a map instance, karts posed on its podium, and the payload
@@ -2003,6 +2030,7 @@ local HELP: { { title: string, lines: { string } } } = {
 		"/listitems  /listkarts  /listabilities      what exists + what's owned",
 		"/grantkart <kartId> [player]   ·   /grantability <id> [player]",
 		"/grantabilityskin <skinId> [player]",
+		"/resetdots [player]            forget every 'seen' mark — owned cosmetics go NEW again",
 		"/lock [half|all]  strip ownership to see LOCKED states   ·   /unlock  grant everything",
 		"/voltdrop [count] [min] [max]  scatter Volts over every live map   ·   /voltdrop clear",
 		"/volttest [count]              hang some in front of your face to watch the pickup anim",
@@ -2027,7 +2055,7 @@ local HELP: { { title: string, lines: { string } } } = {
 		"/duo [2|3|4]  driver + gunner pairs race (2v2 … 2v2v2v2)   ·   /duo status",
 	} },
 	{ title = "SHOW", lines = {
-		"/testwin [n] [team] [cam] [karts [map]] [off]   fake the win screen on your client",
+		"/testwin [n] [lose] [team] [cam] [karts [map]] [off]   fake the win screen on your client",
 		"/banner <overtime|victory|defeat|lap1|off>   ·   /overtime [off]",
 		"/day  /night  /lighting <day|night|auto>     server-wide lobby lighting",
 		"/mothership   ·   /football [1|2|off|start|gather|team|shuffle|reset|stop|status]",
@@ -2234,6 +2262,8 @@ handlers = {
 	unlock = cmdUnlock,
 	grantall = cmdUnlock,
 	grantabilityskin = cmdGrantAbilitySkin,
+	resetdots = cmdResetDots,
+	resetnew = cmdResetDots,
 	mothership = cmdMothership,
 	wheel = cmdWheel,
 	testchat = cmdTestChat,

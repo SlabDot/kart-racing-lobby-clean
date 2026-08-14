@@ -12,9 +12,11 @@ local Shared = ReplicatedStorage.Scripts
 local Config = ReplicatedStorage.Config
 local Controllers = script:FindFirstAncestor("Controllers")
 local AbilityConfigs = require(Shared.Abilities)
+local Log = require(Shared.Log)
 local AbilityShopConfig = require(Config.AbilityShopConfig)
 local AbilitySkinConfig = require(Config.AbilitySkinConfig)
 local KartShopConfig = require(Config.KartShopConfig)
+local ShopConfig = require(Config.ShopConfig)
 local KartSkinConfig = require(Config.KartSkinConfig)
 local IconConfig = require(Config.IconConfig)
 local RarityConfig = require(Config.RarityConfig)
@@ -29,6 +31,7 @@ local RarityText = require(Controllers:WaitForChild("Shared"):WaitForChild("Rari
 local Money = require(Controllers:WaitForChild("Shared"):WaitForChild("Money"))
 local StateArt = require(Controllers:WaitForChild("Shared"):WaitForChild("StateArt"))
 local UIAnim = require(Controllers:WaitForChild("Shared"):WaitForChild("UIAnim"))
+local NewBadge = require(Controllers:WaitForChild("Shared"):WaitForChild("NewBadge"))
 local AbilityPreviews = require(Controllers:WaitForChild("Shared"):WaitForChild("AbilityPreviews"))
 local CurrencyHud = require(Controllers:WaitForChild("Lobby"):WaitForChild("Hud"):WaitForChild("CurrencyHudController"))
 local Cfg = require(script.Parent:WaitForChild("KartShowcaseConfig"))
@@ -40,6 +43,8 @@ local GarageHud = require(script.Parent:WaitForChild("GarageHud"))
 local GarageShowroom = require(script.Parent:WaitForChild("GarageShowroom"))
 local SprayPreview = require(script.Parent:WaitForChild("SprayPreview"))
 local GarageStock = require(script.Parent:WaitForChild("GarageStock"))
+local GarageNew = require(script.Parent:WaitForChild("GarageNew"))
+local GarageNewMap = require(script.Parent:WaitForChild("GarageNewMap"))
 local S = require(script.Parent:WaitForChild("GarageState"))
 
 local Sel = Cfg.TileIcon
@@ -47,9 +52,66 @@ local setDual = GarageHud.setDual
 
 local GarageRefresh = {}
 
+-- What the buy button reads when the item is not sold here. It names the DESTINATION rather than the
+-- action ("Buy" over a button that opens another screen is a lie about what the press does).
+-- What a locked item's one button says when the answer is "somewhere else in the shop". Plain words,
+-- no mark: this button sits under a price everywhere else, and an icon here made it read as a currency.
+local WHEELS_CTA = "Buy Wheel"
+local BUNDLE_CTA = "Buy Bundle"
+-- ...and when the answer is "not yet". A skin needs the thing it goes on, and it needs to be on
+-- today's shelf; each says which, because "can't buy" on its own tells the player nothing to do.
+local NEEDS_KART_CTA = "Buy Kart"
+local NEEDS_ABILITY_CTA = "Buy Power"
+-- A kart or ability SKIN off today's shelf. Both are one of a rotating few sold from the same shop, so
+-- the button is the door to it — under the shop's own mark, which is what makes "Shop" read as a place
+-- rather than a verb. A whole kart or ability comes back on its own rotation and reads noStock instead.
+local SHOP_CTA = "Shop"
+
+-- The buy plate carries TWO authored labels: Title is the PRICE, GarageInStock the WORD -- the same
+-- split the stock shop's cards make between a price chip and their OwnedText. Each is styled for what
+-- it holds, so a word CTA no longer has to resize the price label to fit letters into a plate authored
+-- around four digits and a currency mark.
+-- The space between the words is still made unbreakable. The label ships TextWrapped, which a two-word
+-- CTA takes as licence to break onto a second line -- and TextScaled then sizes the text to fit BOTH
+-- lines, so a two-word CTA came out half the height of the price it replaced.
+local NBSP = utf8.char(0xA0)
+
+local function buyLabel(name: string): TextLabel?
+	local label = S.buyWidget and S.buyWidget:FindFirstChild(name)
+	return if label and label:IsA("TextLabel") then label else nil
+end
+
+-- Falls back to the price label on art that ships no word twin, rather than leaving the plate blank.
+-- `icon` marks the CTAs that LEAVE the garage; the ones that buy here stay bare, or the mark reads as
+-- part of the price.
+local function setWordCta(text: string, icon: string?)
+	local price, word = buyLabel("Title"), buyLabel("GarageInStock")
+	local target = word or price
+	if not target then
+		return
+	end
+	if word and price then
+		price.Visible = false
+	end
+	target.Visible = true
+	IconBadge.prefix(target, icon, nil, (string.gsub(text, " ", NBSP)))
+end
+
 -- Volts prices wear the real currency mark, the same art the shop cards and the lobby pill use.
 local function setVolts(label: TextLabel?, amount: number)
 	IconBadge.prefix(label, IconConfig.VOLTS, IconConfig.VOLTS_GLYPH, tostring(amount))
+end
+
+local function setBuyPrice(amount: number)
+	local word = buyLabel("GarageInStock")
+	if word then
+		word.Visible = false
+	end
+	local price = buyLabel("Title")
+	if price then
+		price.Visible = true
+		setVolts(price, amount)
+	end
 end
 
 -- Tile art for a kart. `desc.Icon` is an EMOJI glyph ("🚗"), never an asset — passing it as the
@@ -159,8 +221,33 @@ local function setCta(opts: {
 	-- advertised the same made-up price and a purchase the player could not afford was refused with no
 	-- explanation on screen.
 	volts: number?,
+	-- This item is not on sale here at all -- it comes out of a Wheel. The buy pair collapses to ONE
+	-- button naming that shelf, which is where the press goes (GarageActions.spraysToWheels).
+	wheels: boolean?,
+	-- ...unless it is BUNDLE content, which no wheel and no shelf will ever carry. That button names
+	-- the bundle instead, because sending someone to the Wheels for the VIP spray is directions to a
+	-- place it cannot be found.
+	bundle: string?,
+	-- Why this skin cannot be bought yet, from GarageStock.skinBlocked: "parent" (you don't own the
+	-- kart or ability it goes on) or "stock" (the hourly shelf isn't carrying it today). Collapses the
+	-- pair to one button saying what to do about it.
+	blocked: GarageStock.SkinBlock?,
+	-- This ability SKIN is not on today's shelf. Only the VOLTS half changes -- it stops being a price
+	-- and becomes the trip to the shelf; the Robux button stays, because off-shelf items still sell for
+	-- Robux (the same split the stock shop's cards make).
+	offShelf: boolean?,
+	-- Off the rotating kart / ability shelf. Same split as offShelf, but the Volts half states the
+	-- refusal rather than naming a screen: the rotation brings these back on its own.
+	noStock: boolean?,
 })
 	local forSale = not opts.owned
+	local toBundle = forSale and opts.bundle ~= nil
+	-- A block outranks a price but not a bundle: bundle content is blocked for a reason no shelf can
+	-- lift, so naming the shelf over it would send the player somewhere it will never appear.
+	local blocked = if forSale and not toBundle then opts.blocked else nil
+	-- Bundle wins: an item can look wheel-ish (no shelf offer, no price) purely because it is bundle
+	-- content, and that is exactly the case the Wheels CTA gets wrong.
+	local toWheels = forSale and opts.wheels == true and not toBundle
 	local function show(widget: GuiObject?, on: boolean)
 		if widget then
 			widget.Visible = on
@@ -170,18 +257,38 @@ local function setCta(opts: {
 	-- advertising a price nothing can charge. Never fall back to PriceConfig's converted number here:
 	-- what the storefront returns is what the player is charged, and a number the prompt can't honour
 	-- is a button that takes a press and does nothing.
-	local robuxPrice = if forSale and opts.robux then Monetization.robuxFor(opts.robux.kind, opts.robux.id) else nil
+	-- Nothing on this card is for sale when it routes to the Wheels: one item, one destination, and a
+	-- Robux chip beside a button that leaves the garage is two answers to the same question.
+	local robuxPrice = if forSale and not toWheels and not toBundle and not blocked and opts.robux
+		then Monetization.robuxFor(opts.robux.kind, opts.robux.id)
+		else nil
 	S.robuxTarget = if robuxPrice then opts.robux else nil
+	local toShelf = forSale and opts.offShelf == true and not toWheels and not toBundle and not blocked
+	-- A price the shelf will not honour is worse than no price: the button is already greyed and the
+	-- press already refuses (GarageActions), so it says so instead of advertising a number.
+	local soldOut = forSale and opts.noStock == true and not toWheels and not toBundle and not blocked
+		and not toShelf
 	-- A Volts price of 0 (or none) means NOT SOLD for Volts, not "free": the button hides instead of
 	-- advertising ⚡0 for something the server would hand over for nothing. Same rule the server-side
 	-- Catalog uses -- "sellable means PRICED" -- which is what keeps crate-only items off the shelf.
-	local voltsBuyable = forSale and (opts.volts or 0) > 0
-	show(S.buyWidget, voltsBuyable)
-	if voltsBuyable and opts.volts and S.buyWidget then
-		local title = S.buyWidget:FindFirstChild("Title")
-		if title and title:IsA("TextLabel") then
-			setVolts(title, opts.volts)
-		end
+	local voltsBuyable = forSale and not toWheels and not toBundle and not blocked and not toShelf
+		and not soldOut and (opts.volts or 0) > 0
+	show(S.buyWidget, voltsBuyable or toWheels or toBundle or toShelf or soldOut or blocked ~= nil)
+	-- Words only. These send the player somewhere, and the button says where; the SUBTITLE above
+	-- already names the exact bundle, so repeating it here read as shouting.
+	if toBundle then
+		setWordCta(BUNDLE_CTA)
+	elseif toWheels then
+		setWordCta(WHEELS_CTA)
+	elseif blocked and blocked.reason == "parent" then
+		-- Each block names its own way out. "Can't buy" alone leaves the player with nothing to do.
+		setWordCta(if blocked.parentKind == "Karts" then NEEDS_KART_CTA else NEEDS_ABILITY_CTA)
+	elseif blocked or toShelf then
+		setWordCta(SHOP_CTA, IconConfig.SHOP)
+	elseif soldOut then
+		setWordCta(StockText.NO_STOCK_SHORT)
+	elseif voltsBuyable and opts.volts then
+		setBuyPrice(opts.volts)
 	end
 	show(S.buyRobuxWidget, robuxPrice ~= nil)
 	if robuxPrice and S.buyRobuxWidget then
@@ -268,16 +375,36 @@ function GarageRefresh.denyPurchase()
 end
 
 -- Refused by the SHELF, not by the wallet. Same shape as denyPurchase, pointed at the thing that
--- actually said no. Nothing here writes a colour -- the label carries authored InStock / OutStock
+-- actually said no. Nothing here writes a colour -- the widget carries authored InStock / NoStock
 -- gradients that paintStock is already showing the right half of.
+--
+-- The WORDS hold still: the plate reacts and its labels are siblings of it, not children, so "No
+-- Stock!" is read rather than animated. The readout above is left alone entirely -- it is a statement,
+-- not a control, and popping it on every refused press reads as the text itself being pressed.
 function GarageRefresh.denyStock()
 	GarageAudio.denied()
-	if S.stockLabel then
-		UIAnim.punch(S.stockLabel, 1.14)
+	local plate = S.buyWidget and S.buyWidget:FindFirstChild("Main")
+	if plate and plate:IsA("GuiObject") then
+		UIAnim.punch(plate, 1.08)
 	end
-	if S.buyWidget then
-		UIAnim.punch(S.buyWidget, 1.08)
+end
+
+-- Light the button the player was just sent here to press. WHICH half comes off what is on the plate
+-- rather than off the shelf a second time: the Volts button wears its price label only when it can be
+-- bought (setBuyPrice), so a word CTA -- "No Stock!" -- hands the flash to Robux, which still sells.
+function GarageRefresh.flashBuy()
+	local price = buyLabel("Title")
+	local sellsForVolts = S.buyWidget ~= nil and S.buyWidget.Visible and price ~= nil and price.Visible
+	local target = if sellsForVolts then S.buyWidget else S.buyRobuxWidget
+	if not (target and target.Visible) then
+		return
 	end
+	-- The plate, not the frame: these sit in a UIListLayout, where scaling the frame shoves its
+	-- neighbours sideways.
+	local plate = target:FindFirstChild("Main")
+	local lit = if plate and plate:IsA("GuiObject") then plate else target
+	UIAnim.flash(lit)
+	UIAnim.punch(lit, 1.12)
 end
 
 local function setStat(name: string, value: number)
@@ -287,6 +414,10 @@ local function setStat(name: string, value: number)
 	end
 	setDual(row.value, row.shadow, tostring(math.floor(value)))
 end
+
+-- Cleared on every open (resetSwapMemory), so the chip is re-seated at the bar's left edge per visit
+-- instead of springing out of wherever the last kart left it.
+local badgeSeated = false
 
 local function updateLevelCard(kartId: string)
 	local lvl = Data.kartLevelOf(kartId)
@@ -302,19 +433,36 @@ local function updateLevelCard(kartId: string)
 		-- rewrites Position for a centre-anchored bar, which would walk this one off its track.
 		UIAnim.springTo(S.card.xpFill, { Size = UDim2.new(filled, 0, 1, 0) })
 	end
-	-- The badge rides the head of the fill, so it travels on its own copy of the same spring. Half its
-	-- width is kept off each end or an empty (or full) bar hangs the number over the edge of the track.
+	-- The badge rides the head of the fill, so it travels on its own copy of the same spring. Its anchor
+	-- slides with it (left-aligned at empty, right-aligned at full) so the chip stays on the track at both
+	-- ends without the position itself being clamped away from 0 -- and it is SPRUNG rather than snapped,
+	-- or the chip would land at its destination offset while the position was still travelling.
 	-- Only the flat chip sitting IN the bar moves; the shadowed-pair design plates it elsewhere.
 	local badge = S.card.levelBadge
 	if badge and S.card.xpFill and badge.Parent == S.card.xpFill.Parent then
-		local half = badge.Size.X.Scale / 2
-		UIAnim.springTo(badge, { Position = UDim2.new(math.clamp(filled, half, 1 - half), 0, 0.5, 0) })
+		local x = math.min(filled, 0.95)
+		-- Every travel starts at the LEFT EDGE of BarHolder, the same place the fill grows from. The
+		-- authored chip is centred on x=0 with half of it hanging off the track, and springing out of
+		-- that (or out of wherever the last kart left it) read as the bar starting part-filled.
+		if not badgeSeated then
+			badgeSeated = true
+			badge.AnchorPoint = Vector2.new(0, badge.AnchorPoint.Y)
+			badge.Position = UDim2.new(0, 0, 0.5, 0)
+			-- spr remembers its own position per property; without this the next target snaps back to
+			-- whatever it last drove the chip to and starts from there instead of from 0.
+			UIAnim.reseat(badge, "Position")
+			UIAnim.reseat(badge, "AnchorPoint")
+		end
+		UIAnim.springTo(badge, {
+			AnchorPoint = Vector2.new(x, badge.AnchorPoint.Y),
+			Position = UDim2.new(x, 0, 0.5, 0),
+		})
 	end
 	-- The label beside it ("Next Reward") is authored copy now that it names no level, so nothing here
-	-- writes it. KartProgress pays the per-level rate MULTIPLIED BY the level reached, so the rate on
-	-- its own is not what the next level is worth -- this used to advertise a flat 15 at every level.
+	-- writes it. Asked of Rewards rather than multiplied out here: the rate is scaled by the level
+	-- reached AND capped past a point, and a second copy of that maths is a promise the payout breaks.
 	if S.card.rewardVolts then
-		setVolts(S.card.rewardVolts, (Rewards.KartLevelUpVolts or 0) * (lvl + 1))
+		setVolts(S.card.rewardVolts, Rewards.kartLevelVolts(lvl + 1))
 	end
 end
 
@@ -347,6 +495,7 @@ local function refreshKart()
 			owned = false,
 			robux = { kind = "Karts", id = kartId },
 			volts = KartShopConfig.priceOf(kartId),
+			noStock = not GarageStock.inStock(kartId),
 		})
 	-- No EQUIP on these two: the tile IS the button here (tap equips) and the tick on it says which one
 	-- is on. The buy half is untouched, so a locked wrap or skin still shows its price.
@@ -385,18 +534,21 @@ local function refreshKart()
 		setAccent(if paintSkin then paintSkin.Color else rarity)
 	end
 
-	if owned and paintSkin then
+	if paintSkin then
 		-- A paint has no tier (KartSkinConfig gives Rarity to model skins only), so the line says what
-		-- the panel is describing instead of borrowing the kart's tier. Matches the locked view's
-		-- "🔒 Paint", and the swatch colour is the accent.
+		-- the panel is describing instead of borrowing the kart's tier, and the swatch colour is the accent.
 		setDual(S.rarityText, S.rarityShadow, "Paint")
 		setRarityAccent(paintSkin.Color)
-	elseif owned then
+	else
+		-- THE TIER, OWNED OR NOT. This used to read "🔒 Locked" in a washed pink, which threw away the one
+		-- thing the line exists to say — a locked Legendary and a locked Common read identically, and the
+		-- panel went quiet about tier exactly where it matters most, on the item being sold.
+		--
+		-- Nothing is lost by dropping the word: the padlock on the tile, the silhouette on the podium and
+		-- the BUY button all already say it isn't yours. Same reasoning the RAIL follows, where a locked
+		-- tile keeps its tier colour and only dims (see GarageTiles.paintLock).
 		setDual(S.rarityText, S.rarityShadow, shownRarity)
 		setRarityTier(shownRarity)
-	else
-		setDual(S.rarityText, S.rarityShadow, "🔒 Locked")
-		setRarityAccent(Color3.fromRGB(230, 180, 180))
 	end
 
 	setStat("Speed", desc.BaseTopSpeed)
@@ -447,6 +599,9 @@ local function refreshAbility()
 		equip = false,
 		robux = { kind = "Abilities", id = id },
 		volts = AbilityShopConfig.priceOf(id),
+		-- The refusal, not the destination: the ability itself comes back on the rotation, and a button
+		-- naming the shop over a greyed plate read as an offer. The press still goes there.
+		noStock = not owned and not GarageStock.abilityInStock(id),
 	})
 	local look = AbilitySkins.displayFor(id, showingSelection)
 	setDual(S.nameLabel, S.nameShadow, look.name)
@@ -478,12 +633,18 @@ local function refreshAbilitySkinCTA()
 	-- The "None" tile is the ability's own look: nothing to sell here, so a locked one reads locked and
 	-- sends you to the abilities tab to buy the ability itself.
 	local skinId = AbilitySkins.shownSkinOf(id, true)
+	-- Off the daily shelf the Volts half becomes the trip to it, exactly as an off-shelf ability does.
+	-- Not owning the ability underneath is a different answer ("Buy Power"), and that one collapses the
+	-- pair: there is nothing to sell here until you have the thing it goes on.
+	local block = if skinId then GarageStock.skinBlocked("AbilitySkins", skinId) else nil
 	setCta({
 		owned = st.owned == true,
 		equipped = st.equipped == true,
 		preview = true,
 		robux = if skinId then { kind = "AbilitySkins", id = skinId } else nil,
 		volts = if skinId then PriceConfig.voltsOr("AbilitySkins", skinId) else nil,
+		blocked = if block and block.reason == "parent" then block else nil,
+		offShelf = block ~= nil and block.reason == "stock",
 	})
 	-- The tier ALONE, same as the kart and ability views: the skin's name is already the title above it.
 	setDual(S.rarityText, S.rarityShadow, st.rarity)
@@ -506,8 +667,9 @@ end
 -- unconditionally on.
 -- `rarity` is nil for a PAINT, which has no tier -- its swatch colour is the whole product, so the
 -- rarity line is re-hued onto that instead of a tier ramp.
-local function refreshSkinBuy(name: string, subtitle: string, rarity: string?, accent: Color3, price: number, robux: { kind: string, id: string })
-	setCta({ owned = false, robux = robux, volts = price })
+local function refreshSkinBuy(name: string, subtitle: string, rarity: string?, accent: Color3, price: number,
+	robux: { kind: string, id: string }, wheels: boolean?, bundle: string?, blocked: GarageStock.SkinBlock?)
+	setCta({ owned = false, robux = robux, volts = price, wheels = wheels, bundle = bundle, blocked = blocked })
 	setDual(S.nameLabel, S.nameShadow, name)
 	setDual(S.rarityText, S.rarityShadow, subtitle)
 	-- A locked skin is the one you most need described: this is the view that asks for money, and the
@@ -527,7 +689,11 @@ local function refreshSkinBuy(name: string, subtitle: string, rarity: string?, a
 end
 
 -- The focused paint is a locked one worth a BUY panel? (owned paints / Default stay on the kart view.)
-local function lockedPaintFocus(): { name: string, color: Color3, price: number }?
+--
+-- A spray is only SOLD while the hourly shelf is carrying it. Off that shelf it is a Wheel drop and
+-- nothing else, so the panel offers the trip there instead of a price -- which is what stops the
+-- garage advertising a Volts number for something the shop is not currently selling.
+local function lockedPaintFocus(): { name: string, color: Color3, price: number, wheels: boolean, from: string? }?
 	-- Scoped to the kart on screen: a paint won for ONE kart is still locked on every other, and the
 	-- BUY panel is how it gets unlocked everywhere.
 	local onKart = S.currentKart()
@@ -536,7 +702,20 @@ local function lockedPaintFocus(): { name: string, color: Color3, price: number 
 		return nil
 	end
 	local s = KartShopConfig.skinById(S.selectedSkin)
-	return s and { name = s.Name, color = s.Color, price = s.Price }
+	if not s then
+		return nil
+	end
+	local offer = GarageStock.sprayOffer(S.selectedSkin)
+	-- A bundle spray (VIP, Slime) is deliberately kept off every shelf and out of the crates, so it has
+	-- no price and no button -- the card has to name the bundle or it says nothing at all.
+	local pass = ShopConfig.passGranting("Paints", S.selectedSkin)
+	return {
+		name = s.Name,
+		color = s.Color,
+		price = if offer then offer.volts else 0,
+		wheels = offer == nil,
+		from = pass and pass.title or nil,
+	}
 end
 
 local function lockedModelSkinFocus(): { name: string, rarity: string, price: number, from: string? }?
@@ -846,6 +1025,69 @@ local function styleTabs()
 	st(S.tabAbilities, abilities)
 end
 
+-- THE TRAIL. A new cosmetic is usually two or three navigations deep — a spray behind SPRAYS, a model
+-- skin behind a kart and then SKINS — so dotting only the tile it lives on tells the player nothing
+-- until they have already found it. Every surface on the way wears the same dot instead, and each one
+-- goes out as soon as what is behind it has been read.
+--
+-- Mounted lazily and re-asked on every refresh: the setters are cheap (NewBadge.mount is idempotent
+-- and returns the same node), and the answer changes on a click, a grant and a tab switch alike.
+local dotSetters: { [GuiObject]: (number) -> () } = {}
+
+local function dot(host: GuiObject?, count: number)
+	if not host then
+		return
+	end
+	local set = dotSetters[host]
+	if not set then
+		set = NewBadge.mount(host)
+		if not set then
+			return -- no art to clone yet; the next refresh tries again
+		end
+		dotSetters[host] = set
+	end
+	set(count)
+end
+
+-- The last line printed, so a refresh that changes nothing stays quiet. refresh() runs several times
+-- per navigation and this would otherwise bury the log it exists to make readable.
+local lastDotTrace: string? = nil
+
+local function styleNewDots()
+	local kartsTab = GarageNewMap.kartsTab(S.roster)
+	local abilitiesTab = GarageNewMap.abilitiesTab(S.abilityRoster)
+	local skinsBtn = if S.mode == "abilities"
+		then GarageNewMap.abilitySkins(S.currentAbility())
+		else GarageNewMap.kartSkins(S.currentKart() and S.currentKart().Id)
+	local spraysBtn = GarageNewMap.sprays()
+	local trace = string.format(
+		"[NewDots] surfaces: KARTS=%d ABILITIES=%d SKINS=%d SPRAYS=%d (mode=%s focus=%s bound: tabs=%s/%s rail=%s/%s)",
+		kartsTab, abilitiesTab, skinsBtn, spraysBtn,
+		tostring(S.mode), tostring(S.currentKart() and S.currentKart().Id),
+		tostring(S.tabKarts ~= nil), tostring(S.tabAbilities ~= nil),
+		tostring(S.railSkins ~= nil), tostring(S.railPaint ~= nil))
+	if trace ~= lastDotTrace then
+		lastDotTrace = trace
+		Log.print(trace)
+	end
+
+	dot(S.tabKarts, kartsTab)
+	dot(S.tabAbilities, abilitiesTab)
+	-- SKINS is context-sensitive (it opens kart skins on the KARTS tab and ability skins on the other),
+	-- so it answers for whichever strip it would actually open — scoped to the FOCUSED item, since that
+	-- is the only one its press can reach.
+	dot(S.railSkins, if S.mode == "abilities"
+		then GarageNewMap.abilitySkins(S.currentAbility())
+		else GarageNewMap.kartSkins(S.currentKart() and S.currentKart().Id))
+	-- Sprays are one global list shown under every kart, so this asks nothing about the focused one.
+	dot(S.railPaint, GarageNewMap.sprays())
+end
+
+-- A tile being clicked, or a crate landing with the garage already up, changes the trail without
+-- changing anything a navigation would repaint — so the chrome subscribes for itself. Nil-guarded all
+-- the way down, so binding before GarageHud has bound the nodes costs nothing.
+GarageNew.onChanged(styleNewDots)
+
 -- The current art ships a dedicated BACK button, so there is nothing to relabel: it only ever shows
 -- inside a strip and only ever says one thing. The swap is kept for the older art, where ONE button
 -- carried both faces — detected by the button's own name rather than by a flag, so a revert needs no
@@ -912,6 +1154,7 @@ local lastFocusOrdinal = 0
 function GarageRefresh.resetSwapMemory()
 	lastFocusKey = nil
 	lastFocusOrdinal = 0
+	badgeSeated = false
 end
 
 local function focusKey(): string
@@ -1008,13 +1251,17 @@ function GarageRefresh.refresh()
 		local paint = lockedPaintFocus()
 		local model = lockedModelSkinFocus()
 		if paint then
-			refreshSkinBuy(paint.name, "🔒 Paint", nil, paint.color, paint.price, { kind = "Paints", id = S.selectedSkin })
+			-- THE TIER ALONE. No padlock, and no "· VIP" source tag: this line answers "what tier is
+			-- this", and anything else on it reads as part of the tier's name. Where a gamepass-only
+			-- skin comes from is still carried by the CTA it hands to setCta (`bundle`), which is the
+			-- half that can actually act on it.
+			refreshSkinBuy(paint.name, "Paint", nil, paint.color, paint.price,
+				{ kind = "Paints", id = S.selectedSkin }, paint.wheels, paint.from)
 		elseif model then
-			-- A skin no button can sell (a gamepass one) says where it DOES come from, or the card
-			-- is a rarity line over two hidden buttons and no way to tell what to do about it.
-			local subtitle = if model.from then `🔒 {model.rarity} · {model.from}` else "🔒 " .. model.rarity
-			refreshSkinBuy(model.name, subtitle, model.rarity, RarityConfig.color(model.rarity),
-				model.price, { kind = "ModelSkins", id = S.selectedModelSkin })
+			refreshSkinBuy(model.name, model.rarity, model.rarity, RarityConfig.color(model.rarity),
+				model.price, { kind = "ModelSkins", id = S.selectedModelSkin }, nil,
+				ShopConfig.passGranting("ModelSkins", S.selectedModelSkin) and model.from or nil,
+				GarageStock.skinBlocked("ModelSkins", S.selectedModelSkin))
 		else
 			refreshKart()
 		end
@@ -1046,6 +1293,7 @@ function GarageRefresh.refresh()
 	end
 	styleTabs()
 	styleRailButtons()
+	styleNewDots()
 	GarageRefresh.updateStageButtons()
 	GarageRefresh.styleTiles()
 	-- The padlock and the EQUIPPED tick are per-TILE answers, and this is the only thing that runs

@@ -24,6 +24,7 @@ local RunService = game:GetService("RunService")
 local Shared = ReplicatedStorage.Scripts
 local Config = ReplicatedStorage.Config
 local Network = require(Shared.Network)
+local Format = require(Shared.Format)
 local AbilityConfigs = require(Shared.Abilities)
 local StockShopConfig = require(Config.StockShopConfig)
 local RarityConfig = require(Config.RarityConfig)
@@ -42,13 +43,13 @@ local UIAnim = require(SharedUI:WaitForChild("UIAnim"))
 local MenuManager = require(SharedUI:WaitForChild("MenuManager"))
 local UI = require(SharedUI:WaitForChild("UI"))
 local Notice = require(SharedUI:WaitForChild("Notice"))
+local RewardNotice = require(SharedUI:WaitForChild("RewardNotice"))
 local Money = require(SharedUI:WaitForChild("Money"))
 local Telemetry = require(SharedUI:WaitForChild("Telemetry"))
 local UiSound = require(SharedUI:WaitForChild("UiSound"))
 local StateArt = require(SharedUI:WaitForChild("StateArt"))
 local AbilityCard = require(SharedUI:WaitForChild("AbilityCard"))
 local IconBadge = require(SharedUI:WaitForChild("IconBadge"))
-local ShadowText = require(SharedUI:WaitForChild("ShadowText"))
 
 local StockShopController = {}
 
@@ -56,9 +57,17 @@ local TOGGLE_KEY = Enum.KeyCode.U
 
 local BUY_CUE = "Purchase"
 local DENY_CUE = "Ability Denied"
-local CARD_STAGGER = 0.05 -- seconds between card fade-ins
+-- The whole wall is dealt inside this, however many cards it holds: a fixed per-card gap makes the
+-- reveal as long as the catalogue, and the tail of it plays under the fold where nobody sees it.
+local REVEAL_WINDOW = 0.4
+local CARD_STAGGER_MAX = 0.035
+local CARD_FADE = 0.14
+-- Comes in slightly small and off-square, and the sign of the tilt alternates down the list (staggerIn),
+-- so the wall reads as dealt rather than as ten things blinking on. Scale is on the card's LAYERS and
+-- the tilt on the card itself -- rotation cannot reflow a list layout, scale can.
+local CARD_ENTER = { scale = 0.9, tilt = 3 }
 -- Longest the wall may stay hidden waiting for the description fit before it shows anyway.
-local REVEAL_DEADLINE = 0.5
+local REVEAL_DEADLINE = 0.3
 
 -- One card's four rhythms, deliberately mismatched (see paintCard). Amplitude falls as the lit area
 -- grows: the body is the whole card, so it gets the smallest slide and the longest period -- at the
@@ -71,7 +80,10 @@ local TIER_SHINE = { amount = 0.3, period = 2.4 }
 -- the button and just moves where the light falls.
 local BUTTON_SWIRL = { arc = 22, period = 4.1 }
 local ICON_GLOSS = { mult = 1.05, period = 5.5 }
-local URGENT_RESET = 5 * 60 -- the clock icon starts breathing inside this many seconds of the reset
+-- The digits start breathing inside this many seconds of the reset. Kept well under
+-- StockShopConfig.ResetSeconds: on a 10-minute cycle a five-minute warning is on for half the shelf's
+-- life, which reads as decoration rather than as a warning.
+local URGENT_RESET = 60
 
 -- An owned card's body wears this over its tier art: the ramp, the rim and the halo all stay, just
 -- dimmed, so the wall still reads as a rarity ladder while what you own steps back from what you
@@ -120,10 +132,9 @@ local shines: { [string]: { rarity: string?, stop: () -> () } } = {}
 -- repaints every card) is pure visible churn. Cleared by clearCards; see fitDescriptions.
 local fittedOn: string? = nil
 local stopClockPulse: (() -> ())? = nil
-local clockIcon: GuiObject? = nil
+local timerFrame: GuiObject? = nil
 local headerFrame: GuiObject? = nil
-
-local setText = ShadowText.set -- the countdown is the one shadow twin left on this panel
+local closePlate: GuiObject? = nil
 
 local function setLabel(node: Instance?, value: string)
 	if node and node:IsA("TextLabel") then
@@ -167,40 +178,28 @@ local function paintBuy(button: GuiObject, owned: boolean, shelved: boolean, vol
 	end
 end
 
-local function countdownText(secondsLeft: number): string
-	if secondsLeft <= 0 then
-		return "Resetting…"
-	end
-	local hours = math.floor(secondsLeft / 3600)
-	local minutes = math.floor((secondsLeft % 3600) / 60)
-	if hours > 0 then
-		return `Resets in {hours}h {minutes}m`
-	end
-	-- Seconds stay on below the hour: the ability shelf runs a 10-minute cycle, so a minutes-only
-	-- clock sits frozen on one number for a minute at a time.
-	local seconds = secondsLeft % 60
-	if minutes > 0 then
-		return `Resets in {minutes}m {seconds}s`
-	end
-	return `Resets in {seconds}s`
-end
-
 local function paintTimer()
-	if not (timerLabel and shelf) then
+	if not timerLabel then
+		return
+	end
+	-- Hidden until the shelf lands rather than showing the authored placeholder: a countdown we can't
+	-- compute yet would otherwise read as a real 24:00:00.
+	if timerFrame then
+		(timerFrame :: GuiObject).Visible = shelf ~= nil
+	end
+	if not shelf then
 		return
 	end
 	local left = math.max(0, (shelf.resetsAt or 0) - os.time())
-	setText(timerLabel, countdownText(left))
-	-- The authored clock icon breathes only once the reset is near: an always-on pulse reads as decoration
-	-- and stops meaning anything, which is the whole point of putting it next to the countdown.
-	if clockIcon then
-		local urgent = left > 0 and left <= URGENT_RESET
-		if urgent and not stopClockPulse then
-			stopClockPulse = UIAnim.pulse(clockIcon, 1.12, 0.9)
-		elseif not urgent and stopClockPulse then
-			stopClockPulse()
-			stopClockPulse = nil
-		end
+	setLabel(timerLabel, Format.clock(left))
+	-- The digits breathe only once the reset is near: an always-on pulse reads as decoration and stops
+	-- meaning anything, which is the whole point of a countdown in the header.
+	local urgent = left > 0 and left <= URGENT_RESET
+	if urgent and not stopClockPulse then
+		stopClockPulse = UIAnim.pulse(timerLabel :: GuiObject, 1.12, 0.9)
+	elseif not urgent and stopClockPulse then
+		stopClockPulse()
+		stopClockPulse = nil
 	end
 end
 
@@ -390,7 +389,13 @@ local function paintCard(offer: any)
 			ownedFrame.Visible = owned
 		end
 	end
-	ownedSeen[offer.abilityId] = owned
+	-- Only what the PROFILE said, never what an unreplicated one implies. A shelf update can land
+	-- before the data does -- neither round trip waits for the other -- and every card then reads as
+	-- unowned; recording that guess makes the real answer arrive as a flip, and the wall celebrates
+	-- everything the player has owned for weeks. A paint with no data paints, and remembers nothing.
+	if DataController:IsReady() then
+		ownedSeen[offer.abilityId] = owned
+	end
 end
 
 -- EVERY purchasable ability, not only the ones on the shelf. The rotation no longer decides what is
@@ -593,7 +598,7 @@ local function build(ordered: { any })
 				Telemetry.step("Purchase", "ItemViewed", { itemId = abilityId })
 				if GarageData.coins() < now.volts then
 					UiSound.play(DENY_CUE, 0.35, 0.9)
-					return Notice.fail(REFUSAL["not-enough-volts"])
+					return RewardNotice.shortOnVolts()
 				end
 				UiSound.play(UiSound.TICK, 0.3, 1.35)
 				Network:FireServer("StockBuyRequest", now.slot)
@@ -699,9 +704,7 @@ local function fitDescriptions(onDone: (() -> ())?)
 			return flushFitWaiters()
 		end
 
-		for _, label in labels do
-			label.TextScaled = false
-		end
+		
 		local lo, hi = DESC_MIN, DESC_MAX
 		while lo < hi do
 			local mid = math.ceil((lo + hi) / 2)
@@ -733,9 +736,10 @@ local function fitDescriptions(onDone: (() -> ())?)
 	end)
 end
 
--- Cards FADE in, staggered, and are never scaled: they are UIListLayout children, so a scaling card
--- shoves the ones under it and the shelf squirms while it opens (the same reason TasksPanel fades its
--- rows). Fading the card means fading its subtree, so this runs after the panel is populated.
+-- Cards fade AND scale in, staggered. The card frame itself is never scaled: it is a UIListLayout
+-- child, so growing it shoves the ones under it and the shelf squirms while it opens. What scales is
+-- its layers -- the body, rim and halo it is built out of -- which staggerIn springs as one beat, with
+-- the tilt on the frame where rotation cannot reflow the row.
 local function staggerCards()
 	local ordered: { Frame } = {}
 	for _, card in cards do
@@ -744,9 +748,18 @@ local function staggerCards()
 	table.sort(ordered, function(a, b)
 		return a.LayoutOrder < b.LayoutOrder
 	end)
+	local dealt: { any } = {}
 	for _, card in ordered do
 		UIAnim.fadeTree(card, 1, 0)
+		local layers: { GuiObject } = {}
+		for _, child in card:GetChildren() do
+			if child:IsA("GuiObject") then
+				table.insert(layers, child)
+			end
+		end
+		table.insert(dealt, { nodes = layers, spin = card })
 	end
+	local gap = math.min(CARD_STAGGER_MAX, REVEAL_WINDOW / math.max(#ordered, 1))
 	-- Held behind the fit. The search steps every description's TextSize over several frames to measure
 	-- it, and on a first open it cannot even start until the panel has geometry -- so revealing first
 	-- meant the wall arrived at the authored size and visibly reflowed in front of the player.
@@ -760,10 +773,11 @@ local function staggerCards()
 			return
 		end
 		revealed = true
+		UIAnim.staggerIn(dealt, gap, CARD_ENTER)
 		for i, card in ordered do
-			task.delay(CARD_STAGGER * (i - 1), function()
+			task.delay(gap * (i - 1), function()
 				if card.Parent then
-					UIAnim.fadeTree(card, 0, 0.16)
+					UIAnim.fadeTree(card, 0, CARD_FADE)
 				end
 			end)
 		end
@@ -846,6 +860,17 @@ function StockShopController.reveal(abilityId: string): GuiObject?
 	return card
 end
 
+-- The way OUT of the wall, for a guide that has got what it sent the player here for. The plate, not
+-- its hit button: the button is a transparent full-bleed area over the art, so an icon parked on it
+-- points at nothing visible.
+function StockShopController.closeNode(): GuiObject?
+	return if StockShopController.IsOpen() then closePlate else nil
+end
+
+function StockShopController.close()
+	MenuManager.close("StockShop")
+end
+
 function StockShopController:Init()
 	local found = UI.wait("StockShop", 10)
 	if not (found and found:IsA("Frame")) then
@@ -896,13 +921,16 @@ function StockShopController:Init()
 
 	local header = panel:FindFirstChild("Header")
 	headerFrame = if header and header:IsA("GuiObject") then header :: GuiObject else nil
-	-- Searched rather than walked: the countdown has no slot in the current header art, and the code that
-	-- drives it costs nothing while it finds nothing. Authoring a "Timer[Shadow]" label anywhere under the
-	-- header lights it back up.
-	local timer = header and header:FindFirstChild("Timer[Shadow]", true)
-	timerLabel = if timer and timer:IsA("TextLabel") then timer else nil
-	local clock = header and header:FindFirstChild("ClockIcon", true)
-	clockIcon = if clock and clock:IsA("GuiObject") then clock :: GuiObject else nil
+	-- The authored Timer widget: a static "Restock in:" word plus the Countdown digits this drives. The
+	-- whole widget is hidden while there is no shelf, so both halves are held.
+	local timer = header and header:FindFirstChild("Timer", true)
+	timerFrame = if timer and timer:IsA("GuiObject") then timer :: GuiObject else nil
+	local countdown = timer and timer:FindFirstChild("Countdown", true)
+	timerLabel = if countdown and countdown:IsA("TextLabel") then countdown else nil
+	if timerFrame and not timerLabel then
+		warn("[StockShop] Header.Timer has no Countdown label; the reset clock is off")
+	end
+	paintTimer() -- the placeholder digits must not survive the first frame
 
 	-- The close plate is drawn art with a full-bleed transparent hit area over it: binding the plate
 	-- itself would do nothing (an ImageLabel takes no Activated), so the button drives and the plate is
@@ -910,6 +938,7 @@ function StockShopController:Init()
 	local close = header and header:FindFirstChild("Close")
 	local exit = close and close:FindFirstChildWhichIsA("GuiButton")
 	if close and exit then
+		closePlate = close :: GuiObject
 		UIAnim.bindButton(exit, { target = close :: GuiObject })
 		exit.Activated:Connect(function()
 			MenuManager.close("StockShop")
@@ -921,7 +950,7 @@ function StockShopController:Init()
 	MenuManager.register("StockShop", {
 		key = TOGGLE_KEY,
 		group = "panel",
-		roots = { panel :: GuiObject },
+		roots = { panel :: Instance },
 		label = "Stock Shop",
 		modal = true,
 		-- The shop IS the screen while it is up. MenuManager owns the context off the open-set (raised
@@ -982,13 +1011,14 @@ function StockShopController:Start()
 
 	Network.OnClientEvent("StockBuyResult"):Connect(function(ok, abilityId, reason)
 		if ok then
-			local ability = AbilityConfigs.get(abilityId)
-			Notice.flash(`Bought {if ability then ability.Name else abilityId}!`)
+			RewardNotice.one("Abilities", abilityId)
 			-- The card's own punch + flash rides on the OwnedFrame flip in paintCard, which the repaint
 			-- below triggers once the profile lands.
 			UiSound.play(BUY_CUE, 0.55)
+		elseif reason == "not-enough-volts" then
+			RewardNotice.shortOnVolts()
 		else
-			Notice.fail(REFUSAL[reason] or `Purchase failed ({tostring(reason)})`)
+			Notice.fail(REFUSAL[reason] or `Purchase failed ({tostring(reason)})`, nil, { icon = IconConfig.ABILITY })
 			UiSound.play(DENY_CUE, 0.35, 0.9)
 			warn(`[StockShop] {tostring(abilityId)} refused: {tostring(reason)}`)
 		end

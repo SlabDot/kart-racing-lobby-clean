@@ -26,6 +26,7 @@ local ModuleUtils = require(Utilities:WaitForChild("ModuleUtils"))
 local VfxGate = require(script.Parent:WaitForChild("VfxGate"))
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local PerfMode = Import("PerfMode")
+local Log = Import("Scripts/Log")
 
 local KartFX = {}
 
@@ -189,7 +190,7 @@ function KartFX.attach(
 			activeDrift = listForTier(tier)
 			setOn(activeDrift, true)
 			activeTier = tier
-			if LOG_FX then print(string.format("[FX] tier -> %d", tier)) end
+			if LOG_FX then Log.printf("[FX] tier -> %d", tier) end
 		end
 
 		-- While drifting, update the Forward gate every frame via hysteresis.
@@ -202,11 +203,11 @@ function KartFX.attach(
 				forwardOn = want
 				setOn(fwdDrift, want)
 			end
-			if workspace:GetAttribute("Kart_DriftLog") == true and (os.clock() - lastLog) > 0.15 then
+			if workspace:GetAttribute("Kart_DriftLog") == true and (os.clock() - lastLog) > 0.15 and Log.isVerbose() then
 				lastLog = os.clock()
-				print(string.format("[DriftFX] slip=%.1f fwd=%s (on>=%.0f/off<%.0f) tier=%d v=%.1f",
+				Log.printf("[DriftFX] slip=%.1f fwd=%s (on>=%.0f/off<%.0f) tier=%d v=%.1f",
 					math.deg(slip), tostring(forwardOn), math.deg(FORWARD_ON_SLIP), math.deg(FORWARD_OFF_SLIP),
-					tier, state.velocity))
+					tier, state.velocity)
 			end
 		end
 
@@ -241,7 +242,7 @@ function KartFX.attach(
 		end
 
 		active = target
-		if LOG_FX then print(string.format("[FX] -> %s (tier=%d)", tostring(target), tier)) end
+		if LOG_FX then Log.printf("[FX] -> %s (tier=%d)", tostring(target), tier) end
 	end)
 
 	trove:Add(function()

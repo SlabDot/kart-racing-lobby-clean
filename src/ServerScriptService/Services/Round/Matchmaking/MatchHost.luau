@@ -28,6 +28,7 @@ local TeleportService = game:GetService("TeleportService")
 
 local MatchmakingConfig = require(ReplicatedStorage.Config.MatchmakingConfig)
 local TutorialConfig = require(ReplicatedStorage.Config.TutorialConfig)
+local Log = require(ReplicatedStorage.Scripts.Log)
 local Import = require(script:FindFirstAncestor("Services").Import)
 local MatchService = Import("MatchService")
 local MatchManager = Import("MatchManager")
@@ -188,9 +189,9 @@ local function runHostedMatch()
 		warn(string.format("[MatchHost] hosting %d player(s) with NO bots — the plan carried no AI fill", #party))
 	end
 
-	print(string.format("[MatchHost] hosting: mode=%s party=%d teams=%d bots=%s map=%s ballot=%d tutorial=%s",
+	Log.printf("[MatchHost] hosting: mode=%s party=%d teams=%d bots=%s map=%s ballot=%d tutorial=%s",
 		tostring(plan.modeId), #party, #(plan.teams or {}), tostring(bots), tostring(mapName),
-		#(mapBallot or {}), tostring(plan.tutorial)))
+		#(mapBallot or {}), tostring(plan.tutorial))
 
 	local id = MatchManager:Begin({
 		players = party,

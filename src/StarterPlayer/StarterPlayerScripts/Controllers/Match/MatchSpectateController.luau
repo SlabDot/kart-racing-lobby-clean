@@ -26,6 +26,7 @@ local Transitions = Import("Transitions")
 local LightingController = Import("LightingController")
 local CameraKit = Import("CameraKit")
 local Notice = Import("Notice")
+local IconConfig = Import("Config/IconConfig")
 
 local MatchSpectateController = {}
 
@@ -111,7 +112,7 @@ local function anyMatchScene(): boolean
 end
 
 local function nothingToWatch()
-	Notice.fail("Nothing to spectate", "No matches are running right now.")
+	Notice.fail("Nothing to spectate", "No matches are running right now.", { icon = IconConfig.FLAG })
 end
 
 local function setName(display: string, user: string?)

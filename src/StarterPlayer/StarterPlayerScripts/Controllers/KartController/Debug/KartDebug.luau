@@ -23,6 +23,7 @@ local WallProbe = require(Kart:WaitForChild("Sim"):WaitForChild("Wall"):WaitForC
 local DebugViz = require(script.Parent:WaitForChild("DebugViz"))
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local HudScale = Import("HudScale")
+local Log = Import("Scripts/Log")
 
 local KART_PROBE_TAG = "KartProbe"
 
@@ -390,9 +391,9 @@ function KartDebug.update(opts: UpdateOpts)
 		if avgY and lastAvgY then
 			local dAvg = avgY - lastAvgY
 			if math.abs(dAvg) >= SNAP_DELTA_THRESHOLD then
-				print(string.format(
+				Log.printf(
 					"[GroundSnap] dAvg=%+.3f  avg=%.3f kartY=%.3f  hits=%d/4",
-					dAvg, avgY, state.position.Y, count))
+					dAvg, avgY, state.position.Y, count)
 			end
 		end
 		lastAvgY = avgY

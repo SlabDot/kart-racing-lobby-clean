@@ -861,10 +861,10 @@ function TutorialService.launch(player: Player, simulate: boolean?): boolean
 	-- whichever pair first disagrees is where the fill went. A tutorial that arrived with bots=nil while
 	-- its map and mode came through is what this exists to pin down — and it reads the CONFIG live, so a
 	-- place whose TutorialConfig ships an empty BotTeamIds says so here rather than three servers later.
-	print(string.format("[Tutorial] launch request: mode=%s teams=%d bots=%d (%s) map=%s ballot=%d dest=%s",
+	Log.printf("[Tutorial] launch request: mode=%s teams=%d bots=%d (%s) map=%s ballot=%d dest=%s",
 		tostring(mode), #request.teams, request.bots,
 		table.concat(TutorialConfig.BotTeamIds, ","), tostring(request.mapName),
-		#(request.mapBallot or {}), MatchLaunch.destination(nil, mode)))
+		#(request.mapBallot or {}), MatchLaunch.destination(nil, mode))
 
 	MatchLaunch.start(request, function(ok, reason)
 		launched = ok
@@ -957,7 +957,7 @@ local function onPlayer(player: Player)
 		-- It runs as an in-lobby match because that is the only kind Studio has, and the coach, the
 		-- pinned map, the lessons and the boot-screen track warm are all the same code either way.
 		if workspace:GetAttribute(SIM_ATTR) == true then
-			print(`[Tutorial] {SIM_ATTR}: starting {player.Name}'s first race on join (profile untouched)`)
+			Log.print(`[Tutorial] {SIM_ATTR}: starting {player.Name}'s first race on join (profile untouched)`)
 			TutorialService.launch(player, true)
 			return
 		end

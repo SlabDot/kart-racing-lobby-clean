@@ -2,11 +2,13 @@
 --@title: ActionFeed
 --[[@description:
 	Kill-feed events: "<caster> VERB <victim>" over the ability's icon, shown to everyone racing on the
-	caster's match layer. Only LANDINGS go out — a cast that affected nobody says nothing, so a shield
-	or a self-buff never reaches the feed. report() is surface-aware because ability hits land on two:
-	server-stamped effects report straight from the server, while victim-authoritative hits (traps,
-	projectiles) can only be seen on the victim's own client, which reports them for re-broadcast.
-	The server always sets the victim to the SENDER, so a client can only ever claim it was hit.
+	caster's match layer. Two kinds of line go out: the CAST (every activation, victimless — a shield or
+	a boost is news too) and each LANDING it produces. A cast line is withheld from the caster alone, so
+	nobody is told about their own shield while everyone else is. report() is surface-aware because
+	ability hits land on two: server-stamped effects report straight from the server, while
+	victim-authoritative hits (traps, projectiles) can only be seen on the victim's own client, which
+	reports them for re-broadcast. The server always sets the victim to the SENDER, so a client can only
+	ever claim it was hit.
 ]]
 
 local Players = game:GetService("Players")
@@ -76,6 +78,42 @@ local SKIN_VERBS: { [string]: string } = {
 	SlimeThrow_Tomato = "splattered",
 }
 
+-- What the CASTER did, for the victimless cast line. Same one-word rule as VERBS. Anything unlisted
+-- falls back to the ability's own name (resolved by the controller, which holds the catalog).
+local CAST_VERBS: { [string]: string } = {
+	BalloonBoost = "ballooned",
+	BEWARE = "walled",
+	BlackHole = "summoned",
+	BoxingGlove = "swung",
+	CloneCar = "cloned",
+	CutTheBrakes = "sabotaged",
+	DiscoFever = "partied",
+	DiveStomp = "dove",
+	Earthquake = "shook",
+	FreakyFriday = "swapped",
+	FrostBlast = "chilled",
+	FrostNova = "frosted",
+	GiantMode = "supersized",
+	HomingSwarm = "swarmed",
+	IceLance = "hurled",
+	Invisibility = "vanished",
+	Jump = "hopped",
+	Magnetizer = "magnetized",
+	MiniMode = "shrank",
+	NitroBoost = "boosted",
+	OilSpill = "spilled",
+	Rocket = "armed",
+	Shatterwave = "shattered",
+	Shield = "shielded",
+	Shockwave = "blasted",
+	SlimeThrow = "flung",
+	SmokeScreen = "smoked",
+	SpikeStrip = "spiked",
+	TNTDrop = "planted",
+	TripMine = "mined",
+	UFO = "beamed",
+}
+
 function ActionFeed.verb(abilityId: string, skinId: string?): string
 	if skinId then
 		local skinned = SKIN_VERBS[skinId]
@@ -84,6 +122,14 @@ function ActionFeed.verb(abilityId: string, skinId: string?): string
 		end
 	end
 	return VERBS[abilityId] or "hit"
+end
+
+-- nil = unlisted; the caller names the ability instead.
+function ActionFeed.castVerb(abilityId: string, skinId: string?): string?
+	if skinId and SKIN_VERBS[skinId] then
+		return SKIN_VERBS[skinId]
+	end
+	return CAST_VERBS[abilityId]
 end
 
 local lastSeen: { [string]: number } = {}
@@ -170,6 +216,7 @@ end
 
 -- One line per victim: an AoE that swept up five racers names all five, one after another, rather
 -- than heading the line with one of them and a "+4" tail nobody can read a name out of.
+-- victimId 0 = the victimless CAST line, which the caster themself never receives.
 local function emit(casterId: number, victimId: number, abilityId: string)
 	local event = remote(ActionFeed.EVENT)
 	if not event then
@@ -180,8 +227,11 @@ local function emit(casterId: number, victimId: number, abilityId: string)
 	-- "BLACK HOLE"). Read here rather than trusted from the report.
 	local skinId = Karts.getSkin(Karts.findByOwner(casterId), abilityId)
 	local casterName = nameFor(casterId)
-	local victimName = nameFor(victimId)
+	local victimName = if victimId ~= 0 then nameFor(victimId) else ""
 	for _, viewer in Players:GetPlayers() do
+		if victimId == 0 and viewer.UserId == casterId then
+			continue
+		end
 		if MatchLayer.hears(layer, MatchLayer.viewLayer(viewer)) then
 			event:FireClient(viewer, casterId, casterName, victimId, victimName, abilityId, skinId)
 		end
@@ -240,11 +290,12 @@ function ActionFeed.report(casterId: number?, victimId: number?, abilityId: stri
 	end
 end
 
--- Server only: a cast went out. It prints NOTHING — the feed is only ever about what a cast DID to
--- someone, so a defensive or self-buff ability (Shield, a boost) that affects nobody stays off it
--- entirely, and an offensive one is described by the hit it lands rather than announced twice.
--- The call still matters: it opens the cast's victim set, which is what makes a sustained ability
--- name each racer it catches exactly once (see `namedByCast`).
+-- Server only: a cast went out. Everyone racing alongside sees it — a shield, a boost or an
+-- invisibility affects nobody but is exactly the thing you need to know went up — EXCEPT the caster,
+-- who watched themself do it. The landings it goes on to produce are their own lines, so an offensive
+-- ability reads as the cast and then as each hit.
+-- It also opens the cast's victim set, which is what makes a sustained ability name each racer it
+-- catches exactly once (see `namedByCast`).
 function ActionFeed.reportCast(casterId: number?, abilityId: string?)
 	if not IS_SERVER then
 		return
@@ -253,6 +304,7 @@ function ActionFeed.reportCast(casterId: number?, abilityId: string?)
 		return
 	end
 	namedByCast[`{casterId}!{abilityId}`] = {}
+	emit(casterId, 0, abilityId)
 end
 
 -- Server only: accept victim reports. The sender IS the victim, so the only claim being trusted is

@@ -11,9 +11,8 @@ local Players = game:GetService("Players")
 
 local DisplayName = {}
 
--- Chosen against the narrowest label that shows a name (the leaderboard slot's Displayname). The
--- ellipsis is part of the budget, so a clipped name is never wider than an unclipped 12-char one.
-DisplayName.LIMIT = 12
+-- Chosen against the narrowest label that shows a name (the leaderboard slot's Displayname).
+DisplayName.LIMIT = 10
 
 function DisplayName.clip(name: string?, limit: number?): string
 	local text = name or ""
@@ -21,7 +20,7 @@ function DisplayName.clip(name: string?, limit: number?): string
 	if #text <= max then
 		return text
 	end
-	return string.sub(text, 1, max - 1) .. "…"
+	return string.sub(text, 1, max)
 end
 
 -- "@name" for a username, clipped as one unit so the @ can't push it over.

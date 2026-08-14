@@ -28,11 +28,11 @@ PriceConfig.Volts = {
 	-- cheapest, and Kart2 is the ATV). Names are the ones in CatalogKinds.
 	Karts = {
 		Kart1 = 200, -- Toy Car
-		Kart7 = 400, -- Truck
-		Kart3 = 700, -- Golf Kart
-		Kart2 = 1000, -- ATV
-		Kart4 = 1500, -- Formula Car
-		Kart6 = 2000, -- Super Car
+		Kart7 = 450, -- Truck
+		Kart3 = 900, -- Golf Kart
+		Kart2 = 1400, -- ATV
+		Kart4 = 2400, -- Formula Car
+		Kart6 = 3500, -- Super Car
 	} :: { [string]: number },
 
 	-- CAREFUL: an ability's price also decides its RARITY. AbilityShopConfig.RarityBands maps price
@@ -53,18 +53,18 @@ PriceConfig.Volts = {
 		SlimeThrow = 125,
 		TNTDrop = 150,
 		BEWARE = 200,
-		DiscoFever = 250, -- "Dance Party"
-		GiantMode = 300,
-		BalloonBoost = 400,
-		Invisibility = 500,
-		Rocket = 750, -- "Rocket Launcher"
-		UFO = 1000,
-		BlackHole = 1500,
+		DiscoFever = 275, -- "Dance Party"
+		GiantMode = 350,
+		BalloonBoost = 500,
+		Invisibility = 700,
+		Rocket = 1100, -- "Rocket Launcher"
+		UFO = 1600,
+		BlackHole = 2500,
 
 		-- Not in the priced roster: kept at their old numbers so they stay buyable and tiered, but they
 		-- sit off the ladder above. Price them properly or retire them.
-		DiveStomp = 450,
-		CloneCar = 550,
+		DiveStomp = 600,
+		CloneCar = 800,
 	} :: { [string]: number },
 
 	-- Chassis colour skins (the garage's "sprays"). Filled by RARITY, not by hand -- see
@@ -90,8 +90,8 @@ PriceConfig.VoltsByRarity = {
 		Common = 25,
 		Rare = 50,
 		Epic = 100,
-		Legendary = 175,
-		Mythic = 300,
+		Legendary = 250,
+		Mythic = 500,
 	} :: { [string]: number },
 }
 

@@ -407,8 +407,12 @@ function LeaderboardController:Start()
 		if not standingsIcon then
 			return
 		end
-		local usable = ScoreboardController.ownsTab()
-			or not (UI.exclusiveActive() or PlayerState.isTraining())
+		-- The showroom refuses OUTRIGHT, ahead of the scoreboard's claim: it is a room of its own with its
+		-- own chrome, and the topbar is exempt from exclusive blanking (see UI's whitelist), so `showcase`
+		-- alone never takes this icon down.
+		local usable = not PlayerState.isShowroom()
+			and (ScoreboardController.ownsTab()
+				or not (UI.exclusiveActive() or PlayerState.isTraining()))
 		standingsIcon:setEnabled(usable)
 	end
 
@@ -428,6 +432,9 @@ function LeaderboardController:Start()
 	standingsIcon.selected:Connect(toggleStandings)
 	UI.onChanged(syncStandingsIcon)
 	PlayerState.observe(syncStandingsIcon)
+	-- The garage opened from training moves NO zone (Training outranks Garage), so observe above never
+	-- fires for it — this is the only signal that the showroom went up or came down.
+	PlayerState.ShowroomChanged:Connect(syncStandingsIcon)
 	syncStandingsIcon()
 
 	if not board then
@@ -454,6 +461,12 @@ function LeaderboardController:Start()
 	-- way back, since only Tab reopens it.
 	PlayerState.observe(function()
 		if PlayerState.isTraining() then
+			LeaderboardController.close()
+		end
+	end)
+	-- And so does the showroom, which is not a zone change (see the icon sync above).
+	PlayerState.ShowroomChanged:Connect(function()
+		if PlayerState.isShowroom() then
 			LeaderboardController.close()
 		end
 	end)

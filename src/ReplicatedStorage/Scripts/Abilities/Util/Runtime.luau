@@ -131,6 +131,14 @@ local function applyEffect(victim: any, entry: any, c: any)
 	-- this catches the victim-authoritative paths (trap trips, projectile detonations) that
 	-- resolve their own victim after the cast, plus any hostile kind whose setter isn't gated.
 	if not FRIENDLY_SAFE[entry.kind] and Karts.isImmune(victim.kart) then return end
+	-- AIR DODGE, opt-in per step (`airDodge = true`, or studs to override the default). A
+	-- ground-level attack must miss a kart that jumped or floated over it, but a server-stamped
+	-- effect lands off a victim list with no geometry left to test — so the step table says which
+	-- casts are ground-level rather than this guessing from the effect kind.
+	if entry.airDodge and not FRIENDLY_SAFE[entry.kind] then
+		local limit = if type(entry.airDodge) == "number" then entry.airDodge else Karts.AIR_DODGE_STUDS
+		if Karts.airHeight(victim.kart) > limit then return end
+	end
 	local fn = EFFECT[entry.kind]
 	if not fn then
 		if not warnedEffect[entry.kind] then

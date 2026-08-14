@@ -4,6 +4,7 @@
 --[[@description: Integrator's airborne per-tick branch: air yaw + air-control, gravity, ramp launch, wall sweep/slide, wall-ride. ]]
 
 local S = require(script.Parent.KartStepShared)
+local Log = require(script.Parent.Parent.Parent.Parent.Log)
 local LiveAttr = S.LiveAttr
 local forwardFromYaw = S.forwardFromYaw
 local Wallcast = S.Wallcast
@@ -92,10 +93,10 @@ function AirborneStep.run(state, input, surface, stats, dt, world, ctx): boolean
 		state.jumpArc = (state.verticalVel or 0) > 5
 		if airLog then
 			local slip = angleDeltaDeg(math.deg(state.yaw), math.deg(state.velDirAngle))
-			print(string.format(
+			Log.printf(
 				"[AIR] TAKEOFF tick=%d v=%.1f airHV=%.1f vY=%.1f launchVY=%.1f jumpArc=%s velDir=%.0f slip=%.0f",
 				input.tick, state.velocity, (state.airHorizontalVel or Vector3.zero).Magnitude,
-				state.verticalVel, launchVY, tostring(state.jumpArc), math.deg(state.velDirAngle), slip))
+				state.verticalVel, launchVY, tostring(state.jumpArc), math.deg(state.velDirAngle), slip)
 		end
 		state.lastGroundNormal = Vector3.yAxis
 		-- Reset the geometry collision normal too, so a long airtime can't leave a stale ramp
@@ -311,7 +312,7 @@ function AirborneStep.run(state, input, surface, stats, dt, world, ctx): boolean
 				-- doesn't coast its jump momentum up the face and fly off the top.
 				state.verticalVel = math.min(state.verticalVel, 0)
 				if wallRideLogEnabled() then
-					print(string.format("[WallRide] START (air) v=%.1f wall=%s", rideSpeed, (moveRes.wallInstance :: Instance).Name))
+					Log.printf("[WallRide] START (air) v=%.1f wall=%s", rideSpeed, (moveRes.wallInstance :: Instance).Name)
 				end
 			end
 			if rideWall and state.wallRideActive then
@@ -324,11 +325,11 @@ function AirborneStep.run(state, input, surface, stats, dt, world, ctx): boolean
 			if airLog then
 				local oldH = headingDeg(airV.X, airV.Z)
 				local newH = headingDeg(slideHorz.X, slideHorz.Z)
-				print(string.format(
+				Log.printf(
 					"[AIR] WALL-REAIM tick=%d %s heading %.0f -> %.0f (d=%.0f) nY=%.2f wall=%s",
 					input.tick, if rideWall then "ride" else "slide",
 					oldH, newH, angleDeltaDeg(newH, oldH), n.Y,
-					if moveRes.wallInstance then (moveRes.wallInstance :: BasePart).Name else "?"))
+					if moveRes.wallInstance then (moveRes.wallInstance :: BasePart).Name else "?")
 			end
 		elseif state.airControl and state.airControl > 0 and horzSpeed > 1e-4 then
 			-- Head-on hit under air control: slide collapses to zero, but keep the
@@ -339,9 +340,9 @@ function AirborneStep.run(state, input, surface, stats, dt, world, ctx): boolean
 		else
 			state.airHorizontalVel = Vector3.zero
 			if airLog then
-				print(string.format("[AIR] WALL-STOP tick=%d head-on, momentum zeroed (wall=%s)",
+				Log.printf("[AIR] WALL-STOP tick=%d head-on, momentum zeroed (wall=%s)",
 					input.tick,
-					if moveRes.wallInstance then (moveRes.wallInstance :: BasePart).Name else "?"))
+					if moveRes.wallInstance then (moveRes.wallInstance :: BasePart).Name else "?")
 			end
 		end
 		state.wallHitFlag = true
@@ -360,7 +361,7 @@ function AirborneStep.run(state, input, surface, stats, dt, world, ctx): boolean
 		if newY <= restingY + 0.3 then
 			local correctionY = restingY - newY
 			if groundDebugEnabled() then
-				print(string.format(
+				Log.printf(
 					"[LANDING] tick=%d correctionY=%.3f newY=%.3f restingY=%.3f vY=%.3f surface=%s",
 					input.tick,
 					correctionY,
@@ -368,7 +369,7 @@ function AirborneStep.run(state, input, surface, stats, dt, world, ctx): boolean
 					restingY,
 					state.verticalVel,
 					surface.surfaceName or "nil"
-				))
+				)
 			end
 			-- Seed the chassis spring at the touchdown height, but NEVER below rest: a fast fall overshoots
 			-- the ground, so newY lands the body buried -> next tick the spring sees a huge compression and
@@ -432,9 +433,9 @@ function AirborneStep.run(state, input, surface, stats, dt, world, ctx): boolean
 			if airLog then
 				local airH = if horz > 1e-3 then headingDeg(airVAfter.X, airVAfter.Z) else math.deg(state.yaw)
 				local misalign = angleDeltaDeg(airH, math.deg(state.yaw))
-				print(string.format(
+				Log.printf(
 					"[AIR] LAND tick=%d airV=%.1f@%.0f yaw=%.0f misalign=%.0f -> v=%.1f",
-					input.tick, horz, airH, math.deg(state.yaw), misalign, state.velocity))
+					input.tick, horz, airH, math.deg(state.yaw), misalign, state.velocity)
 			end
 			state.airHorizontalVel = nil
 		end
@@ -487,7 +488,7 @@ function AirborneStep.run(state, input, surface, stats, dt, world, ctx): boolean
 				local why = if grounded then "landed"
 					elseif rideSpeed < stats.WallRideDetachSpeed then "slow"
 					else "lost-wall"
-				print(string.format("[WallRide] DETACH (%s) v=%.1f", why, rideSpeed))
+				Log.printf("[WallRide] DETACH (%s) v=%.1f", why, rideSpeed)
 			end
 			state.wallRideActive = false
 			state.wallRideNormal = nil
@@ -505,14 +506,14 @@ function AirborneStep.run(state, input, surface, stats, dt, world, ctx): boolean
 		local h: number? = if mag > 1e-3 then headingDeg(vNow.X, vNow.Z) else nil
 		local prevH: number? = state.airDbgHeading
 		if not grounded then
-			print(string.format(
+			Log.printf(
 				"[AIR] tick=%d airV=%.1f@%s vY=%.1f yaw=%.0f steer=%.2f wall=%s ceil=%s ride=%s airCtrl=%.2f",
 				input.tick, mag, if h then string.format("%.0f", h :: number) else "-",
 				state.verticalVel, math.deg(state.yaw), input.steer,
 				tostring(moveRes ~= nil and moveRes.wallHit),
 				tostring(moveRes ~= nil and moveRes.ceilingHit),
 				tostring(state.wallRideActive),
-				state.airControl or 0))
+				state.airControl or 0)
 		end
 		if h and prevH then
 			local d = angleDeltaDeg(h :: number, prevH :: number)

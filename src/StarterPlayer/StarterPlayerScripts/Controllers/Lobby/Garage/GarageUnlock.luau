@@ -26,11 +26,13 @@ local KartSkinConfig = require(Config.KartSkinConfig)
 local RarityConfig = require(Config.RarityConfig)
 local DataController = require(Controllers.DataController)
 local AbilityCard = require(Controllers:WaitForChild("Shared"):WaitForChild("AbilityCard"))
+local RarityPaint = require(Controllers:WaitForChild("Shared"):WaitForChild("RarityPaint"))
 local AbilityIcon = require(Controllers:WaitForChild("Shared"):WaitForChild("AbilityIcon"))
 local AbilityPreviews = require(Controllers:WaitForChild("Shared"):WaitForChild("AbilityPreviews"))
 local HudScale = require(Controllers:WaitForChild("Shared"):WaitForChild("HudScale"))
 local IconBadge = require(Controllers:WaitForChild("Shared"):WaitForChild("IconBadge"))
 local Notice = require(Controllers:WaitForChild("Shared"):WaitForChild("Notice"))
+local RewardNotice = require(Controllers:WaitForChild("Shared"):WaitForChild("RewardNotice"))
 local RarityVfx = require(Controllers:WaitForChild("Shared"):WaitForChild("RarityVfx"))
 local Monetization = require(Controllers:WaitForChild("Monetization"):WaitForChild("MonetizationController"))
 local UIAnim = require(Controllers:WaitForChild("Shared"):WaitForChild("UIAnim"))
@@ -87,6 +89,17 @@ local FIELDS = {
 	"OwnedKartSkins",
 	"OwnedKartModelSkins",
 	"OwnedAbilitySkins",
+}
+
+-- The same lists as a CatalogKinds kind, which is the vocabulary every OTHER surface that describes an
+-- item speaks -- the toasts here go through the shared composer so a skin unlocked in the garage and
+-- the same skin bought from the shop say the same sentence.
+local KIND_OF: { [string]: string } = {
+	OwnedKarts = "Karts",
+	OwnedAbilities = "Abilities",
+	OwnedKartSkins = "Paints",
+	OwnedKartModelSkins = "ModelSkins",
+	OwnedAbilitySkins = "AbilitySkins",
 }
 
 local seen: { [string]: { [string]: boolean }? } = {}
@@ -331,12 +344,11 @@ local function showCard(item: Item, my: number, T)
 	if cardShine then
 		cardShine()
 	end
-	local ramp = if item.rarity
-		then RarityConfig.tierRamp(item.rarity).color
-		else RarityConfig.rimGradient(item.accent)
 	local painted = AbilityCard.paint(c, item.rarity)
+	-- The art's own extra tier gradients, on top of the three the card painter knows about. Not
+	-- scrolled: UIAnim.shine below already owns every gradient in this list.
 	for _, gradient in cardTierGradients do
-		gradient.Color = ramp
+		RarityPaint.ramp(gradient, item.rarity, { accent = item.accent, scroll = false, keepAngle = true })
 		table.insert(painted, gradient)
 	end
 	cardShine = UIAnim.shine(painted)
@@ -786,6 +798,7 @@ function GarageUnlock.claim(field: string, focusedId: string?, reveal: (() -> ()
 	if #gained == 0 then
 		return false
 	end
+	local kind = KIND_OF[field]
 	local hero: Item? = nil
 	for _, id in gained do
 		local item = describe(field, id)
@@ -794,8 +807,16 @@ function GarageUnlock.claim(field: string, focusedId: string?, reveal: (() -> ()
 		end
 		if id == focusedId and not hero then
 			hero = item
+			-- The payoff IS the announcement for this one, so it is claimed rather than toasted: the
+			-- purchase that caused it raises its own toast off the same remote a beat later, and two
+			-- systems that cannot see each other were saying the same thing twice.
+			if kind then
+				RewardNotice.claim(kind, id)
+			end
+		elseif kind then
+			RewardNotice.one(kind, id)
 		else
-			Notice.ok(`{item.name} unlocked`, item.kind)
+			Notice.ok(`{item.name} unlocked`, item.kind, { icon = item.image })
 		end
 	end
 	if not hero then

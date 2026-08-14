@@ -303,7 +303,7 @@ end
 -- State (isOpen / endsAt / the loadout) is set in open() the moment the phase arrives, so the
 -- countdown stays honest no matter how long this waits.
 local function present()
-	warn(("[SelProbe] present() slotCount=%d exclusive=%s"):format(slotCount(), tostring(UI.exclusiveActive())))
+	Log.print(("[SelProbe] present() slotCount=%d exclusive=%s"):format(slotCount(), tostring(UI.exclusiveActive())))
 	local labels = {}
 	for i = 1, slotCount() do
 		labels[i] = Keybinds.slotLabel(i)
@@ -338,7 +338,7 @@ local function present()
 end
 
 local function open(duration: number?)
-	warn(("[SelProbe] open() bound=%s isOpen=%s voteActive=%s dur=%s")
+	Log.print(("[SelProbe] open() bound=%s isOpen=%s voteActive=%s dur=%s")
 		:format(tostring(GridSelector.isBound()), tostring(isOpen), tostring(UI.contextActive("vote")), tostring(duration)))
 	if not GridSelector.isBound() then return end
 	-- Idempotent: a re-sync or duplicate Selection broadcast must NOT reset us to the first
@@ -388,7 +388,7 @@ end
 
 local function onRoundPhase(payload: any)
 	if type(payload) ~= "table" then return end
-	warn(("[SelProbe] RoundPhase=%s boot=%s duo=%s"):format(tostring(payload.phase), tostring(BootGate.isActive()),
+	Log.print(("[SelProbe] RoundPhase=%s boot=%s duo=%s"):format(tostring(payload.phase), tostring(BootGate.isActive()),
 		tostring(type(payload.data) == "table" and payload.data.duo)))
 	-- Don't open under the join loading screen; BootGate.onRelease re-syncs once it's gone.
 	if BootGate.isActive() then return end

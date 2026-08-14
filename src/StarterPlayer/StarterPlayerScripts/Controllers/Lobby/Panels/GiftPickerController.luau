@@ -16,6 +16,7 @@ local Shared = ReplicatedStorage.Scripts
 local Config = ReplicatedStorage.Config
 local Network = require(Shared.Network)
 local ItemConfig = require(Config.ItemConfig)
+local IconConfig = require(Config.IconConfig)
 local DisplayName = require(Shared.DisplayName)
 
 local Controllers = script:FindFirstAncestor("Controllers")
@@ -203,10 +204,10 @@ function GiftPickerController.Choose(title: string, onPick: (number, string) -> 
 	-- dead button, and the two causes (panel missing, nobody to give to) need different fixes.
 	if not panel then
 		warn("[GiftPicker] Choose called but the picker never initialised — ModalUI.GiftPicker missing?")
-		return Notice.fail("Gifting is unavailable right now")
+		return Notice.fail("Gifting is unavailable right now", nil, { icon = IconConfig.GIFT })
 	end
 	if #others() == 0 then
-		return Notice.fail("Nobody else is in this server yet")
+		return Notice.fail("Nobody else is in this server yet", nil, { icon = IconConfig.GIFT })
 	end
 	pending = { title = title, pick = onPick }
 	setText(titleLabel, title)
@@ -266,7 +267,7 @@ function GiftPickerController:Init()
 	-- Its own id, layered over the item close-up: closing the picker returns to the item you were
 	-- about to give away rather than dropping you back in the lobby.
 	MenuManager.register(MENU_ID, {
-		roots = { panel :: GuiObject, scrim :: GuiObject },
+		roots = { panel :: Instance, scrim :: Instance },
 		modal = true,
 		layered = true, -- goes with the panel underneath when a grouped one opens (see MenuDef.layered)
 		freeze = false,
@@ -323,13 +324,13 @@ function GiftPickerController:Start()
 		if action == "gift" then
 			local item = if type(extra) == "table" then ItemConfig.get(extra.itemId) else nil
 			if ok then
-				Notice.flash(`Sent {if item then item.name else "it"} to {extra.to}`)
+				Notice.flash(`Sent {if item then item.name else "it"} to {extra.to}`, { icon = item and item.image or IconConfig.GIFT })
 			else
-				Notice.fail(REFUSAL[reason] or `Gift failed ({tostring(reason)})`)
+				Notice.fail(REFUSAL[reason] or `Gift failed ({tostring(reason)})`, nil, { icon = item and item.image or IconConfig.GIFT })
 			end
 		elseif action == "gifted" and type(extra) == "table" then
 			local item = ItemConfig.get(extra.itemId)
-			Notice.flash(`{extra.from} gifted you {if item then item.name else "an item"}!`)
+			Notice.flash(`{extra.from} gifted you {if item then item.name else "an item"}!`, { icon = item and item.image or IconConfig.GIFT })
 			UiSound.play(UiSound.OPEN, 0.5)
 		end
 	end)
@@ -337,17 +338,17 @@ function GiftPickerController:Start()
 	-- The Robux half. These signals had no listener at all, so a gift that the server refused (no gift
 	-- product for that item, regional price level, one already in flight) failed in silence.
 	Monetization.OnGiftSent:Connect(function(recipientName, itemName)
-		Notice.flash(`Sent {itemName} to {recipientName}`)
+		Notice.flash(`Sent {itemName} to {recipientName}`, { icon = IconConfig.GIFT })
 	end)
 	Monetization.OnGiftReceived:Connect(function(gifterName, _itemType, itemName)
-		Notice.flash(`{gifterName} gifted you {itemName}!`)
+		Notice.flash(`{gifterName} gifted you {itemName}!`, { icon = IconConfig.GIFT })
 		UiSound.play(UiSound.OPEN, 0.5)
 	end)
 	Monetization.OnGiftFailed:Connect(function(recipientName, itemName, reason)
-		Notice.fail(`Gift of {itemName} to {recipientName} failed: {reason}`)
+		Notice.fail(`Gift of {itemName} to {recipientName} failed: {reason}`, nil, { icon = IconConfig.GIFT })
 	end)
 	Monetization.OnGiftValidationFailed:Connect(function(itemName, reason)
-		Notice.fail(`Can't gift {itemName}: {reason}`)
+		Notice.fail(`Can't gift {itemName}: {reason}`, nil, { icon = IconConfig.GIFT })
 	end)
 end
 

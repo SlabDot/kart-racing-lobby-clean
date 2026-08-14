@@ -12,6 +12,7 @@ local CollectionService = game:GetService("CollectionService")
 local KartConfigs = require(script.Parent.Parent.Parent.Config.KartConfigs)
 local MathUtil = require(script.Parent.Parent.Parent.Util.MathUtil)
 local LiveAttr = require(script.Parent.Parent.Parent.Util.LiveAttr)
+local Log = require(script.Parent.Parent.Parent.Parent.Log)
 local Wallcast = require(script.Parent.Parent.Wall.Wallcast)
 local WallClassify = require(script.Parent.Parent.Wall.WallClassify)
 local forwardFromYaw = MathUtil.forwardFromYaw
@@ -100,11 +101,11 @@ function KartContact.resolve(
 			seenAnyProbe = true
 			local info = getKartContact(part)
 			if info == nil then
-				if logBounce then print(string.format("[Bounce] skip part=%s reason=no-info", part:GetFullName())) end
+				if logBounce then Log.printf("[Bounce] skip part=%s reason=no-info", part:GetFullName()) end
 				continue
 			end
 			if not info.grounded then
-				if logBounce then print(string.format("[Bounce] skip part=%s reason=remote-not-grounded", part.Name)) end
+				if logBounce then Log.printf("[Bounce] skip part=%s reason=remote-not-grounded", part.Name) end
 				continue
 			end
 			seenAnyInfo = true
@@ -248,10 +249,10 @@ function KartContact.resolve(
 					state.velocity = if rammed then 0 else vBeforeSpeed * (stats.KartBumpSpeedKeep or 0)
 				end
 				if LiveAttr.bool("Kart_BounceLog", false) then
-					print(string.format(
+					Log.printf(
 						"[KartBump] impulseMag=%7.1f dv=%6.1f sideness=%.2f vBefore=%6.1f vAfter=%6.1f  (Rk=%.2f stun=%d mass=%.1f)",
 						impulseMag, dvMag, sideness, vBeforeSpeed, state.velocity,
-						stats.KartRestitution, stats.KartBounceStunTicks, selfMass))
+						stats.KartRestitution, stats.KartBounceStunTicks, selfMass)
 				end
 			end
 		end

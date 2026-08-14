@@ -21,6 +21,7 @@ local RuntimeToggles = require(script.Parent:WaitForChild("RuntimeToggles"))
 local Keybinds = Import("Keybinds")
 local DebugFlags = Import("Scripts/Kart/Util/DebugFlags")
 local Zones = Import("Scripts/Zones")
+local Log = Import("Scripts/Log")
 
 local InputGather = {}
 
@@ -128,8 +129,8 @@ function InputGather.startListening()
 				or kc == Enum.KeyCode.J
 				or kc == Enum.KeyCode.F2)
 		then
-			print(string.format("[KartDebug] InputBegan kc=%s gpe=%s",
-				tostring(kc), tostring(gpe)))
+			Log.printf("[KartDebug] InputBegan kc=%s gpe=%s",
+				tostring(kc), tostring(gpe))
 		end
 		if gpe then return end
 		-- The held drive actions are polled in snapshot(), so only the edge-triggered ones bind here.
@@ -142,8 +143,8 @@ function InputGather.startListening()
 			local now = workspace:GetAttribute("Kart_HitboxViz") == true
 			local nextVal = not now
 			workspace:SetAttribute("Kart_HitboxViz", nextVal)
-			print(string.format("[KartDebug] H pressed -- Hitbox viz %s",
-				if nextVal then "ON" else "OFF"))
+			Log.printf("[KartDebug] H pressed -- Hitbox viz %s",
+				if nextVal then "ON" else "OFF")
 			pcall(function()
 				StarterGui:SetCore("SendNotification", {
 					Title = "Kart hitbox viz",
@@ -157,9 +158,9 @@ function InputGather.startListening()
 			local now = workspace:GetAttribute("Kart_GroundY") == true
 			local nextVal = not now
 			workspace:SetAttribute("Kart_GroundY", nextVal)
-			print(string.format("[KartDebug] P pressed -- Ground-Y debug %s (workspace.Kart_GroundY=%s)",
+			Log.printf("[KartDebug] P pressed -- Ground-Y debug %s (workspace.Kart_GroundY=%s)",
 				if nextVal then "ON" else "OFF",
-				tostring(nextVal)))
+				tostring(nextVal))
 			pcall(function()
 				StarterGui:SetCore("SendNotification", {
 					Title = "Ground-Y debug",

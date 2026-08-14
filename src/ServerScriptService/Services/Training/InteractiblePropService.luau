@@ -34,6 +34,7 @@ local MatchScene = require(game:GetService("ReplicatedStorage").Scripts.MatchSce
 local MatchLayer = require(game:GetService("ReplicatedStorage").Scripts.MatchLayer)
 local Effects = require(game:GetService("ReplicatedStorage").Scripts.Abilities.Util.Effects)
 local Karts = require(game:GetService("ReplicatedStorage").Scripts.Abilities.Util.Karts)
+local Log = require(game:GetService("ReplicatedStorage").Scripts.Log)
 
 local InteractiblePropService = {}
 
@@ -134,7 +135,7 @@ local REST_MOVE = 2 -- studs/check under which the prop counts as "at rest"
 local LOG = false
 local function log(...)
 	if LOG or workspace:GetAttribute("Kart_PropLog") == true then
-		print("[InteractibleProp]", ...)
+		Log.print("[InteractibleProp]", ...)
 	end
 end
 

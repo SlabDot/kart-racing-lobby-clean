@@ -303,6 +303,9 @@ register({
 		local toHole = Vector3.new(pos.X - state.position.X, 0, pos.Z - state.position.Z)
 		local d = toHole.Magnitude
 		if d > VORTEX_RADIUS then return end -- outside the rim: no grip yet
+		-- The mouth has HEIGHT. Flat XZ alone let the throat reach straight up forever, so a kart
+		-- mid-jump was hauled back out of the air; over the lip and it is over the hole.
+		if (state.position.Y - pos.Y) > Karts.AIR_DODGE_STUDS then return end
 		local dt = stats.FixedDt
 		-- Closeness 0 at the rim -> 1 at the throat (clamped, since d can dip
 		-- below INNER while still swirling). Drives all three intensities.

@@ -246,6 +246,9 @@ function GarageNav.rebuildChooser()
 			AbilitySkins.build(S.currentAbility(), GarageTiles.makeTile, function()
 				GarageRefresh.styleTiles() -- selection-only: EQUIP/PREVIEW are the explicit buttons
 				GarageRefresh.refresh()
+				-- Same as the kart-skin strip: a locked tile lights whatever it would take to own it --
+				-- the ability under it, or the skin. Nothing is lit when nothing is for sale.
+				GarageRefresh.flashBuy()
 			end)
 		else
 			GarageTiles.buildAbilityTiles()

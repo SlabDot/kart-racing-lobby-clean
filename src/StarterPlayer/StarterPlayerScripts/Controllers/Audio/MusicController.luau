@@ -30,6 +30,7 @@ local Network = require(Shared.Network)
 local SoundKit = require(Shared.SoundKit)
 local Enums = require(Shared.Enums)
 local MusicConfig = require(Config.MusicConfig)
+local Log = require(ReplicatedStorage.Scripts.Log)
 
 local MusicController = {}
 
@@ -387,7 +388,7 @@ function MusicController:Start()
 		task.delay(BOOT_FAILSAFE, function()
 			if not booted then
 				conn:Disconnect()
-				warn(`[MusicController] no {BOOT_ATTR} after {BOOT_FAILSAFE}s; starting music anyway`)
+				Log.print(`[MusicController] no {BOOT_ATTR} after {BOOT_FAILSAFE}s; starting music anyway`)
 				releaseBoot()
 			end
 		end)

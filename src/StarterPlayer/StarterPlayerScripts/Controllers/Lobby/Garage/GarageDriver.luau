@@ -436,13 +436,13 @@ local function motionCheck(model: Model, t: AnimationTrack, label: string)
 		local _, evalSM = pcall(function()
 			return hum and hum.EvaluateStateMachine
 		end)
-		print(string.format(
+		Log.printf(
 			"[GarageDriver] motion %s | playing=%s advancing=%s (%.2f->%.2f len=%.2f) weight=%.2f speed=%.2f | tracks=%d posedJoints=%d | inWorkspace=%s scale=%.2f evalSM=%s platformStand=%s parent=%s",
 			label, tostring(t.IsPlaying), tostring(t.TimePosition > before), before, t.TimePosition, t.Length,
 			t.WeightCurrent, t.Speed,
 			animator and #animator:GetPlayingAnimationTracks() or -1, posed,
 			tostring(model:IsDescendantOf(workspace)), model:GetScale(), tostring(evalSM),
-			tostring(hum and hum.PlatformStand), tostring(model.Parent and model.Parent:GetFullName())))
+			tostring(hum and hum.PlatformStand), tostring(model.Parent and model.Parent:GetFullName()))
 	end)
 end
 

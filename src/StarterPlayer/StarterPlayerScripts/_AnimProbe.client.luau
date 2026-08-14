@@ -15,6 +15,8 @@ local MarketplaceService = game:GetService("MarketplaceService")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
+local Log = require(ReplicatedStorage.Scripts.Log)
+
 local TIMEOUT = 12 -- generous: a cold asset fetch on a slow client is not a failure
 local TAG = "[AnimProbe]"
 
@@ -107,9 +109,9 @@ task.spawn(function()
 		end
 	end
 
-	print(`{TAG} ===== {player.Name} ({player.UserId}) — {good}/{#tracks} animations playable =====`)
+	Log.print(`{TAG} ===== {player.Name} ({player.UserId}) — {good}/{#tracks} animations playable =====`)
 	if #bad == 0 then
-		print(`{TAG} all clear: every animation resolved on this client`)
+		Log.print(`{TAG} all clear: every animation resolved on this client`)
 	else
 		warn(`{TAG} {#bad} UNPLAYABLE on this client:`)
 		table.sort(bad, function(x, y)
@@ -119,7 +121,7 @@ task.spawn(function()
 			warn(`{TAG}   {e.label}  {e.id}  ->  {verdict(e.id)}`)
 		end
 	end
-	print(`{TAG} ===== end =====`)
+	Log.print(`{TAG} ===== end =====`)
 
 	holder:Destroy()
 end)

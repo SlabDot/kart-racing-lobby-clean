@@ -36,7 +36,14 @@ local function make(class: string, parent: Instance, props: { [string]: any }): 
 	return inst
 end
 
-local function buildFace(part: BasePart, face: Enum.NormalId, name: string, sub: string, accent: Color3): Frame
+-- A `loud` sub is the line the reveal is ABOUT rather than a caption under it (a refund: the prize is
+-- one you already own, so what you actually got is the Volts). It takes a third of the plate and the
+-- heavy face, and the name gives up the room -- which is the point, since the name is the part you
+-- are not getting.
+local TITLE_Y, KIND_Y, KIND_H = 0.72, 0.74, 0.24
+local LOUD_TITLE_Y, LOUD_KIND_Y, LOUD_KIND_H = 0.66, 0.665, 0.33
+
+local function buildFace(part: BasePart, face: Enum.NormalId, name: string, sub: string, accent: Color3, loud: boolean?): Frame
 	local gui = make("SurfaceGui", part, {
 		Name = "Face" .. face.Name,
 		Face = face,
@@ -55,8 +62,8 @@ local function buildFace(part: BasePart, face: Enum.NormalId, name: string, sub:
 		Name = "Title",
 		BackgroundTransparency = 1,
 		AnchorPoint = Vector2.new(0.5, 1),
-		Position = UDim2.fromScale(0.5, 0.72),
-		Size = UDim2.fromScale(1, 0.62),
+		Position = UDim2.fromScale(0.5, if loud then LOUD_TITLE_Y else TITLE_Y),
+		Size = UDim2.fromScale(1, if loud then 0.5 else 0.62),
 		Font = Enum.Font.GothamBlack,
 		Text = string.upper(name),
 		TextScaled = true,
@@ -70,21 +77,27 @@ local function buildFace(part: BasePart, face: Enum.NormalId, name: string, sub:
 		Name = "Kind",
 		BackgroundTransparency = 1,
 		AnchorPoint = Vector2.new(0.5, 0),
-		Position = UDim2.fromScale(0.5, 0.74),
-		Size = UDim2.fromScale(0.9, 0.24),
-		Font = Enum.Font.GothamBold,
+		Position = UDim2.fromScale(0.5, if loud then LOUD_KIND_Y else KIND_Y),
+		Size = UDim2.fromScale(if loud then 1 else 0.9, if loud then LOUD_KIND_H else KIND_H),
+		Font = if loud then Enum.Font.GothamBlack else Enum.Font.GothamBold,
 		Text = sub,
 		TextScaled = true,
 		TextColor3 = accent,
 	})
-	make("UIStroke", kind, { Thickness = KIND_STROKE, Color = INK, ApplyStrokeMode = Enum.ApplyStrokeMode.Contextual })
+	make("UIStroke", kind, {
+		Thickness = if loud then TITLE_STROKE else KIND_STROKE,
+		Color = INK,
+		ApplyStrokeMode = Enum.ApplyStrokeMode.Contextual,
+	})
 
 	return root
 end
 
 -- `height` is the plate's own height in studs. Returns the part and its two face roots -- the caller
 -- poses the part and owns the fade, the dress and the shine.
-function PrizePlate.build(parent: Instance, height: number, name: string, sub: string, accent: Color3): (BasePart, { Frame })
+-- `loud` promotes the sub line over the name, for a reveal whose point is the sub ("REFUNDED +49
+-- VOLTS"). Left off, the plate is the same two lines it always was.
+function PrizePlate.build(parent: Instance, height: number, name: string, sub: string, accent: Color3, loud: boolean?): (BasePart, { Frame })
 	local h = height
 	local part = make("Part", parent, {
 		Name = "Nameplate",
@@ -98,8 +111,8 @@ function PrizePlate.build(parent: Instance, height: number, name: string, sub: s
 	})
 	-- Back first: a part's Front is its -Z, and the plate hangs with its +Z toward the camera.
 	return part, {
-		buildFace(part, Enum.NormalId.Back, name, sub, accent),
-		buildFace(part, Enum.NormalId.Front, name, sub, accent),
+		buildFace(part, Enum.NormalId.Back, name, sub, accent, loud),
+		buildFace(part, Enum.NormalId.Front, name, sub, accent, loud),
 	}
 end
 

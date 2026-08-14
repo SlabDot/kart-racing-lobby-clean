@@ -18,7 +18,6 @@ local AbilitySkinConfig = require(Config.AbilitySkinConfig)
 local IconConfig = require(Config.IconConfig)
 local ItemConfig = require(Config.ItemConfig)
 local ItemShopConfig = require(Config.ItemShopConfig)
-local KartShopConfig = require(Config.KartShopConfig)
 local RarityConfig = require(Config.RarityConfig)
 local PolicyConfig = require(Config.PolicyConfig)
 local Network = require(ReplicatedStorage.Scripts.Network)
@@ -37,6 +36,7 @@ local PrizeModel = require(Controllers:WaitForChild("Rewards"):WaitForChild("Pri
 local Garage = Controllers:WaitForChild("Lobby"):WaitForChild("Garage")
 local SprayPreview = require(Garage:WaitForChild("SprayPreview"))
 local KartShowcase = require(Garage:WaitForChild("KartShowcaseController"))
+local ShopAudio = require(script.Parent:WaitForChild("ShopAudio"))
 
 local ShopWheels = {}
 
@@ -60,13 +60,22 @@ local CRATE_ORDER = { "crate_basic", "crate_gold" }
 -- `rise` is a fraction of the CARD, which is a wide, short thing -- 0.02 of it is about five pixels
 -- and reads as nothing. 0.035 is the same motion at a size you can actually see on this shelf.
 local WHEEL_BOB = {
-	crate_basic = { rise = 0.035, period = 2.1, tilt = 5 },
-	crate_gold = { rise = 0.035, period = 2.1, tilt = -5, phase = 0.5 },
+	crate_basic = { rise = 0.035, period = 3.8, tilt = 5 },
+	crate_gold = { rise = 0.035, period = 3.8, tilt = -5, phase = 0.5 },
 }
 local SHEEN_PULSE, SHEEN_PERIOD = 1.05, 3.2
 -- Authored button order per card. A Volts tier is ONE request carrying a quantity, not N requests: the
--- server rate-limits buys, so an eight-tap loop would be throttled halfway through.
-local BULK_TIERS = { 1, 3, 8 }
+-- server rate-limits buys, so a five-tap loop would be throttled halfway through.
+--
+-- PER CRATE, because the two wheels are priced by different tables and neither may invent a tier the
+-- other one has. The Volts tiers must be the ones ItemShopConfig actually discounts (and inside
+-- ShopService's MAX_QTY, which clamps silently -- a card offering 8 charged for 5); the Robux tiers must
+-- be the ones with a dashboard product behind them, since a quantity cannot ride a purchase prompt.
+local BULK_TIERS: { [string]: { number } } = {
+	crate_basic = { 1, 3, 5 },
+	crate_gold = { 1, 3, 8 },
+}
+local DEFAULT_TIERS = { 1, 3, 5 }
 -- The authored "+N more" tile. Kept in the art but never shown: the row cycles through the whole pool
 -- now, so there is nothing left over for it to stand for. Named here so it stays out of the ranking.
 local EXTRA_TILE = "AdditionalSlots"
@@ -88,18 +97,39 @@ local CRATE_PRODUCT: { [string]: { [number]: string } } = {
 	},
 }
 
-local BUY_MOTION = { hover = 1.08, press = 0.92, wobble = 6 }
+-- The authored chip's own currency mark, where the art carries one. Both wheels' chips used to be a
+-- lone text slot that IconBadge had to park a bolt inside; the Basic card's now ships an `Icon`
+-- ImageLabel beside its price under the chip's own layout. Where that exists it IS the mark -- prefixing
+-- as well puts a second bolt a few pixels off the first.
+local function markOf(chip: GuiObject): ImageLabel?
+	local icon = chip:FindFirstChild("Icon")
+	return if icon and icon:IsA("ImageLabel") then icon else nil
+end
+
+-- Deliberately RESTRAINED. These chips sit three-across under a UIListLayout, so a big hover shoves
+-- their neighbours every time the pointer crosses one, and the wobble that reads as playful on a lone
+-- card reads as the row shaking when there are six of them. The press is the only part a player needs
+-- to feel; hover just has to say "this one".
+local BUY_MOTION = { hover = 1.03, press = 0.96, wobble = 0 }
 -- Bigger than the buy chips': a pip is a small tile in a row of seven, and it has to lift out of its
 -- neighbours to read as the thing under the pointer.
 local PIP_MOTION = { hover = 1.14, press = 0.95, wobble = 8 }
-local DIM = 0.55 -- unaffordable tier
--- Chip motion: a light crosses the price, and the ramp behind it drifts. Staggered by tier so the row
--- lights left to right instead of flashing as one bar.
-local CHIP_GLEAM_GAP = 3.4
-local CHIP_SHINE = { amount = 0.22, period = 3.1 }
-local TOP_TIER_PULSE, TOP_TIER_PERIOD = 1.05, 1.9
+-- Chip motion: the ramp behind the price drifts, and nothing touches the price itself. Staggered by
+-- tier so the row lights left to right instead of flashing as one bar.
+local CHIP_SHINE = { amount = 0.1, period = 4.8 }
+-- The top tier's halo BREATHES rather than pumping: it is a hint about which chip is the value pick,
+-- and at 1.05 on a two-second cycle it was the busiest thing on a card that already floats its wheel.
+local TOP_TIER_PULSE, TOP_TIER_PERIOD = 1.02, 3.4
 
-type Tier = { chip: GuiObject, qty: number, label: TextLabel?, count: TextLabel?, product: string?, affordable: boolean? }
+type Tier = {
+	chip: GuiObject,
+	qty: number,
+	label: TextLabel?,
+	count: TextLabel?,
+	mark: ImageLabel?,
+	markArt: string?, -- the image the art shipped the mark with, which Volts keeps
+	product: string?,
+}
 type Pip = { gradients: { UIGradient }, phase: number }
 type Slot = {
 	card: GuiObject,
@@ -121,7 +151,12 @@ local motionStops: { () -> () } = {}
 local animating = false
 -- Which drop each pip's hit button currently points at. The handler reads this rather than closing
 -- over a drop, so a repaint re-aims the same button instead of stacking another connection on it.
-local pipRoute: { [GuiButton]: any } = {}
+--
+-- WEAK KEYS, for the same reason warnedNoOverlay below has them: this is keyed by authored buttons and
+-- is never cleared (bind() clears `slots` and `pendingSprays`, not this -- it can't, because the
+-- entries are what stop a rebind stacking a second handler on the same pip). Strong keys would make it
+-- the one thing keeping a discarded panel's buttons alive.
+local pipRoute: { [GuiButton]: any } = setmetatable({}, { __mode = "k" }) :: any
 -- Weak keys: the cards belong to the authored panel, and this must not be what keeps a rebound one alive.
 local warnedNoOverlay: { [GuiObject]: boolean } = setmetatable({}, { __mode = "k" }) :: any
 -- Spray cans are mounted on first OPEN, not at bind. SprayPreview frames the can off the host's
@@ -135,16 +170,26 @@ local laidOut = false
 -- out to the card's own child, so wrapping the art (in a CanvasGroup, say) moves the whole wrapper
 -- instead of sliding the image around inside its own buffer -- and doesn't silently stop the float,
 -- which is exactly what a direct FindFirstChild("Icon") did the first time the art was re-nested.
+-- The card's own sub-ROWS, which are never the wheel however they are authored. Both carry `Icon`
+-- images of their own now -- the buy chips wear a currency mark, the drop pips wear the drop -- and a
+-- recursive FindFirstChild("Icon") returns whichever comes first in CHILD ORDER, not whichever is the
+-- art. On the Basic Wheel `Buttons` is authored before `CanvasGroup`, so the search found BuyTier1's
+-- Volt bolt, walked back out to `Buttons`, and floated the three buy buttons up and down while the
+-- wheel itself sat still. The Golden Wheel was correct only because its `Buttons` happens to be last.
+local NOT_WHEEL = { Buttons = true, Items = true }
+
+-- What actually floats on a card: the card's own child that IS the Icon, or wraps it. Still found by
+-- containment rather than by a fixed path, so wrapping the art (in a CanvasGroup, say) moves the whole
+-- wrapper instead of sliding the image around inside its own buffer -- that part was always the point.
 local function wheelArt(card: GuiObject): GuiObject?
-	local icon = card:FindFirstChild("Icon", true)
-	if not icon then
-		return nil
+	for _, child in card:GetChildren() do
+		if child:IsA("GuiObject") and not NOT_WHEEL[child.Name] then
+			if child.Name == "Icon" or child:FindFirstChild("Icon", true) then
+				return child
+			end
+		end
 	end
-	local node: Instance = icon
-	while node.Parent and node.Parent ~= card do
-		node = node.Parent
-	end
-	return if node:IsA("GuiObject") then node else nil
+	return nil
 end
 
 local function guiChildren(parent: Instance): { GuiObject }
@@ -270,7 +315,10 @@ local function previewDrops(crateId: string)
 end
 
 -- Authored tiles numbered by RANK -- the drop pips are Slot1..SlotN (1 wears the rarest drop, the last
--- one the commonest) and the buy chips are Buy1..BuyN in BULK_TIERS order. Sorted on that number rather
+-- one the commonest) and the buy chips are BuyTier1..BuyTierN in BULK_TIERS order. TIER, not quantity:
+-- the chips were called Buy1/Buy2/Buy3, which reads as "buy two" on a card whose second tier sells
+-- THREE -- and a duplicated Buy2 (three chips, one name) silently scrambled which chip charged what,
+-- because every one of them ranked the same. Sorted on that number rather
 -- than taken in child order: the rows lay out on LayoutOrder and every tile ships 0, so ties fall back
 -- to the order the designer happened to add them in, which is neither the authored numbering nor stable
 -- across an edit. Stamping the rank as the LayoutOrder is what makes the row read in its own order.
@@ -281,11 +329,19 @@ end
 local function rankedTiles(holder: Instance, mirrored: boolean?): ({ GuiObject }, GuiObject?)
 	local ranked: { { node: GuiObject, rank: number } } = {}
 	local extra: GuiObject? = nil
+	local seen: { [number]: string } = {}
 	for _, child in guiChildren(holder) do
 		local rank = tonumber(string.match(child.Name, "(%d+)$"))
 		if child.Name == EXTRA_TILE then
 			extra = child
 		elseif rank then
+			-- Duplicating a tile in Studio and not renaming it is the easy mistake, and it is SILENT:
+			-- two chips ranked the same sort arbitrarily, so the one drawn as x8 can be the one that
+			-- charges for x1. Said out loud rather than guessed at -- the row still draws.
+			if seen[rank] then
+				warn(`[ShopWheels] {holder.Parent and holder.Parent.Name} has two tiles ranked {rank} ({seen[rank]} and {child.Name}); rename one or they swap`)
+			end
+			seen[rank] = child.Name
 			table.insert(ranked, { node = child, rank = rank })
 		end
 	end
@@ -343,18 +399,19 @@ local BAND_ORDER = {
 	{ rarity = "Rare", skins = false },
 }
 
--- A lane turns its whole band over in about this long WHATEVER the band's size, which is the point:
--- the seven epic skins flick past while the two mythics sit still long enough to be looked at. One
--- shared period would either race through the mythics or freeze the epics.
-local BAND_CYCLE = 40
-local DWELL_MIN, DWELL_MAX = 5, 18
+-- Mythic is the one band a player stops to READ -- it is what the wheel is being bought for -- so its
+-- lane holds its drop long enough to be looked at and named. Every other band shares ONE dwell: a
+-- per-band period sized off how many members it had made the row tick at four different rates at once,
+-- which read as noise rather than as a strip turning over.
+local MYTHIC_DWELL = 17
+local BAND_DWELL = 6
 
 type Lane = { tile: GuiObject, rows: { any }, at: number, dwell: number, nextAt: number }
 
 -- One lane per tile. Bands are taken in ladder order and the empty ones drop out, so the Exclusive
 -- Wheel -- which has no sprays at all -- starts its row at the skins instead of showing three blanks.
 local function lanesFor(rows: { any }, tiles: { GuiObject }): { Lane }
-	local pools: { { any } } = {}
+	local pools: { { rarity: string, members: { any } } } = {}
 	for _, band in BAND_ORDER do
 		local members = {}
 		for _, row in rows do
@@ -363,7 +420,7 @@ local function lanesFor(rows: { any }, tiles: { GuiObject }): { Lane }
 			end
 		end
 		if #members > 0 then
-			table.insert(pools, members)
+			table.insert(pools, { rarity = band.rarity, members = members })
 		end
 	end
 	-- Fewer bands than tiles: the spare tiles go to whichever band is most crowded, and that band then
@@ -371,8 +428,8 @@ local function lanesFor(rows: { any }, tiles: { GuiObject }): { Lane }
 	local shares = table.create(#pools, 1)
 	for _ = 1, #tiles - #pools do
 		local best, bestScore = 0, 0
-		for i, members in pools do
-			local score = #members / (shares[i] + 1)
+		for i, pool in pools do
+			local score = #pool.members / (shares[i] + 1)
 			if score > bestScore then
 				best, bestScore = i, score
 			end
@@ -384,21 +441,21 @@ local function lanesFor(rows: { any }, tiles: { GuiObject }): { Lane }
 	end
 
 	local lanes: { Lane } = {}
-	for i, members in pools do
+	for i, pool in pools do
 		for j = 1, shares[i] do
 			local tile = tiles[#lanes + 1]
 			if not tile then
 				break
 			end
 			local slice = {}
-			for k = j, #members, shares[i] do
-				table.insert(slice, members[k])
+			for k = j, #pool.members, shares[i] do
+				table.insert(slice, pool.members[k])
 			end
 			table.insert(lanes, {
 				tile = tile,
 				rows = slice,
 				at = 1,
-				dwell = math.clamp(BAND_CYCLE / math.max(1, #slice), DWELL_MIN, DWELL_MAX),
+				dwell = if pool.rarity == "Mythic" then MYTHIC_DWELL else BAND_DWELL,
 				-- Staggered on the way in, or every lane whose dwell happens to divide evenly flips on
 				-- the same frame and the row reads as one board rather than seven.
 				nextAt = 0,
@@ -527,10 +584,68 @@ local function paintPips(slot: Slot): { Pip }
 	return painted
 end
 
+-- A lane turning over. The swap used to be a silent repaint on the theory that a reference strip should
+-- hold still to be read -- but a tile becoming a different tile between two blinks reads as a glitch,
+-- not as a wheel of prizes coming round. The motion is kept entirely INSIDE the tile: the frame holds
+-- its place in the row (it is under a UIListLayout, and nothing here may move it), and only its face
+-- turns over -- shrinking away, then swinging back up square with a spring, the odds label a beat
+-- behind it so the tile reassembles rather than appearing all at once.
+local SWAP_OUT = 0.1
+local SWAP_SHRINK, SWAP_TILT = 0.66, 16
+local SWAP_RISE, CHANCE_RISE = 12, 7
+local CHANCE_DELAY = 0.05
+local SWAP_SPRING = { 0.55, 5 }
+local HALO_POP = 1.22
+
+-- A spray's can is a real ViewportFrame, and a tree fade cannot touch the model inside it -- the can
+-- would sit solid inside a face that had otherwise gone. Those tiles turn over on scale alone.
+local function swapPip(slot: Slot, lane: Lane, index: number)
+	local tile = lane.tile
+	local face = tile:FindFirstChild("Main")
+	local row = lane.rows[lane.at]
+	if not (face and face:IsA("GuiObject")) then
+		slot.pips[index] = paintPip(tile, row, index) or slot.pips[index]
+		return
+	end
+	local chance = tile:FindFirstChild("Chance")
+	local glow = tile:FindFirstChild("Glow")
+
+	UIAnim.scaleTo(face, SWAP_SHRINK, SWAP_SPRING)
+	local fades = face:FindFirstChild("SprayViewport") == nil
+	if fades then
+		UIAnim.fadeTree(face, 1, SWAP_OUT)
+	end
+	if chance and chance:IsA("GuiObject") then
+		UIAnim.fadeTree(chance, 1, SWAP_OUT)
+	end
+	task.delay(SWAP_OUT, function()
+		if not tile.Parent then
+			return
+		end
+		slot.pips[index] = paintPip(tile, row, index) or slot.pips[index]
+		-- Move first, fade second: slideIn stamps the same generation the fade above rides, so it has to
+		-- own both halves of the return or the face is left parked at whatever alpha the fade reached.
+		-- Whether it fades back is decided by whether it faded OUT, never by what just landed in it: a
+		-- can arriving in a face that had gone to alpha 1 would be a tile that simply never comes back.
+		UIAnim.slideIn(face, Vector2.new(0, SWAP_RISE), {
+			scale = SWAP_SHRINK,
+			rotate = -SWAP_TILT,
+			preset = SWAP_SPRING,
+			skipFade = not fades,
+		})
+		if chance and chance:IsA("GuiObject") then
+			UIAnim.slideIn(chance, Vector2.new(0, CHANCE_RISE), { delay = CHANCE_DELAY, preset = SWAP_SPRING })
+		end
+		-- Scale, never transparency: the halo's opacity belongs to the pip's own hover lights, and a
+		-- flash tween racing those is what leaves one tile glowing after the pointer has left it.
+		if glow and glow:IsA("GuiObject") then
+			UIAnim.punch(glow, HALO_POP, SWAP_SPRING)
+		end
+	end)
+end
+
 -- ONE loop for the whole card, ticking lanes as their own dwell comes up rather than a thread each:
 -- seven timers that mostly have nothing to do is seven threads to leak when the panel closes.
--- The swap carries no motion. The row is a reference strip you read, and something popping or fading
--- on a timer pulls the eye off whatever the player was actually looking at.
 local function cyclePips(slot: Slot): () -> ()
 	local alive = true
 	task.spawn(function()
@@ -545,35 +660,13 @@ local function cyclePips(slot: Slot): () -> ()
 				if #lane.rows > 1 and now >= lane.nextAt then
 					lane.at = (lane.at % #lane.rows) + 1
 					lane.nextAt = now + lane.dwell
-					local pip = paintPip(lane.tile, lane.rows[lane.at], i)
-					if pip then
-						slot.pips[i] = pip
-					end
+					swapPip(slot, lane, i)
 				end
 			end
 		end
 	end)
 	return function()
 		alive = false
-	end
-end
-
--- Affordability is a look, not a lock: the button stays live so the server still answers, and the
--- refusal toast is what teaches the price. Greying it out silently would just look broken.
--- Robux tiers are never dimmed -- what a player has in Robux is not ours to know, and a chip greyed on
--- a guess would read as unavailable.
-local function paintAffordability(volts: number)
-	for _, slot in slots do
-		for _, tier in slot.buttons do
-			local total = ItemShopConfig.totalCostOf(slot.crateId, tier.qty)
-			local canAfford = tier.product ~= nil or total == nil or volts >= total
-			-- Only on a change: Volts ticks on every earn, and re-firing a fade each tick restarts it
-			-- mid-flight and parks the chip at whatever alpha it had reached.
-			if tier.affordable ~= canAfford then
-				tier.affordable = canAfford
-				UIAnim.fadeTree(tier.chip, if canAfford then 0 else DIM, 0.12)
-			end
-		end
 	end
 end
 
@@ -623,15 +716,35 @@ local function paintPrices()
 			end
 			if tier.label then
 				local label = tier.label :: TextLabel
+				-- Robux is the ENGINE GLYPH welded to the digits, the same Money.robux() every other price
+				-- in the game prints: a texture stamped into a fabricated mark is Roblox's old flat icon
+				-- blown up to line height, and it read as a different button to the bundles beside it.
+				-- Volts keeps its authored mark, because the chips ship one. The tier's own total, never
+				-- unit x qty: three wheels are 139, not 147.
+				local text: string, image: string?, glyph: string?
 				if tier.product then
-					-- Robux rides Roblox's own inline glyph, so it needs no mark parked beside it.
-					IconBadge.prefix(label, nil, nil, if price then Money.robux(price) else "…")
+					text = if price then Money.robux(price) else "…"
 				elseif cost then
-					-- The tier's own total, never unit x qty: three wheels are 139, not 147.
-					IconBadge.prefix(label, IconConfig.VOLTS, IconConfig.VOLTS_GLYPH,
-						Money.comma(ItemShopConfig.totalCostOf(slot.crateId, tier.qty) or 0))
+					text = Money.comma(ItemShopConfig.totalCostOf(slot.crateId, tier.qty) or 0)
+					image, glyph = IconConfig.VOLTS, IconConfig.VOLTS_GLYPH
 				else
-					IconBadge.prefix(label, nil, nil, "—")
+					text = "—"
+				end
+				-- The chip's OWN mark where the art has one, and only otherwise does IconBadge park one
+				-- inside the label -- two marks a few pixels apart is a smear, not a price.
+				local mark = tier.mark
+				if mark and image then
+					-- The chip's OWN upload restored, not IconConfig's stamped over it: the two bolts are
+					-- different art, and painting one card's over the other is the drift IconConfig exists
+					-- to prevent.
+					mark.Image = tier.markArt or image
+					mark.Visible = true
+					IconBadge.prefix(label, nil, nil, text)
+				else
+					if mark then
+						mark.Visible = false
+					end
+					IconBadge.prefix(label, image, glyph, text)
 				end
 			end
 		end
@@ -646,10 +759,6 @@ local function paintPrices()
 			end
 		end
 	end
-end
-
-function ShopWheels.refresh(volts: number)
-	paintAffordability(volts)
 end
 
 -- The storefront is a round trip and can be republished under an open panel, so prices are painted on
@@ -708,12 +817,16 @@ function ShopWheels.setActive(on: boolean)
 
 		local top = slot.buttons[#slot.buttons]
 		for index, tier in slot.buttons do
-			-- gleam over shine on the price: the chip's own ramp is the green that says "buy", and
-			-- sliding it turns the pill a different colour rather than lighting the number.
-			local stop = UIAnim.gleam(tier.label, { gap = CHIP_GLEAM_GAP, delay = index * 0.45 })
-			table.insert(motionStops, stop)
-			local plate = tier.chip:FindFirstChild("Background")
-			local ramp = plate and plate:FindFirstChildOfClass("UIGradient")
+			-- NOTHING ON THE PRICE ITSELF. The gleam that used to cross it rides a white copy of the
+			-- label parented underneath, and a moving band over a number the player is trying to read
+			-- looks like the text is glitching rather than catching light. The chip's own plate carries
+			-- the motion instead -- it is a surface, and light belongs on surfaces.
+			local plate = tier.chip:FindFirstChild("Background", true)
+			-- ...or the chip's own ramp, where the art paints the button itself rather than a plate behind
+			-- it. Its DIRECT gradient only: the price label carries an `Equip` ramp, and sliding that is
+			-- the moving-band-over-a-number look this deliberately avoids.
+			local ramp = (plate and plate:FindFirstChildOfClass("UIGradient"))
+				or tier.chip:FindFirstChildOfClass("UIGradient")
 			if ramp then
 				local opts = table.clone(CHIP_SHINE) :: any
 				opts.phase = index * 0.31
@@ -721,7 +834,7 @@ function ShopWheels.setActive(on: boolean)
 			end
 			-- The biggest tier is the value pick, and the only one that says so: its halo breathes so
 			-- the eye lands there first without a second badge on an already busy card.
-			local halo = if tier == top then tier.chip:FindFirstChild("Glow") else nil
+			local halo = if tier == top then tier.chip:FindFirstChild("Glow", true) else nil
 			if halo and halo:IsA("GuiObject") then
 				table.insert(motionStops, UIAnim.pulse(halo, TOP_TIER_PULSE, TOP_TIER_PERIOD))
 			end
@@ -761,7 +874,10 @@ function ShopWheels.bind(section: GuiObject, hooks: Hooks?)
 		end
 
 		local wheel = wheelArt(card)
-		local wheelIcon = card:FindFirstChild("Icon", true)
+		-- The image INSIDE the wrapper the line above resolved, never another `Icon` from somewhere else
+		-- on the card: this is the node the bob BANKS, and asking the card again would tilt a buy chip's
+		-- currency mark on the Basic Wheel for exactly the reason NOT_WHEEL exists.
+		local wheelIcon = wheel and (if wheel.Name == "Icon" then wheel else wheel:FindFirstChild("Icon", true))
 		local sheen = card:FindFirstChild("Shine")
 		if not wheel then
 			warn(`[ShopWheels] {card.Name} has no Icon anywhere under it; its wheel will not float`)
@@ -790,18 +906,25 @@ function ShopWheels.bind(section: GuiObject, hooks: Hooks?)
 		}
 
 		local buttons = card:FindFirstChild("Buttons")
+		local tiers = BULK_TIERS[crateId] or DEFAULT_TIERS
 		for tierIndex, chip in (if buttons then (rankedTiles(buttons)) else {}) do
-			local qty = BULK_TIERS[tierIndex]
-			local hit = chip:FindFirstChild("Main")
+			local qty = tiers[tierIndex]
+			-- The chip may BE the button (both cards author it that way now) or wrap one called `Main`.
+			-- Asking only for `Main` bound nothing at all: no handler, no price, every count stuck on the
+			-- designer's "x1" -- which is exactly what "the wheels do nothing when you press them" was.
+			local hit = if chip:IsA("GuiButton") then chip else chip:FindFirstChild("Main", true)
 			if not (qty and hit and hit:IsA("GuiButton")) then
 				chip.Visible = qty ~= nil
 				continue
 			end
-			local label = chip:FindFirstChild("Title")
-			local count = chip:FindFirstChild("BuyCount")
+			-- Searched DEEP, and the price slot under either authored name: the Golden card calls it
+			-- `Title` and the Basic one `Price`, and the counts hang inside a Folder.
+			local label = chip:FindFirstChild("Title", true) or chip:FindFirstChild("Price", true)
+			local count = chip:FindFirstChild("BuyCount", true)
+			local mark = markOf(chip)
 			local product = if products then products[qty] else nil
 
-			local glow = chip:FindFirstChild("Glow")
+			local glow = chip:FindFirstChild("Glow", true)
 			UIAnim.bindButton(hit, {
 				target = chip,
 				hover = BUY_MOTION.hover,
@@ -815,7 +938,8 @@ function ShopWheels.bind(section: GuiObject, hooks: Hooks?)
 				-- this is for the frame between the policy landing and the panel repainting.
 				if PolicyConfig.restricted(Players.LocalPlayer) then
 					UIAnim.punch(chip, 0.94)
-					Notice.fail(PolicyConfig.REFUSAL_TITLE, PolicyConfig.REFUSAL_BODY)
+					ShopAudio.denied()
+					Notice.fail(PolicyConfig.REFUSAL_TITLE, PolicyConfig.REFUSAL_BODY, { icon = IconConfig.LOCK })
 					return
 				end
 				UIAnim.punch(chip, 1.1)
@@ -837,6 +961,8 @@ function ShopWheels.bind(section: GuiObject, hooks: Hooks?)
 				qty = qty,
 				label = if label and label:IsA("TextLabel") then label else nil,
 				count = if count and count:IsA("TextLabel") then count else nil,
+				mark = mark,
+				markArt = if mark then mark.Image else nil,
 				product = product,
 			})
 		end

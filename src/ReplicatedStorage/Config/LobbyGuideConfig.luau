@@ -35,6 +35,11 @@ LobbyGuideConfig.ShopItem = "MiniMode"
 -- take. Must stay >= the MiniMode Volts price in PriceConfig.
 LobbyGuideConfig.MinVolts = 50
 
+-- Once the purchase lands the wall is a dead end, so the guide points at the panel's close plate and
+-- then closes it itself this many seconds later. A first-timer who does not recognise the X still
+-- ends up back in the lobby where the next beat's arrow is.
+LobbyGuideConfig.ShopCloseDelay = 4
+
 export type Step = {
 	id: string,
 	-- Resolved with Workspace:FindFirstChild(landmark, true). `part` names the descendant BasePart to

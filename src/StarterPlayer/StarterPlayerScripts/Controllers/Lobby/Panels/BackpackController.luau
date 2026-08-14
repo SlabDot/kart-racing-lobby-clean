@@ -14,6 +14,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Shared = ReplicatedStorage.Scripts
 local Config = ReplicatedStorage.Config
 local Network = require(Shared.Network)
+local IconConfig = require(Config.IconConfig)
 local ItemConfig = require(Config.ItemConfig)
 local RarityConfig = require(Config.RarityConfig)
 
@@ -22,6 +23,7 @@ local DataController = require(Controllers.DataController)
 local ItemDetailController = require(script.Parent.ItemDetailController)
 local SharedUI = Controllers:WaitForChild("Shared")
 local UIAnim = require(SharedUI:WaitForChild("UIAnim"))
+local RarityPaint = require(SharedUI:WaitForChild("RarityPaint"))
 local HudScale = require(SharedUI:WaitForChild("HudScale"))
 local UI = require(SharedUI:WaitForChild("UI"))
 local MenuManager = require(SharedUI:WaitForChild("MenuManager"))
@@ -70,11 +72,21 @@ local function pathTo(root: Instance?, ...): any
 	return node
 end
 
--- The authored slot ships two states differing only in stroke brightness: Selected reads as a lit
--- slot (a held item), Unselected as a dim empty one.
+-- The slot MAY ship two states differing only in stroke brightness: Selected reads as a lit slot (a
+-- held item), Unselected as a dim empty one. Flattened art has neither and is its own face — asking
+-- for a state that was never drawn is what the panel used to die on.
+local FLAT_EMPTY_FADE = 0.35 -- what an empty slot loses, standing in for the Unselected state
+
 local function stateFrame(slot: Frame, filled: boolean): Frame
-	local on = slot:FindFirstChild(if filled then "Selected" else "Unselected") :: Frame
-	local off = slot:FindFirstChild(if filled then "Unselected" else "Selected") :: Frame
+	local on = slot:FindFirstChild(if filled then "Selected" else "Unselected") :: Frame?
+	local off = slot:FindFirstChild(if filled then "Unselected" else "Selected") :: Frame?
+	if not (on and off) then
+		local stroke = slot:FindFirstChildWhichIsA("UIStroke")
+		if stroke and not filled then
+			stroke.Transparency = math.min(1, stroke.Transparency + FLAT_EMPTY_FADE)
+		end
+		return slot
+	end
 	on.Visible = true
 	off.Visible = false
 	return on
@@ -88,15 +100,13 @@ local function fillSlot(face: Frame, itemId: string, item, qty: number)
 	-- stroke wears, rather than one flat rarity colour -- a Legendary wheel in the bag should read as
 	-- the same Legendary the garage and the crate preview show. Colour goes to white underneath: a
 	-- UIGradient multiplies it, so a tint left on there darkens every stop it passes under.
-	local stroke = face:FindFirstChildWhichIsA("UIStroke")
-	if stroke then
-		local art = RarityConfig.cardArt(item.rarity)
-		stroke.Color = Color3.new(1, 1, 1)
-		local ramp = stroke:FindFirstChildOfClass("UIGradient") or Instance.new("UIGradient")
-		ramp.Color = art.rim
-		ramp.Rotation = art.rimRotation
-		ramp.Parent = stroke
-	end
+	-- Still, unlike the same ramp on a word or a row: a bag of eight slots all crawling at once reads as
+	-- the grid being alive rather than as eight tiers.
+	RarityPaint.ramp(face:FindFirstChildWhichIsA("UIStroke"), item.rarity, {
+		rotation = RarityConfig.CARD_ROTATION,
+		ensure = true,
+		scroll = false,
+	})
 
 	-- Real art where the item has some, the emoji where it doesn't -- so the authored ImageLabel is
 	-- either the picture itself or the frame the glyph sits in, never both.
@@ -202,8 +212,10 @@ local function paint()
 		slot.Visible = true
 		local e = list[i]
 		local face = stateFrame(slot, e ~= nil)
-		local icon = face:FindFirstChild("ItemIcon") :: ImageLabel
-		icon.Image = ""
+		local icon = face:FindFirstChild("ItemIcon") :: ImageLabel?
+		if icon then
+			icon.Image = ""
+		end
 		if e then
 			fillSlot(face, e.id, e.item, e.qty)
 		end
@@ -257,7 +269,7 @@ function BackpackController.OpenForGift(userId: number, name: string)
 	end
 	if #entries() == 0 then
 		giftTo = nil
-		Notice.fail("Nothing to gift yet", "Crates, consumables and materials can be sent")
+		Notice.fail("Nothing to gift yet", "Crates, consumables and materials can be sent", { icon = IconConfig.GIFT })
 		return
 	end
 	if BackpackController.IsOpen() then
@@ -317,7 +329,7 @@ function BackpackController:Init()
 	-- "panel" group: opening any other panel closes this one (and X closes it).
 	MenuManager.register("Backpack", {
 		group = "panel",
-		roots = { panel :: GuiObject }, -- so an exclusive can't hand it back after we've closed it
+		roots = { panel :: Instance }, -- so an exclusive can't hand it back after we've closed it
 		modal = true,
 		freeze = false, -- a lobby overlay: keep walking while you read it
 		setOpen = function(on)
@@ -335,10 +347,14 @@ function BackpackController:Start()
 		return
 	end
 
-	local close = pathTo(holder, "Header", "Close") :: GuiButton?
-	if close then
-		UIAnim.bindButton(close)
-		close.Activated:Connect(closeSelf)
+	-- The X is drawn art with a transparent hit button laid over it, so the button drives and the
+	-- plate is what reacts. Close itself is only clickable on the older art where it IS the button.
+	local close = pathTo(holder, "Header", "Close") :: GuiObject?
+	local closeHit = close and (close:FindFirstChildWhichIsA("GuiButton")
+		or (if close:IsA("GuiButton") then close else nil))
+	if close and closeHit then
+		UIAnim.bindButton(closeHit, { target = close })
+		closeHit.Activated:Connect(closeSelf)
 	else
 		warn("[Backpack] Header.Close missing; panel can only be closed from outside")
 	end

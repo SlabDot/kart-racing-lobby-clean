@@ -33,6 +33,7 @@ local CameraKit = Import("CameraKit")
 local CameraFov = Import("CameraFov")
 local CameraShake = Import("CameraShake")
 local CameraPunch = Import("CameraPunch")
+local Log = Import("Scripts/Log")
 
 local KartCamera = {}
 
@@ -757,9 +758,9 @@ local function step(dt: number)
 
 	local finalLookAt = lookAt:Lerp(focus, blend)
 
-	if LOG_CAMERA then
-		print(string.format("[CAMERA] yaw=%.3f sm=%.3f d=%.3f pos=(%.1f,%.1f,%.1f)",
-			yaw, Sm.yaw, Sm.yaw - prevYaw, camPos.X, camPos.Y, camPos.Z))
+	if LOG_CAMERA and Log.isVerbose() then
+		Log.printf("[CAMERA] yaw=%.3f sm=%.3f d=%.3f pos=(%.1f,%.1f,%.1f)",
+			yaw, Sm.yaw, Sm.yaw - prevYaw, camPos.X, camPos.Y, camPos.Z)
 	end
 	prevYaw = Sm.yaw
 

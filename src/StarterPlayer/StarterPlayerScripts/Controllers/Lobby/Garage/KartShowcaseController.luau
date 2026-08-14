@@ -27,6 +27,7 @@ local Shared = ReplicatedStorage.Scripts
 local Config = ReplicatedStorage.Config
 local Network = require(Shared.Network)
 local KartConfigs = require(Shared.Kart.Config.KartConfigs)
+local DriverSeat = require(Shared.Kart.Util.DriverSeat)
 local KartSkinConfig = require(Config.KartSkinConfig)
 local KartShopConfig = require(Config.KartShopConfig)
 local RarityConfig = require(Config.RarityConfig)
@@ -51,6 +52,8 @@ local GarageHud = require(script.Parent:WaitForChild("GarageHud"))
 local GarageRefresh = require(script.Parent:WaitForChild("GarageRefresh"))
 local GarageNav = require(script.Parent:WaitForChild("GarageNav"))
 local GarageTiles = require(script.Parent:WaitForChild("GarageTiles"))
+local GarageNew = require(script.Parent:WaitForChild("GarageNew"))
+local Log = require(Shared.Log)
 local GarageActions = require(script.Parent:WaitForChild("GarageActions"))
 local GarageUnlock = require(script.Parent:WaitForChild("GarageUnlock"))
 local PlayerState = require(Controllers:WaitForChild("Shared"):WaitForChild("PlayerState"))
@@ -86,6 +89,14 @@ local function pinHumanoid(char: Model?)
 	if not hum then
 		return
 	end
+	-- The kart mount already froze this rider and holds their real speed, so there is nothing here to
+	-- pin — and pinning anyway is what bricked players: the garage opened from training (M) captured the
+	-- mount's zeroes as "the original", and leaving training (L) while it was open wrote them back over
+	-- the speed the unmount had just restored. WalkSpeed 0 in the lobby, and reopening the garage only
+	-- captured the zero again.
+	if DriverSeat.mountHolds(hum) then
+		return
+	end
 	pinned = { hum = hum, walk = hum.WalkSpeed, jumpPower = hum.JumpPower, jumpHeight = hum.JumpHeight }
 	hum.WalkSpeed = 0
 	-- Both, because which one the humanoid obeys is Workspace.CharacterUseJumpPower; writing the
@@ -115,8 +126,9 @@ local function setCharacterPinned(on: boolean)
 	local held = pinned
 	pinned = nil
 	-- Only if it is still the character we froze: a respawn we somehow missed already gave the player a
-	-- humanoid with its own speed, and writing ours onto it would be the restore doing the damage.
-	if held and held.hum.Parent then
+	-- humanoid with its own speed, and writing ours onto it would be the restore doing the damage. Same
+	-- for a rider who has since mounted a kart — the mount owns the humanoid now and restores it itself.
+	if held and held.hum.Parent and not DriverSeat.mountHolds(held.hum) then
 		held.hum.WalkSpeed = held.walk
 		held.hum.JumpPower = held.jumpPower
 		held.hum.JumpHeight = held.jumpHeight
@@ -226,6 +238,17 @@ local function buildRosters()
 	GarageShowroom.setRoster(S.roster)
 end
 
+-- "Is this Open still the one the game wants?" Asked at EVERY claim boundary in the setup below, not
+-- once at the top of it: the room is built across a dozen yields, and a close landing in any of those
+-- gaps tore it down while this thread carried on RE-taking the camera, the lighting and the showcase
+-- context behind it. That is the wedge — MenuManager flagged shut, the garage on screen, and no path
+-- left that could close it (close() early-returns on a menu it already has down).
+-- The registry is in here for the same reason: `sessionGen` only moves for a Close that reached the
+-- controller, and a close can also be one that no-oped on its own guards.
+local function staleOpen(gen: number): boolean
+	return gen ~= sessionGen or not open or not MenuManager.isOpen("Garage")
+end
+
 function KartShowcaseController.Open()
 	if open then
 		return
@@ -236,6 +259,14 @@ function KartShowcaseController.Open()
 	-- Before anything reads a roster: awaitResolved sizes the podium ring against it, and the tiles and
 	-- the focus index are both built off it further down.
 	buildRosters()
+	do
+		local n = 0
+		for _ in GarageNew.unseen() do
+			n += 1
+		end
+		Log.printf("[NewDots] ===== GARAGE OPEN ===== %d unseen cosmetic(s); karts=%d abilities=%d",
+			n, #S.roster, #S.abilityRoster)
+	end
 	-- Read BEFORE the GarageState fire below: that is what moves the zone, and after it the answer is
 	-- whatever the showroom itself caused.
 	openedInTraining = PlayerState.isTraining()
@@ -248,6 +279,26 @@ function KartShowcaseController.Open()
 	Network:FireServer("GarageState", true) -- ZoneService flips us to the Garage zone
 	task.spawn(function()
 		local tk = ScreenFade.fadeOut()
+		-- Did we get as far as taking anything? `S.card.held` cannot answer it: a Close that landed
+		-- mid-setup has already cleared it, and this thread may have re-claimed since.
+		local claimed = false
+		-- The one way out of the setup below. Hands back whatever this session took and reveals.
+		local function standDown()
+			if gen ~= sessionGen and open then
+				ScreenFade.fadeIn(0.25, tk) -- a NEWER open owns the room; it tears down what we took
+				return
+			end
+			if claimed then
+				S.card.held = true -- re-took what a Close let go of; releaseGarage has to see it
+			else
+				-- The zone was claimed before this thread even started (GarageState above) and only
+				-- releaseGarage gives it back — so a stand-down that never got as far as the room still
+				-- has to, or the server leaves us InGarage with no garage.
+				Network:FireServer("GarageState", false)
+			end
+			KartShowcaseController.releaseGarage() -- no-op if we never claimed: won't re-run a teardown
+			ScreenFade.fadeIn(0.25, tk)
+		end
 		-- Everything below runs under black and holds real resources (a camera claim, a
 		-- ReplicationFocus pin, cloned podium karts). A throw used to abandon all three AND leave the
 		-- screen black, so keep the fade-in and the teardown outside the protected body.
@@ -256,8 +307,8 @@ function KartShowcaseController.Open()
 			-- RequestStreamAroundAsync and ReplicationFocus are server-only, so doing it here was a
 			-- no-op swallowed by a pcall. We only wait for the result.
 			GarageShowroom.awaitResolved(6)
-			if gen ~= sessionGen then -- closed (or re-opened) during the fade-out
-				ScreenFade.fadeIn(0.25, tk)
+			if staleOpen(gen) then -- closed (or re-opened) during the fade-out
+				standDown()
 				return
 			end
 			if not GarageShowroom.isUsable() then
@@ -274,6 +325,7 @@ function KartShowcaseController.Open()
 			-- first of them: everything below can throw, and the recovery path has to be able to let go
 			-- of whatever got as far as being acquired.
 			S.card.held = true
+			claimed = true
 			GarageAudio.holdMusic(true)
 			setCharacterPinned(true)
 			-- Snapshot ownership as it stands NOW: everything the profile already holds (and anything
@@ -295,11 +347,8 @@ function KartShowcaseController.Open()
 			-- build() yields, and a panel opening over us tears the room down while it does. Anything
 			-- past this line CLAIMS things (the showcase context, the camera), so re-claiming them for a
 			-- session that is already over is what stranded the lobby under the garage camera.
-			if gen ~= sessionGen then
-				if not open then
-					KartShowcaseController.releaseGarage() -- hands back whatever we got as far as taking
-				end -- a NEWER open owns the room now; it will tear down what we claimed
-				ScreenFade.fadeIn(0.25, tk)
+			if staleOpen(gen) then
+				standDown()
 				return
 			end
 			UI.setContext("showcase", true, "Garage")
@@ -360,6 +409,14 @@ function KartShowcaseController.Open()
 					GarageNav.enterSub("paint")
 					previewSpray(target.id)
 				end
+			end
+			-- The LAST word, and the one the wedge needed: every claim above (the showcase context, the
+			-- room camera, the screen) happened after the check further up, across yields of its own. If
+			-- the answer changed while we were dressing the room, hand it all back instead of revealing a
+			-- garage the registry has down as shut.
+			if staleOpen(gen) then
+				standDown()
+				return
 			end
 			ScreenFade.fadeIn(0.18, tk) -- reveal the dolly-in + HUD rise
 		end)
@@ -512,12 +569,39 @@ function KartShowcaseController:Init()
 		end,
 	})
 
+	-- THE INVARIANT FROM OUR SIDE. MenuManager guarantees "open menu => on screen"; the other half —
+	-- "closed menu => nothing held" — is ours, because this room is built across a dozen yields that the
+	-- registry cannot see into. A close landing in one of them left the registry shut and the camera,
+	-- lighting and showcase context taken, and close() refuses a menu it already has down: the player is
+	-- stuck in a garage nothing can leave. The checks in Open cover the paths we know of; this covers the
+	-- rest. Not silent — a heal here means one of those checks missed.
+	local HEAL_DELAY = 2 -- longer than the close fade + its teardown, short enough to beat a stuck player
+	MenuManager.observe(function(id, isOpen)
+		if id ~= "Garage" or isOpen then
+			return
+		end
+		task.delay(HEAL_DELAY, function()
+			if MenuManager.isOpen("Garage") or not (open or S.card.held) then
+				return
+			end
+			warn("[KartShowcase] registry has the garage shut while it is still held — tearing down")
+			KartShowcaseController.Close()
+		end)
+	end)
+
 	buildRosters() -- pads pair 1:1 with roster; the scene reads it to place karts
 	GarageShowroom.init() -- bind KartTemplates + make the live holder
 
 	-- resolvePads() is deferred to Open() via GarageShowroom.ensureResolved(): the room is far from spawn and
 	-- StreamingEnabled means it isn't replicated to the client at Init time.
 	GarageHud.build()
+	-- KartsGarage is a screen of its own, so an exclusive context blanks it whole and hands it back when
+	-- it clears — the 2D garage sitting over the race you were pulled into. Added here rather than at
+	-- register: GarageHud.build waits on the authored screen, and holding the registration behind that
+	-- wait would leave the M prompt opening nothing.
+	if S.screen then
+		MenuManager.addRoots("Garage", { S.screen :: Instance })
+	end
 end
 
 function KartShowcaseController:Start()
@@ -526,6 +610,8 @@ function KartShowcaseController:Start()
 	-- skin not for sale) produced no output anywhere. Console-only for now; the garage has no
 	-- purchase-error UI yet.
 	local Notice = require(Controllers:WaitForChild("Shared"):WaitForChild("Notice"))
+	local RewardNotice = require(Controllers:WaitForChild("Shared"):WaitForChild("RewardNotice"))
+	local IconConfig = require(Config.IconConfig)
 	-- Every reason both economy services can send. A refusal with no words used to pass silently, which
 	-- is indistinguishable from a button that does nothing at all — the state a broken equip guard sat in
 	-- unnoticed. Anything not listed still speaks, via the fallback.
@@ -545,22 +631,47 @@ function KartShowcaseController:Start()
 		["unknown-ability"] = "That ability no longer exists",
 		["no-profile"] = "Your data is still loading — try again in a second",
 	}
-	-- Which widget flinches, for the two refusals that name one. Both of these play the deny cue
-	-- themselves, so the bare cue below is only for reasons that point at nothing in particular.
+	-- Unlisted reasons take the red card's padlock, which is already what "you can't have this" looks like.
+	local REFUSAL_ICON = {
+		["not-on-shelf"] = IconConfig.HOURGLASS,
+		["no-profile"] = IconConfig.HOURGLASS,
+		["need-kart"] = IconConfig.KART,
+		["need-ability"] = IconConfig.ABILITY,
+		["unknown-ability"] = IconConfig.ABILITY,
+	}
+	-- Which widget flinches, for the refusals that name one. Each entry plays the deny cue itself, so the
+	-- bare cue below is only for reasons that point at nothing in particular.
+	--
+	-- "You don't own it" points at the BUY button, never at the wallet: the balance is not what is wrong,
+	-- and lighting the Volts pill for it answers a question nobody asked.
+	local function flinchBuy()
+		GarageAudio.denied()
+		GarageRefresh.flashBuy()
+	end
 	local FLINCH = {
 		["not-on-shelf"] = GarageRefresh.denyStock,
 		["not-enough"] = GarageRefresh.denyPurchase,
 		["not-enough-volts"] = GarageRefresh.denyPurchase,
+		["need-kart"] = flinchBuy,
+		["need-ability"] = flinchBuy,
+		["not-owned"] = flinchBuy,
 	}
 	local function refused(action, id, reason)
-		Notice.fail(REFUSAL[reason] or "That didn't go through")
+		-- Priced out is the one refusal with somewhere to GO: the price flinches here and the shop opens
+		-- on the Volts packs a beat later. It closes the garage on the way, which is the point -- the
+		-- answer to "you can't afford this" is the shelf that fixes it, not a red card and a dead end.
+		if reason == "not-enough" or reason == "not-enough-volts" then
+			RewardNotice.shortOnVolts()
+		else
+			Notice.fail(REFUSAL[reason] or "That didn't go through", nil, { icon = REFUSAL_ICON[reason] })
+		end
 		local flinch = FLINCH[reason]
 		if flinch then
 			flinch()
 		else
 			GarageAudio.denied()
 		end
-		warn(string.format("[KartShowcase] %s refused for %s: %s", tostring(action), tostring(id), tostring(reason)))
+		Log.printf("[KartShowcase] %s refused for %s: %s", tostring(action), tostring(id), tostring(reason))
 	end
 	for _, remote in { "KartShopResult", "AbilitySkinResult" } do
 		Network.OnClientEvent(remote):Connect(function(action, ok, id, reason)

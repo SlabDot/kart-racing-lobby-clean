@@ -531,11 +531,19 @@ local LOCKED_FILL = Color3.fromRGB(0, 0, 0)
 -- silhouette is the tease. WRAPS are deliberately excluded: a paint is a colour, it reads as nothing at
 -- all in silhouette, so an unowned one previews in full colour on the kart you own. "Default" is the
 -- kart's own look, so it is always yours.
+-- Lazy: GarageStock reaches back here through GarageState, so a top-level require closes that loop.
+local function offered(kind: string, id: string?): boolean
+	return require(script.Parent:WaitForChild("GarageStock")).offered(kind, id)
+end
+
 function GarageShowroom.lockedFor(kartId: string, modelSkinId: string?): boolean
-	if Data.ownedKartSet()[kartId] ~= true then
+	-- ...unless a shelf is carrying it right now. The silhouette is for what you cannot get today; what
+	-- the garage is actually SELLING this cycle is meant to be looked at, so it stands there in full.
+	if Data.ownedKartSet()[kartId] ~= true and not offered("Karts", kartId) then
 		return true
 	end
 	return modelSkinId ~= nil and modelSkinId ~= "Default" and not Data.ownsModelSkin(modelSkinId)
+		and not offered("ModelSkins", modelSkinId)
 end
 local function applyShadow(model: Model)
 	for _, d in model:GetDescendants() do

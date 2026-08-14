@@ -14,9 +14,12 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Shared = ReplicatedStorage.Scripts
 local Config = ReplicatedStorage.Config
 local Network = require(Shared.Network)
+local Format = require(Shared.Format)
 local QuestConfig = require(Config.QuestConfig)
 local CatalogKinds = require(Config.CatalogKinds)
 local RarityConfig = require(Config.RarityConfig)
+local IconConfig = require(Config.IconConfig)
+local Log = require(Shared.Log)
 
 local Controllers = script:FindFirstAncestor("Controllers")
 local DataController = require(Controllers.DataController)
@@ -30,6 +33,7 @@ local MenuManager = require(Controllers:WaitForChild("Shared"):WaitForChild("Men
 local PadHint = require(Controllers:WaitForChild("Shared"):WaitForChild("PadHint"))
 local UI = require(Controllers:WaitForChild("Shared"):WaitForChild("UI"))
 local WheelReveal = require(Controllers:WaitForChild("Rewards"):WaitForChild("WheelReveal"))
+local CurrencyHud = require(Controllers:WaitForChild("Lobby"):WaitForChild("Hud"):WaitForChild("CurrencyHudController"))
 
 local LobbyUIController = {}
 
@@ -91,6 +95,27 @@ local function allTasksDone(): boolean
 		end
 	end
 	return true
+end
+
+-- A finished set is a list of ticks with nothing left to do, so the strip leaves the screen until
+-- tomorrow's roll. The celebration flags live up here because that send-off has to finish first.
+local celebrating = false
+local celebrationOwed = false
+
+local function stripWanted(): boolean
+	return not allTasksDone() or celebrating or celebrationOwed
+end
+
+-- Hides only: whether lobby chrome is up at all stays the UI policy's answer, so showing again is
+-- refreshStrip re-running that pass — which then calls back into this to take it down if still finished.
+local function enforceStripHidden()
+	if tasksFrame and not stripWanted() then
+		tasksFrame.Visible = false
+	end
+end
+
+local function refreshStrip()
+	UI.apply()
 end
 
 -- DAILY RESET ---------------------------------------------------------------
@@ -179,10 +204,8 @@ local CONTEXT = "tasksDone" -- the UI exclusive that blanks everything else; whi
 local SCRIM_COLOR = Color3.fromRGB(13, 15, 22)
 local SCRIM_ALPHA = 0.45
 
-local celebrating = false
 local momentUp = false
 local allDoneSeen = false
-local celebrationOwed = false
 local scrim: Frame?
 
 local function ensureScrim(): Frame?
@@ -265,6 +288,7 @@ local function endCelebration()
 	exitMoment()
 	UIAnim.scaleTo(tasksFrame, 1)
 	UIAnim.springTo(tasksFrame, { Position = if collapsed then collapsedPos() else homePos })
+	refreshStrip() -- the flourish was the send-off; with the set finished the strip goes now
 end
 
 local function celebrateAllDone()
@@ -429,7 +453,14 @@ local function paintTasks(animate: boolean?)
 		if header then
 			local title = header:FindFirstChild("Title")
 			if title and title:IsA("TextLabel") then
-				title.Text = quest.desc
+				title.Text = QuestConfig.objective(quest)
+			end
+			-- The art ships one sample mark on every row, so without this all three dailies wear the
+			-- same drawing whatever they are counting.
+			local icon = header:FindFirstChild("Icon")
+			local mark = QuestConfig.iconFor(quest)
+			if icon and icon:IsA("ImageLabel") and mark then
+				icon.Image = mark
 			end
 		end
 
@@ -447,7 +478,7 @@ local function paintTasks(animate: boolean?)
 		local done = claimed[id] == true
 		local label = row:FindFirstChild("Completed")
 		if label and label:IsA("TextLabel") then
-			label.Text = `{if done then quest.target else have}/{quest.target}`
+			label.Text = `{Format.comma(if done then quest.target else have)}/{Format.comma(quest.target)}`
 		end
 		setFinished(row, id, done, animate)
 	end
@@ -457,6 +488,7 @@ local function paintTasks(animate: boolean?)
 		celebrateAllDone()
 	end
 	allDoneSeen = everything
+	refreshStrip() -- finished set: down. Tomorrow's roll lands here too, and puts it back.
 end
 
 -- Pulse the row whose quest just completed (QuestCompleted carries the quest id). The row index is
@@ -554,31 +586,37 @@ end
 -- THE WHEEL IS THE REVEAL. The flat card below is only what happens when the world one cannot play --
 -- no camera, or the wheel asset is missing from the place. `play` answers that itself, so this asks it
 -- rather than trying to work out the conditions a second time.
-local function reveal(extra: any)
-	local rewards = if type(extra.rewards) == "table" then extra.rewards else {}
-	local first = rewards[1]
-	if not first then
-		return
-	end
-	-- Every Volt this open paid: the ones the wheel rolled AS the prize, and the ones a duplicate was
-	-- worth. The reveal holds the wallet back for the total and lets it land at the end.
+-- The Volts an open rolled AS its prize. Kept apart from the refund because the plate treats the two
+-- differently, even though the wallet owes them both.
+local function prizeVolts(open: any): number
 	local volts = 0
-	for _, entry in rewards do
+	for _, entry in (if type(open.rewards) == "table" then open.rewards else {}) do
 		if entry.kind == "Volts" then
 			volts += tonumber(entry.qty) or 0
 		end
 	end
+	return volts
+end
+
+-- Everything one open owes the wallet. Already in the profile — the reveal only decides when the
+-- wallet is told.
+local function payoutOf(open: any): number
+	return prizeVolts(open) + (tonumber(open.refund) or 0)
+end
+
+local function revealOne(extra: any, open: any, batched: boolean?): boolean
+	local rewards = if type(open.rewards) == "table" then open.rewards else {}
+	local first = rewards[1]
+	if not first then
+		return false
+	end
+	local volts = prizeVolts(open)
 	-- `crate` is which WHEEL was opened: it picks the shell, so an Exclusive throws the golden one
 	-- whatever it rolled.
-	local info = { duplicate = first.duplicate, refund = extra.refund, volts = volts, crate = extra.crateId }
+	local info =
+		{ duplicate = first.duplicate, refund = open.refund, volts = volts, crate = extra.crateId, batched = batched }
 	if WheelReveal.play(first, nil, info) then
-		-- Get off the screen: the payoff is a wheel thrown on the floor in front of you, and you opened
-		-- this from inside a full-screen panel that is standing directly between you and it. Everything,
-		-- not the "panel" group — the item card you pressed Open on is a layered menu of its own and
-		-- would otherwise be left sitting over the reveal. Only on YOUR reveal: someone else's landing
-		-- nearby must never close the shop you are in the middle of using.
-		MenuManager.closeAll()
-		return
+		return true
 	end
 	local look = CatalogKinds.look(first)
 	local names = { look.name }
@@ -589,10 +627,58 @@ local function reveal(extra: any)
 	if first.duplicate then
 		label ..= " (Duplicate)"
 	end
-	if (extra.refund or 0) > 0 then
-		label ..= ` — +{extra.refund} Volts`
+	if (open.refund or 0) > 0 then
+		label ..= ` — +{open.refund} Volts`
 	end
 	showReward(look.icon, label, look.rarity, RarityConfig.color(look.rarity))
+	return false
+end
+
+-- A bulk open is N wheels THROWN ONE AFTER ANOTHER, not all on the same frame. The rigs fan out over
+-- their own landing spots either way, but ten arriving together is one indistinguishable pile and the
+-- payoff of each pull is lost; spaced out, they land as ten separate events you can actually watch.
+local WHEEL_STAGGER = 0.5
+
+local function reveal(extra: any)
+	local opens = if type(extra.opens) == "table" then extra.opens else {}
+	if #opens == 0 then
+		return
+	end
+	-- THE WHOLE BATCH'S VOLTS GO ON HOLD NOW, before a single wheel is thrown. The server credited all
+	-- of them the instant the request landed, and a wheel can only hold what it has reached — so
+	-- without this, the Volts belonging to wheel ten sit visibly in your wallet for the four seconds it
+	-- spends waiting its turn, which gives away that there was a refund coming before the lid is off.
+	-- The last wheel is left to hold its own share and release the pot at its catch: `releaseHeld`
+	-- clears everything, so exactly one wheel may own that moment, and it has to be the final one.
+	local last = #opens
+	local pot = 0
+	for i = 1, last - 1 do
+		pot += payoutOf(opens[i])
+	end
+	if pot > 0 then
+		CurrencyHud.hold(pot)
+	end
+
+	-- The first goes now, so the panel gets out of the way immediately; the rest follow on the clock.
+	local played = revealOne(extra, opens[1], last > 1)
+	for i = 2, last do
+		task.delay(WHEEL_STAGGER * (i - 1), function()
+			local batched = i < last
+			if not revealOne(extra, opens[i], batched) and not batched and pot > 0 then
+				-- The wheel that owed the pot never played (no camera, missing asset), so nothing is coming
+				-- to release it. Volts the player already owns must never be stranded behind the counter.
+				CurrencyHud.releaseHeld()
+			end
+		end)
+	end
+	if played then
+		-- Get off the screen: the payoff is a wheel thrown on the floor in front of you, and you opened
+		-- this from inside a full-screen panel that is standing directly between you and it. Everything,
+		-- not the "panel" group — the item card you pressed Open on is a layered menu of its own and
+		-- would otherwise be left sitting over the reveal. Only on YOUR reveal: someone else's landing
+		-- nearby must never close the shop you are in the middle of using.
+		MenuManager.closeAll()
+	end
 end
 
 -- HOTBAR --------------------------------------------------------------------
@@ -712,6 +798,10 @@ function LobbyUIController:Init()
 	-- Every motion below (collapse, the all-done fly-out) springs back to this, so it has to be read
 	-- before anything is in a position to have moved it.
 	homePos = tasksFrame.Position
+	-- The strip's "lobby" policy switches it back on with every context change, so a finished set has to
+	-- be re-asserted after each pass. UI.own states the claim for anything that asks who owns this node.
+	UI.own(tasksFrame, stripWanted)
+	UI.onChanged(enforceStripHidden)
 	wireCollapse()
 	startResetClock()
 	watchDeferredCelebration()
@@ -756,9 +846,10 @@ function LobbyUIController:Start()
 	end)
 	Network.OnClientEvent("InventoryResult"):Connect(function(action, ok, reason, extra)
 		if ok == false then
-			warn(string.format("[LobbyUI] inventory %s failed: %s", tostring(action), tostring(reason)))
+			Log.printf("[LobbyUI] inventory %s failed: %s", tostring(action), tostring(reason))
 			-- The player pressed Use/Open/Sell and, until now, a refusal reached only the console.
-			Notice.fail(INVENTORY_REFUSAL[reason] or `Couldn't {tostring(action)} that`)
+			local icon = if action == "gift" then IconConfig.GIFT elseif action == "open" then IconConfig.CRATE else IconConfig.BACKPACK
+			Notice.fail(INVENTORY_REFUSAL[reason] or `Couldn't {tostring(action)} that`, nil, { icon = icon })
 		end
 		if ok and action == "open" and type(extra) == "table" then
 			reveal(extra)

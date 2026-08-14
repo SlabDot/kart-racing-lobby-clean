@@ -6,8 +6,9 @@
 	                        into LobbyHUD next to the PartyStrip; opens the matchmaking panel via
 	                        PlayMenuController.Open. Shown in the lobby.
 	  * WinPanel.Actions -- shown after a race (on Scoreboard), the button half of the authored win
-	                        screen: RematchAndLeave (or UnavailableAndLeave when there is no match to
-	                        replay) + Stats (player headshot, WinStreak, Wins). Rematch casts a vote in
+	                        screen: Rematch + Leave. (The older design split those across
+	                        RematchAndLeave / UnavailableAndLeave variants plus a Stats card, and both
+	                        shapes still bind — see `flatBar`.) Rematch casts a vote in
 	                        the server's RematchService session and reads back "Rematch 2/4"; the match
 	                        relaunches once everyone still in it has accepted. Leave cancels the queue.
 	Cleared back to the lobby on the next Voting/Racing/Intermission phase.
@@ -24,6 +25,7 @@ local Shared = ReplicatedStorage.Scripts
 local Network = require(Shared.Network)
 local Enums = require(Shared.Enums)
 local MatchLayer = require(Shared.MatchLayer)
+local IconConfig = require(ReplicatedStorage.Config.IconConfig)
 
 local Controllers = script:FindFirstAncestor("Controllers")
 local SharedUI = Controllers:WaitForChild("Shared")
@@ -57,6 +59,10 @@ local playFrame: Frame?
 local rematchFrame: Frame?
 local unavailableFrame: Frame?
 local statsFrame: Frame?
+-- The current design authors Rematch and Leave as buttons directly under Actions, with no player card
+-- and no second "nothing to play again" variant. The variant frames above are the older shape; when
+-- they are absent the whole bar is one frame that travels and binds as a unit.
+local flatBar = false
 
 local holdingResults = false
 
@@ -82,8 +88,28 @@ local function setText(label: TextLabel?, text: string)
 	end
 end
 
--- WinPanel sections that run their own exit; showLobby's sweep must not cut them short.
-local SELF_HIDING: { [string]: true } = { Banner = true, Panels = true, Actions = true }
+-- A Rematch/Leave button, either shape: the current design authors each as the button itself, the
+-- older one wrapped it in a same-named frame whose `Main` child was the hit target.
+local function buttonIn(frame: Instance?, name: string): GuiButton?
+	local node = frame and frame:FindFirstChild(name)
+	if node and node:IsA("GuiButton") then
+		return node
+	end
+	return pathTo(node, "Main") :: GuiButton?
+end
+
+-- The bar that is actually on screen: the flat Actions section, or the variant frame chosen per match.
+local function liveBar(): Instance?
+	if flatBar then
+		return postScreen
+	end
+	return if session.active then rematchFrame else unavailableFrame
+end
+
+-- WinPanel sections that run their own exit; showLobby's sweep must not cut them short. Result and
+-- WashState (the win/lose word and the green/red tint) belong to WinStatsController and fade with it.
+local SELF_HIDING: { [string]: true } =
+	{ Banner = true, Panels = true, Holder = true, Actions = true, Result = true, WashState = true }
 local EXIT_FADE = 0.18
 local exitToken = 0
 
@@ -97,7 +123,10 @@ local function hidePost()
 	end
 	exitToken += 1
 	local token = exitToken
-	for _, node in { statsFrame, rematchFrame, unavailableFrame } do
+	-- Flat: the bar IS the section, so it is the only thing to fade. Otherwise fade the nodes the
+	-- entrance flew in rather than the Actions frame above them — two fades rooted at different
+	-- ancestors both drive one label's transparency, and whichever loses leaves it parked.
+	for _, node in (if flatBar then { screen } else { statsFrame, rematchFrame, unavailableFrame }) do
 		if node and node.Visible then
 			UIAnim.fadeTree(node, 1, EXIT_FADE)
 		end
@@ -165,7 +194,7 @@ local ACCEPT_FLASH = Color3.fromRGB(255, 214, 110)
 -- the label carries the same count instead of the designer's placeholder ("Rematch 0/1", which is what
 -- the fallback variant has been showing in every mode).
 local function refreshRematchLabel()
-	local button = rematchFrame and rematchFrame:FindFirstChild("Rematch")
+	local button = buttonIn(liveBar(), "Rematch")
 	if not button then
 		return
 	end
@@ -188,7 +217,7 @@ local function onRematchStatus(payload: any)
 	end
 	local outcome = OUTCOME_TEXT[payload.outcome]
 	if outcome then
-		Notice.flash(outcome)
+		Notice.flash(outcome, { icon = IconConfig.FLAG })
 	end
 	local was = session.count
 	session.active = payload.active == true
@@ -202,8 +231,9 @@ local function onRematchStatus(payload: any)
 	-- hiding parks it there — the buttons would come back oversized next match.
 	-- Main, not its holder: that is the button carrying the UICorner, so the stroke follows the rounded
 	-- shape instead of boxing it.
-	local button = pathTo(rematchFrame, "Rematch", "Main") :: GuiObject?
-	if session.active and session.count > was and button and rematchFrame and rematchFrame.Visible then
+	local bar = liveBar()
+	local button = buttonIn(bar, "Rematch") :: GuiObject?
+	if session.active and session.count > was and button and bar and (bar :: any).Visible then
 		UIAnim.flash(button, ACCEPT_FLASH)
 		UiSound.play(UiSound.TICK, 0.35, 1.25)
 	end
@@ -242,6 +272,22 @@ local function onScoreboard(results: any)
 
 	fillStats()
 	refreshRematchLabel()
+
+	if flatBar then
+		postScreen.Visible = false
+		if playFrame then playFrame.Visible = false end
+		local token = exitToken
+		task.delay(WinStatsController.revealTime(results), function()
+			if token ~= exitToken or not postScreen then
+				return
+			end
+			postScreen.Visible = true
+			UIAnim.slideIn(postScreen, Vector2.new(0, STACK_RISE))
+			UiSound.play(UiSound.OPEN, 0.4)
+		end)
+		return
+	end
+
 	-- A live server session. This used to be "did we ever see a MatchmakeStatus searching packet",
 	-- which the queue pads never send at all and which a player whose join instantly filled the queue
 	-- never receives — so it was nil for nearly everyone, and every mode got the fallback variant.
@@ -328,17 +374,16 @@ local function doLeave()
 	showLobby()
 end
 
--- Bind a variant's Rematch/Leave ImageButtons; the button is the `Main` child of each named sub-frame.
 local function bindVariant(frame: Frame?, onRematch: () -> ())
 	if not frame then
 		return
 	end
-	local rematchBtn = pathTo(frame, "Rematch", "Main") :: GuiButton?
+	local rematchBtn = buttonIn(frame, "Rematch")
 	if rematchBtn then
 		UIAnim.bindButton(rematchBtn)
 		rematchBtn.Activated:Connect(onRematch)
 	end
-	local leaveBtn = pathTo(frame, "Leave", "Main") :: GuiButton?
+	local leaveBtn = buttonIn(frame, "Leave")
 	if leaveBtn then
 		UIAnim.bindButton(leaveBtn)
 		leaveBtn.Activated:Connect(doLeave)
@@ -396,6 +441,7 @@ function RematchBarController:Init()
 		rematchFrame = postScreen:FindFirstChild("RematchAndLeave") :: Frame?
 		unavailableFrame = postScreen:FindFirstChild("UnavailableAndLeave") :: Frame?
 		statsFrame = postScreen:FindFirstChild("Stats") :: Frame?
+		flatBar = rematchFrame == nil and buttonIn(postScreen, "Rematch") ~= nil
 		-- This variant is the "nothing to play again" one and counts nobody, so it must not ship the
 		-- designer's "Rematch 0/1" placeholder — that string is what made a dead button look like a
 		-- live vote stuck at zero.
@@ -427,10 +473,16 @@ function RematchBarController:Start()
 		end
 	end
 
-	bindVariant(rematchFrame, doRematch)
-	bindVariant(unavailableFrame, function()
-		PlayMenuController.Open() -- no last mode to re-queue; let the player pick one
-	end)
+	if flatBar then
+		-- One bar for both cases: with a live session Rematch votes, without one it opens the picker
+		-- (doRematch already forks on that), so there is no second variant to bind.
+		bindVariant(postScreen, doRematch)
+	else
+		bindVariant(rematchFrame, doRematch)
+		bindVariant(unavailableFrame, function()
+			PlayMenuController.Open() -- no last mode to re-queue; let the player pick one
+		end)
+	end
 
 	-- Backstop for the exclusive `results` context, which blanks the lobby chrome. Match.teardown does
 	-- still deliver the Intermission phase that drops it (send() walks the captured party list, not

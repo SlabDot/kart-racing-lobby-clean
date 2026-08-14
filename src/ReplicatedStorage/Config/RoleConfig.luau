@@ -23,8 +23,22 @@ export type Role = {
 }
 
 RoleConfig.Roles = {
-	Tester = {
+	-- The one role that is BOUGHT rather than granted: it comes with the VIP pass (or the VIP Bundle
+	-- that replaces it) and RoleService reads ownership directly, so nothing has to remember to hand it
+	-- out or take it back. Ordered below every staff rank on purpose -- effective role is the highest
+	-- of them, so a Tester who buys VIP still reads TESTER rather than being demoted by a purchase.
+	VIP = {
 		order = 1,
+		label = "VIP",
+		short = "VIP",
+		icon = "👑",
+		color = Color3.fromRGB(253, 224, 71),
+		color2 = Color3.fromRGB(245, 158, 11),
+		ink = Color3.fromRGB(38, 24, 4),
+		shine = true,
+	},
+	Tester = {
+		order = 2,
 		label = "Tester",
 		short = "TESTER",
 		icon = "🧪",
@@ -33,7 +47,7 @@ RoleConfig.Roles = {
 		ink = Color3.fromRGB(10, 26, 18),
 	},
 	Manager = {
-		order = 2,
+		order = 3,
 		label = "Manager",
 		short = "MANAGER",
 		icon = "📋",
@@ -42,7 +56,7 @@ RoleConfig.Roles = {
 		ink = Color3.fromRGB(32, 18, 4),
 	},
 	Developer = {
-		order = 3,
+		order = 4,
 		label = "Developer",
 		short = "DEV",
 		icon = "💻",
@@ -51,7 +65,7 @@ RoleConfig.Roles = {
 		ink = Color3.fromRGB(6, 20, 34),
 	},
 	LeadDeveloper = {
-		order = 4,
+		order = 5,
 		label = "Lead Developer",
 		short = "LEAD DEV",
 		icon = "🛠️",
@@ -61,7 +75,7 @@ RoleConfig.Roles = {
 		shine = true,
 	},
 	Owner = {
-		order = 5,
+		order = 6,
 		label = "Owner",
 		short = "OWNER",
 		icon = "👑",

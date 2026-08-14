@@ -13,6 +13,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local Notice = Import("Notice")
+local IconConfig = Import("Config/IconConfig")
 local RequestPrompt = Import("RequestPrompt")
 
 local AnnounceBanner = {}
@@ -74,6 +75,7 @@ function AnnounceBanner.attach()
 			Notice.toast(text, {
 				kind = if bad == true then "bad" else "good",
 				duration = readTime(text),
+				icon = if bad == true then IconConfig.GEAR else IconConfig.CHECK,
 			})
 		end)
 	end)

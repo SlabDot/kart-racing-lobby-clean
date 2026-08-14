@@ -21,6 +21,7 @@ local CollectionService = game:GetService("CollectionService")
 local KartConfigs = require(script.Parent.Parent.Parent.Config.KartConfigs)
 local MathUtil = require(script.Parent.Parent.Parent.Util.MathUtil)
 local DebugFlags = require(script.Parent.Parent.Parent.Util.DebugFlags)
+local Log = require(script.Parent.Parent.Parent.Parent.Log)
 local WallClassify = require(script.Parent.WallClassify)
 local SimViz = require(script.Parent.SimViz)
 
@@ -208,9 +209,9 @@ function Wallcast.moveAndSlide(
 				remaining = leftover - n * leftover:Dot(n)
 			end
 			if DebugFlags.read("WALLHIT_LOG") then
-				print(string.format("[WALLHIT] instance=%s (%s) n=(%.2f, %.2f, %.2f) dist=%.2f leftover=%.3f",
+				Log.printf("[WALLHIT] instance=%s (%s) n=(%.2f, %.2f, %.2f) dist=%.2f leftover=%.3f",
 					hit.Instance:GetFullName(), hit.Instance.ClassName,
-					n.X, n.Y, n.Z, hit.Distance, remaining.Magnitude))
+					n.X, n.Y, n.Z, hit.Distance, remaining.Magnitude)
 				SimViz.markPart(hit.Instance :: BasePart, SimViz.WALL)
 			end
 		end
@@ -256,12 +257,12 @@ function Wallcast.overlap(
 		end
 		table.insert(result, part)
 		if DebugFlags.read("OVERLAP_LOG") then
-			print(string.format("[OVERLAP] instance=%s shape=%s kartPos=(%.1f, %.1f, %.1f) partPos=(%.1f, %.1f, %.1f) partSize=(%.1f, %.1f, %.1f)",
+			Log.printf("[OVERLAP] instance=%s shape=%s kartPos=(%.1f, %.1f, %.1f) partPos=(%.1f, %.1f, %.1f) partSize=(%.1f, %.1f, %.1f)",
 				part.Name,
 				tostring(part:IsA("Part") and part.Shape or "n/a"),
 				position.X, position.Y, position.Z,
 				part.Position.X, part.Position.Y, part.Position.Z,
-				part.Size.X, part.Size.Y, part.Size.Z))
+				part.Size.X, part.Size.Y, part.Size.Z)
 		end
 	end
 	return result

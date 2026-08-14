@@ -32,6 +32,7 @@ local Config = ReplicatedStorage.Config
 local Network = require(Shared.Network)
 local RoundConfig = require(Config.RoundConfig)
 local MatchmakingConfig = require(Config.MatchmakingConfig)
+local Log = require(ReplicatedStorage.Scripts.Log)
 local Import = require(script:FindFirstAncestor("Services").Import)
 local DataService = Import("DataService")
 local Analytics = Import("Analytics")
@@ -162,14 +163,14 @@ local function ingestTeleportData(player: Player)
 	-- about that server's build, not this one's — and every symptom of a missing field shows up much
 	-- later and looks like something else: no bots reads as "the bots are broken", no map pin reads as
 	-- "the vote screen is back". One line at the door beats deducing it from the round.
-	print(string.format(
+	Log.printf(
 		"[MatchService] plan from place %s: mode=%s roster=%d teams=%d bots=%s map=%s ballot=%d tutorial=%s home=%s",
 		tostring(td.homePlaceId), tostring(teleportMode),
 		if teleportRoster then #teleportRoster else 0,
 		if teleportTeams then #teleportTeams else 0,
 		tostring(teleportBots), tostring(teleportMapName),
 		if teleportMapBallot then #teleportMapBallot else 0,
-		tostring(teleportTutorial), tostring(teleportHome)))
+		tostring(teleportTutorial), tostring(teleportHome))
 	-- AI fill. Both halves or neither: a bot count with no team tags would put every bot on FFA and
 	-- silently turn the 2v2 that was queued into a free-for-all.
 	if typeof(td.bots) == "number" and typeof(td.botTeamIds) == "table" then
@@ -280,8 +281,8 @@ function MatchService:SetModeOverride(teamSize: number?)
 	else
 		overrideTeamSize = math.max(0, math.floor(teamSize))
 	end
-	print(string.format("[MatchService] mode override = %s (active teamSize=%d)",
-		tostring(overrideTeamSize), MatchService:GetTeamSize()))
+	Log.printf("[MatchService] mode override = %s (active teamSize=%d)",
+		tostring(overrideTeamSize), MatchService:GetTeamSize())
 end
 
 function MatchService:AssignTeams(players: { Player }): ({ [Player]: number }, { [number]: { Player } })

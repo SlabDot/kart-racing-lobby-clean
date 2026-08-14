@@ -1,12 +1,12 @@
 --!strict
 --@title: ActionFeedController
 --[[@description:
-	Drives the authored Actions.ActionFeed line — caster headshot / VERB / victim headshot — from the
-	server's ActionFeed broadcast. ONE line is on screen at a time: a new hit REPLACES the last rather
-	than stacking, and the whole line wears the tier of what was cast (background, verb ramp, rim).
-	An AoE arrives as one line per victim, and consecutive lines from the same cast play as a CHAIN —
-	the plate stays put and only the hit replays, escalating.
-	Visibility is the UI registry's job (match only); this only owns the line.
+	Drives the authored Actions.ActionFeed lines — caster headshot / VERB / victim headshot — from the
+	server's ActionFeed broadcast. Up to THREE lines stack at once, newest on top; a fourth recycles the
+	oldest rather than growing down the screen. The whole line wears the tier of what was cast
+	(background, verb ramp, rim). A cast and every landing it produces share one row, so an AoE and its
+	own announcement read as one escalating event instead of filling the stack.
+	Visibility is the UI registry's job (match only); this only owns the lines.
 ]]
 
 local Players = game:GetService("Players")
@@ -25,14 +25,16 @@ local UI = require(Shared:WaitForChild("UI"))
 local UIAnim = require(Shared:WaitForChild("UIAnim"))
 local HudScale = require(Shared:WaitForChild("HudScale"))
 local RarityText = require(Shared:WaitForChild("RarityText"))
+local RarityPaint = require(Shared:WaitForChild("RarityPaint"))
 
 local ActionFeedController = {}
 
-local HOLD = 2.6 -- how long a line owns the slot with nothing waiting behind it
--- A trade in a pack fight lands several hits inside a second; without a floor the newest one would
--- swap the slot before the last was read. Hits past QUEUED are dropped rather than shown late — the
--- feed is about what is happening now, and a backlog would narrate a fight that already ended. The
--- depth has to clear one AoE's worth of victims, since each of them is now its own line.
+-- Three rows is the whole budget: the authored feed frame is sized for about that many, and a taller
+-- stack stops being a glance and starts being a wall over the track.
+local SLOTS = 3
+local HOLD = 2.6 -- how long a line owns its row
+-- A row can't be recycled before this, or a trade in a pack fight would swap a line out before it was
+-- read. Hits past QUEUED are dropped rather than shown late — the feed is about what is happening now.
 local MIN_HOLD = 0.55
 local QUEUED = 6
 local ENTER_TIME = 0.18
@@ -50,31 +52,37 @@ local ICON_SPIN = -26
 local EXIT_TILT = 5
 local BAND_SWEEP = -0.35 -- gradient offset the plate's light rushes in from
 
--- One cast now prints a line per victim, so victims 2..n have to read as a chain rather than as
--- unrelated hits: the row stays planted and only the impact replays, harder each time.
+-- One cast prints its announcement and then a line per victim, all on ITS row: victims 2..n have to
+-- read as a chain rather than as unrelated hits, so the row stays planted and only the impact
+-- replays, harder each time.
 local CHAIN_PUNCH = { 1.22, 1.32, 1.42, 1.52 }
 
 type Line = {
 	casterId: number,
 	casterName: string,
-	victimId: number,
+	victimId: number, -- 0 = the victimless cast line ("<caster> SHIELDED")
 	victimName: string?,
 	abilityId: string,
 	skinId: string?,
 }
 
+type Slot = {
+	row: any,
+	band: any, -- the row's authored UIGradient, repainted to the cast's tier
+	sweep: (() -> ())?, -- gleam's now(): sweeps a light over the verb the moment it changes
+	castKey: string?, -- the cast this row belongs to, so a chain can be recognised
+	chain: number,
+	busy: boolean,
+	shownAt: number,
+	token: number,
+}
+
 local WHITE = Color3.new(1, 1, 1)
 
-local row: any
-local band: any -- the row's authored UIGradient, repainted to the cast's tier
-local sweep: (() -> ())? -- gleam's now(): sweeps a light over the verb the moment it changes
+local slots: { Slot } = {}
 local queue: { Line } = {}
-local showing = false
-local shownAt = 0
-local holdToken = 0
+local seq = 0 -- newest row sorts first; LayoutOrder is the only ordering channel a list respects
 local pumping = false
-local castKey: string? -- the cast the line on screen belongs to, so a chain can be recognised
-local chain = 0
 
 local function headshot(userId: number): string
 	-- An AI racer owns a NEGATIVE id, but the account its name and face come from is stamped on its
@@ -114,18 +122,27 @@ local function paintMissing(icon: ImageLabel, image: string?)
 end
 
 -- There is no ability-name slot in this design — the icon behind the word IS the ability — so the
--- whole line is the verb, and every line has a victim (the server only ever broadcasts landings).
-local function paint(line: Line): string
+-- whole line is the verb. A cast line has no victim, and leaves that headshot blank rather than
+-- pointing the sentence at nobody.
+local function paint(slot: Slot, line: Line): string
+	local row = slot.row
 	local cfg = AbilityConfigs.get(line.abilityId)
 	-- A skinned cast reads as the skin ("TORNADO"), which is what the victim actually saw hit them.
 	-- Its Icon is optional and documented to fall back to the parent ability's.
 	local skin = if line.skinId then AbilitySkinConfig.skinById(line.abilityId, line.skinId) else nil
+	local isCast = line.victimId == 0
 
 	row.Player1.Image = headshot(line.casterId)
 	row.Player1.Action1.Text = line.casterName
-	row.Player2.Image = headshot(line.victimId)
-	row.Player2.Action1.Text = line.victimName or ""
-	row.Action1.Text = string.upper(ActionFeed.verb(line.abilityId, line.skinId))
+	-- Hidden rather than blanked: the row's UIListLayout skips an invisible child, so a cast line
+	-- centres on caster + verb instead of leaving a headshot-shaped hole where nobody was hit.
+	row.Player2.Visible = not isCast
+	row.Player2.Image = if isCast then "" else headshot(line.victimId)
+	row.Player2.Action1.Text = if isCast then "" else (line.victimName or "")
+	local verb = if isCast
+		then ActionFeed.castVerb(line.abilityId, line.skinId) or (skin and skin.Name) or (cfg and cfg.Name) or line.abilityId
+		else ActionFeed.verb(line.abilityId, line.skinId)
+	row.Action1.Text = string.upper(verb)
 
 	-- The line wears the tier of what was actually cast — a skin carries its own, which is why this
 	-- asks AbilitySkinConfig rather than the ability's shop tier. The BAND takes the same tier ramp the
@@ -133,10 +150,9 @@ local function paint(line: Line): string
 	-- of art rather than as a tinted plate with a gradient sitting on it. Only the ramp's Color is
 	-- written: the authored Transparency is what fades the band out at both ends.
 	local rarity = AbilitySkinConfig.rarityOf(line.abilityId, line.skinId)
-	local ramp = RarityConfig.tierRamp(rarity)
+	-- keepAngle: the band's own rake is what carries its edge fade, and the sheet ships every ramp flat.
+	RarityPaint.ramp(slot.band, rarity, { keepAngle = true })
 	row.BackgroundColor3 = WHITE -- a UIGradient MULTIPLIES it, so the ramp only reads true over white
-	band.Color = ramp.color
-	UIAnim.cycle(band, ramp.cycle) -- re-registering swaps the palette; the first base is kept
 	RarityText.paint(row.Action1, rarity)
 
 	local icon = row.Action1.ItemIcon
@@ -155,115 +171,153 @@ local function tiltIn(node: GuiObject, from: number, preset: { number })
 	UIAnim.springTo(node, { Rotation = 0 }, preset)
 end
 
-local function hide()
-	if not showing then
+local function hide(slot: Slot)
+	if not slot.busy then
 		return
 	end
-	showing = false
-	castKey = nil
-	UIAnim.fadeTree(row, 1, EXIT_TIME)
-	UIAnim.popOut(row)
-	UIAnim.springTo(row, { Rotation = EXIT_TILT }, KICK) -- tips away as it shrinks, instead of just going
+	slot.busy = false
+	slot.castKey = nil
+	UIAnim.fadeTree(slot.row, 1, EXIT_TIME)
+	UIAnim.popOut(slot.row)
+	UIAnim.springTo(slot.row, { Rotation = EXIT_TILT }, KICK) -- tips away as it shrinks, instead of just going
 end
 
 -- The beat the whole line exists for: the ability icon spins into place while the victim's headshot
 -- recoils and their name kicks. `step` is how many victims deep this cast is, and every channel of
 -- the hit scales with it — a five-man wipe visibly builds instead of playing the same stamp five times.
-local function impact(rarity: string, step: number)
+-- A cast line has no victim to recoil, so it gets the icon half only.
+local function impact(slot: Slot, rarity: string, step: number, isCast: boolean)
+	local row = slot.row
 	local icon = row.Action1.ItemIcon
 	UIAnim.punch(icon, 1.4 + 0.06 * step) -- absolutely placed, so its kick can't reflow the line
 	tiltIn(icon, ICON_SPIN, KICK)
-	UIAnim.punch(row.Player2.Action1, CHAIN_PUNCH[math.min(step + 1, #CHAIN_PUNCH)])
-	tiltIn(row.Player2, VICTIM_TILT, KICK)
-	UIAnim.flash(row.Player2, RarityConfig.color(rarity))
-	if sweep then
-		sweep()
+	if not isCast then
+		UIAnim.punch(row.Player2.Action1, CHAIN_PUNCH[math.min(step + 1, #CHAIN_PUNCH)])
+		tiltIn(row.Player2, VICTIM_TILT, KICK)
+		UIAnim.flash(row.Player2, RarityConfig.color(rarity))
+	end
+	if slot.sweep then
+		slot.sweep()
 	end
 end
 
 local pump: () -> ()
 
-local function show(line: Line)
+local function show(slot: Slot, line: Line)
 	local key = `{line.casterId}!{line.abilityId}`
-	local chained = showing and key == castKey
-	chain = if chained then chain + 1 else 0
-	castKey = key
+	local chained = slot.busy and key == slot.castKey
+	slot.chain = if chained then slot.chain + 1 else 0
+	slot.castKey = key
 
-	local rarity = paint(line)
-	showing = true
-	shownAt = os.clock()
-	holdToken += 1
-	local token = holdToken
+	local rarity = paint(slot, line)
+	slot.busy = true
+	slot.shownAt = os.clock()
+	slot.token += 1
+	local token = slot.token
 
 	if chained then
 		-- Same cast, next victim. Replaying the entrance would throw away the one thing the chain has
 		-- to say — that this is still the SAME cast landing — so the plate only jolts.
-		UIAnim.punch(row, 1.05)
+		UIAnim.punch(slot.row, 1.05)
 	else
-		UIAnim.popIn(row)
-		UIAnim.fadeTree(row, 0, ENTER_TIME) -- move first, fade second: popIn stamps the fade generation
-		UIAnim.flash(row, RarityConfig.color(rarity))
-		tiltIn(row, ROW_TILT, SWING)
-		tiltIn(row.Player1, CASTER_TILT, SWING)
-		UIAnim.reseat(band, "Offset")
-		band.Offset = Vector2.new(BAND_SWEEP, 0)
-		UIAnim.springTo(band, { Offset = Vector2.zero }, SWING)
+		seq += 1
+		slot.row.LayoutOrder = -seq -- newest on top
+		UIAnim.popIn(slot.row)
+		UIAnim.fadeTree(slot.row, 0, ENTER_TIME) -- move first, fade second: popIn stamps the fade generation
+		UIAnim.flash(slot.row, RarityConfig.color(rarity))
+		tiltIn(slot.row, ROW_TILT, SWING)
+		tiltIn(slot.row.Player1, CASTER_TILT, SWING)
+		UIAnim.reseat(slot.band, "Offset")
+		slot.band.Offset = Vector2.new(BAND_SWEEP, 0)
+		UIAnim.springTo(slot.band, { Offset = Vector2.zero }, SWING)
 	end
 
-	local step = chain
+	local step = slot.chain
+	local isCast = line.victimId == 0
 	task.delay(0.09, function()
-		if token == holdToken and showing then
-			impact(rarity, step)
+		if token == slot.token and slot.busy then
+			impact(slot, rarity, step, isCast)
 		end
 	end)
 
 	task.delay(HOLD, function()
-		if token ~= holdToken then
+		if token ~= slot.token then
 			return
 		end
-		if #queue > 0 then
-			pump()
-		else
-			hide()
-		end
+		hide(slot)
+		pump()
 	end)
 end
 
-function pump()
-	local line = queue[1]
-	if not line then
-		return
+-- A cast keeps ITS row for as long as it is on screen: the announcement, then each victim it catches,
+-- all land on the same line. Otherwise one AoE would own all three rows and nothing else could be seen.
+local function slotFor(line: Line): Slot?
+	local key = `{line.casterId}!{line.abilityId}`
+	local free: Slot? = nil
+	local oldest: Slot? = nil
+	for _, slot in slots do
+		if slot.busy and slot.castKey == key then
+			return slot -- the chain wins over an empty row: this cast already has a line
+		end
+		if not slot.busy then
+			free = free or slot
+		elseif not oldest or slot.shownAt < (oldest :: Slot).shownAt then
+			oldest = slot
+		end
 	end
-	local left = if showing then MIN_HOLD - (os.clock() - shownAt) else 0
-	if left > 0 then
-		if pumping then
+	if free then
+		return free
+	end
+	if oldest and os.clock() - oldest.shownAt >= MIN_HOLD then
+		return oldest
+	end
+	return nil
+end
+
+function pump()
+	while true do
+		local line = queue[1]
+		if not line then
 			return
 		end
-		pumping = true
-		task.delay(left, function()
-			pumping = false
-			pump()
-		end)
-		return
+		local slot = slotFor(line)
+		if not slot then
+			if pumping then
+				return
+			end
+			pumping = true
+			-- Nothing is old enough to recycle yet; the oldest row is what unblocks the queue.
+			local wait = MIN_HOLD
+			for _, s in slots do
+				wait = math.min(wait, MIN_HOLD - (os.clock() - s.shownAt))
+			end
+			task.delay(math.max(wait, 0.05), function()
+				pumping = false
+				pump()
+			end)
+			return
+		end
+		table.remove(queue, 1)
+		show(slot, line)
 	end
-	table.remove(queue, 1)
-	show(line)
 end
 
 local function clear()
 	table.clear(queue)
-	holdToken += 1
-	showing = false
-	castKey = nil
-	chain = 0
-	row.Visible = false
-	-- Springs survive a hidden frame: without this the next match's first line lands wearing whatever
-	-- angle the last one was cut off at.
-	for _, node in { row, row.Player1, row.Player2, row.Action1.ItemIcon } do
-		UIAnim.reseat(node, "Rotation")
-		node.Rotation = 0
+	for _, slot in slots do
+		slot.token += 1
+		slot.busy = false
+		slot.castKey = nil
+		slot.chain = 0
+		slot.row.Visible = false
+		-- Springs survive a hidden frame: without this the next match's first line lands wearing whatever
+		-- angle the last one was cut off at.
+		for _, node in { slot.row, slot.row.Player1, slot.row.Player2, slot.row.Action1.ItemIcon } do
+			UIAnim.reseat(node, "Rotation")
+			node.Rotation = 0
+		end
+		UIAnim.fadeTree(slot.row, 1, 0)
 	end
-	UIAnim.fadeTree(row, 1, 0)
 end
 
 function ActionFeedController:Init()
@@ -287,32 +341,47 @@ function ActionFeedController:Init()
 		warn("[ActionFeedController] no row template in ActionFeed; action feed disabled")
 		return
 	end
-	row = first:Clone()
+	local template = first:Clone()
 	for _, mock in authored do
 		mock:Destroy()
 	end
-	row.Visible = false
-	row.Parent = feed
-	UIAnim.fadeTree(row, 1, 0) -- captures the authored transparencies as the fade base while hidden
 
-	-- Authored: it carries the band's edge fade. Only tolerated missing so a re-import that drops it
-	-- costs the fade rather than the feed.
-	band = row:FindFirstChildOfClass("UIGradient") or Instance.new("UIGradient")
-	band.Parent = row
+	for i = 1, SLOTS do
+		local row: any = template:Clone()
+		row.Name = `Line{i}`
+		row.Visible = false
+		row.Parent = feed
+		UIAnim.fadeTree(row, 1, 0) -- captures the authored transparencies as the fade base while hidden
 
-	-- The verb carries a tier ramp, so the arrival highlight has to pass OVER it rather than slide it.
-	local _, now = UIAnim.gleam(row.Action1, { rotation = 20, band = 0.12, gap = 3.2 })
-	sweep = now
+		-- Authored: it carries the band's edge fade. Only tolerated missing so a re-import that drops it
+		-- costs the fade rather than the feed.
+		local band = row:FindFirstChildOfClass("UIGradient") or Instance.new("UIGradient")
+		band.Parent = row
+
+		-- The verb carries a tier ramp, so the arrival highlight has to pass OVER it rather than slide it.
+		local _, now = UIAnim.gleam(row.Action1, { rotation = 20, band = 0.12, gap = 3.2 })
+
+		table.insert(slots, {
+			row = row,
+			band = band,
+			sweep = now,
+			castKey = nil,
+			chain = 0,
+			busy = false,
+			shownAt = 0,
+			token = 0,
+		})
+	end
+	template:Destroy()
 end
 
 function ActionFeedController:Start()
-	if not row then
+	if #slots == 0 then
 		return
 	end
 	-- Off the loader's Start barrier: OnClientEvent waits for a remote the server creates.
 	task.spawn(function()
 		Network.OnClientEvent(ActionFeed.EVENT):Connect(function(casterId, casterName, victimId, victimName, abilityId, skinId)
-			-- No victim = nothing landed, and the feed is only ever about what a cast DID to someone.
 			if type(casterId) ~= "number" or type(victimId) ~= "number" or type(abilityId) ~= "string" then
 				return
 			end
@@ -331,7 +400,7 @@ function ActionFeedController:Start()
 		end)
 	end)
 
-	-- A match ends with a line still on screen; it would be the first thing the next one shows.
+	-- A match ends with lines still on screen; they would be the first thing the next one shows.
 	Players.LocalPlayer:GetAttributeChangedSignal("MatchId"):Connect(clear)
 end
 

@@ -489,6 +489,12 @@ function InGameHud:Init()
 		if not PlayerState.isKarting() then
 			return false
 		end
+		-- ...and the zone alone is not enough while the showroom is up. The garage opened from training
+		-- keeps the Training zone (it outranks Garage), so the whole driving HUD — ability cards, touch
+		-- pad, keybind hints — stayed dealt over the podium, and the cards were live.
+		if PlayerState.isShowroom() then
+			return false
+		end
 		return hasKart() and (PlayerState.isTraining() or raceActive)
 	end
 
@@ -677,6 +683,8 @@ function InGameHud:Init()
 	end
 	device.subscribe(refreshAll)
 	kart.subscribe(refreshAll)
+	-- Its own signal, not PlayerState.Changed: opening the garage from training moves no zone.
+	PlayerState.ShowroomChanged:Connect(refreshAll)
 	-- Entering spectate, cycling to another racer, and the match ending under us all land as these two
 	-- attributes (the server owns both), so they are the whole spectate half of the composite.
 	player:GetAttributeChangedSignal(HINTS_PREF):Connect(refreshAll)

@@ -3,7 +3,10 @@
 --@title: OwnKartView_Unstuck
 --[[ Notification helper for the server's unstuck/respawn result. ]]
 
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local StarterGui = game:GetService("StarterGui")
+
+local Log = require(ReplicatedStorage.Scripts.Log)
 
 local OwnKartView_Unstuck = {}
 
@@ -22,7 +25,7 @@ function OwnKartView_Unstuck.showUnstuckResult(result)
 		})
 	end)
 	if not ok then
-		if success then print("[Kart] Unstuck succeeded") else warn("[Kart] Unstuck failed: " .. text) end
+		if success then Log.print("[Kart] Unstuck succeeded") else warn("[Kart] Unstuck failed: " .. text) end
 	end
 end
 

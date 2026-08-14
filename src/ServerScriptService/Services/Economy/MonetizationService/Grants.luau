@@ -97,6 +97,20 @@ function Grants.apply(
 	return report
 end
 
+-- The report as REWARDS -- the (kind, id, qty) vocabulary every surface that describes a payout already
+-- speaks (a crate's drop table, a bundle's contents, the reveal). What LANDED only: a caller telling
+-- the player what they got must not name the thing that didn't fit.
+function Grants.rewardsOf(report: Report): { CatalogKinds.Reward }
+	local out: { CatalogKinds.Reward } = {}
+	if report.volts > 0 then
+		table.insert(out, { kind = "Volts", id = "Volts", qty = report.volts })
+	end
+	for _, entry in report.given do
+		table.insert(out, { kind = entry.kind, id = entry.id, qty = entry.qty, kart = entry.kart })
+	end
+	return out
+end
+
 -- What a missed entry is worth in Volts, so a caller can pay it back at whatever rate it chooses.
 -- An unlock is worth its shop price; an item is worth its ItemConfig value.
 function Grants.voltsValueOf(entry: Missed): number

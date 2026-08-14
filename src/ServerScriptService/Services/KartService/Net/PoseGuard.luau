@@ -18,6 +18,7 @@
 
 local Import = require(script:FindFirstAncestor("Services").Import)
 local KartRegistry = require(script.Parent.Parent.Registry)
+local Log = require(game:GetService("ReplicatedStorage").Scripts.Log)
 
 local PoseGuard = {}
 
@@ -96,7 +97,7 @@ end)
 
 local function log(fmt: string, ...)
 	if isLogging then
-		print("[PoseGuard] " .. string.format(fmt, ...))
+		Log.print("[PoseGuard] " .. string.format(fmt, ...))
 	end
 end
 

@@ -53,6 +53,8 @@ local CollectionService = game:GetService("CollectionService")
 local ServerScriptService = game:GetService("ServerScriptService")
 local Players = game:GetService("Players")
 
+local Log = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Log"))
+
 -----------------------------
 -- VARIABLES --
 -----------------------------
@@ -323,7 +325,7 @@ local function keepModule(container: Instance, module: ModuleScript): boolean
 end
 
 local function newPrint(...)
-	print(PRINT_IDENTIFIER, ...)
+	Log.print(PRINT_IDENTIFIER, ...)
 end
 
 local function newWarn(...)

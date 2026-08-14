@@ -98,26 +98,47 @@ function Gamepasses.RefreshPrices(): boolean
 	return changed
 end
 
-function Gamepasses.SetOwnedInProfile(player: Player, name: string, owned: boolean)
+-- Make sure the record EXISTS on both sides before a leaf under it is written.
+--
+-- This used to build the missing table by assigning straight into `profile.Data`, which the replica
+-- never sees -- so the follow-up Set aimed at `OwnedGamepasses/<name>/owned` landed on a client that
+-- had no `<name>` node and threw "attempt to index nil with 'owned'" inside ReplicaClient. Any pass
+-- not in DataTemplate hit it, which is every pass added after the template was written.
+--
+-- Written THROUGH data:Set so the node replicates; then the leaf write has somewhere to land.
+local function ensureRecord(player: Player, name: string): boolean
 	local profile = data:GetProfile(player)
-	if not profile then return end
+	if not profile then
+		return false
+	end
 	if profile.Data.OwnedGamepasses == nil then
-		profile.Data.OwnedGamepasses = {}
+		data:Set(player, { "OwnedGamepasses" }, {})
 	end
 	if profile.Data.OwnedGamepasses[name] == nil then
-		profile.Data.OwnedGamepasses[name] = { owned = false, awarded = false }
+		data:Set(player, { "OwnedGamepasses", name }, { owned = false, awarded = false })
 	end
-	data:Set(player, { "OwnedGamepasses", name, "owned" }, owned)
+	return true
 end
 
-local function markAwarded(player: Player, name: string)
-	local profile = data:GetProfile(player)
-	if not profile then return end
-	if profile.Data.OwnedGamepasses == nil then
-		profile.Data.OwnedGamepasses = {}
+function Gamepasses.SetOwnedInProfile(player: Player, name: string, owned: boolean)
+	if not ensureRecord(player, name) then
+		return
 	end
-	if profile.Data.OwnedGamepasses[name] == nil then
-		profile.Data.OwnedGamepasses[name] = { owned = false, awarded = false }
+	data:Set(player, { "OwnedGamepasses", name, "owned" }, owned)
+	if Gamepasses.OwnershipChanged then
+		Gamepasses.OwnershipChanged(player, name, owned)
+	end
+end
+
+-- Set by whoever needs to know that ownership MOVED, rather than this module reaching out for them:
+-- it is initialised with its dependencies and has no importer of its own. The VIP chat tag is read
+-- live off ownership, so it is the one thing that has to be re-asked the moment a pass lands instead
+-- of at the next join. Assigned in MonetizationService's Init.
+Gamepasses.OwnershipChanged = nil :: ((Player, string, boolean) -> ())?
+
+local function markAwarded(player: Player, name: string)
+	if not ensureRecord(player, name) then
+		return
 	end
 	data:Set(player, { "OwnedGamepasses", name, "awarded" }, true)
 end
@@ -126,13 +147,8 @@ end
 -- the award runs once per profile, so a re-grant with `awarded` still set would mark them an owner
 -- and give them nothing.
 function Gamepasses.SetAwardedInProfile(player: Player, name: string, awarded: boolean)
-	local profile = data:GetProfile(player)
-	if not profile then return end
-	if profile.Data.OwnedGamepasses == nil then
-		profile.Data.OwnedGamepasses = {}
-	end
-	if profile.Data.OwnedGamepasses[name] == nil then
-		profile.Data.OwnedGamepasses[name] = { owned = false, awarded = false }
+	if not ensureRecord(player, name) then
+		return
 	end
 	data:Set(player, { "OwnedGamepasses", name, "awarded" }, awarded)
 end

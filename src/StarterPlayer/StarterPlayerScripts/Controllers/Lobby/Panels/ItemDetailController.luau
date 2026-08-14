@@ -1,15 +1,14 @@
 --@title: ItemDetailController
 --[[@description: The item close-up that opens when a BackpackController slot is clicked: the authored
 	StarterGui.ModalUI.GiftingFrame, filled with the item's name, glyph + owned count, blurb, and its
-	three actions — View (a crate's drop table), Use (open / use / sell by kind) and Gift, which hands
-	off to GiftPickerController. Layers OVER the backpack rather than replacing it (its own MenuManager
-	id, not the "panel" group), so closing it returns to the grid.
+	three actions — View (a crate's drop table, over in ChancesController), Use (open / use / sell by
+	kind) and Gift, which hands off to GiftPickerController. Layers OVER the backpack rather than
+	replacing it (its own MenuManager id, not the "panel" group), so closing it returns to the grid.
 
 	Opened through `OpenForGift` it is instead the confirmation for a gift whose recipient is already
 	known (the backpack in gift mode): View and Use stand down and Gift sends it to them by name.
 
-	Layout lives in Studio; this fills + wires it. The drop rows are the one code-built part — the
-	authored Contents frame ships empty because the list is per crate. ]]
+	Layout lives in Studio; this fills + wires it. ]]
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
@@ -17,13 +16,11 @@ local Shared = ReplicatedStorage.Scripts
 local Config = ReplicatedStorage.Config
 local Network = require(Shared.Network)
 local ItemConfig = require(Config.ItemConfig)
-local CrateConfig = require(Config.CrateConfig)
-local CatalogKinds = require(Config.CatalogKinds)
-local RarityConfig = require(Config.RarityConfig)
 
 local Controllers = script:FindFirstAncestor("Controllers")
 local DataController = require(Controllers.DataController)
 local GiftPickerController = require(script.Parent.GiftPickerController)
+local ChancesController = require(script.Parent.ChancesController)
 local SharedUI = Controllers:WaitForChild("Shared")
 local UIAnim = require(SharedUI:WaitForChild("UIAnim"))
 local Money = require(SharedUI:WaitForChild("Money"))
@@ -36,12 +33,20 @@ local ItemDetailController = {}
 
 local MENU_ID = "ItemDetail"
 
+-- The layer stack inside ModalUI, which sits over LobbyUI (where the backpack is): this card dims the
+-- grid it opened from, Chances dims this card, and the gift picker (55/56) stays over both. Sibling
+-- ZIndex, so these only have to beat each other.
+local SCRIM_Z, CARD_Z = 45, 46
+-- Roblox cannot blur a GUI -- only the 3D world -- so "push the backpack back" is a scrim.
+local SCRIM_COLOR = Color3.fromRGB(8, 9, 14)
+local SCRIM_ALPHA = 0.45
+
 local panel: Frame?
+local scrim: Frame?
 local titleLabel: TextLabel?
 local glyphLabel: TextLabel?
 local countLabel: TextLabel?
 local descLabel: TextLabel?
-local contentsFrame: ScrollingFrame?
 local frameStroke: UIStroke?
 
 local iconFrame: GuiObject?
@@ -60,18 +65,25 @@ local onGifted: (() -> ())? = nil
 
 local setText = ShadowText.set
 
--- The drop table fills the whole middle of the card, which is where the glyph and the blurb live —
--- so the two swap rather than stack.
-local function showContents(on: boolean)
-	if contentsFrame then
-		contentsFrame.Visible = on
+-- Dims whatever the card opened over, and swallows the presses aimed at it: a stray click on a
+-- backpack slot behind the card must not swap the item out from under you. A SIBLING of the card,
+-- because it has to cover the whole screen and the card is a small centred thing.
+local function ensureScrim(under: Instance): Frame
+	local existing = under:FindFirstChild("ItemScrim")
+	if existing and existing:IsA("Frame") then
+		return existing
 	end
-	if iconFrame then
-		iconFrame.Visible = not on
-	end
-	if descLabel then
-		descLabel.Visible = not on
-	end
+	local f = Instance.new("Frame")
+	f.Name = "ItemScrim"
+	f.Size = UDim2.fromScale(1, 1)
+	f.BackgroundColor3 = SCRIM_COLOR
+	f.BackgroundTransparency = SCRIM_ALPHA
+	f.BorderSizePixel = 0
+	f.Active = true
+	f.Visible = false
+	f.ZIndex = SCRIM_Z
+	f.Parent = under
+	return f
 end
 
 local function countOf(itemId: string): number
@@ -79,90 +91,140 @@ local function countOf(itemId: string): number
 	return if type(inv) == "table" then tonumber(inv[itemId]) or 0 else 0
 end
 
--- A drop can hand over several things at once ("a skin AND 250 Volts"), so the row names them all.
-local function dropLabel(drop): (string, string, Color3)
-	local rewards = CatalogKinds.rewardsOf(drop)
-	if #rewards == 0 then
-		return "❔", "?", Color3.fromRGB(200, 200, 200)
-	end
-	local first = CatalogKinds.look(rewards[1])
-	local names = { first.name }
-	for i = 2, #rewards do
-		table.insert(names, CatalogKinds.look(rewards[i]).name)
-	end
-	return first.icon, table.concat(names, " + "), RarityConfig.color(first.rarity)
+-- Fallback only, for art that draws every chip alike: how far an unpicked one sits below its authored
+-- look. The real answer is the two ramps below.
+local CHIP_DIM = 0.55
+
+type Chip = { button: GuiButton, qty: number }
+-- A chip's two looks, read off the art rather than typed here: the ramp on its plate and the one on
+-- its number. GREEN IS SELECTED -- the designer draws one chip picked (green plate, green-tailed
+-- number) and the rest resting (grey), so retuning either state is a gradient edit in Studio.
+type ChipLook = { bg: ColorSequence, bgRotation: number, title: ColorSequence?, titleRotation: number? }
+
+local chipHolder: GuiObject?
+local chips: { Chip } = {}
+local restLook: ChipLook?
+local pickedLook: ChipLook?
+local openQty = 1
+
+local function chipGradients(button: GuiButton): (UIGradient?, UIGradient?)
+	local plate = button:FindFirstChild("Background")
+	local number = button:FindFirstChild("Title")
+	return
+		if plate then plate:FindFirstChildOfClass("UIGradient") else nil,
+		if number then number:FindFirstChildOfClass("UIGradient") else nil
 end
 
-local function paintContents(itemId: string)
-	local contents = contentsFrame
-	if not contents then
-		return
+local function lookOf(button: GuiButton): ChipLook?
+	local plate, number = chipGradients(button)
+	if not plate then
+		return nil
 	end
-	for _, c in contents:GetChildren() do
-		if c:IsA("GuiObject") then
-			c:Destroy()
+	return {
+		bg = plate.Color,
+		bgRotation = plate.Rotation,
+		title = if number then number.Color else nil,
+		titleRotation = if number then number.Rotation else nil,
+	}
+end
+
+local function rampKey(gradient: UIGradient?): string
+	if not gradient then
+		return ""
+	end
+	local parts = {}
+	for _, stop in gradient.Color.Keypoints do
+		table.insert(parts, string.format("%.2f:%.3f,%.3f,%.3f", stop.Time, stop.Value.R, stop.Value.G, stop.Value.B))
+	end
+	return table.concat(parts, "|")
+end
+
+-- Which look is which is decided by COUNT, not by colour or by chip name: most chips are drawn
+-- resting and one is drawn picked, so the odd one out is the selected state. That way moving the green
+-- onto another chip -- or repainting it a different colour entirely -- costs nothing here.
+local function learnChipLooks()
+	local seen: { [string]: { count: number, look: ChipLook } } = {}
+	for _, chip in chips do
+		local plate = (chipGradients(chip.button))
+		local key = rampKey(plate)
+		local entry = seen[key]
+		if entry then
+			entry.count += 1
+		else
+			local look = lookOf(chip.button)
+			if look then
+				seen[key] = { count = 1, look = look }
+			end
 		end
 	end
-	local drops = CrateConfig.dropsFor(itemId)
-	if not drops then
+	local most
+	for _, entry in seen do
+		if not most or entry.count > most.count then
+			most = entry
+		end
+	end
+	local least
+	for _, entry in seen do
+		if entry ~= most and (not least or entry.count < least.count) then
+			least = entry
+		end
+	end
+	restLook = if most then most.look else nil
+	pickedLook = if least then least.look else nil
+end
+
+local function wearLook(button: GuiButton, look: ChipLook)
+	local plate, number = chipGradients(button)
+	if plate then
+		plate.Color = look.bg
+		plate.Rotation = look.bgRotation
+	end
+	if number and look.title then
+		number.Color = look.title
+		number.Rotation = look.titleRotation or number.Rotation
+	end
+end
+
+local function paintChips()
+	for _, chip in chips do
+		local picked = chip.qty == openQty
+		if restLook and pickedLook then
+			wearLook(chip.button, if picked then pickedLook :: ChipLook else restLook :: ChipLook)
+		else
+			UIAnim.fadeTree(chip.button, if picked then 0 else CHIP_DIM)
+		end
+	end
+end
+
+-- A chip is offered only once you HOLD that many: "open 10" on a stack of three is a button whose
+-- only outcome is a refusal from the server.
+-- And a row with one chip left is not a choice: at a stack of two only "1" survives the rule above, so
+-- the whole row stands down and OPEN alone answers for it.
+local function refreshChips(owned: number, on: boolean)
+	local affordable = 1
+	local offered = 0
+	for _, chip in chips do
+		chip.button.Visible = on and owned >= chip.qty
+		if chip.qty <= owned then
+			offered += 1
+			if chip.qty > affordable then
+				affordable = chip.qty
+			end
+		end
+	end
+	if chipHolder then
+		chipHolder.Visible = on and offered > 1
+	end
+	if not (on and offered > 1) then
+		openQty = 1
 		return
 	end
-	local total = 0
-	for _, d in drops do
-		total += d.weight
+	-- Opening or selling the stack down can strand the pick above what is left; it drops to the biggest
+	-- chip still covered rather than silently asking for more than the player has.
+	if openQty > owned then
+		openQty = affordable
 	end
-	for i, d in drops do
-		local icon, name, color = dropLabel(d)
-		local pct = if total > 0 then math.floor((d.weight / total) * 100 + 0.5) else 0
-		local row = Instance.new("Frame")
-		row.Name = "Drop"
-		row.LayoutOrder = i
-		row.Size = UDim2.new(1, 0, 0, 34)
-		row.BackgroundColor3 = Color3.fromRGB(24, 26, 34)
-		row.BorderSizePixel = 0
-		local rc = Instance.new("UICorner")
-		rc.CornerRadius = UDim.new(0, 8)
-		rc.Parent = row
-		local rst = Instance.new("UIStroke")
-		rst.Color = color
-		rst.Thickness = 1.5
-		rst.Transparency = 0.3
-		rst.Parent = row
-
-		local ic = Instance.new("TextLabel")
-		ic.BackgroundTransparency = 1
-		ic.Position = UDim2.fromOffset(6, 0)
-		ic.Size = UDim2.fromOffset(30, 34)
-		ic.Font = Enum.Font.GothamBold
-		ic.TextScaled = true
-		ic.Text = icon
-		ic.Parent = row
-
-		local nm = Instance.new("TextLabel")
-		nm.BackgroundTransparency = 1
-		nm.Position = UDim2.fromOffset(42, 0)
-		nm.Size = UDim2.new(1, -110, 1, 0)
-		nm.Font = Enum.Font.GothamMedium
-		nm.TextColor3 = Color3.new(1, 1, 1)
-		nm.TextXAlignment = Enum.TextXAlignment.Left
-		nm.TextSize = 15
-		nm.Text = name
-		nm.Parent = row
-
-		local wt = Instance.new("TextLabel")
-		wt.AnchorPoint = Vector2.new(1, 0)
-		wt.Position = UDim2.new(1, -8, 0, 0)
-		wt.Size = UDim2.fromOffset(56, 34)
-		wt.BackgroundTransparency = 1
-		wt.Font = Enum.Font.GothamBold
-		wt.TextColor3 = color
-		wt.TextXAlignment = Enum.TextXAlignment.Right
-		wt.TextSize = 14
-		wt.Text = `{pct}%`
-		wt.Parent = row
-
-		row.Parent = contents
-	end
+	paintChips()
 end
 
 -- Refresh every label from the current item + owned count. Called on open and whenever the count
@@ -201,16 +263,17 @@ local function refresh()
 	if viewBtn then
 		viewBtn.Visible = isCrate and not gifting
 	end
-	if isCrate and not gifting then
-		paintContents(id)
-	else
-		showContents(false)
-	end
 
 	if useBtn then
 		useBtn.Visible = not gifting
-		setText(useBtn, if isCrate then "OPEN" elseif item.kind == "consumable" then "USE" else `SELL +{Money.comma(item.value)}⚡`)
+		-- The button's OWN label, not the button: ShadowText writes every text-bearing descendant, and
+		-- the bulk chips now live inside UseButton — handing it the button stamps "OPEN" over 1/3/5/10.
+		setText(
+			useBtn:FindFirstChild("Title"),
+			if isCrate then "OPEN" elseif item.kind == "consumable" then "USE" else `SELL +{Money.comma(item.value)}⚡`
+		)
 	end
+	refreshChips(qty, isCrate and not gifting)
 	if giftBtn then
 		-- The authored row fits TWO buttons, so Gift stands down for a crate's View outside gift mode —
 		-- a crate is still giftable, just from the player side (Send Gift on their card) rather than here.
@@ -247,6 +310,8 @@ function ItemDetailController:Init()
 	end
 	panel = found :: Frame
 	panel.Visible = false
+	panel.ZIndex = CARD_Z
+	scrim = ensureScrim(panel.Parent :: Instance)
 
 	local iconHolder = panel:FindFirstChild("IconHolder")
 	iconFrame = if iconHolder and iconHolder:IsA("GuiObject") then iconHolder :: GuiObject else nil
@@ -254,8 +319,14 @@ function ItemDetailController:Init()
 	glyphLabel = if iconHolder then iconHolder:FindFirstChild("Glyph") :: TextLabel? else nil
 	countLabel = if iconHolder then iconHolder:FindFirstChild("Count") :: TextLabel? else nil
 	descLabel = panel:FindFirstChild("Desc") :: TextLabel?
-	contentsFrame = panel:FindFirstChild("Contents") :: ScrollingFrame?
 	frameStroke = panel:FindFirstChildOfClass("UIStroke")
+
+	-- The drop table moved out to the Chances modal; the authored frame it used to fill would otherwise
+	-- sit over the card as an empty box.
+	local contents = panel:FindFirstChild("Contents")
+	if contents and contents:IsA("GuiObject") then
+		contents.Visible = false
+	end
 
 	local buttons = panel:FindFirstChild("ButtonsHolder")
 	local view = buttons and buttons:FindFirstChild("ViewButton")
@@ -266,10 +337,12 @@ function ItemDetailController:Init()
 		viewBtn = view
 		UIAnim.bindButton(view)
 		view.Activated:Connect(function()
-			if contentsFrame then
-				UiSound.play(UiSound.TICK, 0.3, 1.35)
-				showContents(not contentsFrame.Visible)
+			local id = currentId
+			if not id then
+				return
 			end
+			UiSound.play(UiSound.TICK, 0.3, 1.35)
+			ChancesController.Open(id)
 		end)
 	end
 	if use and use:IsA("GuiButton") then
@@ -283,7 +356,8 @@ function ItemDetailController:Init()
 			end
 			UiSound.play(UiSound.TICK, 0.3, 1.35)
 			if item.kind == "crate" then
-				Network:FireServer("CrateOpenRequest", id)
+				-- One request for the whole batch; the server clamps it against what is actually owned.
+				Network:FireServer("CrateOpenRequest", id, openQty)
 			elseif item.kind == "consumable" then
 				Network:FireServer("ItemUseRequest", id)
 			else
@@ -291,6 +365,40 @@ function ItemDetailController:Init()
 			end
 		end)
 	end
+	-- The bulk chips: authored INSIDE the Use button as 1/2/3/4, each labelled with the count it opens
+	-- (1/3/5/10). The label is the contract, not the name -- the names are positions in the row, and
+	-- retuning the tiers is a designer retyping four labels.
+	local hold = use and use:FindFirstChild("UsesHold")
+	if hold and hold:IsA("GuiObject") then
+		chipHolder = hold
+		for _, node in hold:GetChildren() do
+			local label = node:FindFirstChild("Title")
+			local qty = if label and label:IsA("TextLabel") then tonumber(label.Text) else nil
+			if not (node:IsA("GuiButton") and qty and qty > 0) then
+				continue
+			end
+			local button = node :: GuiButton
+			table.insert(chips, { button = button, qty = qty })
+			UIAnim.bindButton(button)
+			button.Activated:Connect(function()
+				-- Pitched by the size of the pull, so the row plays as a scale: the bigger the batch, the
+				-- higher the click, and picking up and down the row is audibly a dial rather than a set of
+				-- identical buttons. Capped, or the ten reads as a beep.
+				UiSound.play(UiSound.TICK, 0.3, math.min(1.15 + qty * 0.05, 1.6))
+				openQty = qty
+				UIAnim.punch(button, 1.1)
+				paintChips()
+			end)
+		end
+		table.sort(chips, function(a, b)
+			return a.qty < b.qty
+		end)
+		learnChipLooks()
+		if not pickedLook then
+			warn("[ItemDetail] UsesHold draws every chip alike; the picked one can only be dimmed apart")
+		end
+	end
+
 	if gift and gift:IsA("GuiButton") then
 		giftBtn = gift
 		UIAnim.bindButton(gift)
@@ -326,7 +434,7 @@ function ItemDetailController:Init()
 
 	-- Own MenuManager id (NOT the "panel" group) so it layers over the backpack instead of closing it.
 	MenuManager.register(MENU_ID, {
-		roots = { panel :: GuiObject },
+		roots = { panel :: Instance, scrim :: Instance },
 		modal = true,
 		layered = true, -- but a grouped panel opening still takes it with it (see MenuDef.layered)
 		freeze = false,
@@ -336,11 +444,28 @@ function ItemDetailController:Init()
 				return
 			end
 			if on then
-				showContents(false)
+				openQty = 1 -- every card opens on a single pull; a ten-open is asked for, never inherited
 				refresh()
+				UiSound.play(UiSound.OPEN, 0.4)
+				if scrim then
+					-- Fades UP to the authored alpha rather than snapping: the grid dropping back is what
+					-- says "this is on top of that", and a hard cut reads as a screen swap.
+					scrim.Visible = true
+					UIAnim.fadeTree(scrim, 1, 0)
+					UIAnim.fadeTree(scrim, 0, 0.15)
+				end
 				p.Visible = true
 				UIAnim.riseIn(p)
 			else
+				UiSound.close()
+				if scrim then
+					local s = scrim
+					UIAnim.fadeTree(s, 1, 0.15, function()
+						if not MenuManager.isOpen(MENU_ID) then
+							s.Visible = false
+						end
+					end)
+				end
 				UIAnim.sinkOut(p, nil, function()
 					if not MenuManager.isOpen(MENU_ID) then
 						p.Visible = false

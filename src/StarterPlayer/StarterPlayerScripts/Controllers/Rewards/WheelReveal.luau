@@ -424,7 +424,9 @@ end
 -- `info` is what the SERVER decided about this roll -- { duplicate, refund, volts } -- and only ever
 -- arrives on your own. It is display: every Volt in it was already paid when the crate was opened, and
 -- nothing here can grant or change them.
-export type Info = { duplicate: boolean?, refund: number?, volts: number?, crate: string? }
+-- `batched`: one of several wheels from a single open, whose Volts the CALLER is holding (see
+-- heldVolts). The last wheel of a batch is NOT batched -- it is the one that pays the pot out.
+export type Info = { duplicate: boolean?, refund: number?, volts: number?, crate: string?, batched: boolean? }
 
 local function amountOf(value: any): number
 	return math.max(0, math.floor(tonumber(value) or 0))
@@ -441,7 +443,12 @@ function WheelReveal.play(reward, owner: Player?, info: Info?): boolean
 	-- are credited the moment the crate is opened and both belong at the END of the reveal: a wheel
 	-- that pays its Volts into your wallet while it is still rolling has given you the answer before
 	-- the lid is off, whichever kind of Volts they are.
-	local heldVolts = refund + amountOf(info and info.volts)
+	-- ...unless this reveal is one of a BATCH. A ten-open credits every Volt on the server the moment
+	-- the request lands, but the wheels are thrown one after another, so a reveal can only hold what it
+	-- has reached: everything belonging to wheels still in the queue would show up in the wallet while
+	-- they were waiting their turn. The caller holds the batch up front and the last wheel releases it,
+	-- so these ones hold nothing (`releaseHeld` clears the whole pot, not a share).
+	local heldVolts = if info and info.batched then 0 else refund + amountOf(info and info.volts)
 
 	-- WHICH KART a spray unlocked for. A crate scopes one to a single kart and says so in `kart`; a
 	-- shop purchase covers the garage and leaves it nil. The `"Kart3:Crimson"` form is the same fact
@@ -562,12 +569,21 @@ function WheelReveal.play(reward, owner: Player?, info: Info?): boolean
 	local sprayScope = if paintKart then string.upper(select(1, CatalogKinds.describe("Karts", paintKart))) else "ALL KARTS"
 	-- A duplicate spray still leads with the kart. "DUPLICATE" alone answers the wrong question: what
 	-- you need to know is WHICH kart already had it, or the refund looks arbitrary.
-	local state = if refund > 0 then `DUPLICATE  ·  +{refund} VOLTS` elseif duplicate then "DUPLICATE" else nil
-	local sub = if reward.kind == "Paints" then `{sprayScope}  ·  {state or kindWord}`
+	-- A refund is the loudest thing on the plate, not a caption: the prize above it is one you already
+	-- own, so the Volts ARE what you got and they have to be readable from where the wheel lands.
+	local state = if refund > 0 then `REFUNDED +{refund} VOLTS` elseif duplicate then "ALREADY OWNED" else nil
+	-- THE TIER, ALONE. The kind is already legible from the thing standing on the plate -- you can see
+	-- that it is a kart, and the name above says which -- so pairing it with the tier spent the biggest
+	-- line of the payoff restating what was already on screen. The tier is the part the reveal is
+	-- actually about.
+	-- A spray shows the kart and nothing else: "SPRAY" after it is the same restatement the tier line
+	-- above dropped, and the can on the plate has already said it. A duplicate takes the standard state
+	-- line instead, so the refund reads the same here as on every other kind.
+	local sub = if reward.kind == "Paints" then (state or sprayScope)
 		elseif state then state
 		elseif reward.kind == "Volts" then kindWord
-		else `{kindWord}  ·  {string.upper(look.rarity)}`
-	local nameplate, faces = PrizePlate.build(model, PLATE_HEIGHT, look.name, sub, accent)
+		else string.upper(look.rarity)
+	local nameplate, faces = PrizePlate.build(model, PLATE_HEIGHT, look.name, sub, accent, state ~= nil)
 	for _, face in faces do
 		-- Pinned at the authored values BEFORE anything hides it: captured later, from a plate already
 		-- transparent, the base would read 1 and it could never fade back in.

@@ -32,6 +32,7 @@ local LiveAttr = require(Kart:WaitForChild("Util"):WaitForChild("LiveAttr"))
 local ModuleUtils = require(Utilities:WaitForChild("ModuleUtils"))
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local getLocalFocusPosition = Import("RemoteKartView_FocusPosition")
+local Log = Import("Scripts/Log")
 
 local ChassisTilt = {}
 
@@ -182,6 +183,20 @@ local JOLT_PITCH = 7.5 -- rad/s
 local JOLT_ROLL = 6.0
 local JOLT_YAW = 3.0
 local JOLT_ROT_MAX = math.rad(14)
+-- The spring below is integrated explicitly, which is stable only while w*dt < 2 -- at JOLT_FREQ
+-- that is dt < 88ms. Substep to this rather than taking one step on the frame's dt: a phone that
+-- hitches on the impact VFX (or a LOD-throttled kart handed its whole banked interval) crosses that
+-- line on the very frame of the hit. At 60fps this is exactly one step, so the feel is unchanged.
+local JOLT_MAX_STEP = 1 / 60
+-- Never advance the spring more than this in one frame. Past it the wobble is over anyway, and it
+-- bounds the substep loop after a long stall.
+local JOLT_MAX_ADVANCE = 0.25
+-- Velocity ceilings. Only pos/rot were clamped before, which is what made a diverged spring
+-- PERMANENT rather than merely wrong for a frame: position pins at its clamp, the damping term only
+-- ever sees that pinned value, and the runaway velocity keeps flipping the sign every frame -- a kart
+-- buzzing at full amplitude long after the hit. Set well clear of any legitimate stack of hits.
+local JOLT_VEL_MAX = JOLT_PUSH * 3
+local JOLT_ROTVEL_MAX = JOLT_PITCH * 3
 
 type Jolt = {
 	pos: Vector3,
@@ -446,19 +461,32 @@ function ChassisTilt.attach(kartModel: Model, state: Types.KartState, getBasePos
 		local jolting = jolt.pos.Magnitude > 1e-4 or jolt.posVel.Magnitude > 1e-3
 			or jolt.rot.Magnitude > 1e-4 or jolt.rotVel.Magnitude > 1e-3
 		if jolting then
-			-- Semi-implicit Euler, velocity first, so a hard hit can't overshoot the step.
+			-- Semi-implicit Euler, velocity first, so a hard hit can't overshoot the step. Substepped
+			-- at a FIXED size rather than run once on the frame's dt — see JOLT_MAX_STEP for why a
+			-- single long frame otherwise left the kart vibrating for the rest of the race.
 			local w = JOLT_FREQ * 2 * math.pi
 			local damp = 2 * JOLT_ZETA * w
 			local stiff = w * w
-			jolt.posVel -= (jolt.pos * stiff + jolt.posVel * damp) * dt
-			jolt.pos += jolt.posVel * dt
-			jolt.rotVel -= (jolt.rot * stiff + jolt.rotVel * damp) * dt
-			jolt.rot += jolt.rotVel * dt
-			if jolt.pos.Magnitude > JOLT_PUSH_MAX then
-				jolt.pos = jolt.pos.Unit * JOLT_PUSH_MAX
-			end
-			if jolt.rot.Magnitude > JOLT_ROT_MAX then
-				jolt.rot = jolt.rot.Unit * JOLT_ROT_MAX
+			local remaining = math.min(dt, JOLT_MAX_ADVANCE)
+			while remaining > 1e-6 do
+				local h = math.min(remaining, JOLT_MAX_STEP)
+				remaining -= h
+				jolt.posVel -= (jolt.pos * stiff + jolt.posVel * damp) * h
+				jolt.rotVel -= (jolt.rot * stiff + jolt.rotVel * damp) * h
+				if jolt.posVel.Magnitude > JOLT_VEL_MAX then
+					jolt.posVel = jolt.posVel.Unit * JOLT_VEL_MAX
+				end
+				if jolt.rotVel.Magnitude > JOLT_ROTVEL_MAX then
+					jolt.rotVel = jolt.rotVel.Unit * JOLT_ROTVEL_MAX
+				end
+				jolt.pos += jolt.posVel * h
+				jolt.rot += jolt.rotVel * h
+				if jolt.pos.Magnitude > JOLT_PUSH_MAX then
+					jolt.pos = jolt.pos.Unit * JOLT_PUSH_MAX
+				end
+				if jolt.rot.Magnitude > JOLT_ROT_MAX then
+					jolt.rot = jolt.rot.Unit * JOLT_ROT_MAX
+				end
 			end
 		end
 
@@ -662,16 +690,16 @@ function ChassisTilt.attach(kartModel: Model, state: Types.KartState, getBasePos
 
 		-- Remote karts only (the own kart passes neverThrottle) and throttled: this is for watching
 		-- somebody ELSE's kart on a slope, and one line per frame per kart is a wall.
-		if not neverThrottle and now - lastTiltLogAt >= 0.15 and debugTiltLog() then
+		if not neverThrottle and now - lastTiltLogAt >= 0.15 and debugTiltLog() and Log.isVerbose() then
 			lastTiltLogAt = now
 			local n = state.lastGroundNormal or Vector3.yAxis
-			print(string.format(
+			Log.printf(
 				"[TILT] %s pitch=%+6.2f->%+6.2f roll=%+6.2f->%+6.2f tau=%.3f onGround=%-5s normal=(%+.2f,%+.2f,%+.2f) nTiltDeg=%5.2f",
 				kartModel.Name,
 				math.deg(currentTiltZ), math.deg(targetTiltZ),
 				math.deg(currentTiltX), math.deg(targetTiltX),
 				tiltTau, tostring(state.onGround), n.X, n.Y, n.Z,
-				math.deg(math.acos(math.clamp(n.Y, -1, 1)))))
+				math.deg(math.acos(math.clamp(n.Y, -1, 1))))
 		end
 
 		local rot = CFrame.Angles(currentTiltX, 0, currentTiltZ)

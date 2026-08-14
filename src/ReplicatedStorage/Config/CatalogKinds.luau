@@ -290,6 +290,13 @@ function CatalogKinds.look(reward: Reward): Look
 		}
 	end
 	local name, rarity = CatalogKinds.describe(reward.kind, reward.id)
+	-- A paint is NAMED for its colour alone ("Candy", "Diamond"), which reads as some other kind of
+	-- thing wherever it stands next to karts and skins. Every surface that showed one was appending the
+	-- word itself, so it belongs here with the rest of the vocabulary. `describe` is deliberately left
+	-- bare -- it answers "what is this id", which ownership and grant paths ask.
+	if reward.kind == "Paints" then
+		name ..= " Spray"
+	end
 	return { name = name, rarity = rarity, icon = KIND_ICON[reward.kind] or "❔" }
 end
 

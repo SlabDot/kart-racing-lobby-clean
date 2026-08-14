@@ -22,6 +22,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Config = ReplicatedStorage.Config
 local MapConfig = require(Config.MapConfig)
 local MatchScene = require(ReplicatedStorage.Scripts.MatchScene)
+local Log = require(ReplicatedStorage.Scripts.Log)
 local Import = require(script:FindFirstAncestor("Services").Import)
 local RoadPath = Import("Scripts/RoadPath")
 local Catchup = Import("Catchup")
@@ -108,7 +109,7 @@ local loopDelta = RoadPath.loopDelta
 -- we tune lap detection; silence at runtime with  workspace:SetAttribute("LapDebug", false)  (no resync).
 local function lapLog(fmt: string, ...)
 	if workspace:GetAttribute("LapDebug") ~= false then
-		print("[LapTracker] " .. string.format(fmt, ...))
+		Log.print("[LapTracker] " .. string.format(fmt, ...))
 	end
 end
 

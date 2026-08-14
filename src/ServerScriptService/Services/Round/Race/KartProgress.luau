@@ -50,9 +50,8 @@ function KartProgress.accrue(DataService: any, player: Player, kartId: string, w
 	local volts = 0
 	if gained > 0 then
 		Analytics.levelUp(player, AnalyticsConfig.LevelScope.Kart, newLevel, kartId)
-		local perLevel = Rewards.KartLevelUpVolts or 0
 		for reached = newLevel - gained + 1, newLevel do
-			volts += perLevel * reached
+			volts += Rewards.kartLevelVolts(reached)
 		end
 		if volts > 0 then
 			DataService:Increment(player, "Coins", volts)

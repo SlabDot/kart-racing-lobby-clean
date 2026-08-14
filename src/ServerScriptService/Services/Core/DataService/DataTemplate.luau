@@ -13,8 +13,13 @@
 	MonetizationService; drop them if you don't use it.
 ]]
 
-local ownedGamepasses: { [string]: { owned: boolean, awarded: boolean } } = { 
+-- Every pass in ShopConfig.Gamepasses needs a row, so an existing profile reconciles one in rather
+-- than having it built at runtime. Gamepasses.ensureRecord covers a missing one either way, but a pass
+-- listed here exists from the first frame instead of the first time ownership is checked.
+local ownedGamepasses: { [string]: { owned: boolean, awarded: boolean } } = {
 	["VIP"] = { owned = false, awarded = false },
+	["SlimeBundle"] = { owned = false, awarded = false },
+	["VIPBundle"] = { owned = false, awarded = false },
 }
 -- purchaseId -> unix time it was granted. A MAP, not a list: a list has to be capped, and a capped
 -- list drops old ids that Roblox can still re-deliver. Legacy array profiles are converted on read
@@ -89,6 +94,20 @@ return {
 		Set = {} :: { string },
 		Progress = {} :: { [string]: number },
 		Claimed = {} :: { [string]: boolean },
+	},
+	-- The hourly shop shelf (see Config.HourlyShopConfig), rolled once and kept. Same shape as Quests
+	-- above and for the same reason: it is a per-period roll, and the period key is what expires it.
+	--
+	-- STORED rather than re-derived, unlike the ability and kart shelves, because this draw is weighted
+	-- by what the player owns -- so re-deriving it returns a DIFFERENT five as soon as they buy anything,
+	-- and the shelf they were looking at is gone. Cycle is the hour it was rolled for; Rerolls is how
+	-- many times they paid to skip ahead within it; Paid/Sprays are the drawn ids, a spray's stored as
+	-- "<kartId>:<skinId>" since which kart it unlocks on is part of the offer.
+	HourlyShop = {
+		Cycle = -1,
+		Rerolls = 0,
+		Paid = {} :: { string },
+		Sprays = {} :: { string },
 	},
 	-- Highest onboarding funnel step already reported (see Config.AnalyticsConfig). Roblox discards a
 	-- repeated one-time step anyway; this stops a returning player's every join from spending rate

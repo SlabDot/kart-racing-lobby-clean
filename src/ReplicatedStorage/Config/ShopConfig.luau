@@ -76,14 +76,17 @@ ShopConfig.Tabs = {
 -- Bottom). A pack only reaches the shelf once a developer product of the SAME name exists on the
 -- dashboard: Storefront lists by name, so a typo here is an invisible card rather than a broken one.
 ShopConfig.Products = {
-	-- `product` is the DASHBOARD name (VoltPack1..5) and `title` is what the card says. They were the
-	-- same string until the products were actually made, which left five cards all reading "Volts Pack"
-	-- at five different prices -- the amount is the whole difference between them, so it belongs in the
-	-- title rather than only in the grant.
+	-- `product` is the DASHBOARD name (VoltPack1..5) and `title` is what the card says; renaming a pack
+	-- is a `title` edit alone, because Storefront looks its price up BY PRODUCT NAME and a card whose
+	-- product no longer exists is a card with no price at all.
+	--
+	-- The titles are a SIZE LADDER (Small..Ultra) rather than the amount they pay: the card draws the
+	-- figure in its own Amount slot, so a title repeating it said the same number twice and left the
+	-- five cards with no names to tell each other apart by.
 	{
 		product = "VoltPack1",
 		id = 3612562066,
-		title = "80 Volts",
+		title = "Small Volt Pack",
 		icon = "⚡",
 		rarity = "Common",
 		grant = { volts = 80 },
@@ -91,7 +94,7 @@ ShopConfig.Products = {
 	{
 		product = "VoltPack2",
 		id = 3625481139,
-		title = "250 Volts",
+		title = "Medium Volt Pack",
 		icon = "⚡",
 		rarity = "Common",
 		grant = { volts = 250 },
@@ -99,7 +102,7 @@ ShopConfig.Products = {
 	{
 		product = "VoltPack3",
 		id = 3625482465,
-		title = "525 Volts",
+		title = "Large Volt Pack",
 		icon = "⚡",
 		rarity = "Rare",
 		grant = { volts = 525 },
@@ -107,7 +110,7 @@ ShopConfig.Products = {
 	{
 		product = "VoltPack4",
 		id = 3625483727,
-		title = "1200 Volts",
+		title = "Mega Volt Pack",
 		icon = "⚡",
 		rarity = "Epic",
 		grant = { volts = 1200 },
@@ -115,7 +118,7 @@ ShopConfig.Products = {
 	{
 		product = "VoltPack5",
 		id = 3625484738,
-		title = "2500 Volts",
+		title = "Ultra Volt Pack",
 		icon = "💛",
 		tag = "BEST VALUE",
 		rarity = "Legendary",
@@ -205,6 +208,7 @@ ShopConfig.Gamepasses = {
 	{
 		name = "SlimeBundle",
 		id = 1940707516,
+		giftProductId = 3703048100,
 		title = "Slime Bundle",
 		icon = "🟢",
 		rarity = "Epic",
@@ -213,6 +217,7 @@ ShopConfig.Gamepasses = {
 	{
 		name = "VIPBundle",
 		id = 1941307417,
+		giftProductId = 3703048446,
 		title = "VIP Bundle",
 		icon = "👑",
 		rarity = "Legendary",
@@ -227,6 +232,36 @@ ShopConfig.Gamepasses = {
 -- the receipt can name a recipient, and both halves must agree on the string.
 function ShopConfig.giftName(product: string): string
 	return "Gift: " .. product
+end
+
+-- WHICH PASS HANDS THIS OVER, if any. `kind` is a CatalogKinds kind and `id` its item.
+--
+-- Read out of the grants rather than written down a second time on each item. Bundle content is the
+-- one thing with no buy button anywhere -- it is kept off the crates and off the rotating shelves on
+-- purpose -- so a locked VIP spray or Slime kart would otherwise be a card with a price of nothing and
+-- no way to act on it. This is what lets every surface say where it DOES come from, and it cannot
+-- drift: change what a bundle grants and the pointer follows.
+local GRANT_FIELD = {
+	Karts = "karts",
+	Abilities = "abilities",
+	Paints = "paints",
+	ModelSkins = "modelSkins",
+	AbilitySkins = "abilitySkins",
+}
+
+function ShopConfig.passGranting(kind: string, id: string): Gamepass?
+	local field = GRANT_FIELD[kind]
+	if not field then
+		return nil
+	end
+	for _, pass in ShopConfig.Gamepasses do
+		for _, granted in ((pass.grant :: any) or {})[field] or {} do
+			if granted == id then
+				return pass
+			end
+		end
+	end
+	return nil
 end
 
 return ShopConfig

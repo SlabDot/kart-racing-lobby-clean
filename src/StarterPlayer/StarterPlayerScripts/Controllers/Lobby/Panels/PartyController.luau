@@ -21,6 +21,7 @@ local SocialService = game:GetService("SocialService")
 
 local Network = require(ReplicatedStorage.Scripts.Network)
 local Zones = require(ReplicatedStorage.Scripts.Zones)
+local IconConfig = require(ReplicatedStorage.Config.IconConfig)
 local Controllers = script:FindFirstAncestor("Controllers")
 local UIAnim = require(Controllers:WaitForChild("Shared"):WaitForChild("UIAnim"))
 local UI = require(Controllers:WaitForChild("Shared"):WaitForChild("UI"))
@@ -374,7 +375,9 @@ function PartyController.promptInvite(targetUserId: number?, name: string?)
 				return SocialService:CanSendGameInviteAsync(player, targetUserId)
 			end)
 			if okCan and can == false then
-				Notice.fail(TITLE, `Can't invite {name or "them"} right now`)
+				Notice.fail(TITLE, `Can't invite {name or "them"} right now`, {
+					icon = `rbxthumb://type=AvatarHeadShot&id={targetUserId}&w=150&h=150`,
+				})
 				return
 			end
 		end
@@ -441,6 +444,14 @@ end
 local RESULT_REPEAT = 5
 local lastResult: { [string]: number } = {}
 
+local RESULT_ICON: { [string]: string } = {
+	full = IconConfig.LOCK,
+	blocked = IconConfig.LOCK,
+	cooldown = IconConfig.HOURGLASS,
+	toomany = IconConfig.HOURGLASS,
+	pending = IconConfig.HOURGLASS,
+}
+
 -- The server's answer to an invite, in either direction. `name` is whoever the answer is about.
 local function onInviteResult(payload: any)
 	if type(payload) ~= "table" or typeof(payload.state) ~= "string" then
@@ -501,10 +512,11 @@ local function onInviteResult(payload: any)
 	end
 	lastResult[line] = os.clock()
 
+	local icon = RESULT_ICON[state] or IconConfig.FLAG
 	if state == "joined" then
-		Notice.ok(TITLE, line)
+		Notice.ok(TITLE, line, { icon = icon })
 	else
-		Notice.fail(TITLE, line)
+		Notice.fail(TITLE, line, { icon = icon })
 	end
 end
 
@@ -630,7 +642,7 @@ function PartyController:Start()
 	-- PartyState that says you're solo.
 	Network.OnClientEvent("PartyKicked"):Connect(function(payload)
 		local by = if type(payload) == "table" then payload.byName else nil
-		Notice.fail(TITLE, `{by or "The leader"} removed you from the party`)
+		Notice.fail(TITLE, `{by or "The leader"} removed you from the party`, { icon = IconConfig.FLAG })
 	end)
 end
 

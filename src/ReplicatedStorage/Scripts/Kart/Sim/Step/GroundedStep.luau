@@ -4,6 +4,7 @@
 --[[@description: Integrator's grounded per-tick branch: throttle/brake, drift yaw, collide-and-slide motion + wall-steer + depenetration, wall-bounce + kart-contact, surface sit. ]]
 
 local S = require(script.Parent.KartStepShared)
+local Log = require(script.Parent.Parent.Parent.Parent.Log)
 local forwardFromYaw = S.forwardFromYaw
 local MathUtil = S.MathUtil
 local Wallcast = S.Wallcast
@@ -118,13 +119,13 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 			else
 				marker = ""
 			end
-			print(string.format(
+			Log.printf(
 				"[SLOPE-DBG] tick=%d v=%.2f currGnY=%.4f prevGnY=%.4f groundY=%.3f posY=%.3f surface=%s speedMult=%.2f accelMult=%.2f%s",
 				input.tick, state.velocity, currGNY, prevGNY,
 				surface.groundY or 0, state.position.Y,
 				surface.surfaceName or "?",
 				surface.speedMult, surface.accelMult, marker
-			))
+			)
 		end
 	end
 
@@ -472,7 +473,7 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 
 	if DebugFlags.read("WALL_LOG") and (state.wallHitFlag or prevWallHitFlag) then
 		local wn = wallNormal or Vector3.zero
-		print(string.format(
+		Log.printf(
 			"[WALL] tick=%d prevFlag=%s wallHit=%s ceiling=%s wallN=(%.2f,%.2f) thr=%s steer=%.2f v=%.2f motionMag=%.3f totalMoveMag=%.3f yawBase=%.3f yawRate=%.3f override=%s yaw(deg)=%.2f velDir(deg)=%.2f",
 			input.tick,
 			tostring(prevWallHitFlag),
@@ -489,7 +490,7 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 			tostring(wallOverrideFired),
 			math.deg(state.yaw),
 			math.deg(state.velDirAngle)
-		))
+		)
 	end
 
 	-- Velocity = motion projected onto the live velDirAngle. The slide snap above
@@ -519,10 +520,10 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 	then
 		local slopeDeg = math.deg(math.acos(math.clamp((state.lastGroundNormal or Vector3.yAxis).Y, -1, 1)))
 		local restTarget = (surface.footprintGroundY or surface.groundY or 0) + stats.RestingYOffset
-		print(string.format("[AIR] ON-RAMP v=%.1f slope=%.0f rampTicks=%d posY=%.2f gndY=%.2f restTarget=%.2f dY=%.2f wallHit=%s",
+		Log.printf("[AIR] ON-RAMP v=%.1f slope=%.0f rampTicks=%d posY=%.2f gndY=%.2f restTarget=%.2f dY=%.2f wallHit=%s",
 			state.velocity, slopeDeg, state.rampTickCount, state.position.Y,
 			surface.footprintGroundY or surface.groundY or 0, restTarget, state.position.Y - restTarget,
-			tostring(state.wallHitFlag)))
+			tostring(state.wallHitFlag))
 	end
 
 	-- Wall bounce: reflective kick when pre-tick velocity had a real approach into
@@ -692,11 +693,11 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 				if sig ~= state.dbgTiltSig then
 					state.dbgTiltSig = sig
 					local gn = surface.groundNormal
-					print(string.format(
+					Log.printf(
 						"[TILT] live=%d nSup=%d src=%-6s partial=%-5s onGround=%-5s pitch=%.1f roll=%.1f groundN=%s",
 						surface.liveCount or -1, nSup, src, tostring(partialActive), tostring(surface.onGround),
 						math.deg(math.atan(state.chassisPitch or 0)), math.deg(math.atan(state.chassisRoll or 0)),
-						if gn then string.format("%.3f", gn.Y) else "NIL"))
+						if gn then string.format("%.3f", gn.Y) else "NIL")
 				end
 			end
 			local stabilize = readSuspNum("Kart_SuspStabilize", stats.SuspStabilize)
@@ -893,8 +894,8 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 					local gyStr = if wgy and wgy[i] ~= nil then string.format("%.2f", wgy[i]) else "nil"
 					parts[i] = string.format("%s:%s gY=%s trav=%+.2f F=%.0f", names[i], status, gyStr, dbgTravel[i], dbgForce[i])
 				end
-				print(string.format("[WHEEL] t=%d nSup=%d | %s | pitchT=%+.0f rollT=%+.0f -> pitch=%+.3f roll=%+.3f chY=%.2f chYVel=%+.2f",
-					input.tick, nSup, table.concat(parts, "  "), pitchTorque, rollTorque, state.chassisPitch, state.chassisRoll, state.chassisY, state.chassisYVel))
+				Log.printf("[WHEEL] t=%d nSup=%d | %s | pitchT=%+.0f rollT=%+.0f -> pitch=%+.3f roll=%+.3f chY=%.2f chYVel=%+.2f",
+					input.tick, nSup, table.concat(parts, "  "), pitchTorque, rollTorque, state.chassisPitch, state.chassisRoll, state.chassisY, state.chassisYVel)
 			end
 			local forceLog = LiveAttr.bool("Kart_SUSP_LOG", false)
 			if forceLog and state.debugOwn == true
@@ -903,12 +904,12 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 				local function f(v: number?): string
 					return if v ~= nil then string.format("%6.2f", v) else "  --  "
 				end
-				print(string.format(
+				Log.printf(
 					"[SUSP] t=%d rampT=%d n=%d chY=%.2f chYVel=%+.2f pitch=%+.3f roll=%+.3f | maxTrav=%.2f maxF=%.0f loadG=%.0f | floorC=%s ceilC=%s | footY=%.2f restV=%.2f | raw[%s %s %s %s]",
 					input.tick, state.rampTickCount, nSup, state.chassisY, state.chassisYVel,
 					state.chassisPitch, state.chassisRoll, maxTravelSeen, maxFmagSeen, loadG,
 					tostring(floorClamped), tostring(ceilClamped), refGroundY, restVertical,
-					f(wheelGY and wheelGY[1]), f(wheelGY and wheelGY[2]), f(wheelGY and wheelGY[3]), f(wheelGY and wheelGY[4])))
+					f(wheelGY and wheelGY[1]), f(wheelGY and wheelGY[2]), f(wheelGY and wheelGY[3]), f(wheelGY and wheelGY[4]))
 			end
 		end
 		state.position = Vector3.new(newX, state.chassisY, newZ)
@@ -956,7 +957,7 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 	end
 	if DebugFlags.read("STATE_LOG") then
 		local slip = MathUtil.shortestArcDelta(state.yaw, state.velDirAngle)
-		print(string.format(
+		Log.printf(
 			"[STATE] drift=%s slipDeg=%.1f v=%.1f boostT=%.2f vV=%.1f airHV=%s",
 			tostring(state.drift),
 			math.deg(slip),
@@ -964,7 +965,7 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 			state.boostTimer or 0,
 			state.verticalVel or 0,
 			state.airHorizontalVel and string.format("(%.1f,%.1f)", state.airHorizontalVel.X, state.airHorizontalVel.Z) or "nil"
-		))
+		)
 	end
 	return wallStuck
 end

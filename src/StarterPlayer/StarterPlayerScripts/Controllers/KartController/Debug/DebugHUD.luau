@@ -19,6 +19,7 @@ local Types = require(Kart:WaitForChild("Types"))
 local MathUtil = require(Kart:WaitForChild("Util"):WaitForChild("MathUtil"))
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local HudScale = Import("HudScale")
+local Log = Import("Scripts/Log")
 
 local DebugHUD = {}
 
@@ -130,7 +131,7 @@ function DebugHUD.update(state: Types.KartState)
 	local on = workspace:GetAttribute("Kart_GroundY") == true
 	if on ~= groundShown then
 		groundShown = on
-		print(string.format("[KartDebug] Ground HUD %s", if on then "shown" else "hidden"))
+		Log.printf("[KartDebug] Ground HUD %s", if on then "shown" else "hidden")
 	end
 	if on then
 		ensureGroundRows()

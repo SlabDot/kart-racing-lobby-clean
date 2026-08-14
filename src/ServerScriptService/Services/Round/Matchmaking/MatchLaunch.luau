@@ -16,6 +16,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local MatchmakingConfig = require(ReplicatedStorage.Config.MatchmakingConfig)
 local TutorialConfig = require(ReplicatedStorage.Config.TutorialConfig)
 local Network = require(ReplicatedStorage.Scripts.Network)
+local Log = require(ReplicatedStorage.Scripts.Log)
 local Import = require(script:FindFirstAncestor("Services").Import)
 local MatchManager = Import("MatchManager")
 local Analytics = Import("Analytics")
@@ -382,11 +383,11 @@ function MatchLaunch.start(req: Request, done: ((ok: boolean, reason: string?) -
 		-- two together are the only way to tell a plan that was never built from one that was built and
 		-- lost — and the two halves run on different PLACES, which publish separately, so the interesting
 		-- case is one side being older than the other.
-		print(string.format(
+		Log.printf(
 			"[MatchLaunch] plan -> place %d: mode=%s roster=%d teams=%d bots=%s map=%s ballot=%d tutorial=%s home=%d",
 			placeId, tostring(data.mode), #data.expectedUserIds, #(data.teams or {}),
 			tostring(data.bots), tostring(data.mapName),
-			#(data.mapBallot or {}), tostring(data.tutorial), data.homePlaceId))
+			#(data.mapBallot or {}), tostring(data.tutorial), data.homePlaceId)
 
 		for attempt = 1, ATTEMPTS do
 			local party = present(req.players)

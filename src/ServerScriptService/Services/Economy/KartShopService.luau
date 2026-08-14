@@ -25,6 +25,7 @@ local Zones = require(Shared.Zones)
 local KartConfigs = require(Shared.Kart.Config.KartConfigs)
 local KartShopConfig = require(Config.KartShopConfig)
 local KartSkinConfig = require(Config.KartSkinConfig)
+local ShopConfig = require(Config.ShopConfig)
 local AnalyticsConfig = require(Config.AnalyticsConfig)
 local CatalogKinds = require(Config.CatalogKinds)
 local Import = require(script:FindFirstAncestor("Services").Import)
@@ -450,6 +451,28 @@ local function buySkin(player: Player, skinId: string)
 	-- it `coins < 0` is never true, so a crate-only skin — and any id with no PriceConfig row, since
 	-- the default is 0 — could be claimed for nothing by firing the remote straight at the server.
 	local price = skin.Price or 0
+	if price <= 0 then
+		return reply(player, "buySkin", false, skinId, "not-for-sale")
+	end
+	-- BUNDLE CONTENT IS NOT FOR VOLTS. Sprays are priced by TIER (PriceConfig.VoltsByRarity stamps every
+	-- one of them), so a spray that only exists inside a Robux bundle still carries a number -- and this
+	-- is the only thing standing between that number and a 100-Volt copy of the Slime bundle's spray.
+	-- The garage already says "Buy Bundle" over these; the remote is what had to agree.
+	local pass = ShopConfig.passGranting("Paints", skinId)
+	if pass then
+		return reply(player, "buySkin", false, skinId, "not-for-sale")
+	end
+	-- THE SHELF IS THE OFFER. A spray is sold for Volts only while the hourly shelf is carrying it; off
+	-- it the ways in are a Wheel, a quest or a bundle. The garage's button has always said so (it reads
+	-- the same shelf and shows "Buy Wheel" when there is no offer) -- this is the server agreeing, and
+	-- without it the remote sold every spray in the game at its tier price, all hour, every hour.
+	local offer = Import("HourlyShopService").offerFor(player, "Paints", skinId)
+	if not offer then
+		return reply(player, "buySkin", false, skinId, "not-on-shelf")
+	end
+	-- What the CARD said, not what the tier table says. They agree today; if they ever stop, the number
+	-- the player was shown is the number they pay.
+	price = tonumber(offer.volts) or 0
 	if price <= 0 then
 		return reply(player, "buySkin", false, skinId, "not-for-sale")
 	end

@@ -11,7 +11,7 @@
 	prevent.
 
 	Nothing runs out -- a shelved item is buyable for the whole cycle. The garage shows the WHOLE
-	roster, so being off-shelf is not an absence here: it is a kart that reads "NOT IN STOCK!" until
+	roster, so being off-shelf is not an absence here: it is a kart that reads "No Stock!" until
 	the rotation brings it back. A free kart is never gated.
 ]]
 
@@ -22,14 +22,20 @@ local Config = ReplicatedStorage.Config
 local Network = require(Shared.Network)
 local KartShopConfig = require(Config.KartShopConfig)
 local StockShopConfig = require(Config.StockShopConfig)
+local HourlyShopConfig = require(Config.HourlyShopConfig)
+-- Lazy, like the GarageRefresh require below: GarageData reaches back into this module's neighbours.
+local Data = require(script.Parent:WaitForChild("GarageData"))
 local AbilityConfigs = require(Shared.Abilities)
 
 local S = require(script.Parent:WaitForChild("GarageState"))
+-- Already loaded by GarageState above; GarageShowroom takes THIS module lazily so the loop stays open.
+local Showroom = require(script.Parent:WaitForChild("GarageShowroom"))
 
 local GarageStock = {}
 
 local shelf: any = nil
 local abilityShelf: any = nil
+local hourlyShelf: any = nil
 local started = false
 
 -- Empty until the shelf lands, and an empty shelf must not read as "everything sold out" — a garage
@@ -79,10 +85,95 @@ function GarageStock.abilityInStock(abilityId: string?): boolean
 	return shelved(abilityShelf, "abilityId", abilityId)
 end
 
+-- The hourly shelf (HourlyShopService) is the only place a spray is offered for Volts, so this is what
+-- decides whether the spray strip's CTA is a price or a trip to the Wheels shelf.
+--
+-- It answers the OPPOSITE way to the two above when the shelf hasn't landed: no shelf means no offer.
+-- Those two grey a button when they say no, so a wrong "no" costs a purchase; this one only picks
+-- which destination the button has, and the Wheels shelf is always there. A wrong "yes" is a Volts
+-- price nothing is actually offering.
+function GarageStock.sprayOffer(skinId: string?): { volts: number }?
+	if not (skinId and hourlyShelf and type(hourlyShelf.sprays) == "table") then
+		return nil
+	end
+	for _, offer in hourlyShelf.sprays do
+		if offer.id == skinId then
+			return offer
+		end
+	end
+	return nil
+end
+
+-- The SKIN half of the same shelf -- the paid row, which carries kart and ability skins together.
+-- Same "no shelf means no offer" rule as the sprays above and for the same reason: it picks which
+-- destination a button has, never whether one exists.
+function GarageStock.skinOffer(kind: string, id: string?): any?
+	if not (id and hourlyShelf and type(hourlyShelf.paid) == "table") then
+		return nil
+	end
+	for _, offer in hourlyShelf.paid do
+		if offer.id == id and offer.kind == kind then
+			return offer
+		end
+	end
+	return nil
+end
+
+-- WHY a skin cannot be bought right now, or nil when it can. One answer, asked by both the button's
+-- label and the press behind it, so the two can never say different things.
+--
+--   "parent"   you do not own the kart / ability it goes on -- go and get that first
+--   "stock"    you do, but the hourly shelf is not carrying it today
+--
+-- `parentKind`/`parentId` come back with "parent" so the caller can send the player at the right tab
+-- without working out what a skin belongs to a second time.
+export type SkinBlock = { reason: string, parentKind: string?, parentId: string? }
+
+function GarageStock.skinBlocked(kind: string, id: string?): SkinBlock?
+	if not id or id == "Default" then
+		return nil
+	end
+	local parentKind, parentId = HourlyShopConfig.parentOf({ kind = kind, id = id } :: any)
+	if HourlyShopConfig.RequireParentOwned and parentKind and parentId then
+		-- GarageData.owns takes the CatalogKinds kind, which is exactly what parentOf hands back.
+		if not Data.owns(parentKind, parentId) then
+			return { reason = "parent", parentKind = parentKind, parentId = parentId }
+		end
+	end
+	-- Checked only once the shelf has LANDED. An empty shelf is a round trip in progress, not a sold
+	-- out garage, and greying every skin for the length of it is the same mistake inStock avoids.
+	if HourlyShopConfig.RequireOnShelf and hourlyShelf and not GarageStock.skinOffer(kind, id) then
+		return { reason = "stock" }
+	end
+	return nil
+end
+
+-- Is this on sale RIGHT NOW, off whichever shelf carries it. Each CTA already asks its own half of
+-- this; gathering them here is what lets the rail stop greying out the very thing the button beside it
+-- is offering — an unowned card the garage is selling this cycle reads bright, not shadowed.
+-- `kind` is the CatalogKinds name, the same one the tiles and GarageData.owns speak.
+function GarageStock.offered(kind: string, id: string?): boolean
+	if not id or id == "Default" then
+		return false
+	end
+	if kind == "Karts" then
+		return GarageStock.inStock(id)
+	elseif kind == "Abilities" then
+		return GarageStock.abilityInStock(id)
+	elseif kind == "Paints" then
+		return GarageStock.sprayOffer(id) ~= nil
+	end
+	return GarageStock.skinBlocked(kind, id) == nil
+end
+
 -- Lazy: GarageRefresh requires this module for the stock readout, so a top-level require would cycle.
 local function repaint()
 	local Refresh = script.Parent:FindFirstChild("GarageRefresh")
 	if Refresh and S.screen and S.screen.Enabled then
+		-- The podium's silhouette is baked in at PLACEMENT (parts flattened, decals stripped), so a kart
+		-- the rotation just put on the shelf would stay a shadow until something else happened to re-place
+		-- it. Same call the kart-purchase path makes, for the same reason.
+		Showroom.refreshLocked(S.index, S.selectedSkin, S.selectedModelSkin)
 		require(Refresh).refresh()
 	end
 end
@@ -127,6 +218,11 @@ function GarageStock.start()
 	end)
 	follow("StockShelfUpdate", "StockShelf", "ability", function(payload)
 		abilityShelf = payload
+	end)
+	-- Per player and re-pushed on every reroll, so this follows the pushes as well as fetching once --
+	-- a shelf skipped forward in the shop must move the garage's spray CTA with it.
+	follow("HourlyShelfUpdate", "HourlyShelf", "hourly", function(payload)
+		hourlyShelf = payload
 	end)
 end
 

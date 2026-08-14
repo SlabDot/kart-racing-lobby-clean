@@ -13,7 +13,9 @@ local Network = require(ReplicatedStorage.Scripts.Network)
 local AbilitySkinConfig = require(ReplicatedStorage.Config.AbilitySkinConfig)
 local AbilityConfigs = require(ReplicatedStorage.Scripts.Abilities)
 local RarityConfig = require(ReplicatedStorage.Config.RarityConfig)
+local IconConfig = require(ReplicatedStorage.Config.IconConfig)
 local Data = require(Controllers.Lobby.Garage.GarageData)
+local Stock = require(Controllers.Lobby.Garage.GarageStock)
 
 local GarageAbilitySkins = {}
 
@@ -42,16 +44,17 @@ end
 -- Whether the gear the podium is about to WEAR is unowned — the ability itself, or the skin shown on
 -- it. Matches what a locked kart does: the showpiece renders as a flat silhouette so the shape reads
 -- but the detail stays behind the purchase. `shownSkinOf` returns nil for "Default", the ability's own
--- look, which is owned by anyone who owns the ability.
+-- look, which is owned by anyone who owns the ability. Same exception the podium kart makes: on a
+-- shelf right now means shown, not teased.
 function GarageAbilitySkins.lockedLookFor(abilityId: string?, useSelection: boolean?): boolean
 	if not abilityId then
 		return false
 	end
-	if Data.ownedAbilitySet()[abilityId] ~= true then
+	if Data.ownedAbilitySet()[abilityId] ~= true and not Stock.offered("Abilities", abilityId) then
 		return true
 	end
 	local skinId = GarageAbilitySkins.shownSkinOf(abilityId, useSelection)
-	return skinId ~= nil and not Data.ownsAbilitySkin(skinId)
+	return skinId ~= nil and not Data.ownsAbilitySkin(skinId) and not Stock.offered("AbilitySkins", skinId)
 end
 
 -- Name + art for the ABILITIES browser (info panel and tiles): an equipped skin renames and re-arts
@@ -166,11 +169,11 @@ function GarageAbilitySkins.build(
 	end
 	for i, t in tilesFor(abilityId) do
 		local isNone = t.id == "Default"
+		-- The TIER, owned or not: the padlock badge is what says locked (same rule as the kart rails and
+		-- the info panel's rarity line).
 		local sub
-		if not t.owned then
-			sub = "🔒"
-		elseif isNone then
-			sub = if t.equipped then "✓ Default" else "Default"
+		if isNone then
+			sub = if t.equipped and t.owned then "✓ Default" else "Default"
 		elseif t.equipped then
 			sub = "✓ " .. t.rarity
 		else
@@ -178,15 +181,23 @@ function GarageAbilitySkins.build(
 		end
 		local tile = t
 		makeTile(i, t.name, sub, {
-			image = t.icon,
+			image = t.icon or (if isNone then nil else IconConfig.STAR),
 			emoji = t.emoji or (if isNone then "⊘" else "✨"),
 			accent = RarityConfig.color(t.rarity),
 			rarity = t.rarity,
+			cardAngle = true, -- the tier plate the in-race ability card wears, at its angle
 			locked = false, -- selectable: an unowned skin still has to be reachable to buy it
 			-- Re-read live, like the kart/paint/model rails: without this the tile ships the
 			-- template's default (no padlock, full-brightness art) and an unbought skin reads as owned.
 			showLock = function()
 				return not (if isNone then ownsBase(abilityId) else Data.ownsAbilitySkin(tile.id))
+			end,
+			-- On a shelf today = the padlock without the greying. "Default" is the ABILITY, so it asks
+			-- about the ability's own shelf rather than the skin one.
+			offered = function()
+				return if isNone
+					then Stock.offered("Abilities", abilityId)
+					else Stock.offered("AbilitySkins", tile.id)
 			end,
 			-- "Default" is the ability's own look, not a grant, so there is nothing to be new about.
 			newEntry = if isNone then nil else { key = "OwnedAbilitySkins", id = tile.id },

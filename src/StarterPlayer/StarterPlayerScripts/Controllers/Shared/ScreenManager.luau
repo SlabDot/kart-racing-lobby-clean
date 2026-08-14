@@ -32,6 +32,11 @@ local overlay: Frame? = nil
 local transitioning = false
 local queued: string? = nil
 local hasQueued = false
+-- The screen we are on our way TO. `currentId` only moves behind the cover, a wipe after show() was
+-- called, and a caller that opens and closes inside that window asks getCurrent(), is told its own
+-- screen is not up, and skips the teardown -- leaving the screen stranded once the wipe lands.
+local pendingId: string? = nil
+local hasPending = false
 
 local function ensureOverlay(): Frame?
 	if overlay then return overlay end
@@ -84,6 +89,7 @@ local SOFT_COVER_IN = 0.12
 
 local function runTransition(target: string?, soft: boolean?)
 	transitioning = true
+	pendingId, hasPending = target, true
 	local ov = ensureOverlay()
 	-- A soft HIDE (target = nil) reveals a world that is already on screen behind the scrim, so there
 	-- is nothing for a cover to mask -- dipping to black and back is a blink with no purpose, and it
@@ -119,6 +125,7 @@ local function runTransition(target: string?, soft: boolean?)
 		applyActive(target) -- no overlay (no PlayerGui yet): plain swap
 	end
 	transitioning = false
+	pendingId, hasPending = nil, false
 	if hasQueued then
 		local nextTarget = queued
 		hasQueued, queued = false, nil
@@ -146,16 +153,29 @@ function ScreenManager.hide(soft: boolean?)
 	ScreenManager.show(nil, soft)
 end
 
--- Bow out only if `id` is the active (or queued) screen — so a screen clearing itself can't
+-- Bow out only if `id` is the screen we are on (or headed for) — so a screen clearing itself can't
 -- clobber a newer screen that already took over.
 function ScreenManager.requestHide(id: string, soft: boolean?)
-	if currentId == id or (hasQueued and queued == id) then
+	if ScreenManager.isActive(id) then
 		ScreenManager.show(nil, soft)
 	end
 end
 
 function ScreenManager.getCurrent(): string?
 	return currentId
+end
+
+-- What the screen WILL be once everything in flight lands: the answer anything asking "is my screen
+-- up?" wants. getCurrent() is the raw state and lies for the length of a wipe (see pendingId).
+function ScreenManager.intended(): string?
+	if hasQueued then
+		return queued
+	end
+	return if hasPending then pendingId else currentId
+end
+
+function ScreenManager.isActive(id: string): boolean
+	return ScreenManager.intended() == id
 end
 
 return ScreenManager

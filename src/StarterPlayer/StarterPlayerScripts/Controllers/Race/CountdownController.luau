@@ -47,6 +47,46 @@ local player = Players.LocalPlayer
 local root: GuiObject? -- SharedUI.Countdown; holds the "3"/"2"/"1"/"GO" images named 1..GO_INDEX
 local shown: ImageLabel? = nil
 
+-- RESOLVED BY PATH, AND VALIDATED. "Countdown" is not a unique name any more: the quest board, the
+-- stock shop and the hourly shelf each ship a restock CLOCK whose digits are a TextLabel called
+-- Countdown, and UI.wait's recursive lookup makes no promise about which of the four it returns --
+-- it handed back the daily-task clock. Every number was then written into a label with no images
+-- under it, so the overlay played its voice and its horn and drew nothing at all.
+--
+-- The numbered images are what makes a node THE overlay, so that is what this asks, rather than
+-- trusting either the name or the container on its own.
+local CONTAINER = "SharedUI"
+
+local function isOverlay(node: Instance?): boolean
+	return node ~= nil and node:IsA("GuiObject") and node:FindFirstChild("1") ~= nil
+end
+
+local function findRoot(timeout: number): GuiObject?
+	local deadline = os.clock() + timeout
+	while true do
+		local container = UI.get(CONTAINER)
+		local node = container and container:FindFirstChild("Countdown")
+		if not isOverlay(node) then
+			node = nil
+			-- Wherever else the art may have been re-parented to, but still only a node carrying numbers.
+			local gui = player:FindFirstChild("PlayerGui")
+			for _, d in if gui then gui:GetDescendants() else {} do
+				if d.Name == "Countdown" and isOverlay(d) then
+					node = d
+					break
+				end
+			end
+		end
+		if node then
+			return node :: GuiObject
+		end
+		if os.clock() >= deadline then
+			return nil
+		end
+		task.wait(0.1)
+	end
+end
+
 -- THE ROOT'S VISIBILITY IS OURS. Nothing else owns it: SharedUI.Countdown is a plain Frame in a
 -- container, and UI's HUD_GROUP entry only picks which scale slider it follows. So the authored rest
 -- state decided whether the overlay worked — with the frame switched off in Studio the numbers were
@@ -223,9 +263,10 @@ function CountdownController:Init() end
 
 function CountdownController:Start()
 	task.spawn(function()
-		root = UI.wait("Countdown", 15) :: GuiObject?
+		root = findRoot(15)
 		if not root then
-			warn("[CountdownController] SharedUI.Countdown missing — race-start countdown disabled")
+			warn(`[CountdownController] no Countdown frame carrying the numbered images (1..{GO_INDEX}) `
+				.. "under SharedUI — race-start countdown disabled")
 			return
 		end
 		hideAll()

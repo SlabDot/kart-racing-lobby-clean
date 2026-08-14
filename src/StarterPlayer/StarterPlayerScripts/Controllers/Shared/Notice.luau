@@ -23,13 +23,20 @@
 	unless given `kind = "bad"`. Prefer ok/fail in new code — the colour IS the message, and a caller
 	picking a Color3 by hand is how "failed" ended up looking like "done".
 
+	THE BADGE SAYS WHAT THE NEWS IS ABOUT. Pass `icon` (IconConfig, or the item's own art) on any toast
+	with a subject: the shop bag for a purchase, the kart for a restock, the bolt for an ability. The
+	tick is the default only for a bare confirmation, and a tick on every card is a tick that says
+	nothing.
+
 	Lazy-binds the GUI on first use; a missing GUI just no-ops.
 ]]
 
 local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 local TweenService = game:GetService("TweenService")
 
+local IconConfig = require(ReplicatedStorage.Config.IconConfig)
 local HudScale = require(script.Parent:WaitForChild("HudScale"))
 local UIAnim = require(script.Parent:WaitForChild("UIAnim"))
 local UiSound = require(script.Parent:WaitForChild("UiSound"))
@@ -117,7 +124,18 @@ export type ToastOpts = {
 	kind: ("good" | "bad")?,
 	body: string?, -- the Description line; omitted collapses to a title-only card
 	duration: number?,
+	-- The card's own IconHolder.Icon: PICTURE OF THE NEWS. A purchase wears the shop bag, a restocked
+	-- shelf wears the kart, a reward wears the thing that landed. Pass one wherever the toast is about
+	-- something in particular -- the tick is for "the thing you just ran worked", and a tick on every
+	-- card makes it mean nothing. IconConfig holds the shared marks.
+	icon: string?,
 }
+
+-- What a card wears when the caller had nothing better. The tick still says "done" for a plain
+-- confirmation; the red side takes the padlock rather than the authored exclamation mark, which added
+-- nothing to a card that is already red. Written every time, so a re-imported template cannot drift
+-- back to its own badge.
+local DEFAULT_ICON = { good = IconConfig.CHECK, bad = IconConfig.LOCK }
 
 local TOAST_TIME = 3
 local MAX_TOASTS = 4 -- past this the oldest is retired early; a burst must not paper the screen
@@ -255,6 +273,11 @@ function Notice.toast(title: string, opts: ToastOpts?)
 		-- writing Visible on authored art is a layout decision this has no business making.
 		desc.Text = o.body or ""
 	end
+	local iconHolder = card:FindFirstChild("IconHolder")
+	local badge = iconHolder and iconHolder:FindFirstChild("Icon")
+	if badge and badge:IsA("ImageLabel") then
+		badge.Image = o.icon or DEFAULT_ICON[kind] or DEFAULT_ICON.good
+	end
 	card.Visible = true
 	card.Parent = holder
 	table.insert(liveToasts, card)
@@ -285,9 +308,9 @@ end
 
 -- The original single-line call. `color` is accepted and ignored: the template's colour says whether
 -- it worked, and honouring an arbitrary tint on top of that only ever contradicted it.
-function Notice.flash(text: string, opts: { color: Color3?, duration: number?, kind: ("good" | "bad")? }?)
+function Notice.flash(text: string, opts: { color: Color3?, duration: number?, kind: ("good" | "bad")?, icon: string? }?)
 	local o = opts or {}
-	Notice.toast(text, { kind = o.kind, duration = o.duration })
+	Notice.toast(text, { kind = o.kind, duration = o.duration, icon = o.icon })
 end
 
 -- ── global messages (server-wide announcements) ──────────────────────────────

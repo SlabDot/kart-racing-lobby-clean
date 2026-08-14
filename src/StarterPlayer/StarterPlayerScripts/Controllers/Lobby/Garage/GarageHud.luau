@@ -6,9 +6,13 @@
 	close fade plus the ability-preview clean-view.
 ]]
 
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Workspace = game:GetService("Workspace")
 
+local IconConfig = require(ReplicatedStorage.Config.IconConfig)
+
 local Controllers = script:FindFirstAncestor("Controllers")
+local AbilityIcon = require(Controllers:WaitForChild("Shared"):WaitForChild("AbilityIcon"))
 local MenuManager = require(Controllers:WaitForChild("Shared"):WaitForChild("MenuManager"))
 local UIAnim = require(Controllers:WaitForChild("Shared"):WaitForChild("UIAnim"))
 local UI = require(Controllers:WaitForChild("Shared"):WaitForChild("UI"))
@@ -149,9 +153,9 @@ function GarageHud.build()
 	-- thing that fixes it: the BUY widget flinches, so the eye goes to the button that would unlock it
 	-- rather than to the door that just said no.
 	--
-	-- Out of stock is NOT a money problem, so it gets its own answer — flashing the wallet for it would
-	-- point at a balance that may be perfectly fine. Same split onAction already makes when BUY is
-	-- pressed, which is what keeps a refusal here reading the same as a refusal there.
+	-- NOT the wallet. "You don't own this" is not a money problem -- the balance may be perfectly fine --
+	-- and flashing the Volts pill for it answers a question nobody asked. The BUY button is the fix, so
+	-- the BUY button is what lights (flashBuy picks the half that can actually be pressed).
 	local function refuseLocked(): boolean
 		if S.mode == "abilities" then
 			local id = S.currentAbility()
@@ -159,8 +163,10 @@ function GarageHud.build()
 				return false
 			end
 			GarageAudio.denied()
-			Refresh.denyPurchase()
-			Notice.fail("You don't own this ability", "Buy it first to customise it")
+			Refresh.flashBuy()
+			Notice.fail("You don't own this ability", "Buy it first to customise it", {
+				icon = AbilityIcon.image(id) or IconConfig.ABILITY,
+			})
 			return true
 		end
 		local desc = S.currentKart()
@@ -170,10 +176,10 @@ function GarageHud.build()
 		GarageAudio.denied()
 		if desc and not Stock.inStock(desc.Id) then
 			Refresh.denyStock()
-			Notice.fail("That kart is out of stock", "Come back when it restocks")
+			Notice.fail("That kart is out of stock", "Come back when it restocks", { icon = IconConfig.HOURGLASS })
 		else
-			Refresh.denyPurchase()
-			Notice.fail("You don't own this kart", "Buy it first to customise it")
+			Refresh.flashBuy()
+			Notice.fail("You don't own this kart", "Buy it first to customise it", { icon = IconConfig.KART })
 		end
 		return true
 	end
@@ -401,7 +407,7 @@ function GarageHud.build()
 	-- The stock pair. Both ship their two looks as authored gradients, so binding them is all this
 	-- does; GarageRefresh.paintStock picks the half to show.
 	S.stockLabel = carFrame:FindFirstChild("Stock", true) :: TextLabel?
-	-- The authored RestockTimer is hidden rather than removed from the design: "NOT IN STOCK!" is the
+	-- The authored RestockTimer is hidden rather than removed from the design: "No Stock!" is the
 	-- whole message here, and a clock counting down beside it only invited someone to wait instead of
 	-- looking at the rest of the roster. The shelf itself is unchanged.
 	local restock = carFrame:FindFirstChild("RestockTimer", true)

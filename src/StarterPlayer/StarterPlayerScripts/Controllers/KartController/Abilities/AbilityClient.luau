@@ -20,6 +20,7 @@ local InputGather = Import("InputGather")
 local SlotState = require(script.Parent:WaitForChild("AbilitySlotState"))
 local RemoteKartView = Import("RemoteKartView")
 local Notice = Import("Notice")
+local IconConfig = Import("Config/IconConfig")
 
 -- Refusals the PLAYER can do something about, and what to tell them. Everything else (cooldown,
 -- no-target) is ordinary play and stays silent — a toast on every early key press would be noise.
@@ -203,7 +204,8 @@ function AbilityClient.attach(state: Types.KartState): Handle
 				local why = if type(reason) == "string" then reason else "unknown"
 				local told = BLOCKED_REASON[why]
 				if told then
-					Notice.fail("Can't cast", told)
+					local blocked = AbilityConfigs.get(abilityId)
+					Notice.fail("Can't cast", told, { icon = (blocked and blocked.Image) or IconConfig.ABILITY })
 					-- Named in the log too, so a silent "my abilities stopped working" is always
 					-- traceable to the gate that said no. Only the blocked class: cooldown and
 					-- no-target fire on ordinary presses and would bury the log.

@@ -75,6 +75,35 @@ local function seed(player: Player)
 	DataService:Set(player, CosmeticNew.SEEDED_KEY, true)
 end
 
+-- SEEN ONLY COUNTS WHILE YOU OWN IT. The list was append-only, so an entry outlived the ownership it
+-- described: lose a cosmetic (a wipe, /take, /lock, a migration) and re-acquire it, and it arrives
+-- ALREADY marked read — the one grant most worth announcing is the one that can never dot again.
+--
+-- Found in the wild as owned=17 seen=67: a profile carrying four times as many read-marks as it had
+-- cosmetics, where every re-grant landed pre-seen and the badge could never fire.
+--
+-- Intersecting on load is enough to keep the invariant: an entry can only become stale by leaving the
+-- owned list, and it has to survive a join to matter. Pruning also stops the list growing without
+-- bound over a profile's lifetime.
+local function prune(player: Player)
+	local list = DataService:Get(player, CosmeticNew.SEEN_KEY)
+	if type(list) ~= "table" or #list == 0 then
+		return
+	end
+	local owned = CosmeticNew.ownedEntries(function(key)
+		return DataService:Get(player, key)
+	end)
+	local kept: { string } = {}
+	for _, entry in list do
+		if type(entry) == "string" and owned[entry] then
+			table.insert(kept, entry)
+		end
+	end
+	if #kept ~= #list then
+		DataService:Set(player, CosmeticNew.SEEN_KEY, kept)
+	end
+end
+
 -- The profile is not there the instant the player is, so the backfill waits for it rather than
 -- reading an empty wardrobe and sealing the flag over it — that would badge nothing, forever.
 local function onPlayer(player: Player)
@@ -82,12 +111,30 @@ local function onPlayer(player: Player)
 		local deadline = os.clock() + 30
 		while player.Parent and os.clock() < deadline do
 			if DataService:GetProfile(player) then
-				seed(player)
+				seed(player) -- first, so a brand-new profile has something for prune to intersect against
+				prune(player)
 				return
 			end
 			task.wait(0.5)
 		end
 	end)
+end
+
+-- Forget every read-mark: each cosmetic the player owns becomes NEW again. For testing the badge, and
+-- for repairing a profile whose seen list drifted out of step with its wardrobe (see prune).
+-- SEEDED stays true — clearing it would let the next join re-seed the whole wardrobe as read and undo
+-- this a second later.
+function CosmeticSeenService.ResetSeen(player: Player): number
+	local owned = CosmeticNew.ownedEntries(function(key)
+		return DataService:Get(player, key)
+	end)
+	local n = 0
+	for _ in owned do
+		n += 1
+	end
+	DataService:Set(player, CosmeticNew.SEEN_KEY, {})
+	DataService:Set(player, CosmeticNew.SEEDED_KEY, true)
+	return n
 end
 
 function CosmeticSeenService:Init()

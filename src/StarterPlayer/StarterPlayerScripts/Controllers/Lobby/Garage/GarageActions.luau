@@ -14,10 +14,12 @@ local Network = require(Shared.Network)
 local AbilityConfigs = require(Shared.Abilities)
 local AbilityShopConfig = require(Config.AbilityShopConfig)
 local KartShopConfig = require(Config.KartShopConfig)
+local ShopConfig = require(Config.ShopConfig)
 local KartSkinConfig = require(Config.KartSkinConfig)
 local PriceConfig = require(Config.PriceConfig)
 local DataController = require(Controllers.DataController)
 local Monetization = require(Controllers:WaitForChild("Monetization"):WaitForChild("MonetizationController"))
+local MenuManager = require(Controllers:WaitForChild("Shared"):WaitForChild("MenuManager"))
 local PlayerState = require(Controllers:WaitForChild("Shared"):WaitForChild("PlayerState"))
 local AbilityPreviews = require(Controllers:WaitForChild("Shared"):WaitForChild("AbilityPreviews"))
 local Cfg = require(script.Parent:WaitForChild("KartShowcaseConfig"))
@@ -156,6 +158,127 @@ function GarageActions.buyWithRobux()
 	Monetization:PromptCatalog(target.kind, target.id)
 end
 
+-- Where a spray that is not on the hourly shelf comes from. Closing the shop puts the garage back on
+-- the same spray: the player went to look at where it comes from, and landing back at the top of the
+-- kart browser reads as having lost their place.
+--
+-- BOTH requires below are lazy and must stay that way. The shop's crate previews deep-link INTO the
+-- garage (ShopWheels -> KartShowcaseController), and KartShowcaseController requires this module, so a
+-- top-level require of either would close the cycle.
+-- Where the garage was standing when a button sent the player out of it. Every trip from in here is a
+-- DETOUR — they pressed something in the garage and are coming back to it — so closing the shop puts
+-- them back on that same item rather than at the top of the kart browser.
+local returnTo: { tab: string?, id: string? }? = nil
+local shopReturnHooked = false
+
+-- The panel that answers this trip. Both are "panel"-group menus, so either one closing is the moment
+-- the detour is over.
+local RETURN_FROM = { Shop = true, StockShop = true }
+
+local function hookShopReturn()
+	if shopReturnHooked then
+		return
+	end
+	shopReturnHooked = true
+	MenuManager.observe(function(id, open)
+		if open or not returnTo or not RETURN_FROM[id] then
+			return
+		end
+		local target = returnTo
+		returnTo = nil
+		-- Deferred so the shop's own close finishes before another panel opens, the same beat the shop
+		-- uses coming back the other way.
+		task.defer(function()
+			-- The shop also closes because something ELSE opened the garage -- a crate pip deep-links
+			-- into it, and that trip has its own target. Ours would land second and steer the strip off
+			-- the drop the player actually clicked.
+			if MenuManager.isOpen("Garage") then
+				return
+			end
+			require(script.Parent:WaitForChild("KartShowcaseController")).OpenTo(target.tab, target.id)
+		end)
+	end)
+end
+
+-- What the garage is showing right now, in the shape KartShowcaseController.OpenTo takes, so a trip can
+-- record where to come back to without every caller working it out again.
+local function markReturn(tab: string?, id: string?)
+	hookShopReturn()
+	if tab then
+		returnTo = { tab = tab, id = id }
+		return
+	end
+	if S.mode == "abilities" then
+		local abilityId = S.currentAbility()
+		returnTo = { tab = if S.subMode == "abilitySkins" then "abilitySkins" else "abilities", id = abilityId }
+		return
+	end
+	if S.subMode == "paint" then
+		returnTo = { tab = "sprays", id = S.selectedSkin }
+		return
+	end
+	local desc = S.currentKart()
+	returnTo = { tab = "karts", id = desc and desc.Id }
+end
+
+function GarageActions.spraysToWheels()
+	markReturn("sprays", S.selectedSkin)
+	local Shop = require(Controllers:WaitForChild("Lobby"):WaitForChild("Panels"):WaitForChild("ExclusiveShopController"))
+	Shop.OpenTo("Wheels")
+end
+
+-- Bundle content has no shelf and no wheel: the bundle IS the only door. Sending someone to the
+-- Wheels for the VIP spray is directions to a place it cannot be found, which is what the button used
+-- to do for every item a bundle owns.
+-- The hourly ("daily") shelf, for a skin that is real and wanted but simply not carried today.
+function GarageActions.toHourly()
+	markReturn()
+	local Shop = require(Controllers:WaitForChild("Lobby"):WaitForChild("Panels"):WaitForChild("ExclusiveShopController"))
+	Shop.OpenTo("Hourly")
+end
+
+-- Not enough Volts. The refusal cue still plays -- it is the answer to "why didn't that buy" -- and then
+-- the press lands on where Volts come from, rather than on a flash the player has to interpret. No wallet
+-- flash: the pill it flashes is lobby chrome, which the shop blanks in the same frame.
+function GarageActions.toVolts()
+	GarageAudio.denied()
+	markReturn()
+	local Shop = require(Controllers:WaitForChild("Lobby"):WaitForChild("Panels"):WaitForChild("ExclusiveShopController"))
+	Shop.OpenTo("Volts")
+end
+
+-- The ability shelf, for an ability that is real but not carried this cycle. The garage panel is in the
+-- same menu group, so opening this closes it. Deferred reveal: the wall is only laid out once the panel
+-- has rendered, so scrolling to the card before that measures positions that do not exist yet.
+function GarageActions.toStockShop(abilityId: string?)
+	markReturn()
+	local Shop = require(Controllers:WaitForChild("Lobby"):WaitForChild("Panels"):WaitForChild("StockShopController"))
+	MenuManager.open("StockShop")
+	if abilityId then
+		task.defer(function()
+			if Shop.IsOpen() then
+				Shop.reveal(abilityId)
+			end
+		end)
+	end
+end
+
+-- The thing a skin goes ON. Stays INSIDE the garage: a kart and an ability are both bought from their
+-- own tab here, so this is a jump across the garage rather than a trip to the shop.
+function GarageActions.toParent(kind: string?, id: string)
+	local Showcase = require(script.Parent:WaitForChild("KartShowcaseController"))
+	Showcase.OpenTo(if kind == "Karts" then "karts" else "abilities", id)
+	-- The trip lands on a panel that looks like every other one, so the button it was FOR gets lit.
+	-- Deferred: OpenTo navigates in place and the CTA is painted by the refresh that navigation fires.
+	task.defer(GarageRefresh.flashBuy)
+end
+
+function GarageActions.toBundles()
+	markReturn()
+	local Shop = require(Controllers:WaitForChild("Lobby"):WaitForChild("Panels"):WaitForChild("ExclusiveShopController"))
+	Shop.OpenTo("Bundles")
+end
+
 -- Both remotes validate ownership and persist EquippedKart; they differ in where the live kart comes
 -- back. KartEquipRequest respawns on the lobby pads, which would throw a training player out of the
 -- area they opened the garage from, so training equips go through TrainingSwitchKart instead — it
@@ -220,11 +343,20 @@ function GarageActions.onAction()
 		-- nothing on the client could ever spend, so the button read ⚡5000 and did nothing.
 		if skinId ~= "Default" and not Data.ownsAbilitySkin(skinId) then
 			local price = PriceConfig.voltsOr("AbilitySkins", skinId)
-			if price > 0 and Data.coins() >= price then
+			-- Same split the kart-skin branch makes: off the daily shelf the button reads "Shop" and the
+			-- press goes there; not owning the ability under it sends you to the ability.
+			local blocked = GarageStock.skinBlocked("AbilitySkins", skinId)
+			if blocked then
+				if blocked.reason == "parent" and blocked.parentId then
+					GarageActions.toParent(blocked.parentKind, blocked.parentId)
+				else
+					GarageActions.toHourly()
+				end
+			elseif price > 0 and Data.coins() >= price then
 				Network:FireServer("AbilitySkinBuyRequest", skinId)
 				GarageAudio.sprayed("skin")
 			else
-				GarageRefresh.denyPurchase()
+				GarageActions.toVolts()
 			end
 			return
 		end
@@ -240,15 +372,15 @@ function GarageActions.onAction()
 			GarageActions.previewAbilityLocal(id, true) -- owned → preview the effect
 		else
 			local price = AbilityShopConfig.Prices[id] or AbilityShopConfig.DefaultPrice
-			-- Same shelf the StockShop panel sells off, and the same split the kart branch below makes:
-			-- out of stock is not a money problem, so it gets the stock refusal rather than the wallet.
+			-- Same shelf the StockShop panel sells off. Off-shelf the button reads "No Stock!" rather than a
+			-- price (GarageRefresh.setCta noStock); the press still opens the shelf rather than refusing.
 			if not GarageStock.abilityInStock(id) then
-				GarageRefresh.denyStock()
+				GarageActions.toStockShop(id)
 			elseif Data.coins() >= price then
 				Network:FireServer("AbilityBuyRequest", id)
 				GarageAudio.bought()
 			else
-				GarageRefresh.denyPurchase()
+				GarageActions.toVolts()
 			end
 		end
 		return
@@ -265,23 +397,45 @@ function GarageActions.onAction()
 	local paintKart = S.currentKart()
 	if S.subMode == "paint" and S.selectedSkin ~= "Default"
 		and not Data.ownsSkin(S.selectedSkin, paintKart and paintKart.Id) then
-		local s = KartShopConfig.skinById(S.selectedSkin)
-		if s and Data.coins() >= s.Price then
+		-- Sold only while the hourly shelf carries it; off that shelf the button is a trip to the Wheels,
+		-- which is where the spray actually comes from. The price comes off the OFFER rather than off
+		-- KartShopConfig so the two surfaces can never disagree about what a press costs.
+		local offer = GarageStock.sprayOffer(S.selectedSkin)
+		-- Bundle first: the VIP and Slime sprays are off every shelf AND out of the crates, so "no
+		-- offer" means the bundle, not the Wheels.
+		if ShopConfig.passGranting("Paints", S.selectedSkin) then
+			GarageActions.toBundles()
+		elseif not offer then
+			GarageActions.spraysToWheels()
+		elseif Data.coins() >= offer.volts then
 			Network:FireServer("KartSkinBuyRequest", S.selectedSkin)
 			-- Rattle only: the hiss belongs to the cans that fly in when the grant lands (GarageSpray).
 			GarageAudio.canShake()
 		else
-			GarageRefresh.denyPurchase()
+			GarageActions.toVolts()
 		end
 		return
 	elseif S.subMode == "skins" and S.selectedModelSkin ~= "Default" and not Data.ownsModelSkin(S.selectedModelSkin) then
 		local d = S.currentKart()
 		local s = d and KartSkinConfig.skinById(d.Id, S.selectedModelSkin)
-		if s and Data.coins() >= s.Price then
+		-- Same rule as the sprays: the Slime and VIP karts only exist inside their bundle, and their
+		-- Price is a placeholder no buy path honours. The press goes to the bundle, not to a refusal.
+		local blocked = GarageStock.skinBlocked("ModelSkins", S.selectedModelSkin)
+		if ShopConfig.passGranting("ModelSkins", S.selectedModelSkin) then
+			GarageActions.toBundles()
+		elseif blocked then
+			-- The button said what was missing; the press goes and gets it. Off-shelf is the one
+			-- case with somewhere to send them that is not a purchase -- the shelf that would carry it.
+			if blocked.reason == "parent" and blocked.parentId then
+				GarageActions.toParent(blocked.parentKind, blocked.parentId)
+			else
+				GarageActions.toHourly()
+			end
+		elseif s and Data.coins() >= s.Price then
 			Network:FireServer("KartModelSkinBuyRequest", d.Id, S.selectedModelSkin)
 			GarageAudio.canShake()
 		else
-			GarageRefresh.denyPurchase()
+			GarageActions.toVolts()
 		end
 		return
 	end
@@ -328,7 +482,7 @@ function GarageActions.onAction()
 			Network:FireServer("KartBuyRequest", kartId)
 			GarageAudio.bought()
 		else
-			GarageRefresh.denyPurchase()
+			GarageActions.toVolts()
 		end
 	elseif DataController:Get("EquippedKart") ~= kartId then
 		Network:FireServer(equipRemote(), kartId)
@@ -356,6 +510,9 @@ function GarageActions.selectModelSkin(kartId: string, skinId: string, ownedKart
 	GarageFocus.replaceModelSkin(skinId)
 	GarageShowroom.applyFocusVisibility()
 	GarageRefresh.refresh()
+	-- Tapping a locked tile points at whatever has to be bought for it -- the kart under it when that is
+	-- what is missing, the skin itself otherwise. Self-limiting: nothing is lit when nothing is for sale.
+	GarageRefresh.flashBuy()
 end
 
 return GarageActions
