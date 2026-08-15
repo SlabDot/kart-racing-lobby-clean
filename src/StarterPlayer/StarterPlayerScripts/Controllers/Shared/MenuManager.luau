@@ -127,7 +127,11 @@ local openStack: { string } = {} -- most-recent-open last (CLOSE_KEY closes the 
 -- Fired for every open AND close, whoever caused it. A menu can be reached from the hotbar, a world
 -- prompt, a keybind or a grouped peer's exclusivity close, so anything deriving state from "is this
 -- panel up" (the hotbar's unread notifications) has to hear it here rather than off one entry point.
-local observers: { (id: string, open: boolean) -> () } = {}
+-- `silent` is the third argument and carries WHY: false is the player dismissing this panel, true is a
+-- close they did not ask for (a grouped peer swapping it out, closeAll on the way into a race). An
+-- observer that OPENS something back must gate on it -- the shop and the garage each reopen the other
+-- when a detour ends, and answering a teardown that way put both of them up inside training.
+local observers: { (id: string, open: boolean, silent: boolean) -> () } = {}
 local pendingCloses = 0 -- async teardowns still in flight (see MenuDef.async)
 
 local function playerGui(): PlayerGui?
@@ -607,7 +611,7 @@ local function setOpen(id: string, open: boolean, silent: boolean?)
 	settle()
 
 	for _, fn in observers do
-		task.spawn(fn, id, open)
+		task.spawn(fn, id, open, silent == true)
 	end
 end
 
@@ -697,7 +701,7 @@ function MenuManager.toggle(id: string)
 	local entry = entries[id]
 	setOpen(id, not (entry and entry.open))
 end
-function MenuManager.observe(fn: (id: string, open: boolean) -> ()): () -> ()
+function MenuManager.observe(fn: (id: string, open: boolean, silent: boolean) -> ()): () -> ()
 	table.insert(observers, fn)
 	return function()
 		local idx = table.find(observers, fn)

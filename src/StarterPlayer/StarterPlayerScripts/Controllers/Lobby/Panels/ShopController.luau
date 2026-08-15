@@ -508,7 +508,7 @@ function ShopController:Start()
 				RewardNotice.shortOnVolts()
 			else
 				local refused = ItemConfig.get(itemId)
-				Notice.fail(REFUSAL[reason] or `Couldn't {tostring(action)} that`, nil, {
+				Notice.fail(`Couldn't {tostring(action)} that`, REFUSAL[reason], {
 					icon = (refused and refused.image) or IconConfig.SHOP,
 				})
 			end

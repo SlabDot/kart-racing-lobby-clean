@@ -143,12 +143,12 @@ local pending: { actions: any, release: { string }? }? = nil
 
 -- 0 = up, 1 = fully pressed. Flat-topped on purpose: the middle of the cycle is a HELD key — unless
 -- the row is teaching a TAP, where the flat top all but disappears and the cap bounces straight back.
-local function pressPhase(t: number): number
+local function pressPhase(t: number, tap: boolean): number
 	local down, held, up, cycle =
-		if tapMode then TAP_DOWN else DOWN,
-		if tapMode then TAP_HELD else HELD,
-		if tapMode then TAP_UP else UP,
-		if tapMode then TAP_CYCLE else CYCLE
+		if tap then TAP_DOWN else DOWN,
+		if tap then TAP_HELD else HELD,
+		if tap then TAP_UP else UP,
+		if tap then TAP_CYCLE else CYCLE
 	local c = t % cycle
 	if c < down then
 		local p = c / down
@@ -515,7 +515,7 @@ local function step()
 	end
 
 	local elapsed = now - shownAt
-	local phase = pressPhase(elapsed)
+	local phase = pressPhase(elapsed, tapMode)
 	local into = elapsed % CYCLE
 	-- Every cap held? Then the player is doing the current step and has earned the next one.
 	if pending and #caps > 0 then
@@ -702,6 +702,13 @@ end
 -- key is teaching them to hold something that will never respond to being held.
 function KeyHint.press(a: string | { any }, seconds: number?): boolean
 	return showRow(a, seconds, nil, nil, true)
+end
+
+-- The press curve, for a cap this module does not own. The tutorial's authored cue (Tutorial/CueCard)
+-- mimes the same press on authored art, and the shape IS the instruction — two copies of these
+-- timings would drift apart and teach a hold on one screen and a tap on the other.
+function KeyHint.pressPhase(t: number, tap: boolean?): number
+	return pressPhase(t, tap == true)
 end
 
 function KeyHint.hide()

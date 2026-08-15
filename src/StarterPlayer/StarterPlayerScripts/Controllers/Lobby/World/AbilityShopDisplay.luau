@@ -379,7 +379,7 @@ local function paintLoadoutBar(bar: GuiObject)
 			stop()
 		end
 		barShines[card :: GuiObject] =
-			AbilityCard.dress(card :: GuiObject, AbilityIcon.rarity(abilityId), AbilityCard.phaseFor(index))
+			AbilityCard.dress(card :: GuiObject, AbilityIcon.rarity(abilityId))
 	end
 end
 

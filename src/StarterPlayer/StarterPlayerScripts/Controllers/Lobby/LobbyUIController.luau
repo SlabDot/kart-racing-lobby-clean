@@ -628,7 +628,7 @@ local function revealOne(extra: any, open: any, batched: boolean?): boolean
 		label ..= " (Duplicate)"
 	end
 	if (open.refund or 0) > 0 then
-		label ..= ` — +{open.refund} Volts`
+		label ..= ` (+{open.refund} Volts)`
 	end
 	showReward(look.icon, label, look.rarity, RarityConfig.color(look.rarity))
 	return false
@@ -849,7 +849,7 @@ function LobbyUIController:Start()
 			Log.printf("[LobbyUI] inventory %s failed: %s", tostring(action), tostring(reason))
 			-- The player pressed Use/Open/Sell and, until now, a refusal reached only the console.
 			local icon = if action == "gift" then IconConfig.GIFT elseif action == "open" then IconConfig.CRATE else IconConfig.BACKPACK
-			Notice.fail(INVENTORY_REFUSAL[reason] or `Couldn't {tostring(action)} that`, nil, { icon = icon })
+			Notice.fail(`Couldn't {tostring(action)} that`, INVENTORY_REFUSAL[reason], { icon = icon })
 		end
 		if ok and action == "open" and type(extra) == "table" then
 			reveal(extra)

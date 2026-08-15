@@ -21,6 +21,7 @@ local Controllers = script:FindFirstAncestor("Controllers")
 local DataController = require(Controllers.DataController)
 local GiftPickerController = require(script.Parent.GiftPickerController)
 local ChancesController = require(script.Parent.ChancesController)
+local CurrencyHud = require(Controllers:WaitForChild("Lobby"):WaitForChild("Hud"):WaitForChild("CurrencyHudController"))
 local SharedUI = Controllers:WaitForChild("Shared")
 local UIAnim = require(SharedUI:WaitForChild("UIAnim"))
 local Money = require(SharedUI:WaitForChild("Money"))
@@ -356,6 +357,11 @@ function ItemDetailController:Init()
 			end
 			UiSound.play(UiSound.TICK, 0.3, 1.35)
 			if item.kind == "crate" then
+				-- BEFORE the request, not after the answer: the refund lands in the balance ahead of the
+				-- reply that explains it, so this is the last moment the wallet can still be told to sit
+				-- on it. Without it the Volts fly in here, at the button press, and the reveal has
+				-- nothing left to pay out (see CurrencyHudController.expect).
+				CurrencyHud.expect()
 				-- One request for the whole batch; the server clamps it against what is actually owned.
 				Network:FireServer("CrateOpenRequest", id, openQty)
 			elseif item.kind == "consumable" then

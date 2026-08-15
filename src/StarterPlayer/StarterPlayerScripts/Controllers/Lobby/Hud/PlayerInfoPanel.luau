@@ -17,7 +17,7 @@ local DisplayName = Import("Scripts/DisplayName")
 local Zones = Import("Scripts/Zones")
 local Network = Import("Scripts/Network")
 local PlayerProfileController = Import("PlayerProfileController")
-local BackpackController = Import("BackpackController")
+local StockShopController = Import("StockShopController")
 
 local PlayerInfoPanel = {}
 
@@ -105,12 +105,14 @@ local ACTIONS: { Action } = {
 		end,
 	},
 	{
-		-- The recipient is already known, so the backpack opens as an item picker for them.
+		-- The recipient is already known, so the ability shelf opens as a gift shelf for them: the
+		-- backpack only holds crates and consumables, which is not what someone means by "send them
+		-- something" — and a player with an empty bag got a refusal instead of a shop.
 		name = "SendGift",
 		lobby = true,
 		run = function(p)
 			closeBoardFor(function()
-				BackpackController.OpenForGift(p.UserId, DisplayName.clip(p.DisplayName))
+				StockShopController.OpenForGift(p.UserId, DisplayName.clip(p.DisplayName))
 			end)
 		end,
 	},

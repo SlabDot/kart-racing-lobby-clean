@@ -255,14 +255,14 @@ local KartConfigs = {}
 local Catalog: { [string]: PerKart } = {}
 local OrderList: { string } = {}
 
--- Stat PRESETS, not karts. `Default` is the row every real config clones for its tuning; `Heavy` is
--- a variant nothing inherits. Neither has a model in KartTemplates.Base, so anywhere they were
--- OFFERED — the admin kart list, the grant catalogue, the rotating shop shelf, asset preload — was
--- offering a kart that can only fail to spawn. They stay in the Catalog, because `exists()` and
--- Spawn's DEFAULT_KART_ID resolve through it; they are simply not part of the roster.
+-- A stat PRESET, not a kart. `Default` is the row every real config clones for its tuning. It has no
+-- model in KartTemplates.Base, so anywhere it was OFFERED — the admin kart list, the grant catalogue,
+-- the rotating shop shelf, asset preload — was offering a kart that can only fail to spawn. It stays
+-- in the Catalog, because `exists()` and Spawn's DEFAULT_KART_ID resolve through it; it is simply not
+-- part of the roster.
 -- Named here rather than flagged in the config files: every kart is a `table.clone` of Default, so a
 -- field on Default would be inherited by the whole roster and hide all of it.
-local PRESET_IDS: { [string]: boolean } = { Default = true, Heavy = true }
+local PRESET_IDS: { [string]: boolean } = { Default = true }
 
 local function tryLoad(child: ModuleScript)
 	local ok, result = pcall(require, child)

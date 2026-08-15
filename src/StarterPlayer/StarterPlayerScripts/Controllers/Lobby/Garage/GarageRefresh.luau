@@ -159,14 +159,14 @@ end
 -- feed puts on the ability it names. The label ships one baked gold gradient, which multiplied every
 -- TextColor3 written under it, so a Rare kart and a Legendary one both read gold.
 --
--- And it MOVES: the ramp slides along its own angle (UIAnim.shine), the same light the ability cards
+-- And it MOVES: the colours travel through the ramp (UIAnim.shine), the same light the ability cards
 -- and the stock shelf wear, so the tier reads as lit rather than printed.
 local rarityShine: (() -> ())? = nil
 local shineKey: string? = nil
 
--- Restarted only when the tier CHANGES -- a new tier re-angles the ramp the light slides along, and the
--- key is what keeps refresh() (which runs on every single interaction) from resetting the shimmer to
--- the top of its cycle on every click.
+-- Restarted only when the tier CHANGES -- a new tier is a new ramp to travel, and the key is what keeps
+-- refresh() (which runs on every single interaction) from capturing a mid-scroll frame as the resting
+-- colour on every click.
 local function lightRarity(key: string)
 	local label = S.rarityText
 	if not label or shineKey == key then
@@ -177,7 +177,7 @@ local function lightRarity(key: string)
 		rarityShine()
 	end
 	local gradient = label:FindFirstChildOfClass("UIGradient")
-	rarityShine = if gradient then UIAnim.shine({ gradient }) else nil
+	rarityShine = if gradient then UIAnim.scroll({ gradient }) else nil
 end
 
 local function setRarityTier(rarity: string?)

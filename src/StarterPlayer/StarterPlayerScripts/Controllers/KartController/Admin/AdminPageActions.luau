@@ -43,6 +43,46 @@ local function kartTemplateIds(): { string }
 	return ids
 end
 
+export type ModRows = { reason: Frame?, unban: Frame? }
+
+-- The reason kick/ban sends the player, straight into the Roblox kick/ban message. Free text rather
+-- than a preset list: it has to be able to say what actually happened. Blank falls back to the
+-- server's own wording.
+local function buildReason(row: Frame, ctx: AdminKit.Ctx): () -> string
+	local holder = row:FindFirstChild("TextBox")
+	local box = holder and holder:FindFirstChildWhichIsA("TextBox")
+	if not box then
+		warn("[AdminPageActions] reason row missing TextBox; kick/ban will send no reason")
+		return function()
+			return ""
+		end
+	end
+
+	local heading = AdminKit.title(row)
+	if heading then
+		heading.Text = "Reason"
+	end
+	box.Text = ""
+	box.PlaceholderText = "shown to the player"
+
+	local apply = row:FindFirstChild("Apply") :: GuiObject?
+	if apply then
+		local applyLabel = AdminKit.title(apply)
+		if applyLabel then
+			applyLabel.Text = "Clear"
+		end
+		local btn = AdminKit.clicker(apply)
+		ctx.motion(btn)
+		ctx.bind(btn.Activated:Connect(function()
+			box.Text = ""
+		end))
+	end
+
+	return function()
+		return (string.gsub(box.Text, "^%s*(.-)%s*$", "%1"))
+	end
+end
+
 -- The Mod tab's typed row (AdminPanel clones it from the authored Volts amount row): a ban target is
 -- never in the server to be picked off the target rail, so lifting one takes a name instead.
 local function buildUnban(row: Frame, ctx: AdminKit.Ctx)
@@ -78,7 +118,7 @@ local function buildUnban(row: Frame, ctx: AdminKit.Ctx)
 	end))
 end
 
-function AdminPageActions.build(section: Frame, ctx: AdminKit.Ctx, group: string, setIntensity: (number) -> (), intensity: () -> number, unbanRow: Frame?)
+function AdminPageActions.build(section: Frame, ctx: AdminKit.Ctx, group: string, setIntensity: (number) -> (), intensity: () -> number, modRows: ModRows?)
 	local grid = section:FindFirstChildOfClass("UIGridLayout")
 	local template = AdminKit.template(section, "Action")
 	if not (grid and template) then
@@ -187,9 +227,23 @@ function AdminPageActions.build(section: Frame, ctx: AdminKit.Ctx, group: string
 		act("Lobby Night", { action = "lighting", mode = "night" })
 		act("Lobby Auto", { action = "lighting", mode = "auto" })
 	elseif group == "Mod" then
-		danger("Kick", { action = "kick" })
-		danger("Ban 1 Day", { action = "ban", amount = 1 })
-		danger("Ban Forever", { action = "ban" })
+		local reasonRow = modRows and modRows.reason
+		local reason = if reasonRow then buildReason(reasonRow, ctx) else nil
+
+		-- Read at click time, not at build time, and re-read on the confirming click — so a reason
+		-- typed after arming the card still travels with it.
+		local function moderate(label: string, payload: { [string]: any })
+			card(label, function()
+				local why = if reason then reason() else ""
+				payload.text = if #why > 0 then why else nil
+				ctx.send(payload, string.format("%s on %s", label, ctx.targetLabel()))
+			end)
+		end
+
+		moderate("Kick", { action = "kick" })
+		moderate("Ban 1 Day", { action = "ban", amount = 1 })
+		moderate("Ban Forever", { action = "ban" })
+		local unbanRow = modRows and modRows.unban
 		if unbanRow then
 			buildUnban(unbanRow, ctx)
 		end

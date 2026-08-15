@@ -581,6 +581,8 @@ function Runtime.compile(spec: any): any
 		Id = spec.Id, Name = spec.Name, Icon = spec.Icon, Image = spec.Image,
 		Description = spec.Description, Cooldown = spec.Cooldown, Shape = shape,
 	}
+	if spec.ActiveSeconds ~= nil then ability.ActiveSeconds = spec.ActiveSeconds end
+	if spec.ReportsFinish ~= nil then ability.ReportsFinish = spec.ReportsFinish end
 	if spec.AdminOnly ~= nil then ability.AdminOnly = spec.AdminOnly end
 	if spec.Disabled ~= nil then ability.Disabled = spec.Disabled end
 	-- Preserve an ability's public `Config` table; compile would otherwise drop it.

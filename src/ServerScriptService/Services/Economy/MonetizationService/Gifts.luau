@@ -15,7 +15,9 @@ local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local PolicyConfig = require(ReplicatedStorage.Config.PolicyConfig)
+local CatalogKinds = require(ReplicatedStorage.Config.CatalogKinds)
 local GiftInbox = require(script.Parent.GiftInbox)
+local Catalog = require(script.Parent.Catalog)
 
 local Gifts = {}
 
@@ -342,6 +344,113 @@ function Gifts.GiftProduct(gifter: Player, recipient: Player, name: string): num
 
 	MarketplaceService:PromptProductPurchase(gifter, id)
 	return giftId
+end
+
+-- Gift a CATALOGUE item (kart / ability / paint / skin). No "Gift: <product>" twin on the dashboard:
+-- the gifter is prompted for the SAME developer product an ordinary buy uses, and the pending record
+-- written here is the whole mechanism — Products.ProcessReceipt reads it back and runs the product's
+-- handler against the RECIPIENT instead of the buyer (or posts it to their inbox if they left).
+--
+-- Twins still exist for gamepasses (GiftGamepass) because a pass cannot be bought FOR someone else;
+-- a developer product can, so making one product per item per gifting-or-not is pure dashboard debt.
+function Gifts.GiftCatalog(gifter: Player, recipient: Player, kind: string, id: string): number?
+	local label = CatalogKinds.describe(kind, id)
+	if not recipient then
+		tryFail(gifter, label, "Recipient not found")
+		return nil
+	end
+	if recipient == gifter then
+		tryFail(gifter, label, "You can't gift yourself")
+		return nil
+	end
+	-- LOCAL CHECKS FIRST, web call last. canGift asks Roblox for both price levels, which on a cold
+	-- cache is a round trip the player waits through — so "they already own that" used to arrive
+	-- seconds after the press, reading as a laggy button rather than an answer.
+	--
+	-- The RECIPIENT's eligibility is what decides, not the gifter's: the item lands on them, and a
+	-- developer product is consumable — Roblox will sell one they already own without complaint.
+	local can, why = Catalog.canBuy(recipient, kind, id)
+	if not can then
+		tryFail(gifter, label, if why == "owned"
+			then `{recipient.DisplayName} already owns that`
+			else "That one can't be gifted")
+		return nil
+	end
+	-- Pinned id first, exactly as the ordinary buy resolves it (Storefront): where CatalogKinds pins
+	-- one, the dashboard NAME is free-form and looking it up by name finds nothing.
+	local productName = CatalogKinds.productName(kind, id)
+	local productId = CatalogKinds.productId(kind, id) or products.GetIdByName(productName)
+	if not productId then
+		tryFail(gifter, label, "Unknown product")
+		return nil
+	end
+	local allowed, reason = canGift(gifter, recipient)
+	if not allowed then
+		tryFail(gifter, label, reason :: string)
+		return nil
+	end
+	-- The bare product name, not a twin: isRandomProduct matches ShopConfig rows, and the twin name
+	-- never matched one — which is how a paid random item could be gifted past this gate.
+	if PolicyConfig.isRandomProduct(productName) then
+		if PolicyConfig.restricted(gifter) then
+			tryFail(gifter, label, PolicyConfig.REFUSAL_BODY)
+			return nil
+		end
+		if PolicyConfig.restricted(recipient) then
+			tryFail(gifter, label, `{recipient.DisplayName} can't receive this one`)
+			return nil
+		end
+	end
+
+	local giftId = newId()
+	local record: GiftRecord = {
+		GifterUserId = gifter.UserId,
+		GifterName = gifter.Name,
+		RecipientUserId = recipient.UserId,
+		RecipientName = recipient.Name,
+		ItemType = "Product",
+		ItemId = productId,
+		ItemName = label, -- what the toasts and the chat line say; the receipt is keyed by ItemId
+		Timestamp = os.time(),
+		GiftId = giftId,
+	}
+	pending[giftId] = record
+
+	if not claimGiftSlot(gifter, giftId, recipient.UserId) then
+		pending[giftId] = nil
+		tryFail(gifter, label, "A gift is already in flight")
+		return nil
+	end
+	-- Saved BEFORE the prompt, and the save is waited on: the receipt can arrive on another server or
+	-- after a rejoin, and the profile record is the only thing that can tell it who the gift was for.
+	if not savePendingGift(gifter, record) then
+		clearPendingGift(gifter, giftId, false)
+		tryFail(gifter, label, "Could not save gift state, try again")
+		return nil
+	end
+
+	MarketplaceService:PromptProductPurchase(gifter, productId)
+	return giftId
+end
+
+-- What `recipient` already owns of `kind`, for a gifter about to be shown a shelf. Ownership is not
+-- otherwise visible to another client, so this is deliberately narrow: one kind, ids only, and only
+-- for a player who is in this server (their card is what opened the shelf). It buys the one thing the
+-- refusal cannot — a shelf that never offers a gift that would be refused.
+function Gifts.OwnedIdsFor(recipient: Player, kind: string): { string }
+	local spec = CatalogKinds.Kinds[kind]
+	local field = if spec then spec.ownedField else nil
+	local owned = if field then data:Get(recipient, field) else nil
+	local out: { string } = {}
+	if type(owned) ~= "table" then
+		return out
+	end
+	for _, id in owned do
+		if type(id) == "string" then
+			table.insert(out, id)
+		end
+	end
+	return out
 end
 
 function Gifts.OnGamepassPurchaseFinished(purchaser: Player, gamepassId: number, wasPurchased: boolean): boolean

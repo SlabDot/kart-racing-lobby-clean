@@ -685,8 +685,24 @@ function BalloonRig.apply(state: Types.KartState)
 			state.velocity = launchSpeed
 			state.velDirAngle = state.yaw
 		end
+		-- Cast MID-AIR (off a ramp, or straight after another float): state.velocity FROZE at takeoff,
+		-- so rebuilding the launch from it alone hands back a stale — usually slower — speed and the
+		-- float reads as a brake. Keep whichever is actually faster, flying the way that speed points.
+		-- Safe on the ground: the landing tick clears airHorizontalVel, so there is nothing stale there.
+		local airHV = state.airHorizontalVel
+		if typeof(airHV) == "Vector3" then
+			local horz = math.sqrt(airHV.X * airHV.X + airHV.Z * airHV.Z)
+			if horz > launchSpeed then
+				launchSpeed = horz
+				launchAngle = math.atan2(airHV.Z, -airHV.X)
+			end
+		end
 		local fwd = MathUtil.forwardFromYaw(launchAngle)
 		state.airHorizontalVel = Vector3.new(fwd.X * launchSpeed, 0, fwd.Z * launchSpeed)
+		-- Airborne velocity freezes at this value until touchdown, and the speedometer reads it, so
+		-- leaving a stale number here makes an unchanged float LOOK like it cost speed.
+		state.velocity = launchSpeed
+		state.velDirAngle = launchAngle
 
 		-- Gentle defensive float.
 		state.verticalVel = VERTICAL_IMPULSE
@@ -696,6 +712,12 @@ function BalloonRig.apply(state: Types.KartState)
 		state.gravityScaleUntil = os.clock() + FLOAT_DURATION
 		state.airControl = AIR_CONTROL
 		state.airControlUntil = os.clock() + FLOAT_DURATION
+		-- A float must not cost you the race. Everything you were carrying at liftoff (nitro, drift
+		-- and sustain bonus, coins) lives above the air-control cap and used to be shaved off the
+		-- moment you left the ground; the floor holds it for the whole float and hands it back on
+		-- landing. Braking still slows you.
+		state.airSpeedFloor = launchSpeed
+		state.airSpeedFloorUntil = os.clock() + FLOAT_DURATION
 		-- Camera tracks altitude for the float (held past it so the balloons fade first).
 		state.cameraFollowAirUntil = os.clock() + FLOAT_DURATION + CAMERA_RETURN_DELAY
 		-- Rear-mounted balloons -> nose-down cosmetic tilt (ChassisTilt reads this).

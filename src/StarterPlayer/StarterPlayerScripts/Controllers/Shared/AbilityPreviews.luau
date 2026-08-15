@@ -1227,25 +1227,17 @@ local CAMERA: { [string]: (any, any?) -> () } = {
 		end -- each blast
 	end,
 	TNTDrop = function(cam, spec)
-		-- Three beats in ONE shot. Beat 1 creeps in on the bomb while the driver holds it up (the clip's
+		-- Two beats in ONE shot. Beat 1 creeps in on the bomb while the driver holds it up (the clip's
 		-- hold window opens ~1.24s in) with a touch of telephoto — that beat is the whole reason to
-		-- open this preview when you're checking a SKIN, and the old entry framed none of it. Beat 2
-		-- falls back and looks down as the bomb is lobbed behind the kart. Beat 3 settles onto the
-		-- landed bomb for the whole fuse — the countdown is the ability, so it gets the lens rather
-		-- than being a two-second lull between the throw and the bang — then bails out just before
-		-- detonation so the blast is framed wide. The boom jolt rides along at the end rather than
-		-- being its own cam.shake, which would cancel this via the camera token (same trap as
-		-- BlackHole/DiveStomp).
+		-- open this preview when you're checking a SKIN. Beat 2 falls back wide as the bomb is thrown
+		-- out past the nose, so the blast on landing is framed whole. The boom jolt rides along at the
+		-- end rather than being its own cam.shake, which would cancel this via the camera token (same
+		-- trap as BlackHole/DiveStomp).
 		local cfg = (AbilityConfigs.get("TNTDrop") or {}).Config
-		local launch = (cfg and cfg.LaunchDelay) or 3.2
-		local land = launch + ((cfg and cfg.TossSeconds) or 0.35)
-		local boom = land + ((cfg and cfg.FuseSeconds) or 2.0)
+		local launch = (cfg and cfg.LaunchDelay) or 1.75
+		local boom = launch + ((cfg and cfg.TossSeconds) or 0.35)
 		local dur = (spec and spec.dur) or (boom + 0.75)
 		local OUT = 0.5
-		-- Beat-3 framing. The bomb lands ~10 studs camera-side of the kart (Preview's dropModel), so
-		-- the read comes from telephoto rather than driving the lens further in. Tune here.
-		local CLOCK_IN, CLOCK_OUT = 0.45, 0.3 -- ramp on after landing / off before the blast
-		local CLOCK_UP, CLOCK_BACK, CLOCK_PITCH_DEG, CLOCK_FOV = 1.6, 2.5, -4, -12
 		local function smooth(x: number): number
 			x = math.clamp(x, 0, 1)
 			return x * x * (3 - 2 * x)
@@ -1255,27 +1247,15 @@ local CAMERA: { [string]: (any, any?) -> () } = {
 			-- the camera is already travelling when it does instead of lurching after it.
 			local handoff = smooth((el - launch + 0.35) / 0.5)
 			local close = smooth(el / 0.55) * (1 - handoff)
-			-- Settles a beat AFTER the landing so the arc finishes in the wide frame, and is fully off
-			-- by `boom`, or the blast would be filmed from inside the fireball.
-			local clock = smooth((el - land - 0.2) / CLOCK_IN)
-				* (1 - smooth((el - (boom - CLOCK_OUT)) / CLOCK_OUT))
-			local wide = handoff * smooth(if el > dur - OUT then (dur - el) / OUT else 1) * (1 - clock)
+			local wide = handoff * smooth(if el > dur - OUT then (dur - el) / OUT else 1)
 			local jolt = if el >= boom and el < boom + 0.6
 				then math.sin(el * 60) * 2.2 * (1 - (el - boom) / 0.6)
 				else 0
 			-- camera-local: -Z pushes in, +Z pulls back; +X pitch looks UP (at the raised bomb),
 			-- -X looks DOWN (at the crate once it's on the ground).
-			return CFrame.new(
-				jolt,
-				0.8 * close + 6 * wide + CLOCK_UP * clock,
-				-4.5 * close + 14 * wide + CLOCK_BACK * clock
-			)
-				* CFrame.Angles(
-					math.rad(6) * close - math.rad(9) * wide + math.rad(CLOCK_PITCH_DEG) * clock + math.rad(jolt),
-					0,
-					0
-				),
-				-6 * close + CLOCK_FOV * clock
+			return CFrame.new(jolt, 0.8 * close + 6 * wide, -4.5 * close + 14 * wide)
+				* CFrame.Angles(math.rad(6) * close - math.rad(9) * wide + math.rad(jolt), 0, 0),
+				-6 * close
 		end)
 	end,
 	CloneCar = function(cam)
@@ -1520,7 +1500,8 @@ end
 --   ShowPiece = { asset = "Models/Balloon", mount = "BackMount", lift = 0.20, ahead = 0.10 },
 --
 -- `asset` resolves through the normal skin chain, so an equipped skin swaps the displayed prop with
--- no extra wiring. `lift`/`ahead`/`clear` are the garagePose fractions.
+-- no extra wiring. `lift`/`ahead`/`clear` are the garagePose fractions. `lockShade` (Color3) replaces
+-- the flat black an UNOWNED piece wears, for art dark enough to vanish into it.
 --
 -- A piece that has to MOVE (hover, spin, pulse) or that needs the kit's spawners can instead supply
 -- `build = function(kart, kit) -> Instance?` and construct its own. The kit is the same one a
@@ -1584,11 +1565,14 @@ function AbilityPreviews.showpiece(id: string, kart: Model?, ctx: any?): boolean
 	if ctx and (ctx :: any).locked then
 		-- The Highlight only covers the piece's SURFACES; its emitters, beams and lights would keep
 		-- glowing in colour through the silhouette, so those are painted out directly.
-		Blackout.paintTree(prop)
+		-- `lockShade` is for a piece whose own art is dark: black-on-black shows nothing at all, so it
+		-- picks the flat tone the lock uses instead.
+		local shade = if typeof(piece.lockShade) == "Color3" then piece.lockShade else nil
+		Blackout.paintTree(prop, shade)
 		local hl = Instance.new("Highlight")
 		hl.Name = "GarageLockedTint"
 		hl.DepthMode = Enum.HighlightDepthMode.Occluded
-		hl.FillColor = Color3.new(0, 0, 0)
+		hl.FillColor = shade or Color3.new(0, 0, 0)
 		hl.FillTransparency = 0
 		hl.OutlineTransparency = 1
 		hl.Adornee = prop

@@ -7,15 +7,14 @@
 	nothing is cloned or destroyed, and layout/art/copy are the designer's. Widget prototypes that have
 	no row to live on (switch on/off endpoints, dropdown popup) sit in SettingsPanel.Templates.
 	Prefs persist as LocalPlayer attributes (Setting_*, no server API) and drive
-	real effects: audio (MusicController + SFX/Music SoundGroups), video (Lighting shadows/post-fx,
-	FPS counter), interface (HudScale user multiplier, UIAnim reduced motion). Opened by a
+	real effects: audio (MusicController + SFX/Music SoundGroups), video (FPS counter; the lighting
+	rows are LightingController's), interface (control hints, stock notifications). Opened by a
 	gear icon on the Roblox topbar (TopbarPlus); closed by Header.Close.
 ]]
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local UserInputService = game:GetService("UserInputService")
-local Lighting = game:GetService("Lighting")
 local RunService = game:GetService("RunService")
 
 local Network = require(ReplicatedStorage.Scripts.Network)
@@ -36,7 +35,6 @@ local DataController = require(Controllers.DataController)
 local Import = require(SharedUI:WaitForChild("Import"))
 local SlotState = Import("AbilitySlotState")
 local CameraFov = Import("CameraFov")
-local PerfMode = Import("PerfMode")
 local InputMode = Import("InputMode")
 local KartTuning = Import("KartTuning")
 local MusicController = require(Controllers:WaitForChild("Audio"):WaitForChild("MusicController"))
@@ -142,7 +140,8 @@ local TABS = {
 		{ kind = "slider", inst = "HudScaleHud", pref = "HudScaleHud", default = 0.5, disabled = true },
 		{ kind = "slider", inst = "HudScaleMenu", pref = "HudScaleMenu", default = 0.5, disabled = true },
 		{ kind = "toggle", inst = "ControlHints", pref = "ControlHints", default = true },
-		{ kind = "toggle", inst = "ReducedMotion", pref = "ReducedMotion", default = false },
+		-- OFF, same deal as the size sliders above: hidden AND pinned in applyAll.
+		{ kind = "toggle", inst = "ReducedMotion", pref = "ReducedMotion", default = false, disabled = true },
 		{ kind = "toggle", inst = "StockNotifications", pref = "StockNotifications", default = true },
 	} },
 	{ name = "Controls", rowsFn = controlRows },
@@ -439,10 +438,10 @@ local function applyAll()
 	MusicController:SetMuted(not musicOn)
 	SfxBus.apply(sfxOn, getNumber("SFXVolume", SFX_DEFAULT))
 
-	-- Quality only drives GlobalShadows (a single safe global). Post-processing effects are owned by
-	-- the lighting-preset / match-view systems, so we don't touch them here (that caused a join blur) --
-	-- perf mode strips those in LightingController, at the point they're rebuilt.
-	Lighting.GlobalShadows = getString("Quality", "high") ~= "low" and not PerfMode.on()
+	-- Lighting is not written here at all: both the post-processing strip and GlobalShadows are owned by
+	-- LightingController, which rebuilds Lighting on every preset swap and watches Setting_Quality
+	-- itself. Writing either from this panel lasted until the next zone change (and touching post-fx
+	-- here caused a join blur).
 	setFpsVisible(getBool("FpsCounter", false))
 
 	-- Camera FOV (Setting_Fov), the lobby day/night choice (Setting_LobbyTime) and shake strength
@@ -455,7 +454,12 @@ local function applyAll()
 	-- the midpoint is authored size.
 	HudScale.setGroupScale("hud", 1)
 	HudScale.setGroupScale("menu", 1)
-	UIAnim.setReduced(getBool("ReducedMotion", false))
+	-- REDUCED MOTION IS OFF (its row carries `disabled` too), and pinned for the same reason: anyone who
+	-- switched it on before it was hidden would otherwise be stuck with a still UI and no row to undo it.
+	-- CLEARED as well as pinned -- CameraShake, RaceBanner, PlayMenu and AbilityCameraFX read
+	-- Setting_ReducedMotion straight off the player, so setReduced alone would leave it half-on.
+	UIAnim.setReduced(false)
+	player:SetAttribute(attrKey("ReducedMotion"), nil)
 	KartTuning.apply()
 end
 
@@ -524,7 +528,10 @@ local function paintKeybind(frame: Instance, row: any)
 		end
 		local box = cell:FindFirstChild("KeyHolder")
 		if box and box:IsA("TextBox") then
-			box.Text = Keybinds.label(row.action, device.id)
+			-- The PRIMARY bind only. Several actions ship a second key (arrows beside WASD, the right-hand
+			-- modifier), and "A/←" in a cell you rebind by pressing one key read as a chord you had to
+			-- press both of. The extra key still works; it just isn't a second thing to configure.
+			box.Text = Keybinds.keyLabel(row.action, device.id)
 			box.TextTransparency = if KeybindConfig.FixedDevices[device.id] then 0.55 else 0
 		end
 	end
@@ -1361,13 +1368,39 @@ function SettingsController:Init()
 	registerGearButton()
 end
 
+-- One hover in SURPRISE_ODDS on Header.Close lights the authored `Surprise` glow and turns the icon a
+-- full circle. Every other hover leaves both alone, so it reads as the panel glitching in your favour
+-- rather than as decoration; the odds are the whole point, do not lower them to "test it".
+local SURPRISE_ODDS = 10000
+local SURPRISE_TIME = 0.9
+
+local function playSurprise(icon: GuiObject?, home: number?, glow: ImageLabel?, lit: number?)
+	if icon and home then
+		UIAnim.tween(icon, TweenInfo.new(SURPRISE_TIME, Enum.EasingStyle.Quad, Enum.EasingDirection.InOut), {
+			Rotation = home + 360,
+		}, function()
+			icon.Rotation = home -- back to the authored angle, so a second win starts from the same place
+		end)
+	end
+	if glow and lit then
+		glow.ImageTransparency = 1
+		glow.Visible = true
+		UIAnim.tween(
+			glow,
+			TweenInfo.new(SURPRISE_TIME / 2, Enum.EasingStyle.Quad, Enum.EasingDirection.Out, 0, true),
+			{ ImageTransparency = lit },
+			function()
+				glow.Visible = false
+				glow.ImageTransparency = lit
+			end
+		)
+	end
+end
+
 -- Header.Close / Header.ResetAll: an authored ImageLabel with a full-size transparent TextButton over
 -- it. The label is what carries the UIScale, so the press reaction goes there and not on the invisible
 -- hit. Warns rather than failing silently -- a renamed header button is otherwise a dead panel.
--- Each ships a hidden `Surprise` glow, authored at half transparency: that is its LIT value, so it is
--- switched on here and handed to `lights` with a dim that lands exactly on invisible -- the glow only
--- ever appears under the pointer, which is what "hidden in Studio" was standing in for.
-local function headerButton(name: string, opts: { spin: boolean?, wobble: number? }?): GuiButton?
+local function headerButton(name: string, opts: { surprise: boolean?, wobble: number? }?): GuiButton?
 	local pill = pathTo(root, "Header", name) :: GuiObject?
 	local hit = pill and pill:FindFirstChildWhichIsA("GuiButton")
 	if not (pill and hit) then
@@ -1375,32 +1408,43 @@ local function headerButton(name: string, opts: { spin: boolean?, wobble: number
 		return nil
 	end
 	local glow = pill:FindFirstChild("Surprise")
-	local lights = nil
+	local lit = nil
 	if glow and glow:IsA("ImageLabel") then
-		glow.Visible = true
-		lights = { glow }
+		lit = glow.ImageTransparency -- authored transparency IS the peak; it sits hidden until it wins
+		glow.Visible = false
+	else
+		glow = nil
 	end
-	local icon = pill:FindFirstChild("Icon")
 	UIAnim.bindButton(hit, {
 		target = pill,
-		lights = lights,
-		lightDim = 1, -- clamped to fully transparent at rest, whatever the authored peak is
 		wobble = (opts or {}).wobble,
-		spin = if (opts or {}).spin and icon and icon:IsA("GuiObject") then icon else nil,
 	})
+	if (opts or {}).surprise then
+		local icon = pill:FindFirstChild("Icon")
+		icon = if icon and icon:IsA("GuiObject") then icon else nil
+		local home = icon and icon.Rotation
+		local busy = false
+		hit.MouseEnter:Connect(function()
+			if busy or UIAnim.isReduced() or math.random(SURPRISE_ODDS) ~= 1 then
+				return
+			end
+			busy = true
+			playSurprise(icon, home, glow, lit)
+			task.delay(SURPRISE_TIME, function()
+				busy = false
+			end)
+		end)
+	end
 	return hit
 end
 
 function SettingsController:Start()
-	-- Shadows are the one part of the perf bundle applied from here, so follow the flag wherever it
-	-- was changed from. Before the `root` bail-out: the panel not being authored yet must not strand
-	-- a phone with shadows on.
-	PerfMode.onChanged(applyAll)
 	if not root then
 		return
 	end
-	-- The X gets a poke-tilt on press; spinning a cross just reads as a stuck animation.
-	local exit = headerButton("Close", { wobble = 10 })
+	-- The X gets a poke-tilt on press; spinning a cross just reads as a stuck animation -- except on the
+	-- rare surprise hover, where that is the joke.
+	local exit = headerButton("Close", { wobble = 10, surprise = true })
 	if exit then
 		-- via MenuManager, so its open-state bookkeeping stays in sync
 		exit.Activated:Connect(function()
@@ -1411,9 +1455,7 @@ function SettingsController:Start()
 	-- RESET: clears every stored pref and bind, so the panel falls back to the config defaults. The way
 	-- out of a bind you can't undo from the cell itself (a mouse button bound to something you now
 	-- trigger by clicking) — and the save watcher pushes the cleared map, so it survives the rejoin too.
-	-- The reset arrow turns while pointed at -- the one bit of motion in the header that says what the
-	-- button DOES before you press it.
-	local reset = headerButton("ResetAll", { spin = true })
+	local reset = headerButton("ResetAll")
 	if reset then
 		reset.Activated:Connect(function()
 			stopCapture() -- a cell mid-capture would write its bind back on top of the reset

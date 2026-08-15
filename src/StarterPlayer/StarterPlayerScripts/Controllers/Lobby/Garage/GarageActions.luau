@@ -180,8 +180,20 @@ local function hookShopReturn()
 		return
 	end
 	shopReturnHooked = true
-	MenuManager.observe(function(id, open)
+	MenuManager.observe(function(id, open, silent)
 		if open or not returnTo or not RETURN_FROM[id] then
+			return
+		end
+		-- A detour ends when the PLAYER closes the shop, and only where the showroom is a place they can
+		-- be. A silent close is one they did not ask for -- walking into training, a match starting, a
+		-- crate reveal clearing the screen -- and reopening the garage on top of one of those is how the
+		-- showroom ended up built over the training area.
+		-- The zone is asked as well, because it answers a different question: this hook fires a frame
+		-- later, so even a close the player DID ask for can land somewhere the garage cannot follow.
+		-- Training counts -- the M prompt opens the showroom from in there -- so the test is "not racing",
+		-- not "in the lobby". The breadcrumb goes either way: the detour is over.
+		if silent or not (PlayerState.isLobby() or PlayerState.isTraining()) then
+			returnTo = nil
 			return
 		end
 		local target = returnTo

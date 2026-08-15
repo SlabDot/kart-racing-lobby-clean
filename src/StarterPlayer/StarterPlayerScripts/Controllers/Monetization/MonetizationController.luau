@@ -208,4 +208,11 @@ function MonetizationController:GiftProduct(recipientUserId: number, productName
 	Network:FireServer("GiftProduct", recipientUserId, productName)
 end
 
+-- Gift a catalogue item. Takes the SAME (kind, id) PromptCatalog does — the server resolves which
+-- product that is, refuses what the recipient already owns, and routes the receipt to them.
+function MonetizationController:GiftCatalog(recipientUserId: number, kind: string, id: string)
+	promptOpened()
+	Network:FireServer("GiftCatalog", recipientUserId, kind, id)
+end
+
 return MonetizationController

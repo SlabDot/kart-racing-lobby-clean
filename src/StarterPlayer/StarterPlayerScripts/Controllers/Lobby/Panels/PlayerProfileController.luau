@@ -533,7 +533,7 @@ local function setTile(
 	end
 	stopTileShine(tile)
 	tileShines[tile] =
-		AbilityCard.dress(tile, AbilitySkinConfig.rarityOf(abilityId, skinId), AbilityCard.phaseFor(index))
+		AbilityCard.dress(tile, AbilitySkinConfig.rarityOf(abilityId, skinId))
 	tile.Visible = true
 end
 

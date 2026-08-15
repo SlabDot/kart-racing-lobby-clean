@@ -453,12 +453,13 @@ end
 -- skin first, then the ability's own), the same source the garage cards use, and an empty slot falls
 -- back to Common. Only colour + rotation move: transparency belongs to the cooldown + ready animations
 -- above, and writing it here would fight them.
--- Restarted per repaint, and staggered per slot so the row does not breathe as one block.
-local function paintRarity(slot: Slot, index: number)
+-- Restarted per repaint. NOT staggered per slot: the tier scroll runs on one shared clock, so two
+-- slots holding the same tier read as that tier rather than as two colours.
+local function paintRarity(slot: Slot)
 	if slot.shine then
 		slot.shine()
 	end
-	slot.shine = AbilityCard.dress(slot.frame, AbilityIcon.rarity(slot.abilityId), AbilityCard.phaseFor(index))
+	slot.shine = AbilityCard.dress(slot.frame, AbilityIcon.rarity(slot.abilityId))
 end
 
 local function renderSlot(i: number)
@@ -480,7 +481,7 @@ local function renderSlot(i: number)
 			slot.icon.ImageTransparency = 1
 		end
 	end
-	paintRarity(slot, i)
+	paintRarity(slot)
 	setGlow(slot, not slot.cooling)
 	-- Swapping the equipped ability mid-session (loadout change, slot unlock) pops the new card in so the
 	-- change is visible on a HUD the player isn't looking directly at.

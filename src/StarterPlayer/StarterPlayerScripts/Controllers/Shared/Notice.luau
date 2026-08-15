@@ -19,9 +19,16 @@
 	the top of the screen and only drops to its authored spacing while a GlobalMessages row is actually
 	up there to clear.
 
-	`Notice.flash(text, opts)` is the older single-line call kept for its ~30 sites; it is a green toast
-	unless given `kind = "bad"`. Prefer ok/fail in new code — the colour IS the message, and a caller
-	picking a Color3 by hand is how "failed" ended up looking like "done".
+	TITLE THEN SUBTITLE, ALWAYS. The title is a two-or-three-word verdict ("Gift sent", "Can't buy",
+	"On cooldown"); the sentence that explains it goes in the body. A whole sentence in the title slot
+	is a wall of text where the eye expects a label, and it leaves the subtitle line empty underneath —
+	which is what "Nobody else is in this server yet" looked like. A refusal code table (REFUSAL[reason])
+	is a BODY source, never a title.
+
+	`Notice.flash(text, opts)` is the older single-line call. It has no subtitle at all, so it is only
+	for text that IS a title ("LAP 3!"); anything with an explanation wants ok/fail. It is a green toast
+	unless given `kind = "bad"` — the colour IS the message, and a caller picking a Color3 by hand is how
+	"failed" ended up looking like "done".
 
 	THE BADGE SAYS WHAT THE NEWS IS ABOUT. Pass `icon` (IconConfig, or the item's own art) on any toast
 	with a subject: the shop bag for a purchase, the kart for a restock, the bolt for an ability. The

@@ -100,7 +100,7 @@ return Runtime.compile({
 	Icon = "🛡️",
 	Image = "rbxassetid://73134935830891",
 	Description = "An energy bubble that blocks damage and knockback for a few seconds.",
-	Cooldown = 15.0,
+	Cooldown = 20.0,
 	Shape = "self",
 
 	-- Selecting the ability wears the shell at rest, faint and inert (no sweep, no shimmer) so it

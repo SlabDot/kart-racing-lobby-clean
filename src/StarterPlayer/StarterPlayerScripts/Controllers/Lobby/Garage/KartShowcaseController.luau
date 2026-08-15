@@ -37,7 +37,7 @@ local DataController = require(Controllers.DataController)
 local Monetization = require(Controllers:WaitForChild("Monetization"):WaitForChild("MonetizationController"))
 local MenuManager = require(Controllers:WaitForChild("Shared"):WaitForChild("MenuManager"))
 local UI = require(Controllers:WaitForChild("Shared"):WaitForChild("UI"))
-local ScreenFade = require(Controllers:WaitForChild("Shared"):WaitForChild("ScreenFade"))
+local TransitionCover = require(Controllers:WaitForChild("System"):WaitForChild("TransitionCoverController"))
 local GarageAudio = require(script.Parent:WaitForChild("GarageAudio"))
 local AbilityConfigs = require(Shared.Abilities)
 local RocketLauncher = require(Shared.Abilities.Util.RocketLauncher)
@@ -177,7 +177,7 @@ local function buildRosters()
 			return KartShopConfig.isInnateKart(id, localUserId) or ownedKarts[id] == true
 		end
 		-- Skip karts that only exist as a skin's swap model (Kart8 = Kart5's Titan skin), and the
-		-- stat-preset ids (Default/Heavy) that have no template of their own.
+		-- stat preset (Default) that has no template of its own.
 		return id:match("^Kart%d+$") ~= nil and not KartSkinConfig.isSkinModel(id)
 	end
 
@@ -274,18 +274,20 @@ function KartShowcaseController.Open()
 	local target = S.card.pendingTarget
 	S.card.pendingTarget = nil
 	-- The garage is ~2000 studs from spawn, so the camera jump into it (and any stream-in hitch)
-	-- would be jarring if seen. Do all of it UNDER a fade cover: fade to black, cut, then reveal
-	-- the dolly-in. Runs on its own thread so button handlers / OpenTo don't block on the fade.
+	-- would be jarring if seen. Do all of it UNDER the zone cover -- the same wipe the lobby uses to
+	-- reach training or an arena, because to the player this is the same kind of trip. It yields until
+	-- solid, so the cut lands unseen and the wipe pulls back off the dolly-in. Runs on its own thread
+	-- so button handlers / OpenTo don't block on it.
 	Network:FireServer("GarageState", true) -- ZoneService flips us to the Garage zone
 	task.spawn(function()
-		local tk = ScreenFade.fadeOut()
+		local reveal = TransitionCover.cover()
 		-- Did we get as far as taking anything? `S.card.held` cannot answer it: a Close that landed
 		-- mid-setup has already cleared it, and this thread may have re-claimed since.
 		local claimed = false
 		-- The one way out of the setup below. Hands back whatever this session took and reveals.
 		local function standDown()
 			if gen ~= sessionGen and open then
-				ScreenFade.fadeIn(0.25, tk) -- a NEWER open owns the room; it tears down what we took
+				reveal() -- a NEWER open owns the room; it tears down what we took
 				return
 			end
 			if claimed then
@@ -297,7 +299,7 @@ function KartShowcaseController.Open()
 				Network:FireServer("GarageState", false)
 			end
 			KartShowcaseController.releaseGarage() -- no-op if we never claimed: won't re-run a teardown
-			ScreenFade.fadeIn(0.25, tk)
+			reveal()
 		end
 		-- Everything below runs under black and holds real resources (a camera claim, a
 		-- ReplicationFocus pin, cloned podium karts). A throw used to abandon all three AND leave the
@@ -314,7 +316,7 @@ function KartShowcaseController.Open()
 			if not GarageShowroom.isUsable() then
 				open = false
 				Network:FireServer("GarageState", false)
-				ScreenFade.fadeIn(0.25, tk)
+				reveal()
 				warn(`[KartShowcase] Open aborted: no usable podiums\n{GarageShowroom.diagnose()}`)
 				-- Tell the registry we never opened, or it keeps us flagged open: prompts would stay
 				-- suppressed and the hotbar button would try to close a garage that isn't there.
@@ -418,12 +420,12 @@ function KartShowcaseController.Open()
 				standDown()
 				return
 			end
-			ScreenFade.fadeIn(0.18, tk) -- reveal the dolly-in + HUD rise
+			reveal() -- wipe back off the dolly-in + HUD rise
 		end)
 		if not ok then
 			warn(`[KartShowcase] Open failed mid-setup: {err}`)
 			KartShowcaseController.releaseGarage()
-			ScreenFade.fadeIn(0.25, tk)
+			reveal()
 		end
 	end)
 end
@@ -486,12 +488,12 @@ function KartShowcaseController.Close(onDone: (() -> ())?)
 	end
 	open = false
 	sessionGen += 1 -- any in-flight Open is now stale and stands down instead of re-claiming
-	-- Fade to black, then tear everything down UNDER black — the camera fly-back to the lobby, the
-	-- lens/kart-pose reset, and the lobby chrome coming back all happen unseen, and we reveal on the
-	-- clean lobby.
+	-- Cover, then tear everything down UNDER it — the camera fly-back to the lobby, the lens/kart-pose
+	-- reset, and the lobby chrome coming back all happen unseen, and the wipe pulls back off the clean
+	-- lobby. Same screen as the way in, so the round trip reads as one journey.
 	task.spawn(function()
 		GarageAudio.close()
-		local tk = ScreenFade.fadeOut()
+		local reveal = TransitionCover.cover()
 		if open then
 			if onDone then
 				onDone()
@@ -502,7 +504,7 @@ function KartShowcaseController.Close(onDone: (() -> ())?)
 		if not ok then
 			warn(`[KartShowcase] Close teardown errored: {err}`)
 		end
-		ScreenFade.fadeIn(nil, tk)
+		reveal()
 		if onDone then
 			onDone()
 		end
@@ -629,7 +631,7 @@ function KartShowcaseController:Start()
 		["admin-only"] = "That one isn't obtainable",
 		["unknown"] = "That item no longer exists",
 		["unknown-ability"] = "That ability no longer exists",
-		["no-profile"] = "Your data is still loading — try again in a second",
+		["no-profile"] = "Still loading your data. Try again",
 	}
 	-- Unlisted reasons take the red card's padlock, which is already what "you can't have this" looks like.
 	local REFUSAL_ICON = {
@@ -663,7 +665,7 @@ function KartShowcaseController:Start()
 		if reason == "not-enough" or reason == "not-enough-volts" then
 			RewardNotice.shortOnVolts()
 		else
-			Notice.fail(REFUSAL[reason] or "That didn't go through", nil, { icon = REFUSAL_ICON[reason] })
+			Notice.fail("Can't do that", REFUSAL[reason] or "That didn't go through", { icon = REFUSAL_ICON[reason] })
 		end
 		local flinch = FLINCH[reason]
 		if flinch then

@@ -624,7 +624,7 @@ local function placeKart(kartId: string, pad: Pad, skinId: string?, modelSkinId:
 	model.Parent = holder
 	-- PivotTo orients the model by its baked WorldPivot, which sits at an arbitrary yaw vs. the Body.
 	-- Measure that offset once so the pose is driven by the BODY, not the pivot — otherwise a template
-	-- whose pivot is turned the other way (Kart5, Heavy) renders 180° reversed.
+	-- whose pivot is turned the other way (Kart5) renders 180° reversed.
 	if body then
 		local fwd = -(model:GetPivot():ToObjectSpace(body.CFrame)).RightVector
 		pad.yawFix = math.atan2(fwd.X, fwd.Z)

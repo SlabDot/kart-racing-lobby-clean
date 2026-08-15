@@ -23,6 +23,14 @@ export type Ability = {
 	-- Anything sizing its own cadence off "how often can this really be cast" wants this, not
 	-- Cooldown — a bot pacing itself by the clamped value machine-guns in Studio only.
 	BaseCooldown: number?,
+	-- How long the ability stays IN USE after the press (an armed launcher, a running buff). The
+	-- recharge starts when this window ends, not at the press, so "cooldown" always means "time since
+	-- it finished". Absent/0 = the recharge starts at the press, as it always did.
+	ActiveSeconds: number?,
+	-- The ability ENDS ITSELF and says so (AbilityService.reportFinished), for windows whose real
+	-- length isn't knowable at cast — a launcher that spends its ammo in 3s instead of timing out at
+	-- 20. ActiveSeconds is then the worst case, and a report can only bring the recharge FORWARD.
+	ReportsFinish: boolean?,
 	-- Driver-only state mutation on success.
 	Apply: ((state: Types.KartState, act: any?) -> ())?,
 	-- Every client: VFX / props / local AoE. Absent -> fallback sphere burst.
@@ -80,6 +88,10 @@ local function tryLoad(child: ModuleScript): Ability?
 	result.BaseCooldown = result.Cooldown
 	if DEV_COOLDOWN ~= nil then
 		result.Cooldown = math.min(result.Cooldown, DEV_COOLDOWN)
+		-- Clamped too, or spam-testing an ability would still sit out its whole in-use window.
+		if type(result.ActiveSeconds) == "number" then
+			result.ActiveSeconds = math.min(result.ActiveSeconds, DEV_COOLDOWN)
+		end
 	end
 	return result :: any
 end

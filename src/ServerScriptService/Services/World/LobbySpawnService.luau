@@ -66,6 +66,18 @@ local function keepAlive(character: Model)
 	end)
 end
 
+-- TrainingService owns placement for players in the training area; Match owns it for players in an
+-- instanced match (so an on-death respawn lands back on the track, not here). Asked on the way IN, and
+-- again by the landing below every time it is about to move somebody: a return to the lobby schedules
+-- writes that land up to six seconds later, and a player who has entered training in the meantime was
+-- being pivoted off the kart they had just been mounted on.
+local function ownsPlacement(player: Player): boolean
+	if player:GetAttribute(Zones.TRAINING_ATTR) then
+		return false
+	end
+	return not MatchLayer.isMatch(player:GetAttribute(MatchLayer.KART_ATTR))
+end
+
 local function bind(player: Player)
 	if lobbySpawn and lobbySpawn:IsA("SpawnLocation") then
 		player.RespawnLocation = lobbySpawn
@@ -75,13 +87,7 @@ local function bind(player: Player)
 		if not lobbySpawn then
 			return
 		end
-		-- TrainingService owns placement for players in the training area; Match owns it for
-		-- players in an instanced match (so an on-death respawn lands back on the track, not here).
-		if player:GetAttribute(Zones.TRAINING_ATTR) then
-			return
-		end
-		local matchId = player:GetAttribute(MatchLayer.KART_ATTR)
-		if MatchLayer.isMatch(matchId) then
+		if not ownsPlacement(player) then
 			return
 		end
 		task.defer(function()
@@ -122,9 +128,13 @@ local function landingHeld(character: Model, landing: CFrame): boolean
 		and at.Y > landing.Position.Y - FALL_THROUGH_DROP
 end
 
--- One landing attempt. False = the character went away under us (the caller stops re-asserting).
+-- One landing attempt. False = don't come back — either the character went away under us, or somebody
+-- else now owns where this player stands.
 local function place(player: Player, character: Model, root: BasePart?, landing: CFrame): boolean
 	if player.Character ~= character or not character.Parent then
+		return false
+	end
+	if not ownsPlacement(player) then
 		return false
 	end
 	if root and root.Parent then

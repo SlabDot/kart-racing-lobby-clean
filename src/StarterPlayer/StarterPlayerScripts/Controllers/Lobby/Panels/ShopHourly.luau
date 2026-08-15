@@ -392,7 +392,9 @@ local function restartMotion()
 			seat += 1
 			local phase = AbilityCard.phaseFor(seat)
 			if #card.gradients > 0 then
-				table.insert(motionStops, UIAnim.shine(card.gradients, { phase = phase }))
+				-- The card carries a TIER, so it takes the rarity scroll -- unphased, on the shared clock,
+				-- like every other tier art in the game. Only the buy plate below keeps the offset slide.
+				table.insert(motionStops, UIAnim.scroll(card.gradients))
 			end
 			-- The buy plate gets its own light, on its OWN ramp -- the green that says "buy" is not the
 			-- tier and must not drift with it.
@@ -751,13 +753,13 @@ function ShopHourly.bind(section: GuiObject)
 				if refreshRoot then
 					UIAnim.punch(refreshRoot :: GuiObject, 0.94)
 				end
-				return Notice.fail("Can't refresh", REFUSALS[reason] or reason, { icon = IconConfig.SHOP })
+				return Notice.fail("Can't refresh", REFUSALS[reason] or "Try again in a moment.", { icon = IconConfig.SHOP })
 			end
 			if reason == "not-enough-volts" then
 				return RewardNotice.shortOnVolts()
 			end
 			local refused = offerById(id)
-			Notice.fail("Can't buy that", REFUSALS[reason] or reason, {
+			Notice.fail("Can't buy that", REFUSALS[reason] or "Try again in a moment.", {
 				icon = (refused and PrizeModel.icon({ kind = refused.kind, id = refused.id })) or IconConfig.SHOP,
 			})
 		end)

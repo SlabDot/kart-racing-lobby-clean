@@ -72,7 +72,7 @@ local function refreshLiveKart(player: Player)
 		return
 	end
 	-- A training player is standing in the training area, but a plain respawn claims a LOBBY pad --
-	-- that teleported them out of training on every skin equip. Training rebuilds at its own spawn.
+	-- that teleported them out of training on every skin equip. Training rebuilds under the kart.
 	if Import("TrainingService").respawnInPlace(player) then
 		return
 	end
@@ -278,6 +278,28 @@ function KartShopService.ownsSkin(player: Player, skinId: string, kartId: string
 	return false
 end
 
+-- The karts a per-kart unlock may land on. OwnedKarts is NOT a list of karts you can drive: every
+-- profile also carries the stat preset `Default` (the spawn backup, which answers to the display name
+-- "Standard"), and staff carry the admin shells (Tank, Skate) nobody else will ever drive. Narrowing
+-- to the catalogue roster is what stops a wheel announcing a spray "for Standard".
+function KartShopService.ownedDrivableKarts(player: Player): { string }
+	local owned = DataService:Get(player, "OwnedKarts")
+	if type(owned) ~= "table" then
+		return {}
+	end
+	local roster: { [string]: boolean } = {}
+	for _, id in CatalogKinds.Kinds.Karts.ids() do
+		roster[id] = true
+	end
+	local out: { string } = {}
+	for _, id in owned do
+		if type(id) == "string" and roster[id] then
+			table.insert(out, id)
+		end
+	end
+	return out
+end
+
 -- How much likelier a crate spray is to land on the kart you are DRIVING than on any other one you
 -- own. 3 makes the equipped kart the odds-on outcome in a small garage without ever being certain, so
 -- a collection still spreads instead of piling onto whatever is parked under you.
@@ -287,22 +309,11 @@ local SPRAY_EQUIPPED_WEIGHT = 3
 -- you cannot drive is a pull with nothing to show for it.
 --
 -- DELIBERATELY BLIND to what is already painted. A kart that already has this spray keeps its full
--- share of the roll, so a duplicate stays possible at the same odds -- steering around owned karts
--- would quietly make the wheel generous and delete the duplicate refund it is supposed to pay.
+-- share of the roll, so a duplicate stays possible at the same odds -- steering around painted karts
+-- would quietly make the wheel generous, delete the duplicate refund it is supposed to pay, and hand
+-- over the whole spray catalogue in a fraction of the pulls it is priced for.
 function KartShopService.rollSprayKart(player: Player): string?
-	local owned = DataService:Get(player, "OwnedKarts")
-	if type(owned) ~= "table" then
-		return nil
-	end
-	-- The special karts (Tank, Skate) are an admin allowlist, not part of anyone's garage: a staff
-	-- account holding one would otherwise have its crate sprays disappear onto a kart no player can
-	-- ever drive, and the roll would read as broken to the only people able to test it.
-	local candidates = {}
-	for _, id in owned do
-		if type(id) == "string" and not KartShopConfig.isSpecialKart(id) then
-			table.insert(candidates, id)
-		end
-	end
+	local candidates = KartShopService.ownedDrivableKarts(player)
 	if #candidates == 0 then
 		return nil
 	end
@@ -375,8 +386,8 @@ function KartShopService.GrantKart(player: Player, kartId: string, source: strin
 end
 
 -- Take a kart back (the admin gift panel). EquippedKart pointing at a kart they no longer own spawns
--- nothing at all, so this re-seats them on one they do -- a stat-preset id ("Default"/"Heavy") is not a
--- kart you can be put in, which is why the fallback matches on the numbered ones.
+-- nothing at all, so this re-seats them on one they do -- the stat preset "Default" is not a kart you
+-- can be put in, which is why the fallback matches on the numbered ones.
 function KartShopService.RevokeKart(player: Player, kartId: string): boolean
 	local kept, removed = CatalogKinds.listWithout(DataService:Get(player, "OwnedKarts"), "Karts", kartId)
 	if not removed then

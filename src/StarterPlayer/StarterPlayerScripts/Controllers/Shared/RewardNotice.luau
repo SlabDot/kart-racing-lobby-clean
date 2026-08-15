@@ -92,6 +92,12 @@ local function rarityOf(reward: Reward): string?
 	return if CatalogKinds.Kinds[reward.kind] then CatalogKinds.look(reward).rarity else nil
 end
 
+-- `reward.kart` is a kart ID ("Kart5"), which is what every per-kart grant carries. The player has
+-- never seen that string anywhere in the game, so it goes through the same describe the shop cards use.
+local function kartName(kartId: string): string
+	return CatalogKinds.look({ kind = "Karts", id = kartId }).name
+end
+
 -- One reward as the sentence it deserves: what landed, and where it went.
 local function sentence(reward: Reward): string
 	if reward.kind == "Volts" then
@@ -106,7 +112,7 @@ local function sentence(reward: Reward): string
 	-- A spray from a wheel unlocks on ONE kart, and saying which is the difference between a player
 	-- finding it and a player deciding the game ate it.
 	if reward.kart then
-		return `{name} unlocked for your {reward.kart} — spray it in the {GARAGE}!`
+		return `{name} unlocked for your {kartName(reward.kart)} in the {GARAGE}!`
 	end
 	-- No second "unlocked": the heading above already said that, and a card that says it twice in two
 	-- lines reads as filler rather than as news.
@@ -207,7 +213,7 @@ end
 function RewardNotice.duplicate(kind: string, id: string, volts: number)
 	local reward = { kind = kind, id = id }
 	local name = nameOf(reward)
-	Notice.fail("Already Owned", `You already had {name} — refunded {Money.comma(volts)} Volts.`, { icon = iconFor(reward) })
+	Notice.fail("Already Owned", `Refunded {Money.comma(volts)} Volts for {name}.`, { icon = iconFor(reward) })
 end
 
 return RewardNotice

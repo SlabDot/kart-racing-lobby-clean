@@ -3,12 +3,12 @@
 --[[@description:
 	Drives the authored StarterGui.LobbyUI.Quests panel — the quest board behind the hotbar's Quests
 	button. Two authored sections under one scroller: the "Daily Quests" block (`Main.Tasks`, three
-	fixed cards mirroring the always-on task strip) and the "All Quests" list of lifetime ladders
+	fixed cards mirroring the always-on task strip) and the "Achievements" list of lifetime ladders
 	(`Main.Quest` rows, cloned from the authored template).
 
-	A ladder contributes ONE row — the step the player is on — so 26 steps take 7 rows and finishing
-	"Win 3 races" turns that row into "Win 5 races" instead of adding another. A finished ladder drops
-	out entirely.
+	An achievement contributes ONE row — the step the player is on — so 64 steps take 9 rows and
+	finishing "Win 3 races" turns that row into "Win 6 races" instead of adding another. A finished
+	ladder drops out entirely; the endless ones never finish.
 
 	Everything is read off the replicated profile; nothing here asks the server. Both tiers auto-claim
 	server-side, so there is no claim button — a completion arrives as a data change.
@@ -28,6 +28,7 @@ local UIAnim = require(SharedUI:WaitForChild("UIAnim"))
 local HudScale = require(SharedUI:WaitForChild("HudScale"))
 local MenuManager = require(SharedUI:WaitForChild("MenuManager"))
 local UI = require(SharedUI:WaitForChild("UI"))
+local ShadowText = require(SharedUI:WaitForChild("ShadowText"))
 local DataController = require(Controllers:WaitForChild("DataController"))
 local SprayPreview = require(Controllers:WaitForChild("Lobby"):WaitForChild("Garage"):WaitForChild("SprayPreview"))
 
@@ -40,7 +41,7 @@ local MENU_ID = "Quests"
 local LADDER_ROW = "Quest"
 local DAILY_BLOCK = "Tasks"
 local HEADER = "BundlesText"
--- Ladder rows sort after the "All Quests" header (LayoutOrder -1) and before PaddingBottom; every row
+-- Ladder rows sort after the "Achievements" header (LayoutOrder -1) and before PaddingBottom; every row
 -- needs a DISTINCT order, since the clones all share one name and ties fall back to it.
 local LADDER_ORDER = 0
 local ROW_STAGGER = 0.045
@@ -205,9 +206,9 @@ end
 -- so it carries what you GET instead. A `spray` is drawn as the can rather than an image.
 type Prize = { text: string, image: string?, spray: string? }
 
--- ONE chip per row, so a step that pays several things leads with the rarest — the spray or the wheel
--- is what the step is remembered as, and the Volts ride along. There is no room for a second chip: the
--- art puts the progress counter immediately left of it.
+-- ONE chip per row, which is why a step pays one thing (QuestConfig, "one reward per step"). The order
+-- below is the tie-break if that ever stops holding: the spray or the wheel is what a step is remembered
+-- as. There is no room for a second chip — the art puts the progress counter immediately left of it.
 local WHEEL_TEXT: { [string]: string } = {
 	crate_basic = "Wheel",
 	crate_gold = "Gold Wheel",
@@ -498,6 +499,11 @@ function TasksPanelController:Init()
 			end
 		end
 	end
+	-- The art says "All Quests"; the ladders under it are Achievements — lifetime, progressive, claimed
+	-- once. Written here rather than in the art so the two words can't drift apart, and AFTER the loop
+	-- above, which tells the two headers apart by reading them.
+	ShadowText.set(ladderHeader, "Achievements")
+
 	if not rowTemplate then
 		warn("[TasksPanel] no Quest row to clone from; quests panel disabled")
 		main = nil

@@ -4,8 +4,13 @@
 	Volts lying on the track. Scatters pickup models along a map's racing line (RoadPath nodes, so
 	they land ON the road instead of in the scenery) and pays the first driver to sweep one up.
 
-	Two doors in: /voltdrop scatters on demand, and VoltDropConfig.rushActive() — the "volt day"
-	switch, live attribute or calendar — scatters every race as it starts (onRaceStart).
+	Three doors in: /voltdrop scatters on demand at a named PLACE (lobby, training, maps, one map by
+	name, or a ring around the caller); VoltDropConfig.rushActive() — the "volt day" switch, live
+	attribute or calendar — scatters every race as it starts (onRaceStart); and /voltevent arms the
+	GLOBAL drop, which runs the same place on every live server for a while and keeps it stocked.
+
+	A global event is carried by Broadcast to the servers running when it is armed, and by a store
+	record to the ones that boot during it — a server that missed the message still joins in.
 
 	Server-authoritative, like every other volt source: pickups are anchored, non-query decor, and a
 	claim is a proximity test against the kart position KartRegistry already tracks. The pop / spin /
@@ -16,6 +21,7 @@
 ]]
 
 local CollectionService = game:GetService("CollectionService")
+local DataStoreService = game:GetService("DataStoreService")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
@@ -27,6 +33,7 @@ local AnalyticsConfig = require(ReplicatedStorage.Config.AnalyticsConfig)
 local MatchScene = require(ReplicatedStorage.Scripts.MatchScene)
 local RoadPath = require(ReplicatedStorage.Scripts.RoadPath)
 local KartRegistry = require(ServerScriptService.Services.KartService.Registry)
+local CollisionGroups = require(ServerScriptService.Services.KartService.Physics.Groups)
 local Import = require(script:FindFirstAncestor("Services").Import)
 
 local VoltDropService = {}
@@ -44,9 +51,23 @@ type Pickup = {
 	amount: number,
 	layer: string,
 	armAt: number, -- claimable from here on; a drop taken mid-pop never gets to play its animation
+	zone: string, -- which place it was scattered at, so an event can restock that place alone
+	event: boolean, -- placed by the global event: swept when the clock runs out
+}
+
+-- A live global drop. `endsAt` is os.time (wall clock), not os.clock: it is compared against a
+-- record written by another server.
+type Event = {
+	place: string,
+	count: number,
+	min: number,
+	max: number,
+	endsAt: number,
+	by: string?,
 }
 
 local pickups: { Pickup } = {}
+local event: Event? = nil
 -- Where each claimer was on the previous tick, so collection is a SWEPT test: at race speed a kart
 -- covers more than a pickup's radius between ticks and a point test would drive straight through.
 local lastSeen: { [string]: Vector3 } = {}
@@ -112,9 +133,13 @@ local function layerOf(path: RoadPath.Path): string
 end
 
 -- Karts and other pickups are excluded so a drop lands on the ROAD rather than on whatever happened
--- to be parked under it.
-local function groundAt(position: Vector3): Vector3
+-- to be parked under it. Surfaces authored into the NonVolt group are skipped the other way, by the
+-- group this ray casts on: they are anchored collision slabs the world still needs (the lobby queue
+-- roofs), so they cannot simply be made non-query -- the ray has to pass through them and keep going
+-- down to the floor. See KartCollisionGroups.ensureVoltGroups.
+local function groundHit(position: Vector3, up: number?): Vector3?
 	local params = RaycastParams.new()
+	params.CollisionGroup = CollisionGroups.Groups.VoltProbe
 	params.FilterType = Enum.RaycastFilterType.Exclude
 	local skip: { Instance } = {}
 	for _, name in { MatchScene.MATCHES_ROOT, Config.LooseFolder } do
@@ -124,11 +149,15 @@ local function groundAt(position: Vector3): Vector3
 		end
 	end
 	params.FilterDescendantsInstances = skip
-	local hit = workspace:Raycast(position + Vector3.new(0, RAY_UP, 0), Vector3.new(0, -RAY_DOWN, 0), params)
-	return if hit then hit.Position else position
+	local hit = workspace:Raycast(position + Vector3.new(0, up or RAY_UP, 0), Vector3.new(0, -RAY_DOWN, 0), params)
+	return if hit then hit.Position else nil
 end
 
-local function spawnOne(position: Vector3, amount: number, parent: Instance, layer: string, source: Model)
+local function groundAt(position: Vector3): Vector3
+	return groundHit(position) or position
+end
+
+local function spawnOne(position: Vector3, amount: number, parent: Instance, layer: string, source: Model, zone: string, event: boolean?)
 	local model = source:Clone()
 	model:ScaleTo(Config.Scale)
 	local half = if model.PrimaryPart then model.PrimaryPart.Size.Y * 0.5 else 0
@@ -144,6 +173,8 @@ local function spawnOne(position: Vector3, amount: number, parent: Instance, lay
 		amount = amount,
 		layer = layer,
 		armAt = os.clock() + Config.ArmTime,
+		zone = zone,
+		event = event == true,
 	})
 end
 
@@ -153,7 +184,7 @@ end
 
 -- Scatter along a map's racing line: nodes evenly spaced round the lap, each pickup pushed a random
 -- distance off the line so a lap doesn't read as a single file of bolts down the centre.
-local function scatterOnMap(root: Instance, count: number, min: number, max: number, source: Model): number
+local function scatterOnMap(root: Instance, count: number, min: number, max: number, source: Model, event: boolean?): number
 	local path = RoadPath.read(root:FindFirstChild("GameLogic"))
 	if not path then
 		return 0
@@ -166,22 +197,131 @@ local function scatterOnMap(root: Instance, count: number, min: number, max: num
 		local heading = RoadPath.headingAt(path, node) or Vector3.new(0, 0, 1)
 		local side = Vector3.new(-heading.Z, 0, heading.X)
 		local offset = side * (math.random() * 2 - 1) * Config.Spread
-		spawnOne(groundAt(node + offset), rollAmount(min, max), root, layer, source)
+		spawnOne(groundAt(node + offset), rollAmount(min, max), root, layer, source, "maps", event)
 	end
 	return count
 end
 
 -- Scatter in a ring around a point — the lobby / training drop, and the fallback when an admin runs
 -- the command with no race in progress.
-local function scatterAround(center: Vector3, count: number, min: number, max: number, source: Model): number
+local function scatterAround(center: Vector3, count: number, min: number, max: number, source: Model, zone: string?, radius: number?, event: boolean?): number
 	local parent = holder()
+	local placed = 0
 	for _ = 1, count do
 		local angle = math.random() * math.pi * 2
-		local radius = 12 + math.random() * (12 + count * 1.5)
-		local at = center + Vector3.new(math.cos(angle) * radius, 0, math.sin(angle) * radius)
-		spawnOne(groundAt(at), rollAmount(min, max), parent, "", source)
+		-- sqrt keeps the density even out to the rim; a flat random bunches everything at the centre.
+		local reach = radius or (24 + count * 1.5)
+		local at = center + Vector3.new(math.cos(angle), 0, math.sin(angle)) * (12 + math.sqrt(math.random()) * reach)
+		-- Anchors sit on lobby floors that overhang nothing: a point with no ground under it is off
+		-- the edge of the world, and a pickup left hanging there is unreachable.
+		local ground = groundHit(at)
+		if ground then
+			spawnOne(ground, rollAmount(min, max), parent, "", source, zone or "here", event)
+			placed += 1
+		end
 	end
-	return count
+	return placed
+end
+
+-- The part a place is scattered around. Authored in Studio and never moved, so the hit is cached
+-- until the instance leaves the DataModel (a match server has no lobby anchors at all).
+local anchors: { [string]: BasePart } = {}
+local function anchorOf(key: string, spec: Config.Place): BasePart?
+	local cached = anchors[key]
+	if cached and cached.Parent then
+		return cached
+	end
+	for _, name in spec.Anchors or {} do
+		local found = workspace:FindFirstChild(name, true)
+		if found and found:IsA("BasePart") then
+			anchors[key] = found
+			return found
+		end
+	end
+	return nil
+end
+
+-- Every live map root, narrowed to one map when the place names one. An arena clone keeps the
+-- library folder's name, so `root.Name` IS the map name.
+local function mapRootsFor(mapName: string?): { Instance }
+	if not mapName then
+		return liveMaps()
+	end
+	local out: { Instance } = {}
+	for _, root in liveMaps() do
+		if root.Name == mapName then
+			table.insert(out, root)
+		end
+	end
+	return out
+end
+
+type Target = { kind: string, zone: string, root: Instance?, anchor: BasePart?, radius: number? }
+
+-- Flatten a place into the things to actually scatter on, here, right now. An empty list means the
+-- place doesn't exist on this server (no such map running, no lobby on a match server) — not an error.
+local function targetsOf(key: string, spec: Config.Place, here: Vector3?): { Target }
+	local out: { Target } = {}
+	for _, sub in spec.Includes or {} do
+		local subKey, subSpec = Config.place(sub)
+		if subKey and subSpec then
+			for _, target in targetsOf(subKey, subSpec, here) do
+				table.insert(out, target)
+			end
+		end
+	end
+	if spec.Maps then
+		for _, root in mapRootsFor(spec.MapName) do
+			table.insert(out, { kind = "map", zone = "maps", root = root })
+		end
+	end
+	if spec.Anchors then
+		local part = anchorOf(key, spec)
+		if part then
+			table.insert(out, { kind = "ring", zone = key, anchor = part, radius = spec.Radius })
+		end
+	end
+	if spec.Here and here then
+		table.insert(out, { kind = "ring", zone = "here", radius = spec.Radius })
+	end
+	return out
+end
+
+local function labelOf(target: Target, spec: Config.Place): string
+	if target.kind == "map" and target.root then
+		return target.root.Name
+	end
+	if target.zone == "here" then
+		return "around you"
+	end
+	local _, sub = Config.place(target.zone)
+	return if sub then sub.Label else spec.Label
+end
+
+-- Does `place` cover races on `mapName`? Walks composites, so "all" covers every map and "desert"
+-- covers only Desert.
+local function coversMap(spec: Config.Place, mapName: string): boolean
+	if spec.Maps and (not spec.MapName or spec.MapName == mapName) then
+		return true
+	end
+	for _, sub in spec.Includes or {} do
+		local _, subSpec = Config.place(sub)
+		if subSpec and coversMap(subSpec, mapName) then
+			return true
+		end
+	end
+	return false
+end
+
+local function scatterTarget(target: Target, count: number, min: number, max: number, source: Model, here: Vector3?, event: boolean?): number
+	if target.kind == "map" and target.root then
+		return scatterOnMap(target.root, count, min, max, source, event)
+	end
+	local center = if target.anchor then target.anchor.Position else here
+	if not center then
+		return 0
+	end
+	return scatterAround(center, count, min, max, source, target.zone, target.radius, event)
 end
 
 -- Where the caller is looking from: their kart if they're driving (forward is -RightVector on these
@@ -342,20 +482,228 @@ function VoltDropService.dropInFront(player: Player, count: number?, min: number
 		local spread = if n > 1 then (i - 1) / (n - 1) - 0.5 else 0
 		local at = from * CFrame.Angles(0, -spread * Config.PreviewArc, 0)
 		local point = at.Position + at.LookVector * Config.PreviewDistance
-		spawnOne(groundAt(point), rollAmount(lo, hi), parent, "", source)
+		spawnOne(groundAt(point), rollAmount(lo, hi), parent, "", source, "here")
 	end
 	return n
 end
 
--- One map, as its race starts. Silent unless the rush event is on — this is the hook every match
--- calls, not a drop request.
-function VoltDropService.onRaceStart(mapRoot: Instance?)
-	if not mapRoot or not Config.rushActive() then
+-- Scatter at a NAMED place — "lobby", "training", "maps", a map name, or "here" (a ring around
+-- `here`, which is the only place that needs the caller's position). Returns how many landed and a
+-- human list of what was hit; 0 with an empty list means the place isn't on this server right now.
+function VoltDropService.scatterAt(place: string, count: number?, min: number?, max: number?, here: Vector3?, event: boolean?): (number, string)
+	local key, spec = Config.place(place)
+	local source = template()
+	if not (key and spec) or not source then
+		return 0, ""
+	end
+	local n = math.clamp(math.floor(count or spec.Count or Config.Count), 1, Config.MaxCount)
+	local lo = math.clamp(math.floor(min or Config.MinVolts), 1, Config.MaxVoltsPerPickup)
+	local hi = math.clamp(math.floor(max or Config.MaxVolts), lo, Config.MaxVoltsPerPickup)
+
+	local placed = 0
+	local hit: { string } = {}
+	for _, target in targetsOf(key, spec, here) do
+		local landed = scatterTarget(target, n, lo, hi, source, here, event)
+		if landed > 0 then
+			placed += landed
+			table.insert(hit, labelOf(target, spec))
+		end
+	end
+	return placed, table.concat(hit, ", ")
+end
+
+-- ===== the global event =====
+
+local function liveAt(target: Target): number
+	local n = 0
+	for _, pickup in pickups do
+		if not (pickup.event and pickup.model.Parent) then
+			continue
+		end
+		if target.kind == "map" then
+			if pickup.model.Parent == target.root then
+				n += 1
+			end
+		elseif pickup.zone == target.zone then
+			n += 1
+		end
+	end
+	return n
+end
+
+-- Bring every target of the running event back up to its count. Called on arrival and on the
+-- refresh beat, so a lobby that has been swept clean fills back up and a map that loaded after the
+-- event started still gets its share.
+local function restock()
+	local live = event
+	local key, spec = Config.place(if live then live.place else nil)
+	local source = template()
+	if not (live and key and spec and source) then
 		return
 	end
-	local source = template()
-	if source then
+	for _, target in targetsOf(key, spec, nil) do
+		local missing = live.count - liveAt(target)
+		if missing > 0 then
+			scatterTarget(target, missing, live.min, live.max, source, nil, true)
+		end
+	end
+end
+
+local function sweepEventDrops(): number
+	local n = 0
+	local live: { Pickup } = {}
+	for _, pickup in pickups do
+		if pickup.event then
+			pickup.model:Destroy()
+			n += 1
+		else
+			table.insert(live, pickup)
+		end
+	end
+	pickups = live
+	return n
+end
+
+-- The one place `event` is written. Arming restocks immediately; ending sweeps what nobody took,
+-- so a finished event doesn't leave the lobby littered for the rest of the server's life.
+local function setEvent(rec: Event?)
+	event = rec
+	workspace:SetAttribute(Config.Event.Attr, if rec then rec.place else nil)
+	workspace:SetAttribute(Config.Event.EndsAttr, if rec then rec.endsAt else nil)
+	if rec then
+		restock()
+	else
+		sweepEventDrops()
+	end
+end
+
+-- Anything off the wire or out of the store, held to the same limits a command is.
+local function sanitize(raw: any): Event?
+	if type(raw) ~= "table" or type(raw.place) ~= "string" or type(raw.endsAt) ~= "number" then
+		return nil
+	end
+	local key, spec = Config.place(raw.place)
+	if not (key and spec) or raw.endsAt <= os.time() then
+		return nil
+	end
+	local count = if type(raw.count) == "number" then raw.count else Config.Event.Count
+	local lo = if type(raw.min) == "number" then raw.min else Config.Event.MinVolts
+	local hi = if type(raw.max) == "number" then raw.max else Config.Event.MaxVolts
+	lo = math.clamp(math.floor(lo), 1, Config.MaxVoltsPerPickup)
+	return {
+		place = key,
+		count = math.clamp(math.floor(count), 1, Config.MaxCount),
+		min = lo,
+		max = math.clamp(math.floor(hi), lo, Config.MaxVoltsPerPickup),
+		endsAt = math.floor(raw.endsAt),
+		by = if type(raw.by) == "string" then raw.by else nil,
+	}
+end
+
+local function eventStore(): any
+	local ok, ds = pcall(function()
+		return DataStoreService:GetDataStore(Config.Event.Store)
+	end)
+	return if ok then ds else nil
+end
+
+-- The record is what a server booted mid-event reads. A write that fails costs the event nothing
+-- on the servers already running it — they heard the Broadcast.
+local function writeRecord(rec: Event?)
+	local ds = eventStore()
+	if not ds then
+		return
+	end
+	task.spawn(function()
+		local ok, err = pcall(function()
+			if rec then
+				ds:SetAsync(Config.Event.Key, rec)
+			else
+				ds:RemoveAsync(Config.Event.Key)
+			end
+		end)
+		if not ok then
+			warn(`[VoltDropService] event record not saved: {err} — servers starting from now will miss it`)
+		end
+	end)
+end
+
+local function pollRecord()
+	local ds = eventStore()
+	if not ds then
+		return
+	end
+	local ok, raw = pcall(function()
+		return ds:GetAsync(Config.Event.Key)
+	end)
+	if not ok then
+		return
+	end
+	local rec = sanitize(raw)
+	local live = event
+	if rec and (not live or live.endsAt ~= rec.endsAt or live.place ~= rec.place) then
+		setEvent(rec)
+	elseif not rec and live then
+		setEvent(nil)
+	end
+end
+
+-- Arm the global drop: every live server scatters `place` and keeps it stocked until the clock runs
+-- out. Returns the event, or nil + why not.
+function VoltDropService.startEvent(place: string, minutes: number?, count: number?, min: number?, max: number?, by: string?): (Event?, string?)
+	local key, spec = Config.place(place)
+	if not (key and spec) then
+		return nil, `no such place '{place}'`
+	end
+	if spec.Here then
+		return nil, "'here' is a spot on THIS server; a global drop needs a place every server has"
+	end
+	local mins = math.clamp(minutes or Config.Event.DefaultMinutes, 1, Config.Event.MaxMinutes)
+	local rec = sanitize({
+		place = key,
+		count = count or Config.Event.Count,
+		min = min or Config.Event.MinVolts,
+		max = max or Config.Event.MaxVolts,
+		endsAt = os.time() + math.floor(mins * 60),
+		by = by,
+	})
+	if not rec then
+		return nil, "bad event"
+	end
+	writeRecord(rec)
+	-- Dispatches locally before it leaves, so this server arms itself through the same subscriber.
+	Import("Broadcast").publish(Config.Event.Topic, rec :: any)
+	return rec
+end
+
+function VoltDropService.stopEvent(): boolean
+	local was = event ~= nil
+	writeRecord(nil)
+	Import("Broadcast").publish(Config.Event.Topic, { stop = true })
+	return was
+end
+
+-- The running event, or nil. Copied — callers print it, they don't own it.
+function VoltDropService.eventStatus(): Event?
+	return if event then table.clone(event) else nil
+end
+
+-- One map, as its race starts. Silent unless the rush event is on or a global drop covers this map
+-- — this is the hook every match calls, not a drop request.
+function VoltDropService.onRaceStart(mapRoot: Instance?)
+	local source = if mapRoot then template() else nil
+	if not (mapRoot and source) then
+		return
+	end
+	if Config.rushActive() then
 		scatterOnMap(mapRoot, Config.Rush.Count, Config.Rush.MinVolts, Config.Rush.MaxVolts, source)
+	end
+	local live = event
+	local _, spec = Config.place(if live then live.place else nil)
+	-- restock() would reach this map on its own within a refresh beat; doing it at the flag means
+	-- the first lap already has them.
+	if live and spec and coversMap(spec, mapRoot.Name) then
+		scatterOnMap(mapRoot, live.count, live.min, live.max, source, true)
 	end
 end
 
@@ -373,7 +721,12 @@ function VoltDropService.count(): number
 	return #pickups
 end
 
-function VoltDropService:Init() end
+-- The ray's own collision group has to exist before the first drop, and which service registers it
+-- first is not something either of us should have to know. Idempotent, so KartService doing it too is
+-- free; setting RaycastParams.CollisionGroup to an unregistered group is what this avoids.
+function VoltDropService:Init()
+	CollisionGroups.ensureVoltGroups()
+end
 
 function VoltDropService:Start()
 	if not RunService:IsServer() then
@@ -390,6 +743,41 @@ function VoltDropService:Start()
 	Players.PlayerRemoving:Connect(function(player)
 		lastSeen[`kart:{player.UserId}`] = nil
 		lastSeen[`foot:{player.UserId}`] = nil
+	end)
+
+	Import("Broadcast").subscribe(Config.Event.Topic, function(msg)
+		if type(msg) ~= "table" then
+			return
+		end
+		if msg.stop then
+			setEvent(nil)
+			return
+		end
+		local rec = sanitize(msg)
+		if rec then
+			setEvent(rec)
+		end
+	end)
+
+	task.spawn(function()
+		local sinceRefresh, sincePoll = 0, math.huge -- read the store before the first wait
+		while true do
+			if sincePoll >= Config.Event.PollSeconds then
+				sincePoll = 0
+				pollRecord()
+			end
+			local live = event
+			if live and os.time() >= live.endsAt then
+				setEvent(nil)
+				sinceRefresh = 0
+			elseif live and sinceRefresh >= Config.Event.Refresh then
+				sinceRefresh = 0
+				restock()
+			end
+			task.wait(Config.Event.Tick)
+			sinceRefresh += Config.Event.Tick
+			sincePoll += Config.Event.Tick
+		end
 	end)
 end
 

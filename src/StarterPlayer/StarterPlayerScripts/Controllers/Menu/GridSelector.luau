@@ -279,8 +279,8 @@ end
 -- Tabs and tiles are both the in-race bar's card, so both are dressed by the shared AbilityCard painter
 -- and a tier reads identically in the picker and the HUD. Tier comes from AbilityIcon, so an equipped
 -- skin outranks the ability's own.
-local function dressCard(root: GuiObject, abilityId: string?, index: number): () -> ()
-	return AbilityCard.dress(root, AbilityIcon.rarity(abilityId), AbilityCard.phaseFor(index))
+local function dressCard(root: GuiObject, abilityId: string?): () -> ()
+	return AbilityCard.dress(root, AbilityIcon.rarity(abilityId))
 end
 
 -- An ability with no uploaded art left the slot EMPTY, which reads as a broken tile rather than as a
@@ -551,12 +551,12 @@ function GridSelector.setTabContent(index: number, abilityId: string?)
 			t.icon.Visible = false
 		end
 	end
-	-- Restarted rather than left running: the shine slides along each gradient's own angle, and a new
-	-- tier rotates the rim.
+	-- Restarted rather than left running: a new tier is a new ramp, and leaving the old scroll on would
+	-- capture a mid-scroll frame as the tile's resting colour.
 	if t.shine then
 		t.shine()
 	end
-	t.shine = dressCard(t.item, id, index)
+	t.shine = dressCard(t.item, id)
 end
 
 -- `urgent` reddens the clock, punches it and pitches the beat up. Driven off the DISPLAYED text

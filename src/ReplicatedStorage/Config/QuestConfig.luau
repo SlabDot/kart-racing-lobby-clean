@@ -53,6 +53,10 @@ export type Tier = {
 
 -- A lifetime ladder: one stat, climbing targets, only ever ONE step live at a time. The id of a step
 -- is "<stat><target>" (wins50), derived rather than written out — see QuestConfig.tierId.
+--
+-- `endless` runs the ladder past its last authored step forever: another `every` of the stat pays
+-- `volts`, again and again, so a ladder never becomes a dead row for the people still playing. It is
+-- deliberately FLAT — a repeat that scaled would turn the oldest account into a Volts printer.
 export type Ladder = {
 	stat: string,
 	icon: string,
@@ -61,44 +65,47 @@ export type Ladder = {
 	-- "%d" is the step's target: "Win %d races" -> "Win 20 races".
 	desc: string,
 	tiers: { Tier },
+	endless: { every: number, volts: number }?,
 }
 
 local QuestConfig = {
 	-- The catalogue a daily set is drawn from.
 	--
 	-- SIZED AGAINST A RACE. Under Config/Rewards a race pays ~21 Volts all in (placement + laps +
-	-- overtime + a few ability hits), so a quest is priced at roughly HALF what the activity behind it
-	-- earns on its own -- a daily tops up the session it asks for, it does not double it. A full set is
-	-- ~90 Volts, ~130 on a maxed streak, against a cheapest kart of 200 and a Mythic spray of 300.
-	-- The spend quests deliberately pay back only ~5% of what they ask you to spend: a sink that
+	-- overtime + a few ability hits), so a quest is priced WELL UNDER what the activity behind it earns
+	-- on its own -- a daily seasons the session it asks for, it does not pay for it. A full set is
+	-- ~35 Volts, ~52 on a maxed streak, against a cheapest kart of 200 and a Mythic spray of 300.
+	-- The spend quests deliberately pay back only ~2% of what they ask you to spend: a sink that
 	-- refunds itself is not a sink.
 	--
-	-- Cut ~40% on 2026-08-14: a set was paying ~145/day (~290 on a maxed streak) on top of a race
-	-- economy that had itself inflated -- see the level-up drips in Config/Rewards, cut the same day.
+	-- Cut 2.5x on 2026-08-15, on top of the ~40% cut the day before: a three-race daily was still
+	-- paying more than the three races did.
 	Pool = {
-		{ id = "play3", icon = "🏁", title = "Roll Out", desc = "Play 3 races", stat = "races", target = 3, volts = 25 },
-		{ id = "play5", icon = "🏎️", title = "Daily Driver", desc = "Play 5 races", stat = "races", target = 5, volts = 35 },
-		{ id = "laps6", icon = "🔄", title = "Warm Up", desc = "Complete 6 laps", stat = "laps", target = 6, volts = 20 },
-		{ id = "laps9", icon = "🔄", title = "Lap Hound", desc = "Complete 9 laps", stat = "laps", target = 9, volts = 25 },
+		{ id = "play3", icon = "🏁", title = "Roll Out", desc = "Play 3 races", stat = "races", target = 3, volts = 10 },
+		{ id = "play5", icon = "🏎️", title = "Daily Driver", desc = "Play 5 races", stat = "races", target = 5, volts = 14 },
+		{ id = "laps6", icon = "🔄", title = "Warm Up", desc = "Complete 6 laps", stat = "laps", target = 6, volts = 8 },
+		{ id = "laps9", icon = "🔄", title = "Lap Hound", desc = "Complete 9 laps", stat = "laps", target = 9, volts = 10 },
 		-- NOT 🛞: the tyre is a 2020 codepoint and Windows 10's emoji font has no glyph for it, so the
 		-- quest badge drew an empty box. Every glyph in this table has to exist on the oldest client.
-		{ id = "laps15", icon = "🔁", title = "Distance Demon", desc = "Complete 15 laps", stat = "laps", target = 15, volts = 35 },
-		{ id = "win1", icon = "🏆", title = "Top Volt", desc = "Win a race", stat = "wins", target = 1, volts = 30 },
-		{ id = "win2", icon = "👑", title = "Double Up", desc = "Win 2 races", stat = "wins", target = 2, volts = 55 },
-		{ id = "spend250", icon = "💸", title = "Big Spender", desc = "Spend 250 Volts", stat = "spend", target = 250, volts = 15 },
-		{ id = "spend750", icon = "🛍️", title = "Shopaholic", desc = "Spend 750 Volts", stat = "spend", target = 750, volts = 35 },
-		{ id = "crate1", icon = "📦", title = "Unboxing", desc = "Open a pack", stat = "crates", target = 1, volts = 20 },
-		{ id = "crate3", icon = "🎁", title = "Pack Rat", desc = "Open 3 packs", stat = "crates", target = 3, volts = 40 },
-		{ id = "cast10", icon = "✨", title = "Button Masher", desc = "Use 10 abilities", stat = "abilities", target = 10, volts = 20 },
-		{ id = "cast25", icon = "🎇", title = "Ability Addict", desc = "Use 25 abilities", stat = "abilities", target = 25, volts = 35 },
-		{ id = "time15", icon = "⏳", title = "Stick Around", desc = "Play for 15 minutes", stat = "playtime", target = 15, volts = 15 },
-		{ id = "time40", icon = "🕒", title = "Long Haul", desc = "Play for 40 minutes", stat = "playtime", target = 40, volts = 35 },
+		{ id = "laps15", icon = "🔁", title = "Distance Demon", desc = "Complete 15 laps", stat = "laps", target = 15, volts = 14 },
+		-- A win already pays the best placement bonus in Config/Rewards; the daily on top of it is a nod,
+		-- not a second prize.
+		{ id = "win1", icon = "🏆", title = "Top Volt", desc = "Win a race", stat = "wins", target = 1, volts = 6 },
+		{ id = "win2", icon = "👑", title = "Double Up", desc = "Win 2 races", stat = "wins", target = 2, volts = 12 },
+		{ id = "spend250", icon = "💸", title = "Big Spender", desc = "Spend 250 Volts", stat = "spend", target = 250, volts = 6 },
+		{ id = "spend750", icon = "🛍️", title = "Shopaholic", desc = "Spend 750 Volts", stat = "spend", target = 750, volts = 14 },
+		{ id = "crate1", icon = "📦", title = "Unboxing", desc = "Open a Wheel", stat = "crates", target = 1, volts = 8 },
+		{ id = "crate3", icon = "📦", title = "Wheel Deal", desc = "Open 3 Wheels", stat = "crates", target = 3, volts = 16 },
+		{ id = "cast10", icon = "✨", title = "Button Masher", desc = "Use 10 abilities", stat = "abilities", target = 10, volts = 8 },
+		{ id = "cast25", icon = "🎇", title = "Ability Addict", desc = "Use 25 abilities", stat = "abilities", target = 25, volts = 14 },
+		{ id = "time15", icon = "⏳", title = "Stick Around", desc = "Play for 15 minutes", stat = "playtime", target = 15, volts = 6 },
+		{ id = "time40", icon = "🕒", title = "Long Haul", desc = "Play for 40 minutes", stat = "playtime", target = 40, volts = 14 },
 		-- Earn quests pay a flat cut of what they ask for; the reward is not counted back toward them
 		-- (Analytics.earnedVolts skips quest payouts), so one can never finish itself.
-		{ id = "earn150", icon = "⚡", title = "Cashing In", desc = "Earn 150 Volts", stat = "earn", target = 150, volts = 20 },
-		{ id = "earn400", icon = "⚡", title = "Good Day's Work", desc = "Earn 400 Volts", stat = "earn", target = 400, volts = 35 },
-		{ id = "level2", icon = "⭐", title = "Levelling Up", desc = "Gain 2 levels", stat = "levels", target = 2, volts = 20 },
-		{ id = "level5", icon = "⭐", title = "Grinder", desc = "Gain 5 levels", stat = "levels", target = 5, volts = 40 },
+		{ id = "earn150", icon = "⚡", title = "Cashing In", desc = "Earn 150 Volts", stat = "earn", target = 150, volts = 8 },
+		{ id = "earn400", icon = "⚡", title = "Good Day's Work", desc = "Earn 400 Volts", stat = "earn", target = 400, volts = 14 },
+		{ id = "level2", icon = "⭐", title = "Levelling Up", desc = "Gain 2 levels", stat = "levels", target = 2, volts = 8 },
+		{ id = "level5", icon = "⭐", title = "Grinder", desc = "Gain 5 levels", stat = "levels", target = 5, volts = 16 },
 	} :: { Quest },
 
 	-- How many quests make up a day's set.
@@ -111,127 +118,152 @@ local QuestConfig = {
 
 	-- LIFETIME LADDERS ────────────────────────────────────────────────────────
 	-- Never reset, never rerolled, claimed once each. A ladder shows only its NEXT unclaimed step, so
-	-- these 57 steps occupy 9 rows in the panel: finishing "Win 3 races" turns that row into
+	-- these 64 steps occupy 9 rows in the panel: finishing "Win 3 races" turns that row into
 	-- "Win 5 races" rather than adding one.
 	--
-	-- Sized against the dailies deliberately. A day of dailies is ~90-180 Volts, so the ENTIRE set below
-	-- is a few weeks of dailies spread across 500 wins and 1500 races, by which point racing itself has
-	-- paid many times that. It is a slow drip on top of the daily loop, never a replacement for it: the
-	-- early steps are deliberately smaller than one daily.
+	-- BACK-LOADED. The early steps are deliberately smaller than one daily (~35-52 Volts) — a new account
+	-- must earn from racing, not from tripping over a ladder in its first hour. The weight sits at the far
+	-- end instead: 1500 races or 500 wins is months of play, so those steps pay like the milestone they
+	-- are. Everything before them is a breadcrumb pointing at them.
 	--
-	-- The wheels are priced INTO the step, not on top of it: a basic wheel is 49 Volts on the shelf, so
-	-- a step that hands one over pays ~50 Volts less than it otherwise would.
+	-- ONE REWARD PER STEP. A step pays Volts, or a spray, or a wheel — never two at once. The panel has
+	-- room for a single chip and a toast that lists three things reads as none of them, so a step that
+	-- carries an item pays `volts = 0` and the item is the whole prize. Ladders alternate: item steps
+	-- punctuate the Volts steps rather than riding along with them.
 	--
 	-- The streak multiplier does NOT apply here (see QuestService.payAchievement). Streak rewards
 	-- showing up daily; a lifetime step is already a one-off.
+	-- EVEN STEPS. A target is ~2.5x the one before it, so the row in front of you always asks for about
+	-- the same amount of work again — never the 500 -> 2500 cliff the first pass had, where one step was
+	-- an evening and the next was a fortnight. The ratio is per ladder, sized to how fast its stat moves:
+	-- levels crawl compared to laps, so that one ramps at ~1.6x over more steps.
 	Achievements = {
 		{
 			stat = "wins", icon = "🏆", title = "Winner's Circle", desc = "Win %d races",
 			tiers = {
-				{ target = 3, volts = 40 },
-				{ target = 5, volts = 50 },
-				{ target = 10, volts = 90 },
-				{ target = 20, volts = 150 },
-				{ target = 50, volts = 300, spray = "Slime", sprayKart = "Kart5" },
-				{ target = 100, volts = 400, crate = "crate_basic" },
+				{ target = 3, volts = 6 },
+				{ target = 6, volts = 12 },
+				{ target = 12, volts = 25 },
+				{ target = 25, volts = 60 },
+				{ target = 50, volts = 0, spray = "Slime", sprayKart = "Kart5" },
+				{ target = 100, volts = 250 },
 				-- Hardest ladder in the game, so it carries the best spray.
-				{ target = 250, volts = 900, spray = "Rainbow", sprayKart = "Kart5" },
+				{ target = 250, volts = 0, spray = "Rainbow", sprayKart = "Kart5" },
 				-- THE ONLY GOLD WHEEL ANYONE EARNS. It is a 149 R$ item and every pull is an ability
 				-- skin, so it sits on the single deepest step in the game and nowhere else — a second
 				-- one anywhere would make the Robux shelf the slower way to get one.
-				{ target = 500, volts = 1200, crate = "crate_gold" },
+				{ target = 500, volts = 0, crate = "crate_gold" },
 			},
+			endless = { every = 250, volts = 300 },
 		},
 		{
 			stat = "races", icon = "🏁", title = "Road Warrior", desc = "Play %d races",
 			tiers = {
-				{ target = 5, volts = 25 },
-				{ target = 15, volts = 50 },
-				{ target = 30, volts = 90 },
-				{ target = 75, volts = 150 },
-				{ target = 150, volts = 250, spray = "Error404", sprayKart = "Kart5" },
-				{ target = 300, volts = 350, crate = "crate_basic" },
-				{ target = 750, volts = 800, spray = "Diamond", sprayKart = "Kart5" },
-				{ target = 1500, volts = 1500 },
+				{ target = 5, volts = 5 },
+				{ target = 12, volts = 12 },
+				{ target = 30, volts = 25 },
+				{ target = 75, volts = 60 },
+				{ target = 180, volts = 0, spray = "Error404", sprayKart = "Kart5" },
+				{ target = 400, volts = 180 },
+				{ target = 900, volts = 0, spray = "Diamond", sprayKart = "Kart5" },
+				{ target = 1500, volts = 700 },
 			},
+			endless = { every = 750, volts = 350 },
 		},
 		{
 			stat = "laps", icon = "🔁", title = "Odometer", desc = "Complete %d laps",
 			tiers = {
-				{ target = 20, volts = 25 },
-				{ target = 60, volts = 50 },
-				{ target = 150, volts = 100 },
-				{ target = 400, volts = 220 },
-				{ target = 1000, volts = 300, crate = "crate_basic" },
-				{ target = 2500, volts = 700 },
-				{ target = 6000, volts = 1250, crate = "crate_basic", crateQty = 3 },
+				{ target = 20, volts = 5 },
+				{ target = 50, volts = 12 },
+				{ target = 125, volts = 30 },
+				{ target = 300, volts = 0, crate = "crate_basic" },
+				{ target = 750, volts = 150 },
+				{ target = 2000, volts = 0, crate = "crate_basic", crateQty = 3 },
+				{ target = 5000, volts = 600 },
 			},
+			endless = { every = 2500, volts = 300 },
 		},
 		{
 			stat = "spend", icon = "💸", title = "Big Money", desc = "Spend %d Volts",
 			tiers = {
-				{ target = 500, volts = 25 },
-				{ target = 2500, volts = 60 },
-				-- Pays back 1.5% of what it took to get here, and less every step after. A spend ladder
-				-- that pays well is a loop that prints Volts, so this one leans on the spray instead.
-				{ target = 10000, volts = 150, spray = "Hazard", sprayKart = "Kart5" },
-				{ target = 25000, volts = 200, crate = "crate_basic" },
-				{ target = 75000, volts = 500 },
-				{ target = 200000, volts = 850, crate = "crate_basic", crateQty = 3 },
+				{ target = 500, volts = 5 },
+				{ target = 1500, volts = 12 },
+				{ target = 4000, volts = 30 },
+				-- Pays back nothing in Volts on purpose. A spend ladder that pays well is a loop that
+				-- prints Volts, so this one leans on the spray instead.
+				{ target = 12000, volts = 0, spray = "Hazard", sprayKart = "Kart5" },
+				{ target = 35000, volts = 150 },
+				{ target = 100000, volts = 0, crate = "crate_basic", crateQty = 3 },
+				{ target = 300000, volts = 600 },
 			},
+			endless = { every = 150000, volts = 300 },
 		},
 		{
-			stat = "crates", icon = "📦", title = "Unboxer", desc = "Open %d packs",
+			stat = "crates", icon = "📦", title = "Unboxer", desc = "Open %d Wheels",
 			tiers = {
-				{ target = 3, volts = 30 },
-				{ target = 10, volts = 75 },
-				{ target = 30, volts = 175 },
-				{ target = 75, volts = 250, crate = "crate_basic" },
-				{ target = 200, volts = 600 },
-				{ target = 500, volts = 1050, crate = "crate_basic", crateQty = 3 },
+				{ target = 3, volts = 6 },
+				{ target = 8, volts = 15 },
+				{ target = 20, volts = 35 },
+				{ target = 50, volts = 0, crate = "crate_basic" },
+				{ target = 125, volts = 0, crate = "crate_basic", crateQty = 3 },
+				{ target = 300, volts = 500 },
 			},
+			endless = { every = 150, volts = 250 },
 		},
 		{
 			stat = "abilities", icon = "✨", title = "Trigger Happy", desc = "Use %d abilities",
 			tiers = {
-				{ target = 50, volts = 25 },
-				{ target = 200, volts = 60 },
-				{ target = 750, volts = 150 },
-				{ target = 2000, volts = 200, crate = "crate_basic" },
-				{ target = 6000, volts = 500 },
-				{ target = 15000, volts = 850, crate = "crate_basic", crateQty = 3 },
+				{ target = 50, volts = 5 },
+				{ target = 150, volts = 12 },
+				{ target = 400, volts = 0, crate = "crate_basic" },
+				{ target = 1200, volts = 100 },
+				{ target = 3500, volts = 0, crate = "crate_basic", crateQty = 3 },
+				{ target = 10000, volts = 600 },
 			},
+			endless = { every = 5000, volts = 300 },
 		},
 		{
 			stat = "playtime", icon = "⏳", title = "Regular", desc = "Play for %d minutes",
 			tiers = {
-				{ target = 30, volts = 25 },
-				{ target = 120, volts = 60 },
-				{ target = 480, volts = 150 },
-				{ target = 1200, volts = 200, crate = "crate_basic" },
-				{ target = 3000, volts = 600, spray = "SugarRush", sprayKart = "Kart5" },
-				{ target = 8000, volts = 1200 },
+				{ target = 30, volts = 5 },
+				{ target = 90, volts = 12 },
+				{ target = 250, volts = 0, crate = "crate_basic" },
+				{ target = 700, volts = 100 },
+				{ target = 2000, volts = 0, spray = "SugarRush", sprayKart = "Kart5" },
+				{ target = 5000, volts = 600 },
 			},
+			endless = { every = 2500, volts = 300 },
 		},
 		{
 			stat = "earn", icon = "⚡", title = "Payday", desc = "Earn %d Volts",
 			tiers = {
-				{ target = 1000, volts = 30 },
-				{ target = 5000, volts = 75 },
-				{ target = 20000, volts = 150, crate = "crate_basic" },
-				{ target = 75000, volts = 450 },
-				{ target = 250000, volts = 1000 },
+				{ target = 1000, volts = 6 },
+				{ target = 3000, volts = 15 },
+				{ target = 9000, volts = 0, crate = "crate_basic" },
+				{ target = 25000, volts = 120 },
+				{ target = 70000, volts = 300 },
+				{ target = 200000, volts = 700 },
 			},
+			endless = { every = 100000, volts = 350 },
 		},
 		{
+			-- The shallowest ramp of the nine (~1.6x a step, not 2.5x). A level is slower to come by than
+			-- a race or a lap — it takes several of each — so this ladder gets more, closer steps rather
+			-- than the same six spread over the same span.
 			stat = "levels", icon = "⭐", title = "Tuned Up", desc = "Gain %d levels",
 			tiers = {
-				{ target = 5, volts = 40 },
-				{ target = 15, volts = 90 },
-				{ target = 40, volts = 150, crate = "crate_basic" },
-				{ target = 100, volts = 450 },
-				{ target = 250, volts = 1000 },
+				{ target = 3, volts = 5 },
+				{ target = 6, volts = 10 },
+				{ target = 10, volts = 20 },
+				{ target = 15, volts = 0, crate = "crate_basic" },
+				{ target = 25, volts = 60 },
+				{ target = 40, volts = 120 },
+				{ target = 60, volts = 200 },
+				{ target = 100, volts = 0, crate = "crate_basic", crateQty = 3 },
+				{ target = 150, volts = 500 },
+				{ target = 250, volts = 800 },
 			},
+			endless = { every = 50, volts = 200 },
 		},
 	} :: { Ladder },
 
@@ -261,7 +293,7 @@ QuestConfig.StatIcons = {
 	laps = IconConfig.LAPS,
 	spend = IconConfig.VOLTS,
 	earn = IconConfig.LIGHTNING,
-	crates = IconConfig.GIFT,
+	crates = IconConfig.CRATE,
 	abilities = IconConfig.BUMP,
 	playtime = IconConfig.HOURGLASS,
 	levels = IconConfig.LEVEL,
@@ -287,7 +319,7 @@ QuestConfig.Objectives = {
 	laps = "Complete Laps",
 	spend = "Spend Volts",
 	earn = "Earn Volts",
-	crates = "Open Packs",
+	crates = "Open Wheels",
 	abilities = "Use Abilities",
 	playtime = "Play Minutes",
 	levels = "Gain Levels",
@@ -319,15 +351,33 @@ function QuestConfig.tierId(ladder: Ladder, tier: Tier): string
 	return `{ladder.stat}{tier.target}`
 end
 
+-- Step `index` of a ladder, authored or endless. The ONE walker both the panel and QuestService count
+-- through, so an endless ladder is a config field rather than a special case in either. Returns nil past
+-- the last authored step on a ladder with no `endless`.
+function QuestConfig.tierAt(ladder: Ladder, index: number): Tier?
+	local authored = ladder.tiers[index]
+	if authored then
+		return authored
+	end
+	local endless = ladder.endless
+	local last = ladder.tiers[#ladder.tiers]
+	if not (endless and last) then
+		return nil
+	end
+	return { target = last.target + endless.every * (index - #ladder.tiers), volts = endless.volts }
+end
+
 -- The step a player is ON: the first one they haven't claimed. Returns nil once a ladder is finished,
--- which is how the panel knows to drop the row.
+-- which is how the panel knows to drop the row — an endless ladder never does.
 function QuestConfig.nextTier(ladder: Ladder, claimed: { [string]: boolean }): Tier?
-	for _, tier in ladder.tiers do
-		if not claimed[QuestConfig.tierId(ladder, tier)] then
+	local index = 1
+	while true do
+		local tier = QuestConfig.tierAt(ladder, index)
+		if not tier or not claimed[QuestConfig.tierId(ladder, tier)] then
 			return tier
 		end
+		index += 1
 	end
-	return nil
 end
 
 -- The mark a quest or a ladder wears. A per-row `image` overrides its stat's, so a one-off quest can

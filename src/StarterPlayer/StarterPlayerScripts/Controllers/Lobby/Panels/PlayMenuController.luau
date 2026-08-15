@@ -358,7 +358,7 @@ local function joinQueue(modeId: string, tile: GuiButton?)
 	local tooBig = partyTooBig(mode)
 	if tooBig then
 		UiSound.play(DENY_CUE, DENY_VOL, DENY_PITCH)
-		Notice.fail(TITLE, `{tooBig} of you — {mode.label} is {mode.teamSize} per team`, { icon = IconConfig.FLAG })
+		Notice.fail(TITLE, `Party too big. {mode.label} is {mode.teamSize} per team`, { icon = IconConfig.FLAG })
 		return
 	end
 	local who, what = busyMember()
@@ -580,7 +580,7 @@ local function onStatus(payload: any)
 		UiSound.play(DENY_CUE, DENY_VOL, DENY_PITCH)
 		if payload.state == "party" then
 			local m = if type(payload.modeId) == "string" then MatchModes.byId(payload.modeId) else nil
-			Notice.fail(TITLE, `{payload.partySize or "You"} of you — {m and m.label or "that mode"} is {payload.teamSize or "fewer"} per team`, { icon = IconConfig.FLAG })
+			Notice.fail(TITLE, `Party too big. {m and m.label or "That mode"} is {payload.teamSize or "fewer"} per team`, { icon = IconConfig.FLAG })
 		else
 			local who = if typeof(payload.name) == "string" then payload.name else "A party member"
 			Notice.fail(TITLE, `{who} is {PartyController.busyLine(payload.why)}`, { icon = IconConfig.FLAG })
@@ -881,7 +881,7 @@ function PlayMenuController:Start()
 		addTileEntry(rankedButton) -- last beat of the deal, sitting beside the two mode rows
 		rankedButton.Activated:Connect(function()
 			UiSound.play(DENY_CUE, DENY_VOL, DENY_PITCH)
-			Notice.fail("Ranked is coming soon.", nil, { icon = IconConfig.TROPHY })
+			Notice.fail("Ranked", "Coming soon", { icon = IconConfig.TROPHY })
 		end)
 	end
 

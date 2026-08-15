@@ -207,8 +207,8 @@ end
 local OUTCOME_TEXT = {
 	-- The relaunch is 2s behind this packet (the old match is still landing everyone in the lobby), so
 	-- without a word here the win screen just closes onto the hub and the next match arrives unannounced.
-	relaunch = "Rematch — starting again…",
-	requeue = "Not everyone came back — searching for a match",
+	relaunch = "Rematch starting…",
+	requeue = "Not everyone came back. Searching…",
 }
 
 local function onRematchStatus(payload: any)
@@ -217,7 +217,10 @@ local function onRematchStatus(payload: any)
 	end
 	local outcome = OUTCOME_TEXT[payload.outcome]
 	if outcome then
-		Notice.flash(outcome, { icon = IconConfig.FLAG })
+		-- Green only for the rematch that is actually happening. A requeue is the rematch falling
+		-- through, and the colour has to say so before the words are read.
+		local say = if payload.outcome == "relaunch" then Notice.ok else Notice.fail
+		say("Rematch", outcome, { icon = IconConfig.FLAG })
 	end
 	local was = session.count
 	session.active = payload.active == true

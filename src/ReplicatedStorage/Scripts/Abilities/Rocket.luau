@@ -10,6 +10,9 @@ return Runtime.compile({
 	Image = "rbxassetid://133879001858101",
 	Description = "Mounts a launcher: 2 homing rockets that shove racers off pace.",
 	Cooldown = RocketLauncher.CONFIG.Cooldown,
+	-- The 25s runs from the moment the gunner is gone, not from the press.
+	ActiveSeconds = RocketLauncher.activeSeconds(),
+	ReportsFinish = true,
 	Config = RocketLauncher.CONFIG,
 
 	OnActivated = RocketLauncher.onActivated,

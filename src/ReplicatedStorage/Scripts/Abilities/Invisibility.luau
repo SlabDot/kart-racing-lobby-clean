@@ -11,7 +11,7 @@ local BodyRestore = require(script.Parent.Util:WaitForChild("BodyRestore"))
 local ABILITY_ID = "Invisibility"
 
 local CONFIG = {
-	Duration = 12.0,
+	Duration = 9.0,
 	SelfTarget = 0.62, -- stay faintly visible so you can still steer
 	-- Garage resting idle only: how far the podium kart ghosts on each tease. FULLY gone, not a
 	-- part-way ghost — a kart is many nested parts, so any middling transparency lets you see the

@@ -36,7 +36,7 @@
 	    roleId   = <string>?,                  -- action=="role"  (nil clears; see RoleService)
 	    hidden   = <boolean>?,                 -- action=="roleHide" (nil toggles)
 	    op, questId, laps, win                 -- action=="quest"  (see questOp; replies AdminQuestState)
-	    op, mode, amount                       -- action=="volts"    (drop/clear/test/rush; server-wide)
+	    op, mode, amount, place, minutes       -- action=="volts"    (drop/clear/test/event/rush; server-wide)
 	    op, team = <string>, 1|2,              -- action=="football" (see footballOp)
 	    op, forceWinner = <string>, <bool>?,   -- action=="round"    (see roundOp; winner = target)
 	    mode     = "day"|"night"|"auto",       -- action=="lighting" (server-wide; ignores target)
@@ -777,12 +777,31 @@ local function voltsOp(player: Player, payload: any): (string, boolean?)
 			local root = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
 			here = if root and root:IsA("BasePart") then (root :: BasePart).Position else nil
 		end
+		if type(payload.place) == "string" then
+			local landed, where = VoltDrops.scatterAt(payload.place, count, nil, nil, here)
+			if landed == 0 then
+				return string.format("%s isn't in this server right now", payload.place), false
+			end
+			return string.format("⚡ %d pickups at %s", landed, where), true
+		end
 		local placed, maps = VoltDrops.scatter(count, nil, nil, here)
 		if placed == 0 then
 			return "nothing placed — no live map, and nowhere to put you", false
 		end
 		return string.format("⚡ %d pickups %s", placed,
 			if maps > 0 then string.format("across %d map(s)", maps) else "around you"), true
+	elseif op == "event" then
+		if tostring(payload.mode) == "stop" then
+			local was = VoltDrops.stopEvent()
+			return if was then "🛑 global drop called off everywhere" else "no global drop was running", was
+		end
+		local minutes = if type(payload.minutes) == "number" then payload.minutes else nil
+		local rec, why = VoltDrops.startEvent(tostring(payload.place), minutes, count, nil, nil, player.DisplayName)
+		if not rec then
+			return why or "could not arm the global drop", false
+		end
+		return string.format("🌍 global drop on %s for %dm — every server", rec.place,
+			math.max(1, (rec.endsAt - os.time()) // 60)), true
 	elseif op == "rush" then
 		local mode = tostring(payload.mode)
 		if mode == "auto" then

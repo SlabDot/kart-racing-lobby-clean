@@ -22,6 +22,7 @@ local RateLimit = require(Shared.RateLimit)
 local ItemConfig = require(Config.ItemConfig)
 local CrateConfig = require(Config.CrateConfig)
 local CatalogKinds = require(Config.CatalogKinds)
+local KartSkinConfig = require(Config.KartSkinConfig)
 local RarityConfig = require(Config.RarityConfig)
 local AnalyticsConfig = require(Config.AnalyticsConfig)
 
@@ -172,11 +173,37 @@ function InventoryService:GiftItem(sender: Player, target: Player, itemId: strin
 	return true
 end
 
+local function skinWearable(player: Player, skinId: string): boolean
+	local KartShop = Import("KartShopService")
+	local _, kartId = KartSkinConfig.findSkin(skinId)
+	return kartId ~= nil and KartShop.ownsKart(player, kartId) and not KartShop.ownsModelSkin(player, skinId)
+end
+
+-- Point a kart-skin drop at a kart in the GARAGE. What the table decides is the rarity of the pull;
+-- which skin that rarity lands on is decided by what the player can actually wear, the same way a
+-- spray's kart is (KartShopService.rollSprayKart). Without it the commonest outcome of the skin tail
+-- is a look for a kart they don't own -- rare, and invisible.
+--
+-- Only redirects onto skins the crate ALREADY rolls, and only when there is somewhere to redirect to:
+-- own every skin your karts can wear and the original stands, so a locked-kart skin and a duplicate
+-- both stay possible at their printed odds.
+local function redirectModelSkin(player: Player, drops, drop: CrateConfig.Drop): CrateConfig.Drop
+	local ids = (drop :: any).modelSkins
+	if not ids or #ids ~= 1 or skinWearable(player, ids[1]) then
+		return drop
+	end
+	return CrateConfig.rollWhere(drops, function(candidate)
+		local other = (candidate :: any).modelSkins
+		return other ~= nil and #other == 1 and skinWearable(player, other[1])
+	end) or drop
+end
+
 -- Roll ONE drop off an already-paid-for crate and hand it over. The drop is a GRANT, so a crate can
 -- pay out anything a shop product can and this needs no per-reward branch. Returns nil only when the
 -- crate is misconfigured (every weight <= 0), which is the caller's cue to give that crate back.
 local function rollOne(self, player: Player, crateId: string, drops): { [string]: any }?
 	local drop = CrateConfig.roll(drops)
+	drop = drop and redirectModelSkin(player, drops, drop)
 	if not drop then
 		return nil
 	end

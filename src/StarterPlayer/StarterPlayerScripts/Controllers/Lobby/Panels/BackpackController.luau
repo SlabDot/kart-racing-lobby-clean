@@ -1,8 +1,8 @@
 --@title: BackpackController
 --[[@description: Drives the authored StarterGui.LobbyUI.BackpackPanel: a grid of item slots filled
-	from the replicated Inventory — filled slots show the item icon + ×count and act on click (open
-	crate / use consumable / sell), the rest render as empty. The header search box filters by item
-	name. Registered with MenuManager as "Backpack" in the "panel" group (hotbar button, the X close
+	from the replicated Inventory — filled slots wear their tier, show the icon, the name and xCount and
+	act on click (open crate / use consumable / sell), the rest render as empty. The header search box
+	filters by item name. Registered with MenuManager as "Backpack" in the "panel" group (hotbar, the X
 	key, or a sibling panel opening all drive it). Reads via DataController and talks to ShopService/
 	InventoryService over the existing remotes. Layout lives in Studio; this fills + wires it.
 
@@ -16,33 +16,27 @@ local Config = ReplicatedStorage.Config
 local Network = require(Shared.Network)
 local IconConfig = require(Config.IconConfig)
 local ItemConfig = require(Config.ItemConfig)
-local RarityConfig = require(Config.RarityConfig)
 
 local Controllers = script:FindFirstAncestor("Controllers")
 local DataController = require(Controllers.DataController)
 local ItemDetailController = require(script.Parent.ItemDetailController)
 local SharedUI = Controllers:WaitForChild("Shared")
 local UIAnim = require(SharedUI:WaitForChild("UIAnim"))
-local RarityPaint = require(SharedUI:WaitForChild("RarityPaint"))
 local HudScale = require(SharedUI:WaitForChild("HudScale"))
 local UI = require(SharedUI:WaitForChild("UI"))
 local MenuManager = require(SharedUI:WaitForChild("MenuManager"))
 local Notice = require(SharedUI:WaitForChild("Notice"))
+local ShadowText = require(SharedUI:WaitForChild("ShadowText"))
 
 local BackpackController = {}
 
 local MIN_SLOTS = 28 -- the authored grid is 7 wide; 4 full rows
 
--- The item art sits at 0.67 of its tile, which leaves more ring than picture. Grown as a MULTIPLE of
--- the authored size rather than a fixed one, so the designer still owns the icon's shape (it is not
--- quite square) and this only says "more of it".
-local ICON_REST = 1.2
-
 -- HOVER MOVES THE ICON, NOT THE TILE. The grid cells all but touch (0.127 wide against 0.018 of
 -- padding) and every slot is ZIndex 1, so a tile that grows is drawn over by the neighbour after it --
 -- and in the top row it is cut off outright, because a ScrollingFrame clips its canvas whatever
--- ClipsDescendants says. The icon has a third of the tile spare around it, so it can lift and swell
--- inside its own slot and never touch either edge.
+-- ClipsDescendants says. The icon is authored at 0.82 of its tile, so at these numbers it still swells
+-- and lifts inside its own slot without reaching either edge.
 local ICON_HOVER, ICON_PRESS, ICON_LIFT = 1.1, 0.94, 3
 
 local panel: Frame? -- LobbyUI.BackpackPanel; the shared ScreenGui stays Enabled, this drives Visible
@@ -72,90 +66,76 @@ local function pathTo(root: Instance?, ...): any
 	return node
 end
 
--- The slot MAY ship two states differing only in stroke brightness: Selected reads as a lit slot (a
--- held item), Unselected as a dim empty one. Flattened art has neither and is its own face — asking
--- for a state that was never drawn is what the panel used to die on.
-local FLAT_EMPTY_FADE = 0.35 -- what an empty slot loses, standing in for the Unselected state
-
-local function stateFrame(slot: Frame, filled: boolean): Frame
-	local on = slot:FindFirstChild(if filled then "Selected" else "Unselected") :: Frame?
-	local off = slot:FindFirstChild(if filled then "Unselected" else "Selected") :: Frame?
-	if not (on and off) then
-		local stroke = slot:FindFirstChildWhichIsA("UIStroke")
-		if stroke and not filled then
-			stroke.Transparency = math.min(1, stroke.Transparency + FLAT_EMPTY_FADE)
+-- The tile carries TWO strokes: a black outline and, over it, the white one holding the gradient the
+-- tier goes on. FindFirstChildWhichIsA answers with the black one, which is not the tier's.
+local function rimStroke(tile: Frame): UIStroke?
+	local plain: UIStroke? = nil
+	for _, child in tile:GetChildren() do
+		if child:IsA("UIStroke") then
+			if child:FindFirstChildOfClass("UIGradient") then
+				return child
+			end
+			plain = plain or child
 		end
-		return slot
 	end
-	on.Visible = true
-	off.Visible = false
-	return on
+	return plain
 end
 
-local function fillSlot(face: Frame, itemId: string, item, qty: number)
-	-- The authored Selected/Unselected states already carry the ring (Selected opaque, Unselected
-	-- dimmed); this only dresses it for rarity and leaves its authored ScaledSize thickness alone.
-	--
-	-- The ring wears the TIER'S RAMP, the same `CardArt[tier].rim` at the same angle an ability card's
-	-- stroke wears, rather than one flat rarity colour -- a Legendary wheel in the bag should read as
-	-- the same Legendary the garage and the crate preview show. Colour goes to white underneath: a
-	-- UIGradient multiplies it, so a tint left on there darkens every stop it passes under.
-	-- Still, unlike the same ramp on a word or a row: a bag of eight slots all crawling at once reads as
-	-- the grid being alive rather than as eight tiers.
-	RarityPaint.ramp(face:FindFirstChildWhichIsA("UIStroke"), item.rarity, {
-		rotation = RarityConfig.CARD_ROTATION,
-		ensure = true,
-		scroll = false,
-	})
+local EMPTY_FADE = 0.4 -- what an empty tile's rim loses; the art ships one state only
 
+local function emptySlot(tile: Frame)
+	local rim = rimStroke(tile)
+	if rim then
+		rim.Transparency = math.min(1, rim.Transparency + EMPTY_FADE)
+	end
+	local icon = tile:FindFirstChild("ItemIcon") :: ImageLabel?
+	if icon then
+		icon.Image = ""
+		icon.ImageTransparency = 1
+	end
+	for _, name in { "Title", "Amount", "Shine" } do
+		local part = tile:FindFirstChild(name)
+		if part and part:IsA("GuiObject") then
+			part.Visible = false
+		end
+	end
+end
+
+local function fillSlot(tile: Frame, itemId: string, item, qty: number)
 	-- Real art where the item has some, the emoji where it doesn't -- so the authored ImageLabel is
 	-- either the picture itself or the frame the glyph sits in, never both.
-	local iconSlot = face:FindFirstChild("ItemIcon") :: ImageLabel?
-	if iconSlot then
-		local authored = iconSlot.Size
-		iconSlot.Size = UDim2.fromScale(authored.X.Scale * ICON_REST, authored.Y.Scale * ICON_REST)
-	end
-	if item.image and iconSlot then
-		iconSlot.Image = item.image
-		iconSlot.ImageTransparency = 0
-	elseif iconSlot then
-		iconSlot.ImageTransparency = 1
-		local glyph = Instance.new("TextLabel")
-		glyph.Name = "Glyph"
-		glyph.Size = UDim2.fromScale(1, 1)
-		glyph.BackgroundTransparency = 1
-		glyph.Text = item.icon
-		glyph.TextScaled = true
-		glyph.Font = Enum.Font.GothamBold
-		glyph.Parent = iconSlot
+	local icon = tile:FindFirstChild("ItemIcon") :: ImageLabel?
+	if icon then
+		icon.Image = item.image or ""
+		icon.ImageTransparency = if item.image then 0 else 1
+		if not item.image then
+			local glyph = Instance.new("TextLabel")
+			glyph.Name = "Glyph"
+			glyph.Size = UDim2.fromScale(1, 1)
+			glyph.BackgroundTransparency = 1
+			glyph.Text = item.icon
+			glyph.TextScaled = true
+			glyph.Font = Enum.Font.GothamBold
+			glyph.Parent = icon
+		end
 	end
 
-	local count = Instance.new("TextLabel")
-	count.Name = "Count"
-	count.AnchorPoint = Vector2.new(0.5, 1)
-	count.Position = UDim2.fromScale(0.5, 0.97)
-	count.Size = UDim2.fromScale(0.7, 0.24)
-	count.BackgroundTransparency = 1
-	count.Text = "×" .. qty
-	count.TextColor3 = Color3.fromRGB(255, 255, 255)
-	count.TextScaled = true
-	count.Font = Enum.Font.GothamBold
-	count.ZIndex = 4
-	count.Visible = qty > 1
-	count.Parent = face
-	local cstroke = Instance.new("UIStroke")
-	cstroke.Color = Color3.fromRGB(0, 0, 0)
-	cstroke.Thickness = 2
-	cstroke.Transparency = 0.35
-	cstroke.Parent = count
+	ShadowText.set(tile:FindFirstChild("Title"), item.name)
+	local amount = tile:FindFirstChild("Amount") :: TextLabel?
+	if amount then
+		ShadowText.set(amount, "x" .. qty)
+		amount.Visible = qty > 1
+	end
 
-	local btn = face:FindFirstChild("Button") :: ImageButton
-	btn.ZIndex = 5
+	local btn = tile:FindFirstChildWhichIsA("GuiButton")
+	if not btn then
+		return
+	end
 	UIAnim.bindButton(btn, {
-		target = iconSlot or face,
+		target = icon or tile,
 		hover = ICON_HOVER,
 		press = ICON_PRESS,
-		lift = if iconSlot then ICON_LIFT else nil,
+		lift = if icon then ICON_LIFT else nil,
 	})
 	btn.Activated:Connect(function()
 		local to = giftTo
@@ -206,33 +186,24 @@ local function paint()
 
 	local list = entries()
 	for i = 1, math.max(MIN_SLOTS, #list) do
-		local slot = (slotTemplate :: Frame):Clone()
-		slot.Name = "Slot"
-		slot.LayoutOrder = i
-		slot.Visible = true
+		local tile = (slotTemplate :: Frame):Clone()
+		tile.Name = "Slot"
+		tile.LayoutOrder = i
+		tile.Visible = true
 		local e = list[i]
-		local face = stateFrame(slot, e ~= nil)
-		local icon = face:FindFirstChild("ItemIcon") :: ImageLabel?
-		if icon then
-			icon.Image = ""
-		end
 		if e then
-			fillSlot(face, e.id, e.item, e.qty)
+			fillSlot(tile, e.id, e.item, e.qty)
+		else
+			emptySlot(tile)
 		end
-		slot.Parent = grid
+		tile.Parent = grid
 	end
 end
 
--- The header string is drawn twice (Title over TitleShadow), so both are written or the shadow keeps
--- the word underneath the new one.
+-- The header word is a LABEL INSIDE the `Title` frame, next to its icon; ShadowText writes whatever
+-- text the frame holds, so this works whether or not the art keeps a shadow twin under it.
 local function setTitle(text: string)
-	local header = pathTo(holder, "Header")
-	for _, name in { "Title", "TitleShadow" } do
-		local label = header and header:FindFirstChild(name)
-		if label and label:IsA("TextLabel") then
-			label.Text = text
-		end
-	end
+	ShadowText.set(pathTo(holder, "Header", "Title"), text)
 end
 
 -- PUBLIC
@@ -320,11 +291,16 @@ function BackpackController:Init()
 		return
 	end
 	slotTemplate = (template :: Frame):Clone()
-	template:Destroy()
+	for _, child in (grid :: Instance):GetChildren() do
+		if child.Name == "ItemTemplate" then
+			child:Destroy() -- the art ships several sample tiles, not one
+		end
+	end
 	HudScale.attach(holder :: Frame)
 
 	local title = pathTo(holder, "Header", "Title")
-	titleHome = if title and title:IsA("TextLabel") then title.Text else nil
+	local label = if title then title:FindFirstChildWhichIsA("TextLabel", true) else nil
+	titleHome = if label then label.Text elseif title and title:IsA("TextLabel") then title.Text else nil
 
 	-- "panel" group: opening any other panel closes this one (and X closes it).
 	MenuManager.register("Backpack", {

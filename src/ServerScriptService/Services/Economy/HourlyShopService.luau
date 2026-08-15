@@ -33,7 +33,6 @@ local Config = ReplicatedStorage.Config
 local Network = require(Shared.Network)
 local RateLimit = require(Shared.RateLimit)
 local HourlyShopConfig = require(Config.HourlyShopConfig)
-local KartShopConfig = require(Config.KartShopConfig)
 local AnalyticsConfig = require(Config.AnalyticsConfig)
 local Log = require(Shared.Log)
 local Catalog = require(script.Parent.MonetizationService.Catalog)
@@ -89,23 +88,7 @@ local shelves: { [number]: Shelf } = {}
 -- Rolled per slot off the same cycle+reroll seed, so the row is stable while the shelf is: a card that
 -- named a different kart every repaint would be advertising something the buy could not honour.
 local function ownedKarts(player: Player): { string }
-	local DataService = Import("DataService")
-	local owned = DataService:Get(player, "OwnedKarts")
-	local out = {}
-	if type(owned) == "table" then
-		for _, id in owned do
-			-- MATCHED BY SHAPE, the same rule CatalogKinds.Karts.ids() uses, because a profile's
-			-- OwnedKarts is not a list of karts you can drive. It also holds the STAT PRESETS
-			-- (`Default`, `Heavy`) that real configs clone their tuning from -- and those resolve
-			-- through descriptorOf perfectly happily, `Default` even answering to the name "Standard".
-			-- So the shelf was selling sprays "for Standard" and "for Heavy", which are not karts.
-			--
-			-- The pattern also drops Tank and Skate, an admin allowlist rather than anyone's garage.
-			if type(id) == "string" and string.match(id, "^Kart%d+$") and not KartShopConfig.isSpecialKart(id) then
-				table.insert(out, id)
-			end
-		end
-	end
+	local out = Import("KartShopService").ownedDrivableKarts(player)
 	table.sort(out) -- the profile's order is not promised; the draw has to be
 	return out
 end

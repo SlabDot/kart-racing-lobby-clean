@@ -1,9 +1,8 @@
 --@title: TrainingController
---[[@description: Client-side training HUD. While the server reports the player is in the
-	training area (TrainingState), shows the key-hint bar ([M] Kart / [T] Ability / [L]
-	Leave — rewritten per device, so a pad reads [D←] / [D↑] / [○]); pressing L fires
-	TrainingLeave and M opens the garage. The on-screen exit button is the lobby toggle
-	(TrainingButtonController), not this bar. ]]
+--[[@description: Client-side training HUD. While the player is in the Training zone, shows the
+	key-hint bar ([M] Kart / [T] Ability / [L] Leave — rewritten per device, so a pad reads
+	[D←] / [D↑] / [○]); pressing L fires TrainingLeave and M opens the garage. The on-screen
+	exit button is the lobby toggle (TrainingButtonController), not this bar. ]]
 
 local Players = game:GetService("Players")
 local UserInputService = game:GetService("UserInputService")
@@ -18,6 +17,7 @@ local MenuManager = require(script.Parent.Parent:WaitForChild("Shared"):WaitForC
 local UI = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("UI"))
 local InputMode = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("InputMode"))
 local Keybinds = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("Keybinds"))
+local PlayerState = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("PlayerState"))
 
 local TrainingController = {}
 
@@ -96,7 +96,7 @@ function TrainingController:Init()
 	end)
 
 	-- Authored as a frame inside the SharedUI container (SharedUI.TrainingHud > Hint); resolved by name at
-	-- any depth, and toggled via Visible per TrainingState.
+	-- any depth, and toggled via Visible off the zone (see Start).
 	player:WaitForChild("PlayerGui")
 	gui = UI.wait("TrainingHud", 10) :: GuiObject?
 	if not gui then
@@ -115,7 +115,17 @@ function TrainingController:Init()
 end
 
 function TrainingController:Start()
-	Network.OnClientEvent("TrainingState"):Connect(setInTraining)
+	-- THE ZONE, not the TrainingState remote. Both the bar and the M prompt below are held until
+	-- something says training is over, and the remote only fires when leaveTraining runs — which is the
+	-- L key and the exit gate, and nothing else. Every other way out clears InTraining directly
+	-- (returnToLobby, and a queue or a party pulling you into a match), so the remote never arrived and
+	-- this flag latched on: the hint bar dealt over the race, still offering [L] Leave. The zone is
+	-- derived from InTraining by ZoneService and a match outranks it, so it answers for every path in
+	-- and out — including the ones nobody has written yet. Fires immediately with the current zone, so
+	-- there is no first-frame gap. See docs/zones-and-transitions.md.
+	PlayerState.observe(function()
+		setInTraining(PlayerState.isTraining())
+	end)
 
 	UserInputService.InputBegan:Connect(function(input, gameProcessed)
 		-- Pad presses reach past gameProcessed, as everywhere else: the flag rides every face button

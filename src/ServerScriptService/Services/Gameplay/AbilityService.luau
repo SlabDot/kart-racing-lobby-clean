@@ -58,6 +58,9 @@ local AbilityService = {}
 -- press, and what gates a press (and what the bar draws) is whichever runs longer — readyAt.
 local cooldowns: { [Player]: { [string]: number } } = {}
 local holds: { [Player]: { [string]: number } } = {}
+-- Casts still IN USE (cfg.ActiveSeconds), keyed by ability: { endsAt, cd }. The recharge is already
+-- booked from `endsAt`; this is only what reportFinished needs to rebook it from an earlier ending.
+local active: { [Player]: { [string]: { castAt: number, endsAt: number, cd: number } } } = {}
 local cooldownScale: { [Player]: number } = {} -- admin cooldown%: 1 = normal, 0 = instant
 
 -- Fired for a REAL player cast only — past every gate in tryActivate, so bots and admin force-casts
@@ -112,6 +115,26 @@ local function cooldownFor(player: Player, cfg: any): number
 		return cfg.BaseCooldown or cfg.Cooldown
 	end
 	return cfg.Cooldown * getCooldownScale(player)
+end
+
+-- Only HALF an in-use window is charged to the caster. An ability declares its true duration (a
+-- launcher's armed life, a party's length) and this is the one knob that says how much of it the
+-- recharge waits out — at 1 the longest abilities were paying their whole run twice over. Rounded so
+-- the bar counts whole seconds, and so the tuning stays readable: 8s of party = 4s of wait.
+local ACTIVE_SHARE = 0.5
+
+-- How long this cast stays IN USE before its recharge starts. Scaled with the cooldown so the admin
+-- 0% knob still means "castable again immediately", and skipped outright in the tutorial, where the
+-- coach's whole pacing assumes the bar comes back on the cooldown it was told.
+local function chargeableActive(seconds: number): number
+	return math.round(seconds * ACTIVE_SHARE)
+end
+
+local function activeSecondsFor(player: Player, cfg: any): number
+	local secs = cfg.ActiveSeconds
+	if type(secs) ~= "number" or secs <= 0 then return 0 end
+	if player:GetAttribute("InTutorial") == true then return 0 end
+	return chargeableActive(secs) * getCooldownScale(player)
 end
 
 local function getCooldown(player: Player, id: string): number
@@ -293,6 +316,12 @@ function AbilityService.readyAbility(player: Player, abilityId: string)
 	local ph = holds[player]
 	if ph then
 		ph[abilityId] = nil
+	end
+	-- Drop any in-use booking too: a finish report landing after this would otherwise re-arm the
+	-- recharge the coach just cleared.
+	local pa = active[player]
+	if pa then
+		pa[abilityId] = nil
 	end
 	publish(player, abilityId)
 	ensureRemote("AbilityCooldownSet"):FireClient(player, abilityId, 0, false)
@@ -526,7 +555,20 @@ function AbilityService.tryActivate(player: Player, abilityId: string, act: any?
 		end
 	end
 	local cdDuration = cooldownFor(player, cfg)
-	setCooldown(player, abilityId, now + cdDuration)
+	-- THE RECHARGE STARTS WHEN THE ABILITY IS DONE, not when it was pressed. An armed launcher or a
+	-- running buff is still being used, and counting the cooldown down underneath it handed the slot
+	-- back before the last cast had finished. Booked at the worst case; a ReportsFinish ability that
+	-- ends early rebooks it forward (reportFinished).
+	local activeDur = activeSecondsFor(player, cfg)
+	setCooldown(player, abilityId, now + activeDur + cdDuration)
+	if activeDur > 0 and cfg.ReportsFinish then
+		local pa = active[player]
+		if not pa then
+			pa = {}
+			active[player] = pa
+		end
+		pa[abilityId] = { castAt = now, endsAt = now + activeDur, cd = cdDuration }
+	end
 	local useAct = act or NEUTRAL_ACT
 	local activatedRemote = ensureRemote("AbilityActivated")
 	-- arg3 forcedVictimId stays nil on a self-cast; arg4 carries the activation
@@ -546,7 +588,28 @@ function AbilityService.tryActivate(player: Player, abilityId: string, act: any?
 			warn(string.format("[AbilityService] OnServerActivated for %s errored: %s", abilityId, tostring(err)))
 		end
 	end
-	return true, nil, cdDuration
+	-- The EFFECTIVE wait, so the refusal toast and the HUD ring quote the same number the gate holds.
+	return true, nil, activeDur + cdDuration
+end
+
+-- "That cast is over." Fired by the caster's own client for a ReportsFinish ability whose real
+-- duration only that machine knows (RocketLauncher's rig despawning). Trust is a non-issue: the
+-- report can only bring the recharge FORWARD, never past the worst case booked at cast, and never
+-- earlier than casting with no active window at all — so lying costs the liar.
+function AbilityService.reportFinished(player: Player, abilityId: string)
+	local pa = active[player]
+	if not pa then return end
+	local entry = pa[abilityId]
+	if not entry then return end
+	pa[abilityId] = nil
+	local now = os.clock()
+	if now >= entry.endsAt then return end -- the window already ran out; the booked recharge stands
+	-- The cast really ran (now - castAt); charge the same share of it the booking charged of the worst
+	-- case, so a launcher spent in 4s waits out 2, not the 12 a timeout would have cost.
+	local startAt = entry.castAt + chargeableActive(now - entry.castAt) * getCooldownScale(player)
+	setCooldown(player, abilityId, startAt + entry.cd)
+	ensureRemote("AbilityCooldownSet"):FireClient(player, abilityId,
+		math.max(readyAt(player, abilityId) - now, 0), isHeld(player, abilityId))
 end
 
 -- Public: admin "abuse" dispatcher. Force an ability's effects onto an
@@ -588,6 +651,7 @@ end
 -- calls this only on the transitions where it cannot be farmed — see PlayerReset.onZoneChanged.
 function AbilityService.clearCooldowns(player: Player)
 	cooldowns[player] = nil
+	active[player] = nil
 	-- Lesson locks go with them. A hold that outlived the race that placed it would follow the player
 	-- into the lobby with no coach left to release it.
 	holds[player] = nil
@@ -1006,6 +1070,7 @@ function AbilityService:Start()
 	local resultRemote = ensureRemote("AbilityActivateResult")
 	ensureRemote("AbilityActivated")
 	ensureRemote("AbilityCooldownSet") -- server-pushed start-line cooldown (primeRaceStart); exists before HUDs bind
+	local finishedRemote = ensureRemote("AbilityFinished")
 	local devEquip = ensureRemote("AbilityDevSetEquipped")
 	ActionFeed.serve() -- accepts victim-side hit reports for the match action feed
 
@@ -1028,6 +1093,13 @@ function AbilityService:Start()
 			if ok then abilityId else "",
 			if ok then "Ok" else (reason or "Failed"),
 			cdRemain or 0)
+	end)
+
+	local finishLimit = RateLimit.New(6)
+	finishedRemote.OnServerEvent:Connect(function(player, abilityId)
+		if type(abilityId) ~= "string" or #abilityId == 0 then return end
+		if not finishLimit:CheckRate(player) then return end
+		AbilityService.reportFinished(player, abilityId)
 	end)
 
 	-- Dev-mode equip endpoint. The HUD's dev panel uses this to swap
@@ -1185,6 +1257,7 @@ function AbilityService:Start()
 
 	Players.PlayerRemoving:Connect(function(player)
 		cooldowns[player] = nil
+		active[player] = nil
 		holds[player] = nil
 		cooldownScale[player] = nil
 		animRelayLast[player] = nil

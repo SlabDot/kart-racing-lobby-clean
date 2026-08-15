@@ -56,7 +56,8 @@ end
 
 -- Is the cheap look on? Each consumer reads this and decides what to drop — rival cosmetics and LOD
 -- distances (RemoteKartView), post-processing (LightingController), ambient world motion, own-kart
--- dust, shadows.
+-- dust. NOT shadows or bloom: dropping either washes the scene out instead of cheapening it, so they
+-- answer to the Quality row and the touch-device rule instead.
 function PerfMode.on(): boolean
 	return perfOn
 end

@@ -28,11 +28,12 @@ local InputMode = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChi
 
 local TRANSITION_TIME = 0.6
 
--- The fill-rate three, disabled wholesale in perf mode. ColorCorrection is NOT here: it costs nearly
--- nothing and it carries the art direction (every preset leans on its saturation/contrast), so cutting
--- it makes the game look broken rather than cheap. BlurEffect isn't either — the menus own that one.
+-- Disabled wholesale in perf mode. ColorCorrection is NOT here: it costs nearly nothing and it carries
+-- the art direction (every preset leans on its saturation/contrast), so cutting it makes the game look
+-- broken rather than cheap. Bloom isn't either, for the same reason -- killing every bloom in Lighting
+-- flattens the highlights and the scene reads washed out; the phones that actually need the fill rate
+-- already sit at zero intensity via bloomTarget. BlurEffect: the menus own that one.
 local PERF_HEAVY_FX = {
-	BloomEffect = true,
 	SunRaysEffect = true,
 	DepthOfFieldEffect = true,
 }
@@ -65,12 +66,15 @@ local LOBBY_LIGHTING_ATTR = "LobbyLighting"
 -- The whole swap is already client-side, so this is just one more voice picking the local preset.
 local LOBBY_TIME_PREF = "Setting_LobbyTime"
 
+-- Settings > Video quality dropdown ("low" / "medium" / "high"). Only "low" gives up shadows.
+local QUALITY_PREF = "Setting_Quality"
+
 local SCALAR_KEYS = {
 	"Ambient", "OutdoorAmbient", "Brightness", "ColorShift_Bottom", "ColorShift_Top",
 	"EnvironmentDiffuseScale", "EnvironmentSpecularScale", "ExposureCompensation",
 	"ShadowSoftness", "ClockTime", "GeographicLatitude", "FogColor", "FogStart", "FogEnd",
 }
-local BOOL_KEYS = { "GlobalShadows" } -- can't be tweened; applied instantly
+local SHADOW_KEY = "GlobalShadows" -- can't be tweened, and has a second voice; see applyShadows
 
 local LightingController = {}
 
@@ -120,6 +124,16 @@ local function settingsOf(folder: Instance): { [string]: any }?
 	return nil
 end
 
+-- Shadows have two voices -- the preset (art) and the Quality row -- and applyScalars rewrites the
+-- property on every preset swap, so resolving them anywhere else lasts until the next zone change.
+-- Perf mode is deliberately NOT a voice: with no shadows every surface takes the full sun, so the
+-- screen reads blown out rather than cheap, and shadow maps are not what a phone is short of.
+local presetShadows = true
+
+local function applyShadows()
+	Lighting.GlobalShadows = presetShadows and Players.LocalPlayer:GetAttribute(QUALITY_PREF) ~= "low"
+end
+
 local function applyScalars(source: { [string]: any })
 	local goal = {}
 	for _, key in SCALAR_KEYS do
@@ -127,11 +141,10 @@ local function applyScalars(source: { [string]: any })
 			goal[key] = source[key]
 		end
 	end
-	for _, key in BOOL_KEYS do
-		if source[key] ~= nil then
-			(Lighting :: any)[key] = source[key]
-		end
+	if source[SHADOW_KEY] ~= nil then
+		presetShadows = source[SHADOW_KEY] == true
 	end
+	applyShadows()
 	if next(goal) then
 		-- Cancel the in-flight tween first. Two transitions inside TRANSITION_TIME (lobby -> garage ->
 		-- lobby is easily that fast) otherwise leave two tweens writing the same properties, which
@@ -364,9 +377,7 @@ function LightingController:Init()
 	for _, key in SCALAR_KEYS do
 		baselineScalars[key] = (Lighting :: any)[key]
 	end
-	for _, key in BOOL_KEYS do
-		baselineScalars[key] = (Lighting :: any)[key]
-	end
+	baselineScalars[SHADOW_KEY] = Lighting.GlobalShadows
 	for _, child in Lighting:GetChildren() do
 		if isEffect(child) then
 			table.insert(baselineEffects, child)
@@ -384,6 +395,7 @@ function LightingController:Start()
 	ReplicatedStorage:GetAttributeChangedSignal(LOBBY_LIGHTING_ATTR):Connect(sync)
 	-- Fires both when the player picks an option and when the saved profile hydrates on join.
 	Players.LocalPlayer:GetAttributeChangedSignal(LOBBY_TIME_PREF):Connect(sync)
+	Players.LocalPlayer:GetAttributeChangedSignal(QUALITY_PREF):Connect(applyShadows)
 	Players.LocalPlayer:GetAttributeChangedSignal(Zones.CRUISE_ATTR):Connect(sync)
 	-- Opening the garage from training never changes the zone, so PlayerState.Changed alone would
 	-- never fire for that route.

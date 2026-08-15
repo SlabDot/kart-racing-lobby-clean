@@ -76,17 +76,18 @@ end
 -- NO VOLTS EITHER. A wheel is bought to get a cosmetic; a currency drop is the pull that reads as
 -- nothing happening, and in the paid crate it was 10% of the table doing it.
 CrateConfig.Crates = {
-	-- SPRAYS (99.6%), banded by the tiers in KartShopConfig.Rarities, over a hair-thin tail holding
-	-- EVERY skin in the game bar the ones that are somebody's property. Weights are out of 933800:
-	-- Common 14% x5, Rare spray 5% x4, Epic spray 2% x3, Legendary spray 0.6% x3 and Rainbow at 0.2%
-	-- (Legendary is the paint ceiling, so Rainbow is simply the rarest of them); then the 13 ability
-	-- skins from 0.04% (Rare) to 0.002% (Mythic) and the 8 kart skins from 0.03% to 0.004%.
+	-- SPRAYS (96%), banded by the tiers in KartShopConfig.Rarities, over a thin tail holding EVERY skin
+	-- in the game bar the ones that are somebody's property. Weights are out of 968000: Common 13.4% x5,
+	-- Rare spray 5.2% x4, Epic spray 2.1% x3, Legendary spray 0.6% x3 and Rainbow at 0.2% (Legendary is
+	-- the paint ceiling, so Rainbow is simply the rarest of them); then the 13 ability skins from 0.41%
+	-- (Rare) to 0.021% (Mythic) and the 8 kart skins from 0.29% to 0.041%.
 	--
-	-- THE SKIN ODDS ARE SET BY EXPECTED VALUE, not by feel, and that is why they look so small. A Rare
-	-- ability skin is 299 R$ -- 1495 Volts against a 49-Volt wheel, THIRTY wheels for one drop -- so
-	-- every hundredth of a percent here is worth more than a whole common spray. Held where they are,
-	-- the table averages ~49 Volts, which is the wheel's price. Move one and the wheel's value moves
-	-- with it: re-run the EV before you do.
+	-- THE SKIN TAIL SITS DELIBERATELY ABOVE ITS EXPECTED VALUE. A Rare ability skin is 299 R$ -- 1495
+	-- Volts against a 49-Volt wheel -- so at these weights the table averages ~147 Volts a pull, three
+	-- times what the wheel charges, and about 1 pull in 25 is a skin. Chosen, not drifted: divide every
+	-- skin row by 10 and the average lands back on 49, the wheel's own price. Whichever way it moves,
+	-- the Chances panel follows (CrateConfig.oddsFor reads this table), so what the player is shown is
+	-- always what the server rolls.
 	crate_basic = {
 		{ weight = 130000, paints = { "Crimson" } },
 		{ weight = 130000, paints = { "Citrus" } },
@@ -232,6 +233,18 @@ function CrateConfig.roll(drops: { Drop }, rng: Random?): Drop?
 		end
 	end
 	return drops[#drops]
+end
+
+-- Roll among the drops `keep` accepts, nil if it accepts none. Used to redirect a pull onto something the
+-- player can wear (a kart skin onto a kart they own), never to decide whether the pull happens.
+function CrateConfig.rollWhere(drops: { Drop }, keep: (Drop) -> boolean, rng: Random?): Drop?
+	local subset = {}
+	for _, drop in drops do
+		if drop.weight > 0 and keep(drop) then
+			table.insert(subset, drop)
+		end
+	end
+	return CrateConfig.roll(subset, rng)
 end
 
 -- Odds as percentages, for the "what's inside" preview. Same order as the drop list.

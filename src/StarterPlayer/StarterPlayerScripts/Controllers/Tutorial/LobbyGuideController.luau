@@ -148,7 +148,9 @@ local function updateShopPointer()
 		stopAttention, pointedNode = nil, nil
 	end
 	if node then
-		stopAttention = Pointer.attention(node)
+		-- Spotlit: the wall is twenty cards and a first-timer has no way to tell which one the beat
+		-- meant. Legal here where it is not in a race -- the player is stood still in a menu.
+		stopAttention = Pointer.attention(node, { spotlight = true })
 		pointedNode = node
 	end
 end

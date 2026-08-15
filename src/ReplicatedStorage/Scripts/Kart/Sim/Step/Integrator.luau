@@ -80,6 +80,10 @@ function Integrator.step(
 		state.airControl = nil
 		state.airControlUntil = nil
 	end
+	if state.airSpeedFloorUntil and os.clock() > state.airSpeedFloorUntil then
+		state.airSpeedFloor = nil
+		state.airSpeedFloorUntil = nil
+	end
 	if state.cameraFollowAirUntil and os.clock() > state.cameraFollowAirUntil then
 		state.cameraFollowAirUntil = nil
 	end
@@ -416,6 +420,8 @@ function Integrator.step(
 			state.gravityScaleUntil = nil
 			state.airControl = nil
 			state.airControlUntil = nil
+			state.airSpeedFloor = nil
+			state.airSpeedFloorUntil = nil
 			state.balloonTiltUntil = nil
 			state.cameraFollowAirUntil = nil
 			state.fallGravityScale = nil

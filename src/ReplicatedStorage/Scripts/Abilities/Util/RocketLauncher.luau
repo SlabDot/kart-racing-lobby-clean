@@ -40,6 +40,7 @@ local Effects = require(script.Parent:WaitForChild("Effects"))
 local Scope = require(script.Parent:WaitForChild("Scope"))
 local Targeting = require(script.Parent:WaitForChild("Targeting"))
 local Mockups = require(script.Parent:WaitForChild("Mockups"))
+local Network = require(script.Parent.Parent.Parent:WaitForChild("Network"))
 
 local CONFIG = {
 	-- Targeting
@@ -204,11 +205,21 @@ local CONFIG = {
 	LauncherShoulderOffset = CFrame.new(0, 1.1, -1.5) * CFrame.Angles(0, 0, 0), -- X = shoulder (0 = centered), Z = fore/aft (−Z = ahead)
 	LauncherYawOffsetDeg = 90, -- spin the launcher if its barrel axis is off (try 90 / -90 / 180)
 
-	Cooldown = 16.0,
+	-- 22 + the ~3s charged for a launcher spent at its normal cadence = the 25s wait this is tuned for.
+	-- A cast that never finds a target and times out pays more, which is the point of charging it.
+	Cooldown = 22.0,
 }
 
 local RocketLauncher = {}
 RocketLauncher.CONFIG = CONFIG
+
+-- Longest a launcher can stay on the kart: armed to the safety timeout, then the last round clearing
+-- the tube, the gunner's get-out and its ragdoll. The cooldown is booked from here and pulled forward
+-- to the real ending by reportFinished, so a normal cast (rockets spent in a few seconds) doesn't pay
+-- for the timeout it never hit.
+function RocketLauncher.activeSeconds(): number
+	return CONFIG.MaxArmedSeconds + CONFIG.RigLingerSec + CONFIG.BailAfterSec + CONFIG.RagdollLingerSec
+end
 
 -- Values the reusable Mockups.dartMissile fallback needs (was CONFIG-coupled).
 local MISSILE_OPTS = {
@@ -1060,6 +1071,18 @@ end
 -- `forcedTarget`: a victim named by the cast (AbilityService.forceActivate's ctx.forcedVictimId).
 -- Every rocket locks onto it and the range gate is skipped, so a scripted shot chases its victim
 -- instead of whoever happens to be nearest the gunner.
+-- The launcher's recharge starts when the gunner is GONE, not when the button was pressed, and only
+-- this machine knows when that is (the rig is simulated per-client). The caster tells the server;
+-- every other client's copy stays quiet. See AbilityService.reportFinished — a report can only bring
+-- the recharge forward from the worst case already booked at cast.
+local function reportFinished(ownerId: number)
+	local me = Players.LocalPlayer
+	if not (RunService:IsClient() and me and me.UserId == ownerId) then return end
+	task.spawn(function()
+		Network:FireServer("AbilityFinished", "Rocket")
+	end)
+end
+
 local function armLauncher(ownerId: number, launcherKart: Model, rig: Model, body: BasePart, token: number, salvo: boolean, forcedTarget: Model?)
 	local scope = Scope.new()
 	scope:Add(rig) -- despawn the rig when the session ends
@@ -1085,6 +1108,7 @@ local function armLauncher(ownerId: number, launcherKart: Model, rig: Model, bod
 		if ended then return end
 		ended = true
 		scope:Clean()
+		reportFinished(ownerId)
 	end
 
 	-- Ammo spent: play ShootEnd, then partway through, bail the gunner off the kart,

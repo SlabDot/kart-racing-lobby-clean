@@ -73,7 +73,7 @@ function MonetizationService:Init()
 	end)
 
 	for _, name in {
-		"RequestGamepass", "RequestProduct", "GiftGamepass", "GiftProduct",
+		"RequestGamepass", "RequestProduct", "GiftGamepass", "GiftProduct", "GiftCatalog",
 		"ShopPaymentFinished", "ProductPurchaseStatus", "PolicyRefused",
 		"GiftSent", "GiftFailed", "GiftReceived", "GiftValidationFailed",
 		Notify.REMOTE,
@@ -89,6 +89,7 @@ function MonetizationService:Start()
 	local requestProductLimit = RateLimit.New(PURCHASE_RATE)
 	local giftGamepassLimit = RateLimit.New(GIFT_RATE)
 	local giftProductLimit = RateLimit.New(GIFT_RATE)
+	local giftCatalogLimit = RateLimit.New(GIFT_RATE)
 
 	Network.OnServerEvent("RequestGamepass"):Connect(function(player, gamepassName)
 		if not requestGamepassLimit:CheckRate(player) then return end
@@ -186,6 +187,27 @@ function MonetizationService:Start()
 		local recipient = Players:GetPlayerByUserId(recipientUserId)
 		if not recipient then return end
 		Gifts.GiftProduct(gifter, recipient, productName)
+	end)
+
+	-- What the person you are about to gift already owns, so their shelf can leave those cards out.
+	-- Answers for players in THIS server only, one kind at a time, ids only.
+	local ownedLimit = RateLimit.New(GIFT_RATE)
+	Network.getRemoteFunction("GiftTargetOwned").OnServerInvoke = function(asker, recipientUserId, kind)
+		if not ownedLimit:CheckRate(asker) then return {} end
+		if type(recipientUserId) ~= "number" then return {} end
+		local recipient = Players:GetPlayerByUserId(recipientUserId)
+		if not recipient or recipient == asker then return {} end
+		return Gifts.OwnedIdsFor(recipient, if type(kind) == "string" then kind else "Abilities")
+	end
+
+	-- Gifting a catalogue item: same (kind, id) the ordinary buy takes, so there is no second product
+	-- to keep in step on the dashboard. Gifts.GiftCatalog resolves the product and owns every refusal.
+	Network.OnServerEvent("GiftCatalog"):Connect(function(gifter, recipientUserId, kind, id)
+		if not giftCatalogLimit:CheckRate(gifter) then return end
+		if type(recipientUserId) ~= "number" or type(kind) ~= "string" or type(id) ~= "string" then return end
+		local recipient = Players:GetPlayerByUserId(recipientUserId)
+		if not recipient then return end
+		Gifts.GiftCatalog(gifter, recipient, kind, id)
 	end)
 
 	MarketplaceService.PromptGamePassPurchaseFinished:Connect(function(player, passId, wasPurchased)

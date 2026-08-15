@@ -51,6 +51,7 @@ local RunService = game:GetService("RunService")
 
 local Log = require(ReplicatedStorage.Scripts.Log)
 local UIAnim = require(script.Parent:WaitForChild("UIAnim"))
+local Spotlight = require(script.Parent:WaitForChild("Spotlight"))
 local UI = require(script.Parent:WaitForChild("UI")) -- only to REPORT who is blanking us; never to ask
 
 local Pointer = {}
@@ -380,10 +381,12 @@ end
 -- screens above, which is where they belong.
 local ORDER_FLOOR = 250
 
+-- host + 2, not +1: Shared/Spotlight lays its scrim at host+1 so the lit button keeps rendering at
+-- its own depth, and the icon has to draw over the hole rather than under the tint around it.
 local function raiseAbove(host: ScreenGui)
 	local sg = screen
 	if sg then
-		sg.DisplayOrder = math.max(host.DisplayOrder + 1, ORDER_FLOOR)
+		sg.DisplayOrder = math.max(host.DisplayOrder + 2, ORDER_FLOOR)
 	end
 end
 
@@ -438,17 +441,27 @@ end
 -- the row) but pulses the card's sibling art layers instead.
 --
 -- Returns one stop() that takes the whole thing down, so a caller can never leave half of it running.
-function Pointer.attention(target: GuiObject?, opts: ({ pulse: { GuiObject }?, place: string? })?): () -> ()
+-- `spotlight` dims the rest of the screen around the target (Shared/Spotlight). Opt-in, and menus
+-- only: docs/tutorial-design forbids dimming while a kart is moving, so the in-race callers leave
+-- it off.
+function Pointer.attention(target: GuiObject?, opts: ({ pulse: { GuiObject }?, place: string?, spotlight: boolean? })?): () -> ()
 	if not target then
 		Pointer.clear()
 		return function() end
 	end
 	local o = opts or {}
 	local nodes = o.pulse or { target }
-	local scaleTo = pulseScaleFor(nodes[1] or target)
 	local stops: { () -> () } = {}
-	for _, node in nodes do
-		table.insert(stops, UIAnim.pulse(node, scaleTo, PULSE_PERIOD))
+	if o.spotlight then
+		-- A SPOTLIT BUTTON DOES NOT MOVE. The ring around the hole is the highlight, so the scale pulse
+		-- is not merely redundant here — the hole is cut to the target's RESTING box, so a tile that
+		-- breathes swells out through its own frame, and the click icon rides the wobble with it.
+		table.insert(stops, Spotlight.on(target))
+	else
+		local scaleTo = pulseScaleFor(nodes[1] or target)
+		for _, node in nodes do
+			table.insert(stops, UIAnim.pulse(node, scaleTo, PULSE_PERIOD))
+		end
 	end
 	Pointer.point(target, { place = o.place })
 	local stopped = false

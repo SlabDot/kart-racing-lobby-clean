@@ -15,6 +15,7 @@ local RunService = game:GetService("RunService")
 local Shared = ReplicatedStorage.Scripts
 local Config = ReplicatedStorage.Config
 local Network = require(Shared.Network)
+local Log = require(Shared.Log)
 local ItemConfig = require(Config.ItemConfig)
 local IconConfig = require(Config.IconConfig)
 local DisplayName = require(Shared.DisplayName)
@@ -173,10 +174,15 @@ local function fill()
 			job.pick(other.userId, other.name)
 		end
 		-- The row's GIFT button sits ON the row and swallows its own presses, so both have to be bound
-		-- for "tap anywhere on the person" and "press the button" to mean the same thing.
-		local gift = slot:FindFirstChild("Main", true)
+		-- for "tap anywhere on the person" and "press the button" to mean the same thing. `Main` is the
+		-- authored hit target where there is one; flattened art (see the shop cards) makes the visible
+		-- button the button itself, and looking only for `Main` there binds nothing — so the press
+		-- lands on the row and the button never lights up.
+		local gift = slot:FindFirstChild("Main", true) or slot:FindFirstChildWhichIsA("GuiButton", true)
 		if gift and gift:IsA("GuiButton") then
-			local widget = gift.Parent :: GuiObject
+			-- The wrapper is what moves, EXCEPT when the button is a direct child of the row: the row is
+			-- bound on its own below, and springing it from two bindings at once fights itself.
+			local widget: GuiObject = if gift.Parent == slot then gift else gift.Parent :: GuiObject
 			local glow = widget:FindFirstChild("Glow")
 			UIAnim.bindButton(gift, {
 				target = widget,
@@ -204,10 +210,10 @@ function GiftPickerController.Choose(title: string, onPick: (number, string) -> 
 	-- dead button, and the two causes (panel missing, nobody to give to) need different fixes.
 	if not panel then
 		warn("[GiftPicker] Choose called but the picker never initialised — ModalUI.GiftPicker missing?")
-		return Notice.fail("Gifting is unavailable right now", nil, { icon = IconConfig.GIFT })
+		return Notice.fail("Can't gift", "Gifting is unavailable right now", { icon = IconConfig.GIFT })
 	end
 	if #others() == 0 then
-		return Notice.fail("Nobody else is in this server yet", nil, { icon = IconConfig.GIFT })
+		return Notice.fail("No one to gift", "Nobody else is in this server yet", { icon = IconConfig.GIFT })
 	end
 	pending = { title = title, pick = onPick }
 	setText(titleLabel, title)
@@ -324,31 +330,46 @@ function GiftPickerController:Start()
 		if action == "gift" then
 			local item = if type(extra) == "table" then ItemConfig.get(extra.itemId) else nil
 			if ok then
-				Notice.flash(`Sent {if item then item.name else "it"} to {extra.to}`, { icon = item and item.image or IconConfig.GIFT })
+				Notice.ok("Gift sent", `{if item then item.name else "It"} went to {extra.to}`, { icon = item and item.image or IconConfig.GIFT })
 			else
-				Notice.fail(REFUSAL[reason] or `Gift failed ({tostring(reason)})`, nil, { icon = item and item.image or IconConfig.GIFT })
+				Notice.fail("Gift failed", REFUSAL[reason], { icon = item and item.image or IconConfig.GIFT })
 			end
 		elseif action == "gifted" and type(extra) == "table" then
 			local item = ItemConfig.get(extra.itemId)
-			Notice.flash(`{extra.from} gifted you {if item then item.name else "an item"}!`, { icon = item and item.image or IconConfig.GIFT })
+			Notice.ok("You got a gift", `{extra.from} sent you {if item then item.name else "an item"}`, { icon = item and item.image or IconConfig.GIFT })
 			UiSound.play(UiSound.OPEN, 0.5)
 		end
 	end)
 
-	-- The Robux half. These signals had no listener at all, so a gift that the server refused (no gift
+	-- The Robux half. These signals had no listener at all, so a gift that the server refused (no
 	-- product for that item, regional price level, one already in flight) failed in silence.
+	--
+	-- Held for promptSettle, like every other Robux payoff: the receipt lands while Roblox's own
+	-- purchase dialog may still be covering the screen, and a toast fired under it has expired by the
+	-- time the player can see it.
 	Monetization.OnGiftSent:Connect(function(recipientName, itemName)
-		Notice.flash(`Sent {itemName} to {recipientName}`, { icon = IconConfig.GIFT })
+		task.delay(Monetization.promptSettle(), function()
+			Notice.ok("Gift sent", `{itemName} went to {recipientName}`, { icon = IconConfig.GIFT })
+		end)
 	end)
 	Monetization.OnGiftReceived:Connect(function(gifterName, _itemType, itemName)
-		Notice.flash(`{gifterName} gifted you {itemName}!`, { icon = IconConfig.GIFT })
+		Notice.ok("You got a gift", `{gifterName} sent you {itemName}`, { icon = IconConfig.GIFT })
 		UiSound.play(UiSound.OPEN, 0.5)
 	end)
+	-- Only ever "Purchase cancelled" — the player closed the Robux dialog. RED: the gift did not happen,
+	-- and the colour is what says so at a glance.
 	Monetization.OnGiftFailed:Connect(function(recipientName, itemName, reason)
-		Notice.fail(`Gift of {itemName} to {recipientName} failed: {reason}`, nil, { icon = IconConfig.GIFT })
+		Log.print(`[GiftPicker] gift of {itemName} to {recipientName} failed: {reason}`)
+		task.delay(Monetization.promptSettle(), function()
+			Notice.fail("Gift cancelled", `Nothing was sent to {recipientName}`, { icon = IconConfig.GIFT })
+		end)
 	end)
+	-- Unlike the inventory path above, this `reason` IS a sentence written for the player ("X already
+	-- owns that", the regional-pricing refusal). Saying it beats a generic "can't be sent" that leaves
+	-- them pressing the same dead button.
 	Monetization.OnGiftValidationFailed:Connect(function(itemName, reason)
-		Notice.fail(`Can't gift {itemName}: {reason}`, nil, { icon = IconConfig.GIFT })
+		Log.print(`[GiftPicker] can't gift {itemName}: {reason}`)
+		Notice.fail("Can't gift that", reason, { icon = IconConfig.GIFT })
 	end)
 end
 

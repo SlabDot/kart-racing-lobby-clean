@@ -50,16 +50,16 @@ local ICON_ORDER = 1
 local EVERYONE = "all" -- sentinel target meaning "every player in the server"
 local STATUS_HOLD = 5
 
--- Category rail button -> the header label and body frame it reveals inside Main. `extra` is a second
--- frame shown between the two, for a page the art draws as widgets plus a card grid.
+-- Category rail button -> the header label and body frame it reveals inside Main. `extra` lists frames
+-- shown between the two, for a page the art draws as widgets plus a card grid.
 -- The four action groups are one page module each: 45 cards on a single tab was a wall to read.
 local CATEGORIES = {
 	{ id = "Player", header = "PlayerText", body = "Player" },
 	{ id = "Kart", header = "KartText", body = "Kart" },
 	{ id = "Round", header = "RoundText", body = "Round" },
-	{ id = "Mod", header = "ModText", body = "Mod", extra = "ModUnban" },
+	{ id = "Mod", header = "ModText", body = "Mod", extra = { "ModReason", "ModUnban" } },
 	{ id = "Abilities", header = "AbilitiesText", body = "Abilities" },
-	{ id = "Volts", header = "VoltsText", body = "Volts", extra = "VoltsAmount" },
+	{ id = "Volts", header = "VoltsText", body = "Volts", extra = { "VoltsAmount" } },
 	{ id = "Stats", header = "StatsText", body = "Stats" },
 	{ id = "Football", header = "FootballText", body = "Football" },
 }
@@ -193,11 +193,13 @@ function AdminPanel.attach(): Handle
 	-- call sites pass no flag at all and are confirmations of an action that fired, so the default has
 	-- to be green. This flag used to be accepted and DISCARDED (the parameter was literally named
 	-- `_good`), which is why "Type a message first" arrived looking exactly like "+500 Volts → Bob".
+	-- Every message here is a whole sentence, so it is the SUBTITLE: a toast reads title-first, and a
+	-- sentence in the title slot is a wall of text where the eye expects a two-word verdict.
 	local function setStatus(msg: string, good: boolean?)
 		if good == false then
-			Notice.fail(msg, nil, { icon = IconConfig.GEAR })
+			Notice.fail("Admin", msg, { icon = IconConfig.GEAR })
 		else
-			Notice.ok(msg, nil, { icon = IconConfig.CHECK })
+			Notice.ok("Admin", msg, { icon = IconConfig.CHECK })
 		end
 	end
 
@@ -296,12 +298,14 @@ function AdminPanel.attach(): Handle
 			end
 			if body then
 				body.Visible = on
-				body.LayoutOrder = 3
+				body.LayoutOrder = 9
 			end
-			local extra = cat.extra and main:FindFirstChild(cat.extra) :: GuiObject?
-			if extra then
-				extra.Visible = on
-				extra.LayoutOrder = 2
+			for i, name in cat.extra or {} do
+				local extra = main:FindFirstChild(name) :: GuiObject?
+				if extra then
+					extra.Visible = on
+					extra.LayoutOrder = 1 + i
+				end
 			end
 			local btn = railBtns[cat.id]
 			if btn then
@@ -386,20 +390,23 @@ function AdminPanel.attach(): Handle
 		motion = motion,
 	})
 
-	-- The Mod tab is a card grid with nowhere to type, and an unban target is never in the server to
-	-- be picked off the target rail — so it borrows the authored Volts amount row as a name field.
-	local unbanRow: Frame? = nil
-	do
+	-- The Mod tab is a card grid with nowhere to type: an unban target is never in the server to be
+	-- picked off the target rail, and kick/ban carry a typed reason — so both borrow the authored
+	-- Volts amount row as a text field.
+	local function borrowRow(name: string): Frame?
 		local source = main:FindFirstChild("VoltsAmount")
-		if source and source:IsA("Frame") then
-			local row = source:Clone()
-			row.Name = "ModUnban"
-			row.Visible = false
-			row.Parent = main
-			track(row)
-			unbanRow = row
+		if not (source and source:IsA("Frame")) then
+			return nil
 		end
+		local row = source:Clone()
+		row.Name = name
+		row.Visible = false
+		row.Parent = main
+		track(row)
+		return row
 	end
+	local reasonRow = borrowRow("ModReason")
+	local unbanRow = borrowRow("ModUnban")
 
 	for _, group in { "Player", "Kart", "Round", "Mod" } do
 		local section = main:FindFirstChild(group) :: Frame?
@@ -408,7 +415,7 @@ function AdminPanel.attach(): Handle
 				intensity = lvl
 			end, function()
 				return intensity
-			end, if group == "Mod" then unbanRow else nil)
+			end, if group == "Mod" then { reason = reasonRow, unban = unbanRow } else nil)
 		end
 	end
 	local voltsSection = main:FindFirstChild("Volts") :: Frame?

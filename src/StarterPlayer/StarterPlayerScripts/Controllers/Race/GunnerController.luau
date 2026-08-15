@@ -344,7 +344,7 @@ local function onState(payload: any)
 		return
 	end
 	if type(payload.notice) == "string" and payload.notice ~= "" then
-		Notice.flash(payload.notice, { icon = ROCKET_ICON or IconConfig.ABILITY })
+		Notice.ok("Gunner", payload.notice, { icon = ROCKET_ICON or IconConfig.ABILITY })
 	end
 	-- PRESENCE, not truthiness: the same remote carries notice-only packets to whoever ran /gunner,
 	-- and reading those as "not mounted" would tear the rider's own button down.

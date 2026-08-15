@@ -95,7 +95,7 @@ local function answer(result: any)
 		flashStroke(BAD)
 		nudge()
 		ShopAudio.denied()
-		Notice.fail(result.reason or "That code did not work", nil, { icon = IconConfig.GIFT })
+		Notice.fail("Code didn't work", result.reason, { icon = IconConfig.GIFT })
 	end
 end
 
@@ -123,7 +123,7 @@ local function submit()
 		if not ok or type(result) ~= "table" then
 			flashStroke(BAD)
 			ShopAudio.denied()
-			Notice.fail("Could not reach the server — try again", nil, { icon = IconConfig.HOURGLASS })
+			Notice.fail("Couldn't reach the server", "Try again", { icon = IconConfig.HOURGLASS })
 			return
 		end
 		answer(result)

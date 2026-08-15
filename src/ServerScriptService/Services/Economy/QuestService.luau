@@ -255,13 +255,15 @@ local function evaluateAchievements(player: Player)
 
 	for _, ladder in QuestConfig.Achievements do
 		local have = lifetimeOf(player, ladder.stat)
-		for _, tier in ladder.tiers do
-			local id = QuestConfig.tierId(ladder, tier)
-			-- Ladders are ordered, so the first unmet target ends this one: a later step can never be
-			-- satisfied while an earlier one isn't.
-			if have < tier.target then
+		local index = 1
+		while true do
+			local tier = QuestConfig.tierAt(ladder, index)
+			-- Targets only climb, so the first unmet one ends this ladder — which is also what stops the
+			-- walk on an endless ladder, where tierAt never runs out.
+			if not tier or have < tier.target then
 				break
 			end
+			local id = QuestConfig.tierId(ladder, tier)
 			if not claimed[id] then
 				claimed[id] = true
 				changed = true
@@ -269,6 +271,7 @@ local function evaluateAchievements(player: Player)
 					table.insert(earned, { ladder = ladder, tier = tier })
 				end
 			end
+			index += 1
 		end
 	end
 

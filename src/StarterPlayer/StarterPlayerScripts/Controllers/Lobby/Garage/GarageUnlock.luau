@@ -351,7 +351,7 @@ local function showCard(item: Item, my: number, T)
 		RarityPaint.ramp(gradient, item.rarity, { accent = item.accent, scroll = false, keepAngle = true })
 		table.insert(painted, gradient)
 	end
-	cardShine = UIAnim.shine(painted)
+	cardShine = UIAnim.scroll(painted)
 	-- Hidden rather than left alone when the item has no art: the slot ships with placeholder kart
 	-- art, and IconBadge only ever paints over a slot, so an ability unlock would wear a kart.
 	if cardIcon then

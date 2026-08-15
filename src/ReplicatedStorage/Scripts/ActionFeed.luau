@@ -109,7 +109,7 @@ local CAST_VERBS: { [string]: string } = {
 	SlimeThrow = "flung",
 	SmokeScreen = "smoked",
 	SpikeStrip = "spiked",
-	TNTDrop = "planted",
+	TNTDrop = "lobbed",
 	TripMine = "mined",
 	UFO = "beamed",
 }

@@ -359,17 +359,17 @@ function GarageHud.build()
 		currency.Visible = false
 	end
 	-- CloseButton is now the authored X widget (same art as the settings panel's ExitButton): a FRAME
-	-- whose `Main` is the actual ImageButton, so binding the frame would silently do nothing. Tilt it
-	-- Tilt only, NO `lights`: bindButton dims a light node the moment it binds (+0.45 transparency, so a
-	-- hover has something to brighten toward), and on this widget the Effects glow is enough of the art
-	-- that dimming it read as the whole X going see-through. It keeps its authored look now.
+	-- whose `Main` is the actual ImageButton, so binding the frame would silently do nothing.
+	-- Scale only. NO `wobble`: the X is a big square glyph, so a press tilt read as the art coming
+	-- loose rather than as a poke. NO `lights` either: bindButton dims a light node the moment it binds
+	-- (+0.45 transparency, so a hover has something to brighten toward), and on this widget the Effects
+	-- glow is enough of the art that dimming it read as the whole X going see-through.
 	local closeWidget = carFrame:FindFirstChild("CloseButton", true)
 	local closeHit = closeWidget and (closeWidget:FindFirstChild("Main") or closeWidget)
 	if closeHit and closeHit:IsA("GuiButton") then
 		closeHit.Active = true
 		UIAnim.bindButton(closeHit, {
 			target = if closeWidget:IsA("GuiObject") then closeWidget else nil,
-			wobble = 6,
 		})
 		closeHit.Activated:Connect(function()
 			MenuManager.close("Garage")
@@ -599,11 +599,12 @@ end
 -- Opening order: the frame of the screen first (title, tabs), then the content it wraps. Unlisted
 -- children sort last; the wallet is not here because the garage no longer draws one.
 local INTRO_ORDER = { TitleHolder = 1, ModeTabs = 2, CloseButton = 4, RightHolder = 5, CTA = 6, BottomHolder = 7 }
--- Open() calls animateIn BEFORE its ScreenFade.fadeIn(0.18) — everything up to here happens under a
--- black cover so the camera cut isn't seen. So the panels have to WAIT for that cover to lift, or they
--- fly in behind it and are simply on-screen by the time the player can see anything. This is the whole
--- reason the entrance looked instant; it wasn't fast, it was hidden.
-local INTRO_LEAD_IN = 0.17
+-- Open() calls animateIn BEFORE it releases the zone cover — everything up to here happens under a
+-- full-screen cover so the camera cut isn't seen. So the panels have to WAIT for that cover to lift, or
+-- they fly in behind it and are simply on-screen by the time the player can see anything. This is the
+-- whole reason the entrance looked instant; it wasn't fast, it was hidden. Paced against the wipe
+-- (TransitionCoverController.WIPE_OUT), which takes longer to clear than the plain fade it replaced.
+local INTRO_LEAD_IN = 0.32
 local INTRO_STAGGER = 0.06
 -- Deliberately slacker + slower than POP: a long glide with a soft settle, so the assembly is legible
 -- rather than a snap. Frequency is what governs the travel time here, not the damping.
@@ -617,7 +618,7 @@ function GarageHud.animateIn()
 	S.group.Visible = true
 	-- Snap the tree back to authored, no ramp: a previous close or clean-view can have left it faded,
 	-- and there is nothing to reveal here anyway — the panels are parked off-screen by slideIn below
-	-- and the whole beat plays under ScreenFade's black cover.
+	-- and the whole beat plays under the zone cover.
 	UIAnim.fadeTree(S.carFrame, 0, 0)
 	-- Each panel flies in from its own edge instead of the whole HUD rising as one slab. Motion only
 	-- (skipFade): these subtrees animate their own transparencies (the rail's tile glows, the info

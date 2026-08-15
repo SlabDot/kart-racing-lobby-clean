@@ -53,7 +53,7 @@ local CONFIG = {
 	RequireLineOfSightEnemy = true,
 
 	-- Keep <= Cooldown so two casts can't overlap into duplicate props.
-	MagnetDuration = 8,
+	MagnetDuration = 5,
 
 	-- Ally branch: mutual top-speed buff (drafting), +AllyBoostMag on both karts.
 	AllyDurSec = 6,
@@ -65,7 +65,7 @@ local CONFIG = {
 	-- projectile to swerve, no trap to read), so it should cost a place, not the race: you stay in
 	-- the pack, you just can't pull away.
 	EnemyDurSec = 4,
-	EnemySpeedCapFactor = 0.7,
+	EnemySpeedCapFactor = 0.8,
 
 	-- FALLBACK placement studs for karts without a mount attachment (Karts.getMount wins).
 	MagnetForwardStuds = 4.0,
@@ -238,7 +238,7 @@ function MagnetRig.onServerActivated(ownerId: number, ctx: any?)
 		-- build VFX. The next CanActivate cycle overwrites it.
 end
 
--- One magnet rig per owner. Cooldown (35) > MagnetDuration (20) already prevents overlap, but
+-- One magnet rig per owner. The cooldown already outlasts MagnetDuration and prevents overlap, but
 -- this makes "replace, don't stack" hold by construction too — so a cooldown change or force-cast
 -- can never leave two welded props + two proximity loops on one kart.
 local activeByOwner: { [number]: () -> () } = {}

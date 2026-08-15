@@ -217,7 +217,7 @@ end
 local function onLapRejected(payload: any)
 	if type(payload) ~= "table" then return end
 	if payload.userId == player.UserId then
-		Notice.fail("Go through all the checkpoints!", nil, { duration = 1.6, icon = IconConfig.FLAG })
+		Notice.fail("Lap didn't count", "Go through all the checkpoints", { duration = 1.6, icon = IconConfig.FLAG })
 	end
 end
 

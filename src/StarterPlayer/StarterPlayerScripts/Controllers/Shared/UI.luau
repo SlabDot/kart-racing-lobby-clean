@@ -275,8 +275,11 @@ local function alwaysShown(name: string): boolean
 	-- the screen mid-context blanked it on arrival (PlayerGui.ChildAdded re-runs this pass). They are
 	-- never up unless something is pointing, and Pointer mirrors its target's own visibility, so being
 	-- exempt cannot leave one stranded over a screen that has gone.
+	-- Spotlight is the same pair of hands as Pointer: the tint AROUND the taught button. It is only up
+	-- while something is pointing, and it follows its target's own visibility, so exempting it cannot
+	-- strand a dim over a screen that has gone.
 	return name == "SettingsPanel" or name == "Notice" or name == "ZoneCoverV2"
-		or name == "Pointer" or name == "KeyHint"
+		or name == "Pointer" or name == "KeyHint" or name == "Spotlight"
 		or string.sub(name, 1, 6) == "Topbar"
 end
 

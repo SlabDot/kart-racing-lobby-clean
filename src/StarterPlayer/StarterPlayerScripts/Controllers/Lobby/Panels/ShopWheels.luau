@@ -130,7 +130,7 @@ type Tier = {
 	markArt: string?, -- the image the art shipped the mark with, which Volts keeps
 	product: string?,
 }
-type Pip = { gradients: { UIGradient }, phase: number }
+type Pip = { gradients: { UIGradient } }
 type Slot = {
 	card: GuiObject,
 	crateId: string,
@@ -469,7 +469,7 @@ end
 -- The pip ships the ability card's exact tree (Main + its rim stroke + a Glow halo) drawn in
 -- Legendary, so the tier goes on through AbilityCard rather than being hand-tinted here -- one drop
 -- reads the same colour in the crate preview as it will in the garage.
-local function paintPip(pip: GuiObject, row: any, index: number): Pip?
+local function paintPip(pip: GuiObject, row: any): Pip?
 	do
 		if not row then
 			pip.Visible = false
@@ -537,7 +537,6 @@ local function paintPip(pip: GuiObject, row: any, index: number): Pip?
 			warn(`[ShopWheels] {pip.Name} has no Hit button; that drop cannot be clicked`)
 			return {
 				gradients = AbilityCard.paint(pip, row.rarity),
-				phase = AbilityCard.phaseFor(index),
 			}
 		end
 		if pipRoute[hit] == nil then
@@ -566,7 +565,6 @@ local function paintPip(pip: GuiObject, row: any, index: number): Pip?
 
 		return {
 			gradients = AbilityCard.paint(pip, row.rarity),
-			phase = AbilityCard.phaseFor(index),
 		}
 	end
 end
@@ -576,7 +574,7 @@ local function paintPips(slot: Slot): { Pip }
 	local painted: { Pip } = {}
 	for i, tile in slot.tiles do
 		local lane = slot.lanes[i]
-		local pip = paintPip(tile, if lane then lane.rows[lane.at] else nil, i)
+		local pip = paintPip(tile, if lane then lane.rows[lane.at] else nil)
 		if pip then
 			table.insert(painted, pip)
 		end
@@ -588,7 +586,7 @@ end
 -- hold still to be read -- but a tile becoming a different tile between two blinks reads as a glitch,
 -- not as a wheel of prizes coming round. The motion is kept entirely INSIDE the tile: the frame holds
 -- its place in the row (it is under a UIListLayout, and nothing here may move it), and only its face
--- turns over -- shrinking away, then swinging back up square with a spring, the odds label a beat
+-- and ring turn over -- shrinking away, then swinging back up square with a spring, the odds label a beat
 -- behind it so the tile reassembles rather than appearing all at once.
 local SWAP_OUT = 0.1
 local SWAP_SHRINK, SWAP_TILT = 0.66, 16
@@ -604,16 +602,32 @@ local function swapPip(slot: Slot, lane: Lane, index: number)
 	local face = tile:FindFirstChild("Main")
 	local row = lane.rows[lane.at]
 	if not (face and face:IsA("GuiObject")) then
-		slot.pips[index] = paintPip(tile, row, index) or slot.pips[index]
+		slot.pips[index] = paintPip(tile, row) or slot.pips[index]
 		return
 	end
 	local chance = tile:FindFirstChild("Chance")
 	local glow = tile:FindFirstChild("Glow")
+	-- The ring turns over WITH the face it frames. It is a sibling, not a child, so a fade and a shrink
+	-- aimed at `Main` alone left an outline hanging in mid-air around a tile whose inside had gone --
+	-- which reads as the art breaking rather than as a prize coming round. Same numbers, same spring:
+	-- two nodes moving identically read as one object.
+	local layers: { GuiObject } = { face }
+	local ring = tile:FindFirstChild("Outer")
+	if ring and ring:IsA("GuiObject") then
+		table.insert(layers, ring)
+	end
 
-	UIAnim.scaleTo(face, SWAP_SHRINK, SWAP_SPRING)
 	local fades = face:FindFirstChild("SprayViewport") == nil
-	if fades then
-		UIAnim.fadeTree(face, 1, SWAP_OUT)
+	for _, layer in layers do
+		UIAnim.scaleTo(layer, SWAP_SHRINK, SWAP_SPRING)
+		if fades then
+			UIAnim.fadeTree(layer, 1, SWAP_OUT)
+		end
+	end
+	-- The halo goes with them on SCALE ONLY -- it cannot join `layers`, because that would fade it, and
+	-- its transparency is the hover lights'. Left alone it was a full-size glow around an empty tile.
+	if glow and glow:IsA("GuiObject") then
+		UIAnim.scaleTo(glow, SWAP_SHRINK, SWAP_SPRING)
 	end
 	if chance and chance:IsA("GuiObject") then
 		UIAnim.fadeTree(chance, 1, SWAP_OUT)
@@ -622,17 +636,19 @@ local function swapPip(slot: Slot, lane: Lane, index: number)
 		if not tile.Parent then
 			return
 		end
-		slot.pips[index] = paintPip(tile, row, index) or slot.pips[index]
+		slot.pips[index] = paintPip(tile, row) or slot.pips[index]
 		-- Move first, fade second: slideIn stamps the same generation the fade above rides, so it has to
 		-- own both halves of the return or the face is left parked at whatever alpha the fade reached.
 		-- Whether it fades back is decided by whether it faded OUT, never by what just landed in it: a
 		-- can arriving in a face that had gone to alpha 1 would be a tile that simply never comes back.
-		UIAnim.slideIn(face, Vector2.new(0, SWAP_RISE), {
-			scale = SWAP_SHRINK,
-			rotate = -SWAP_TILT,
-			preset = SWAP_SPRING,
-			skipFade = not fades,
-		})
+		for _, layer in layers do
+			UIAnim.slideIn(layer, Vector2.new(0, SWAP_RISE), {
+				scale = SWAP_SHRINK,
+				rotate = -SWAP_TILT,
+				preset = SWAP_SPRING,
+				skipFade = not fades,
+			})
+		end
 		if chance and chance:IsA("GuiObject") then
 			UIAnim.slideIn(chance, Vector2.new(0, CHANCE_RISE), { delay = CHANCE_DELAY, preset = SWAP_SPRING })
 		end
@@ -761,6 +777,35 @@ local function paintPrices()
 	end
 end
 
+-- A press on the lobby's Golden Wheel stand names ONE wheel, and this shelf holds two: arriving at the
+-- section is only half the answer, so the card that was pressed takes a beat of its own. Delayed past
+-- the panel's entrance -- the sections reveal on a stagger, and a kick fired into that is a card
+-- twitching while it is still flying in.
+local FOCUS_DELAY = 0.75
+local FOCUS_PUNCH = 1.06
+
+local function playFocus(crateId: string)
+	for _, slot in slots do
+		if slot.crateId == crateId then
+			UIAnim.punch(slot.card, FOCUS_PUNCH)
+			return
+		end
+	end
+end
+
+-- Only while the shelf is ALREADY on screen. A press that opens the shop is answered by the panel's own
+-- entrance -- the section flies in and the rail lands on Wheels -- and a kick queued behind that reads
+-- as the card moving a second time, for no reason the player can see. The beat is only worth spending
+-- when there is no entrance to carry it.
+function ShopWheels.focus(crateId: string)
+	if not animating then
+		return
+	end
+	task.delay(FOCUS_DELAY, function()
+		playFocus(crateId)
+	end)
+end
+
 -- The storefront is a round trip and can be republished under an open panel, so prices are painted on
 -- arrival rather than at bind.
 function ShopWheels.refreshPrices()
@@ -795,7 +840,7 @@ function ShopWheels.setActive(on: boolean)
 	end
 	for _, slot in slots do
 		for _, pip in slot.pips do
-			table.insert(motionStops, UIAnim.shine(pip.gradients, { phase = pip.phase }))
+			table.insert(motionStops, UIAnim.scroll(pip.gradients))
 		end
 		for _, lane in slot.lanes do
 			if #lane.rows > 1 then

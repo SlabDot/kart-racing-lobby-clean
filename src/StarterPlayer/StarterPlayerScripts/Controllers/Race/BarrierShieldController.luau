@@ -21,6 +21,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Shared = ReplicatedStorage.Scripts
 local MatchScene = require(Shared.MatchScene)
+local MatchLayer = require(Shared.MatchLayer)
 local DistanceFade = require(script.Parent._DistanceFade)
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local PerfMode = Import("PerfMode")
@@ -124,12 +125,39 @@ local active: { [BasePart]: Enum.NormalId } = {}
 local proxies: { [BasePart]: { proxy: BasePart, info: any } } = {}
 local proxyFolder: Folder?
 
--- Every currently-live shield wall (skip the tagged map TEMPLATES sitting in ReplicatedStorage).
+-- The arena we're racing/spectating in, or nil when we're not in one: the legacy single map
+-- (Workspace.CurrentMap), training, the lobby, or a match whose arena hasn't been parented yet.
+local function myArena(): Instance?
+	local layer = MatchLayer.viewLayer(player)
+	if not MatchLayer.isMatch(layer) then
+		return nil
+	end
+	local arenas = workspace:FindFirstChild("Arenas")
+	if not arenas then
+		return nil
+	end
+	for _, arena in arenas:GetChildren() do
+		if arena:GetAttribute(MatchLayer.KART_ATTR) == layer then
+			return arena
+		end
+	end
+	return nil
+end
+
+-- Every currently-live shield wall we could actually reach (skip the tagged map TEMPLATES sitting in
+-- ReplicatedStorage). Scoped to our own arena: every concurrent match's walls are tagged too, and each
+-- one registers four faces + guis that can never light, since we're never within reveal range of them.
+-- Outside a match that means Workspace minus the arenas entirely.
 local function liveBarriers(): { BasePart }
+	local arena = myArena()
+	local root: Instance = arena or workspace
+	local arenas = if arena then nil else workspace:FindFirstChild("Arenas")
 	local out = {}
 	for _, inst in CollectionService:GetTagged(TAG) do
-		if inst:IsA("BasePart") and inst:IsDescendantOf(workspace) then
-			table.insert(out, inst)
+		if inst:IsA("BasePart") and inst:IsDescendantOf(root) then
+			if not (arenas and inst:IsDescendantOf(arenas)) then
+				table.insert(out, inst)
+			end
 		end
 	end
 	return out
@@ -166,22 +194,6 @@ local function variantOverride(part: BasePart): { [string]: any }?
 		end
 	end
 	return nil
-end
-
--- DistanceFade destroys its SurfaceParts folder when its last face is removed and only recreates it
--- from Step(), not AddFace() — so after a map unloads, the next map's first barrier would parent its
--- surface to nil and never render. Re-seat the folder before adding any face.
-local function ensureFadeFolder()
-	if fade.WorkspaceFolder and fade.WorkspaceFolder.Parent then
-		return
-	end
-	local folder = workspace:FindFirstChild("DistanceFade_SurfaceParts")
-	if not folder then
-		folder = Instance.new("Folder")
-		folder.Name = "DistanceFade_SurfaceParts"
-		folder.Parent = workspace
-	end
-	fade.WorkspaceFolder = folder
 end
 
 local function ensureProxyFolder(): Folder
@@ -254,7 +266,6 @@ local function reconcile()
 	for _, part in liveBarriers() do
 		live[part] = true
 		if not shielded[part] then
-			ensureFadeFolder()
 			local override = variantOverride(part)
 			if part:IsA("MeshPart") then
 				local plate = newProxy()
@@ -455,6 +466,8 @@ function BarrierShieldController:Start()
 	reconcile()
 	CollectionService:GetInstanceAddedSignal(TAG):Connect(reconcile)
 	CollectionService:GetInstanceRemovedSignal(TAG):Connect(reconcile)
+	-- Entering/leaving a match changes which arena's walls are ours, so re-scope on the view layer too.
+	player:GetAttributeChangedSignal(MatchLayer.VIEW_ATTR):Connect(reconcile)
 
 	RunService.Heartbeat:Connect(step)
 end

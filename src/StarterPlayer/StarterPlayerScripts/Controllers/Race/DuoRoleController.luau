@@ -239,11 +239,11 @@ local function onState(payload: any)
 	local role = payload.role
 	local partner = if type(payload.partnerName) == "string" and payload.partnerName ~= "" then payload.partnerName else nil
 	if type(payload.notice) == "string" and payload.notice ~= "" then
-		Notice.flash(payload.notice, { icon = IconConfig.FLAG })
+		Notice.ok("Duo", payload.notice, { icon = IconConfig.FLAG })
 	elseif role == DuoConfig.Shooter then
-		Notice.flash((if partner then `You're the GUNNER — {partner} drives` else "You're the GUNNER"), { icon = IconConfig.ABILITY })
+		Notice.ok("You're the GUNNER", if partner then `{partner} drives` else nil, { icon = IconConfig.ABILITY })
 	elseif role == DuoConfig.Driver then
-		Notice.flash((if partner then `You're DRIVING — {partner} is on the launcher` else "You're DRIVING"), { icon = IconConfig.KART })
+		Notice.ok("You're DRIVING", if partner then `{partner} is on the launcher` else nil, { icon = IconConfig.KART })
 	end
 end
 

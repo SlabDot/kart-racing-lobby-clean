@@ -1090,7 +1090,7 @@ function InviteFriendsController:Start()
 
 	Network.OnClientEvent("DuelChallengeResult"):Connect(function(payload)
 		if type(payload) == "table" and payload.state == "declined" and MenuManager.isOpen(MENU_ID) then
-			Notice.fail(`{payload.name or "They"} declined your 1v1`, nil, { icon = IconConfig.FLAG })
+			Notice.fail("1v1 declined", `{payload.name or "They"} turned it down`, { icon = IconConfig.FLAG })
 		end
 	end)
 end

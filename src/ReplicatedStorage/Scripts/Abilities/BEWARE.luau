@@ -15,7 +15,7 @@ local Threat = require(script.Parent.Util:WaitForChild("Threat"))
 local CONFIG = {
 	SpawnBehind = 14,
 	PopupTime = 0.35,
-	Lifetime = 8,
+	Lifetime = 5,
 	DescentTime = 0.4,
 	WallSize = Vector3.new(18, 18, 1),
 	TrimSize = Vector3.new(17, 17, 0.6),
@@ -26,7 +26,7 @@ local CONFIG = {
 	VfxPath = "VFX/Beware",
 	WallColor = Color3.fromRGB(170, 75, 50),
 	TrimColor = Color3.fromRGB(110, 50, 35),
-	Cooldown = 14.0,
+	Cooldown = 15.0,
 	-- Garage resting idle only: the slab is 18 studs, which would tower over the podium and crowd the
 	-- neighbouring pads at full size.
 	IdleScale = 0.4,

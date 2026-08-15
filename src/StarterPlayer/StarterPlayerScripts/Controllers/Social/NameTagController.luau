@@ -144,10 +144,9 @@ local function paint(player: Player, entry: Entry)
 	-- Staff rank: the authored label carries its own rainbow gradient, so only the TEXT is touched --
 	-- the ramp is Denis's and is never recoloured per role.
 	--
-	-- It is lit the way the garage's rarity word is (UIAnim.shine): the ramp slides along its own angle
+	-- It is lit the way the garage's rarity word is (UIAnim.shine): the colours travel through the ramp
 	-- so OWNER reads as a live tag rather than a printed one. Started once per plate and left alone --
-	-- every role shares the one ramp, so a rank change has nothing to restart. clear() MUST stop it: a
-	-- playing tween holds the plate alive past Destroy.
+	-- every role shares the one ramp, so a rank change has nothing to restart.
 	if entry.rank then
 		local roleId = player:GetAttribute("Role")
 		local role = RoleConfig.get(if type(roleId) == "string" then roleId else nil)
@@ -156,7 +155,7 @@ local function paint(player: Player, entry: Entry)
 			entry.rank.Text = string.upper(role.label or "")
 			if not entry.rankShine then
 				local gradient = entry.rank:FindFirstChildOfClass("UIGradient")
-				entry.rankShine = if gradient then UIAnim.shine({ gradient }) else nil
+				entry.rankShine = if gradient then UIAnim.scroll({ gradient }) else nil
 			end
 		elseif entry.rankShine then
 			entry.rankShine()

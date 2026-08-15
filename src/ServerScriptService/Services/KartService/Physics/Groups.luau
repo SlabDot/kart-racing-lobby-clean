@@ -29,6 +29,15 @@ KartCollisionGroups.Groups = table.freeze({
 	-- on it. The sim's wall/ground casts run on the Kart group ("Probes"); making Water
 	-- non-collidable with it means those casts skip water (raycasts honour the group).
 	Water = "Water",
+	-- Authored in Studio, hand-assigned: surfaces a Volt must never be laid on. The lobby queue
+	-- areas are roofed by a full-size invisible collision slab, and a drop's ground ray landed on
+	-- top of it -- 160 studs of air above the floor, which is where the bolts appeared.
+	-- A marker, not a physics change: everything still collides with these exactly as before, and
+	-- classifyTrackPart leaves the group alone rather than folding it into Track.
+	NoVoltSpawn = "NonVolt",
+	-- ...and the group the Volt ground ray itself casts on, non-collidable with the above so the ray
+	-- passes through and finds the real floor underneath. Same trick as Water, one layer up.
+	VoltProbe = "VoltProbe",
 })
 
 local G = KartCollisionGroups.Groups
@@ -44,7 +53,16 @@ local function setPair(a: string, b: string, collidable: boolean)
 	PhysicsService:CollisionGroupSetCollidable(a, b, collidable)
 end
 
+-- Exported as well as called from setup(), so VoltDropService can guarantee the pair exists before it
+-- casts without depending on which service booted first. Idempotent.
+function KartCollisionGroups.ensureVoltGroups()
+	ensureGroup(G.NoVoltSpawn)
+	ensureGroup(G.VoltProbe)
+	setPair(G.VoltProbe, G.NoVoltSpawn, false)
+end
+
 function KartCollisionGroups.setup()
+	KartCollisionGroups.ensureVoltGroups()
 	ensureGroup(G.KartVisual)
 	ensureGroup(G.Kart)
 	ensureGroup(G.PlayerCharacter)
@@ -186,6 +204,10 @@ function KartCollisionGroups.classifyTrackPart(part: BasePart, opts: ClassifyOpt
 		part.Transparency = 1
 		return
 	end
+	-- Hand-assigned in Studio and the whole point of the group, so it must survive this pass: it is an
+	-- anchored CanCollide slab, which is exactly what the branch at the bottom folds into Track. Losing
+	-- it there is silent -- the volt ray goes back to landing on the roof and the group looks ignored.
+	if part.CollisionGroup == G.NoVoltSpawn then return end
 	if opts.sceneRoot and part:IsDescendantOf(opts.sceneRoot) then return end
 	if part.Name == "_overlapProbe" then return end
 	if CollectionService:HasTag(part, "Ramp") then

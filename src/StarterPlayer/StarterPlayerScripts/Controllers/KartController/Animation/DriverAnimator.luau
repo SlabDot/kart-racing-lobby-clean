@@ -43,7 +43,7 @@ local TurretAnimator = require(script.Parent.TurretAnimator)
 
 local DriverAnimator = {}
 
--- Fallback for a kartId with no pack of its own (Default, Heavy). "Kart4" here is the same set of
+-- Fallback for a kartId with no pack of its own (Default). "Kart4" here is the same set of
 -- clips this used to name as "Kart3" -- the packs were renumbered so a pack's name is the kart that
 -- uses it, so every KartN model now resolves by id and the DriverAnims attr is exception-only.
 local DEFAULT_PACK = "Kart4"

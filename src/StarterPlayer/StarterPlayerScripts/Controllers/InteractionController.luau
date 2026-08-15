@@ -1,5 +1,5 @@
 --@title: InteractionController
---[[@description: Lobby "press Q" proximity prompts. Raises the card each pad carries in the world
+--[[@description: Lobby "press E" proximity prompts. Raises the card each pad carries in the world
 	(pad > PadHolder > JumpPadPrompt) for parts tagged "LobbyInteract" (attrs Title/Prompt/Action/Range)
 	and opens the panel a controller registered via registerPanel(action, fn). The card is also a button,
 	which is the whole interaction on touch — where it reads "TAP" and there is no key to arm.
@@ -25,9 +25,9 @@ local Keybinds = require(Shared:WaitForChild("Keybinds"))
 local TAG = "LobbyInteract"
 local PROMPT_NAME = "JumpPadPrompt" -- the authored billboard, one under each tagged pad
 local DEFAULT_RANGE = 14
-local KEY = Enum.KeyCode.Q
+local KEY = Enum.KeyCode.E
 -- Per-action key overrides; anything not listed uses KEY. The kart switch (training)
--- is on M by request, so the rest of the lobby prompts stay on Q.
+-- is on M by request, so the rest of the lobby prompts stay on E.
 local ACTION_KEYS: { [string]: Enum.KeyCode } = {
 	["kart-switch"] = Enum.KeyCode.M,
 }
@@ -166,7 +166,7 @@ local function resolve(pad: BasePart): Prompt?
 	-- The press target: a transparent overlay over the authored card, above everything so a label can't
 	-- eat it. Live on EVERY device rather than only on touch -- device detection is a moving target
 	-- (Studio's emulator still reports a mouse, so it reads keyboard), and a card gating its own hit area
-	-- on it spends that session untappable. A click does what Q does; only the badge differs.
+	-- on it spends that session untappable. A click does what E does; only the badge differs.
 	local hit = card:FindFirstChild("TapHit") :: TextButton
 	if not hit then
 		hit = Instance.new("TextButton")
@@ -389,7 +389,7 @@ function InteractionController.setContext(id: string, prompt: string?, action: s
 	end
 end
 
--- For anything else that wants Q: whether a prompt has claimed it this frame.
+-- For anything else that wants E: whether a prompt has claimed it this frame.
 function InteractionController.armedKey(): Enum.KeyCode?
 	if isSuppressed() or not activeAction then
 		return nil
@@ -397,12 +397,12 @@ function InteractionController.armedKey(): Enum.KeyCode?
 	return keyFor(activeAction)
 end
 
--- Panels call this when they close so prompts resume + Q re-arms.
+-- Panels call this when they close so prompts resume + E re-arms.
 function InteractionController.notifyClosed()
 	suppressed = false
 end
 
--- Panels opened outside the Q flow (e.g. hotbar buttons) call this to hide prompts while up.
+-- Panels opened outside the E flow (e.g. hotbar buttons) call this to hide prompts while up.
 function InteractionController.suppress()
 	suppressed = true
 	hideCard(true)

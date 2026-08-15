@@ -28,6 +28,7 @@ local UI = require(SharedUI:WaitForChild("UI"))
 local UIAnim = require(SharedUI:WaitForChild("UIAnim"))
 local UiSound = require(SharedUI:WaitForChild("UiSound"))
 local Money = require(SharedUI:WaitForChild("Money"))
+local CountUp = require(SharedUI:WaitForChild("CountUp"))
 local Haptics = require(SharedUI:WaitForChild("Haptics"))
 local PlayerData = require(Controllers:WaitForChild("DataController"):WaitForChild("PlayerData"))
 
@@ -243,8 +244,7 @@ local CARD_FADE = 0.2
 local ROW_LEAD = 0.12 -- after the card lands, before its rows start lighting
 local ROW_GAP = 0.07
 local VOLTS_LEAD = 0.24
-local VOLTS_COUNT_TIME = 0.7
-local VOLTS_TICK_GAP = 0.09 -- between count-up ticks; below UiSound's own throttle it just drops them
+local VOLTS_COUNT_TIME = CountUp.REWARD_TIME -- named here because the beats below are measured off it
 local BUTTONS_BEAT = 0.3 -- after the reward lands, before anything asks for a click
 local EXIT_FADE = 0.18
 local RISE_DEFAULT = 46
@@ -252,32 +252,26 @@ local revealToken = 0
 local rise = RISE_DEFAULT -- px the card flies up from; authored as Holder.RiseOffset
 
 -- Count the reward up. It is the one number on this screen the player actually earned, and printing
--- it instantly wastes it. Written straight (not sprung): the label is text, not a numeric property.
--- It TICKS as it climbs and lands on a coin — silent digits scrolling read as a loading spinner.
+-- it instantly wastes it. The climb itself lives in CountUp, shared with the wallet pill so a payout
+-- sounds the same wherever the player is standing when it lands; only the reward's own dressing --
+-- the "+" and the stroke pop on the row -- is this screen's.
 local function countVolts(stat: StatRow, total: number, delay: number, token: number)
 	task.delay(delay, function()
 		if token ~= revealToken or not stat.row.Parent then
 			return
 		end
-		local t0 = os.clock()
-		local nextTick = 0
-		while os.clock() - t0 < VOLTS_COUNT_TIME do
-			if token ~= revealToken then
-				return
-			end
-			local elapsed = os.clock() - t0
-			local a = elapsed / VOLTS_COUNT_TIME
-			local shown = math.floor(total * a * a * (3 - 2 * a)) -- smoothstep, so it eases to the total
-			stat.value.Text = `+{Money.comma(shown)}`
-			if elapsed >= nextTick then
-				nextTick = elapsed + VOLTS_TICK_GAP
-				UiSound.play(UiSound.TICK, 0.16, 1.5 + a * 0.5)
-			end
-			task.wait()
-		end
-		stat.value.Text = `+{Money.comma(total)}`
-		UIAnim.flash(stat.row)
-		UiSound.play(UiSound.REWARD, 0.5)
+		CountUp.run(stat.value, 0, total, {
+			duration = VOLTS_COUNT_TIME,
+			format = function(n)
+				return `+{Money.comma(n)}`
+			end,
+			alive = function()
+				return token == revealToken
+			end,
+			onDone = function()
+				UIAnim.flash(stat.row)
+			end,
+		})
 	end)
 end
 

@@ -184,6 +184,11 @@ function AirborneStep.run(state, input, surface, stats, dt, world, ctx): boolean
 	local airCtrl = state.airControl
 	if airCtrl and airCtrl > 0 then
 		local airV0 = state.airHorizontalVel or Vector3.zero
+		-- Speed the kart brought into the air, which this window must hand back on landing. Without
+		-- it the cap below is bare BaseTopSpeed, so floating while boosted / drifting / sustaining
+		-- threw the bonus away the moment you left the ground, and the idle bleed then ate most of
+		-- what was left across a long float.
+		local floorSpeed = state.airSpeedFloor or 0
 		local fwd = forwardFromYaw(state.yaw)
 		if input.throttle and not input.brake then
 			local thrustAccel = stats.BaseAccel * 1.4 * airCtrl
@@ -205,10 +210,14 @@ function AirborneStep.run(state, input, surface, stats, dt, world, ctx): boolean
 			local idleDecay = math.clamp(1 - 0.4 * airCtrl * dt, 0, 1)
 			airV0 = airV0 * idleDecay
 		end
-		local cap = (stats.BaseTopSpeed or 0) * 1.05
+		local cap = math.max((stats.BaseTopSpeed or 0) * 1.05, floorSpeed)
 		local newSpeed = math.sqrt(airV0.X * airV0.X + airV0.Z * airV0.Z)
 		if cap > 0 and newSpeed > cap then
 			airV0 = airV0 * (cap / newSpeed)
+		elseif floorSpeed > 0 and newSpeed > 1e-3 and newSpeed < floorSpeed and not input.brake then
+			-- Braking is the player asking to slow down; everything else that shaved speed up there
+			-- (the idle bleed, the yaw bend's chord loss) is the ability costing them the race.
+			airV0 = airV0 * (floorSpeed / newSpeed)
 		end
 		state.airHorizontalVel = airV0
 	end

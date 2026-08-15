@@ -56,6 +56,7 @@ export type Deps = {
 		Get: (self: any, player: Player, path: any) -> any,
 		Set: (self: any, player: Player, path: any, value: any) -> (),
 		GetProfile: (self: any, player: Player) -> any,
+		Wipe: (self: any, player: Player, keep: { [string]: true }?) -> boolean,
 	},
 }
 
@@ -583,6 +584,55 @@ local function cmdResetDots(_deps: Deps, player: Player, args: { string })
 	print(string.format("%s /resetdots %s — %d owned cosmetic(s) are NEW again", tag(player), target.Name, n))
 end
 
+-- /wipe [full] [player] — reset a profile to DataTemplate: every kart, skin, volt, level, quest and
+-- setting back to a first-join account, live, no rejoin needed.
+--
+-- Robux-bought things survive unless `full` is typed: a wipe can't refund a gamepass, and clearing
+-- PurchaseIdCache lets an unconsumed receipt grant a second time. Role survives for the same kind of
+-- reason — it was granted by staff, not earned in game.
+local WIPE_KEEP: { [string]: true } = {
+	OwnedGamepasses = true,
+	PurchaseIdCache = true,
+	GiftHistory = true,
+	RobuxSpent = true,
+	Role = true,
+	RoleHidden = true,
+}
+local WIPE_ARM_WINDOW = 20
+local wipeArmed: { [number]: { key: string, at: number } } = {}
+
+local function cmdWipe(deps: Deps, player: Player, args: { string })
+	local full = string.lower(args[1] or "") == "full"
+	local target = resolveTarget(player, if full then args[2] else args[1])
+	if not target then
+		warn(string.format("%s /wipe no player matching %q", tag(player), tostring(if full then args[2] else args[1])))
+		return
+	end
+	if not deps.DataService:GetProfile(target) then
+		warn(string.format("%s /wipe %s has no loaded profile", tag(player), target.Name))
+		return
+	end
+
+	local key = string.format("%d:%s", target.UserId, tostring(full))
+	local armed = wipeArmed[player.UserId]
+	if not (armed and armed.key == key and os.clock() - armed.at < WIPE_ARM_WINDOW) then
+		wipeArmed[player.UserId] = { key = key, at = os.clock() }
+		warn(string.format("%s /wipe would ERASE %s's whole profile%s. Run the same command again within %ds to do it.",
+			tag(player), target.Name,
+			if full then " INCLUDING gamepasses, Robux receipts and role" else " (Robux purchases + role kept)",
+			WIPE_ARM_WINDOW))
+		return
+	end
+	wipeArmed[player.UserId] = nil
+
+	if not deps.DataService:Wipe(target, if full then nil else WIPE_KEEP) then
+		warn(string.format("%s /wipe %s failed — profile went away mid-command", tag(player), target.Name))
+		return
+	end
+	print(string.format("%s /wipe %s — profile reset to defaults%s. Rejoin to re-run the first-join flows.",
+		tag(player), target.Name, if full then " (FULL: purchases and role gone too)" else ""))
+end
+
 -- /banner <kind> [off] — slam a race banner (overtime / victory / defeat / lap1) onto YOUR screen.
 -- Case-insensitive; matched against Config.BannerConfig so a new banner needs no command change.
 local function cmdBanner(_deps: Deps, player: Player, args: { string })
@@ -689,6 +739,11 @@ local function wheelRoll(crateId: string)
 	return rewards and rewards[1]
 end
 
+-- What a bare /wheel rolls. Deliberately the FREE wheel: rolling across every crate meant half of a
+-- `/wheel x10` came out of the paid one, which is 100% ability skins, and a test of "what does a wheel
+-- drop" answered with the wrong table's odds.
+local DEFAULT_CRATE = "crate_basic"
+
 local function anyCrate(): string
 	local ids = {}
 	for id in CrateConfig.Crates do
@@ -758,7 +813,8 @@ local function cmdCover(_deps: Deps, player: Player, args: { string })
 	print(string.format("%s /cover %.1fs → %s", tag(player), seconds, target.DisplayName))
 end
 
--- /wheel [crateId | Kind:id | gold] [xN] [player] — play the prize-wheel reveal on someone. It lands in
+-- /wheel [crateId | Kind:id | gold] [xN] [player] — play the prize-wheel reveal on someone, off
+-- DEFAULT_CRATE's table unless a crate is named. It lands in
 -- the world at THEIR feet and everyone nearby watches it happen, so this is broadcast rather than sent
 -- to the one screen (the client anchors it on the player it is given).
 -- Nothing is granted: this is the ANIMATION, and /give is how anything actually changes hands.
@@ -823,7 +879,7 @@ local function cmdWheel(_deps: Deps, player: Player, args: { string })
 	end
 	if not reward then
 		reroll = reroll or function()
-			return wheelRoll(anyCrate())
+			return wheelRoll(DEFAULT_CRATE)
 		end
 		reward = reroll()
 	end
@@ -849,6 +905,58 @@ local function cmdWheel(_deps: Deps, player: Player, args: { string })
 			end
 			Network:FireAllClients("WheelReveal", (reroll and reroll()) or reward, target)
 		end)
+	end
+end
+
+-- /rollsim [crateId] [n] — roll a crate's real table n times and print what came out. Grants nothing
+-- and shows nobody a wheel; the same CrateConfig.roll the payout uses, so the tally IS the odds.
+-- Ten opens cannot measure a 0.04% row, and this is what to reach for instead of guessing from them.
+local SIM_DEFAULT = 10000
+local SIM_MAX = 200000
+local function cmdRollSim(_deps: Deps, player: Player, args: { string })
+	local crateId, n = DEFAULT_CRATE, SIM_DEFAULT
+	for _, word in args do
+		local asked = tonumber(string.match(word, "^x?(%d+)$"))
+		if asked then
+			n = math.clamp(asked, 1, SIM_MAX)
+		elseif CrateConfig.isCrate(word) then
+			crateId = word
+		end
+	end
+
+	local drops = CrateConfig.dropsFor(crateId)
+	if not drops or #drops == 0 then
+		warn(string.format("%s /rollsim: %q is not a crate", tag(player), crateId))
+		return
+	end
+
+	local indexOf = {}
+	for i, drop in drops do
+		indexOf[drop] = i
+	end
+	local hits = table.create(#drops, 0)
+	local byKind: { [string]: number } = {}
+	for _ = 1, n do
+		local drop = CrateConfig.roll(drops)
+		local i = drop and indexOf[drop]
+		if i then
+			hits[i] += 1
+			local first = CatalogKinds.rewardsOf(drop)[1]
+			local kind = if first then first.kind else "?"
+			byKind[kind] = (byKind[kind] or 0) + 1
+		end
+	end
+
+	local odds = CrateConfig.oddsFor(crateId)
+	print(string.format("%s /rollsim %s x%d", tag(player), crateId, n))
+	for i, drop in drops do
+		local first = CatalogKinds.rewardsOf(drop)[1]
+		print(string.format("  %-26s %6d   rolled %7.4f%%   table %7.4f%%",
+			if first then CatalogKinds.look(first).name else "?", hits[i], hits[i] / n * 100, odds[i] or 0))
+	end
+	for kind, count in byKind do
+		print(string.format("  [%s] %d  (%.4f%%, 1 in %s)", kind, count, count / n * 100,
+			if count > 0 then string.format("%.0f", n / count) else "never"))
 	end
 end
 
@@ -1538,30 +1646,123 @@ local function cmdVolts(deps: Deps, player: Player, args: { string })
 		if ok then string.format(" (balance now %s)", tostring(deps.DataService:Get(target, "Coins"))) else " FAILED"))
 end
 
--- /voltdrop [count] [min] [max] — scatter Volts along the racing line of EVERY live map, worth a
--- random amount each. With no race running they land in a ring around you instead, which is what
--- makes this usable from the lobby. /voltdrop clear sweeps whatever nobody picked up.
-local function cmdVoltDrop(_deps: Deps, player: Player, args: { string })
+local function callerPosition(player: Player): Vector3?
+	local Karts = require(ReplicatedStorage.Scripts.Abilities.Util.Karts)
+	local here = Karts.getPos(Karts.findByOwner(player.UserId))
+	if here then
+		return here
+	end
+	local root = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
+	return if root and root:IsA("BasePart") then (root :: BasePart).Position else nil
+end
+
+-- "10m" / "45s" / "2h" / bare minutes -> seconds. nil when the word isn't a duration at all.
+local function parseDuration(word: string?): number?
+	if not word then
+		return nil
+	end
+	local n, unit = string.match(string.lower(word), "^(%d+%.?%d*)([smh]?)$")
+	local value = tonumber(n)
+	if not value then
+		return nil
+	end
+	if unit == "s" then
+		return value
+	elseif unit == "h" then
+		return value * 3600
+	end
+	return value * 60
+end
+
+local function eventLine(rec: any): string
+	if not rec then
+		return "no global drop running"
+	end
+	local left = math.max(0, rec.endsAt - os.time())
+	return string.format("global drop: %s, %d each, %d-%d Volts, %dm%02ds left%s",
+		rec.place, rec.count, rec.min, rec.max, left // 60, left % 60,
+		if rec.by then " (by " .. rec.by .. ")" else "")
+end
+
+-- /voltevent <place> [minutes] [count] [min] [max] — the GLOBAL drop: every live server scatters
+-- that place and keeps it stocked until the clock runs out. Also reached as /voltdrop global ...
+local function cmdVoltEvent(_deps: Deps, player: Player, args: { string })
 	local VoltDrops = Import("VoltDropService")
+	local VoltDropConfig = require(ReplicatedStorage.Config.VoltDropConfig)
 	local first = string.lower(args[1] or "")
+
+	if first == "" or first == "status" then
+		print(string.format("%s /voltevent: %s", tag(player), eventLine(VoltDrops.eventStatus())))
+		print(string.format("%s places: %s", tag(player), table.concat(VoltDropConfig.placeNames(), " ")))
+		return
+	end
+	if first == "stop" or first == "off" or first == "end" then
+		local was = VoltDrops.stopEvent()
+		print(string.format("%s /voltevent stop — %s", tag(player),
+			if was then "called off everywhere, leftovers swept" else "nothing was running; every server told anyway"))
+		return
+	end
+
+	local seconds = parseDuration(args[2])
+	local rec, why = VoltDrops.startEvent(
+		args[1],
+		if seconds then seconds / 60 else nil,
+		tonumber(args[3]),
+		tonumber(args[4]),
+		tonumber(args[5]) or tonumber(args[4]),
+		player.DisplayName
+	)
+	if not rec then
+		warn(string.format("%s /voltevent: %s   ·   places: %s", tag(player), why or "failed",
+			table.concat(VoltDropConfig.placeNames(), " ")))
+		return
+	end
+	print(string.format("%s /voltevent armed on EVERY server — %s", tag(player), eventLine(rec)))
+end
+
+-- /voltdrop [place] [count] [min] [max] — scatter Volts at a place on THIS server: a map's racing
+-- line, the lobby, the training area, or a ring around you when nothing else is named. /voltdrop
+-- global ... hands the same drop to every server (see /voltevent), /voltdrop clear sweeps.
+local function cmdVoltDrop(deps: Deps, player: Player, args: { string })
+	local VoltDrops = Import("VoltDropService")
+	local VoltDropConfig = require(ReplicatedStorage.Config.VoltDropConfig)
+	local first = string.lower(args[1] or "")
+
 	if first == "clear" or first == "off" or first == "sweep" then
 		print(string.format("%s /voltdrop clear — swept %d", tag(player), VoltDrops.clear()))
 		return
 	end
-
-	local count = tonumber(args[1])
-	local min = tonumber(args[2])
-	local max = tonumber(args[3]) or (if min then min else nil)
-	if args[1] and not count then
-		warn(string.format("%s /voltdrop [count] [min] [max]   ·   /voltdrop clear", tag(player)))
+	if first == "global" or first == "everyserver" or first == "event" then
+		return cmdVoltEvent(deps, player, { args[2], args[3], args[4], args[5], args[6] })
+	end
+	if first == "status" then
+		print(string.format("%s /voltdrop: %d live here · %s", tag(player), VoltDrops.count(),
+			eventLine(VoltDrops.eventStatus())))
 		return
 	end
 
-	local Karts = require(ReplicatedStorage.Scripts.Abilities.Util.Karts)
-	local here = Karts.getPos(Karts.findByOwner(player.UserId))
-	if not here then
-		local root = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
-		here = if root and root:IsA("BasePart") then (root :: BasePart).Position else nil
+	local placeKey = if first ~= "" and not tonumber(first) then (VoltDropConfig.place(first)) else nil
+	if first ~= "" and not tonumber(first) and not placeKey then
+		warn(string.format("%s /voltdrop [place] [count] [min] [max]   ·   places: %s", tag(player),
+			table.concat(VoltDropConfig.placeNames(), " ")))
+		return
+	end
+
+	local shift = if placeKey then 1 else 0
+	local count = tonumber(args[1 + shift])
+	local min = tonumber(args[2 + shift])
+	local max = tonumber(args[3 + shift]) or (if min then min else nil)
+	local here = callerPosition(player)
+
+	if placeKey then
+		local placed, where = VoltDrops.scatterAt(placeKey, count, min, max, here)
+		if placed == 0 then
+			warn(string.format("%s /voltdrop %s: nothing placed — that place isn't in this server right now",
+				tag(player), placeKey))
+			return
+		end
+		print(string.format("%s /voltdrop: %d Volts pickups at %s", tag(player), placed, where))
+		return
 	end
 
 	local placed, maps = VoltDrops.scatter(count, min, max, here)
@@ -2031,8 +2232,13 @@ local HELP: { { title: string, lines: { string } } } = {
 		"/grantkart <kartId> [player]   ·   /grantability <id> [player]",
 		"/grantabilityskin <skinId> [player]",
 		"/resetdots [player]            forget every 'seen' mark — owned cosmetics go NEW again",
+		"/wipe [full] [player]          ERASE the profile back to a fresh account (type it twice to confirm)",
+		"                               purchases + role survive unless you say full",
 		"/lock [half|all]  strip ownership to see LOCKED states   ·   /unlock  grant everything",
-		"/voltdrop [count] [min] [max]  scatter Volts over every live map   ·   /voltdrop clear",
+		"/voltdrop [place] [count] [min] [max]   scatter here: lobby | training | maps | <map> | here",
+		"/voltdrop clear                sweep them   ·   /voltdrop status  what's live",
+		"/voltevent <place> [10m] [count] [min] [max]   EVERY server, restocked until time is up",
+		"/voltevent stop|status         call the global drop off / report it",
 		"/volttest [count]              hang some in front of your face to watch the pickup anim",
 		"/voltrush [on|off|auto]        volt day: every race starts scattered",
 	} },
@@ -2245,6 +2451,9 @@ handlers = {
 	voltdrop = cmdVoltDrop,
 	voltdrops = cmdVoltDrop,
 	dropvolts = cmdVoltDrop,
+	voltevent = cmdVoltEvent,
+	voltglobal = cmdVoltEvent,
+	globalvolts = cmdVoltEvent,
 	voltrush = cmdVoltRush,
 	voltday = cmdVoltRush,
 	volttest = cmdVoltTest,
@@ -2264,12 +2473,17 @@ handlers = {
 	grantabilityskin = cmdGrantAbilitySkin,
 	resetdots = cmdResetDots,
 	resetnew = cmdResetDots,
+	wipe = cmdWipe,
+	resetdata = cmdWipe,
 	mothership = cmdMothership,
 	wheel = cmdWheel,
 	testchat = cmdTestChat,
 	chattest = cmdTestChat,
 	spin = cmdWheel,
 	wheelspin = cmdWheel,
+	rollsim = cmdRollSim,
+	simroll = cmdRollSim,
+	odds = cmdRollSim,
 	cover = cmdCover,
 	transition = cmdCover,
 	gunner = cmdGunner,

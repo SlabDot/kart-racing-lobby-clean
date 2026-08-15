@@ -38,11 +38,13 @@ function AbilityCard.paint(root: GuiObject, rarity: string?): { UIGradient }
 	})
 end
 
--- Paint AND animate. Returns stop(): call it before the card is destroyed or repainted — a playing
--- tween holds its instance alive, and the shine slides along each gradient's angle, which a new tier
--- rotates.
-function AbilityCard.dress(root: GuiObject, rarity: string?, phase: number?): () -> ()
-	return UIAnim.shine(AbilityCard.paint(root, rarity), { phase = phase })
+-- Paint AND animate. The card carries a TIER, so its light is the rarity scroll (UIAnim.scroll) rather
+-- than the offset slide every other card in the game wears -- and that rail has one clock, so there is
+-- no phase to stagger: two Epic cards side by side must read as one tier.
+-- Returns stop(): call it before the card is repainted, or the new tier's ramp is captured as the
+-- resting colour of the old one.
+function AbilityCard.dress(root: GuiObject, rarity: string?): () -> ()
+	return UIAnim.scroll(AbilityCard.paint(root, rarity))
 end
 
 return AbilityCard

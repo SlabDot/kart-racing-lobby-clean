@@ -26,6 +26,7 @@ local UI = require(SharedUI:WaitForChild("UI"))
 local UIAnim = require(SharedUI:WaitForChild("UIAnim"))
 local UiSound = require(SharedUI:WaitForChild("UiSound"))
 local MenuManager = require(SharedUI:WaitForChild("MenuManager"))
+local PlayerState = require(SharedUI:WaitForChild("PlayerState"))
 local PadHint = require(SharedUI:WaitForChild("PadHint"))
 local Money = require(SharedUI:WaitForChild("Money"))
 local Notice = require(SharedUI:WaitForChild("Notice"))
@@ -631,14 +632,22 @@ end
 -- Each half arrives through the edge it already touches. Both skip the tree fade: the tabs and the
 -- sections run their own staggers, and two writers on one transparency leave it parked wherever the
 -- loser stopped.
+--
+-- Which is why each half is CLEARED first. slideOut only restores transparency in its finish(), and
+-- finish() stands down when a newer slideIn has taken the node -- so a reopen during a close leaves the
+-- half at whatever alpha the close had reached, and skipFade means nothing here ever brings it back.
+-- Spamming the shop open and shut is what surfaces it: the page comes back see-through, or not at all.
+-- Before the slide, never after: clearFade writes the whole tree, and the entrance parks over it.
 local function pageIn()
 	if rail then
 		local node = rail :: GuiObject
+		UIAnim.clearFade(node)
 		node.Visible = true
 		UIAnim.slideIn(node, railTravel(node), { skipFade = true })
 	end
 	if body then
 		local node = body :: ScrollingFrame
+		UIAnim.clearFade(node)
 		node.Visible = true
 		UIAnim.slideIn(node, Vector2.new(0, travel(node, PAGE_RISE)), { skipFade = true, delay = PAGE_LAG })
 	end
@@ -1105,8 +1114,21 @@ function ExclusiveShopController:Start()
 	-- Coming back from a deep-link. Deferred twice over: once so the garage's own close finishes its
 	-- bookkeeping before another panel opens, and once more inside setOpen's paint so the canvas is
 	-- restored after the page has been laid out rather than before it.
-	MenuManager.observe(function(id, open)
+	MenuManager.observe(function(id, open, silent)
 		if id ~= "Garage" or open or not returnMark then
+			return
+		end
+		-- Only when the PLAYER closed the garage, and only where this shop belongs. Every teardown close
+		-- is silent -- the zone change into training or a race runs closeAll, and the garage is also
+		-- swapped out silently by whichever grouped panel is opening next -- so answering one of those
+		-- reopens this shop over a screen that was just cleared for something else: accept a 1v1 from
+		-- inside the garage and the shop you came from lands back on top of the race.
+		-- The zone is asked as well as `silent` because the two say different things. `silent` is WHY the
+		-- garage closed; the zone is whether there is anywhere for a shop to come back TO -- and this hook
+		-- fires a frame later, by which time the answer can have changed under a close that was the
+		-- player's own. The mark dies either way: the detour it belonged to is over.
+		if silent or not PlayerState.isLobby() then
+			returnMark = nil
 			return
 		end
 		local mark = returnMark
