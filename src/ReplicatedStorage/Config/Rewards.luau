@@ -24,8 +24,13 @@ local Rewards = {
 	XPFinish = 25,
 	XPWin = 50,
 
-	-- Volts dropped per level GAINED (a 2-level jump pays twice).
-	LevelUpVolts = 100,
+	-- Volts dropped per level GAINED (a 2-level jump pays twice). Flat against a curve that gets
+	-- steadily more expensive (Progression.xpToNext), so this decays on its own: at ~120 XP a race it is
+	-- a level every ~1 race at level 1 and every ~5 by level 20. What it must NOT be is large -- at 100
+	-- it paid ~29 Volts a race to a level-10 account, more than the whole race did.
+	-- Halved from 20 on 2026-08-14: at 20 a level-1 account earned 24 Volts a race from levelling alone
+	-- against 21 from the race itself, so the first hours of the game paid more for existing than racing.
+	LevelUpVolts = 10,
 
 	-- Fallbacks for a match whose mode has no row in Rewards.Modes below (ffa, a dev match, training).
 	-- A NAMED mode should always have its own row -- these exist so an unlisted one still pays something
@@ -33,8 +38,10 @@ local Rewards = {
 	LapVolts = 2,
 	OvertimeVolts = 3,
 	AbilityHitVolts = 1,
-	-- Uncapped, farming one soft target pays better than racing.
-	AbilityHitsPaidPerRace = 20,
+	-- Uncapped, farming one soft target pays better than racing. The cap is what a racing player
+	-- actually lands in three laps -- at 20 it was double the win payout, so the ceiling rewarded
+	-- hunting the same victim over driving the race.
+	AbilityHitsPaidPerRace = 8,
 
 	-- Multiplies the race payout (placement + finish bonus) for VIP owners. The pass was a one-time
 	-- 250-Volt drop, which is nothing to keep paying for; this is what makes it worth owning.
@@ -47,8 +54,27 @@ local Rewards = {
 	-- Volts per kart level, MULTIPLIED BY THE LEVEL REACHED (level 4 pays 4x this). A flat rate made
 	-- rotating karts pay better than sticking with one: every fresh kart restarts on the cheap end of
 	-- the XP curve, so a farmer collected first levels over and over.
-	KartLevelUpVolts = 15,
+	KartLevelUpVolts = 2,
+	-- ...but the multiplier has to STOP. Level cost climbs linearly (Progression.xpToNext) and so did
+	-- the payout, which cancelled out into a permanent ~45 Volts a race that grew instead of tapering --
+	-- more than the race itself paid, forever. Capping the multiplier keeps the anti-farm shape (a
+	-- rotator still collects 1x, 2x, 3x and never reaches the cap) while letting the rising cost of a
+	-- level do what it was always meant to do.
+	--
+	-- Halved to 2 and the cap pulled 6 -> 4 on 2026-08-14. The two knobs together decided where the
+	-- curve PEAKS, and at 4/6 the peak sat at kart level 6 paying 10.7 Volts a race -- half a race, and
+	-- still climbing over the first six levels rather than tapering from the start. At 2/4 it peaks at
+	-- 4.6 around level 4 and falls away from there, which is the drip this was always described as.
+	KartLevelVoltsMaxLevel = 4,
 }
+
+-- Volts for reaching kart level `level`. One door, because the garage advertises the NEXT level's
+-- reward off the same numbers -- a cap applied only at the payout would have it promise more than the
+-- race pays.
+function Rewards.kartLevelVolts(level: number): number
+	local scale = math.min(math.max(1, math.floor(level)), Rewards.KartLevelVoltsMaxLevel or math.huge)
+	return (Rewards.KartLevelUpVolts or 0) * scale
+end
 
 -- PER-MODE PAYOUTS. Keyed by MatchModes id; that file owns the same modes' timers, so a new mode needs
 -- a row in both. `second` is only read where a mode has THREE OR MORE teams — in a 2-team mode second

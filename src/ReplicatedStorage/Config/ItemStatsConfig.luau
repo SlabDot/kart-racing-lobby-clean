@@ -26,7 +26,7 @@ local ItemStatsConfig = {}
 -- level / xp / winRate / hitRate carry no stored key: the client derives them (GarageStats.values).
 ItemStatsConfig.Kart = {
 	{ key = "level", icon = "🏅", image = IconConfig.LEVEL, title = "Level", unit = "plain" },
-	{ key = "xp", icon = "✨", title = "XP", unit = "plain" },
+	{ key = "xp", icon = "✨", image = IconConfig.STAR, title = "XP", unit = "plain" },
 	{ key = "races", icon = "🏁", image = IconConfig.RACES, title = "Races", unit = "count" },
 	{ key = "wins", icon = "🏆", image = IconConfig.TROPHY, title = "Wins", unit = "count" },
 	{ key = "winRate", icon = "📈", image = IconConfig.RATE, title = "Win Rate", unit = "percent" },

@@ -11,6 +11,7 @@ local CollectionService = game:GetService("CollectionService")
 local TweenService = game:GetService("TweenService")
 local Debris = game:GetService("Debris")
 
+local Log = require(script.Parent.Parent:WaitForChild("Log"))
 local Karts = require(script.Parent.Util:WaitForChild("Karts"))
 local Targeting = require(script.Parent.Util:WaitForChild("Targeting"))
 local Effects = require(script.Parent.Util:WaitForChild("Effects"))
@@ -951,11 +952,11 @@ return {
 		local admin = isAdminCaster(ownerId)
 		local mothership = drifting and admin and not forced
 		if RunService:IsStudio() then
-			print(string.format("[UFO] cast — Drifting attr=%s act.drift=%s admin=%s -> mothership=%s",
+			Log.printf("[UFO] cast — Drifting attr=%s act.drift=%s admin=%s -> mothership=%s",
 				tostring(activator:GetAttribute("Drifting")),
 				tostring(ctx and ctx.act and ctx.act.drift),
 				tostring(admin),
-				tostring(mothership)))
+				tostring(mothership))
 		end
 		if mothership then
 			local sp = CONFIG.Special

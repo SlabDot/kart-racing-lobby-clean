@@ -45,6 +45,6 @@ return {
 		{ stat = "WinStreak", title = "Win Streaks", icon = "🔥", iconImage = "rbxassetid://133944058361242", unit = "Streak", min = 1, store = "LB_WinStreak_v1", accent = { 255, 140, 50 } },
 		{ stat = "Playtime", title = "Time Played", icon = "⏳", iconImage = "rbxassetid://133775724317614", format = "duration", min = 60, store = "LB_Playtime_v1", accent = { 90, 170, 255 } },
 		{ stat = "Wins", title = "Most Wins", icon = "🏆", iconImage = "rbxassetid://97432506055931", unit = "Wins", min = 1, store = "LB_Wins_v1", accent = { 240, 200, 70 } },
-		{ stat = "Level", title = "Highest Level", icon = "⭐", iconImage = "rbxassetid://127040497766209", unit = "Lvl", min = 2, store = "LB_Level_v1", accent = { 80, 150, 240 } },
+		{ stat = "Level", title = "Highest Level", icon = "⭐", iconImage = "rbxassetid://71693857949848", unit = "Lvl", min = 2, store = "LB_Level_v1", accent = { 80, 150, 240 } },
 	},
 }

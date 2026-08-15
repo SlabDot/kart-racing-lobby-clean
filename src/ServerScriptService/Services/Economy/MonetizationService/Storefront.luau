@@ -22,6 +22,7 @@ local Signal = require(Shared.Signal)
 local ShopConfig = require(Config.ShopConfig)
 local CatalogKinds = require(Config.CatalogKinds)
 local AnalyticsConfig = require(Config.AnalyticsConfig)
+local Log = require(Shared.Log)
 local Catalog = require(script.Parent.Catalog)
 
 local Storefront = {}
@@ -175,7 +176,7 @@ function Storefront.Start(analytics: any)
 		local allowed, reason = Catalog.canBuy(player, kind, id)
 		if not allowed then
 			Network:FireClient("ShopPaymentFinished", player, false)
-			warn(`[Storefront] {player.Name} cannot buy {kind}/{id}: {reason}`)
+			Log.print(`[Storefront] {player.Name} cannot buy {kind}/{id}: {reason}`)
 			return
 		end
 		local productId = CatalogKinds.productId(kind, id)

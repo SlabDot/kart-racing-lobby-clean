@@ -21,6 +21,7 @@ local UIAnim = require(SharedUI:WaitForChild("UIAnim"))
 local UI = require(SharedUI:WaitForChild("UI"))
 local UiSound = require(SharedUI:WaitForChild("UiSound"))
 local ShadowText = require(SharedUI:WaitForChild("ShadowText"))
+local Transitions = require(SharedUI:WaitForChild("Transitions"))
 
 local RequestPrompt = {}
 
@@ -141,5 +142,27 @@ function RequestPrompt.show(request: Request)
 		end
 	end)
 end
+
+-- A request the player is no longer in a position to take. Answered, not just hidden: the sender is
+-- owed the same "no" a Decline gives them, now rather than at the end of a TTL it would otherwise
+-- spend sitting in someone else's party queue.
+function RequestPrompt.cancel()
+	local respond = live
+	RequestPrompt.hide()
+	if respond then
+		respond(false, false)
+	end
+end
+
+-- The prompt lives in the Notice screen, which every exclusive context is told to leave standing (an
+-- answer must reach the player whatever is up) -- so nothing else in the UI would ever take it down,
+-- and a challenge left unanswered as a race started rode into it and sat there for its whole TTL.
+Transitions.register("RequestPrompt", {
+	zones = { Transitions.Zone.Lobby, Transitions.Zone.Queue, Transitions.Zone.Garage, Transitions.Zone.Training },
+	exit = RequestPrompt.cancel,
+	audit = function()
+		return if live then "a request is still on screen" else nil
+	end,
+})
 
 return RequestPrompt

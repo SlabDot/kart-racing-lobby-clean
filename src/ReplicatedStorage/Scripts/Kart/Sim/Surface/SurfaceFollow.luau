@@ -15,6 +15,7 @@ local MathUtil = require(script.Parent.Parent.Parent.Util.MathUtil)
 local LiveAttr = require(script.Parent.Parent.Parent.Util.LiveAttr)
 local WallClassify = require(script.Parent.Parent.Wall.WallClassify)
 local SimViz = require(script.Parent.Parent.Wall.SimViz)
+local Log = require(script.Parent.Parent.Parent.Parent.Log)
 
 -- Wheel raycast offset as a fraction of body half-extent (inset so a wheel
 -- hanging off an edge still hits something).
@@ -527,11 +528,11 @@ function SurfaceFollow.sampleSuspension(
 			groundNormal = Vector3.new(dx * s, math.cos(lean), dz * s).Unit
 			normalSource = "synth2"
 			if LiveAttr.bool("Kart_TiltLog", false) then
-				print(string.format(
+				Log.printf(
 					"[TILT] 2-wheel synth: bodyLean=%.1f -> forced lean=%.1f deg (drop toward %.2f,%.2f) missing=%s%s%s%s",
 					math.deg(math.acos(math.clamp(upN.Y, -1, 1))), math.deg(lean), dx, dz,
 					if liveHits[1] then "" else "FL ", if liveHits[2] then "" else "FR ",
-					if liveHits[3] then "" else "BL ", if liveHits[4] then "" else "BR "))
+					if liveHits[3] then "" else "BL ", if liveHits[4] then "" else "BR ")
 			end
 		else
 			partialHit = true -- diagonal support: hold previous smoothNormal
@@ -599,9 +600,9 @@ function SurfaceFollow.sampleSuspension(
 							then "RAMP-skip (green: walkable slope, not a prop)"
 							elseif hot then "PROP-lift (RED: near-flat raised top)"
 							else "below-thresh (green)"
-						print(string.format(
+						Log.printf(
 							"[OBST] %s rawExcess=%.2f nY=%.2f hitY=%.2f planeY=%.2f -> %s",
-							OBSTACLE_NAMES[oi], rawExcess, q.Normal.Y, p.Y, planeY, verdict))
+							OBSTACLE_NAMES[oi], rawExcess, q.Normal.Y, p.Y, planeY, verdict)
 					end
 				end
 			end

@@ -33,6 +33,7 @@ local CameraKit = Import("CameraKit")
 local CameraFov = Import("CameraFov")
 local CameraShake = Import("CameraShake")
 local CameraPunch = Import("CameraPunch")
+local Log = Import("Scripts/Log")
 
 local KartCamera = {}
 
@@ -50,11 +51,6 @@ local TUNE = table.freeze({
 	BOOST_DIST_BONUS = 3,
 	FOLLOW_AIR_DIST_BONUS = 8,
 	FOLLOW_AIR_HEIGHT_BONUS = 4,
-
-	-- The caster's own view while their black hole is open: the throat sits ~12 studs behind the
-	-- kart, so the default trail frames the bumper and nothing else.
-	BLACKHOLE_DIST_BONUS = 22,
-	BLACKHOLE_HEIGHT_BONUS = 20,
 
 	-- Giant Mode: lift + back off + a touch wider so the oversized kart fits.
 	GIANT_DIST_BONUS = 11,
@@ -354,7 +350,6 @@ end
 -- either side of it. Cached off their change signals, rebound per mount by watchKartAttrs.
 local drowning = false
 local warpFov = 0
-local holeCam = 0
 local kartAttrConns: { RBXScriptConnection } = {}
 local function watchKartAttrs(m: Model?)
 	for _, c in kartAttrConns do
@@ -364,7 +359,6 @@ local function watchKartAttrs(m: Model?)
 	if not m then
 		drowning = false
 		warpFov = 0
-		holeCam = 0
 		return
 	end
 	local function readDrowning()
@@ -374,16 +368,10 @@ local function watchKartAttrs(m: Model?)
 		local v = m:GetAttribute("BlackHoleWarpFov")
 		warpFov = if typeof(v) == "number" then v else 0
 	end
-	local function readHoleCam()
-		local v = m:GetAttribute("BlackHoleCamPull")
-		holeCam = math.clamp(if typeof(v) == "number" then v else 0, 0, 1)
-	end
 	readDrowning()
 	readWarpFov()
-	readHoleCam()
 	table.insert(kartAttrConns, m:GetAttributeChangedSignal("Drowning"):Connect(readDrowning))
 	table.insert(kartAttrConns, m:GetAttributeChangedSignal("BlackHoleWarpFov"):Connect(readWarpFov))
-	table.insert(kartAttrConns, m:GetAttributeChangedSignal("BlackHoleCamPull"):Connect(readHoleCam))
 end
 
 local function liveSteer(): number
@@ -523,12 +511,10 @@ local function step(dt: number)
 		+ (if followAir then TUNE.FOLLOW_AIR_DIST_BONUS else 0)
 		+ (if spectacle then TUNE.SPECTACLE_DIST_BONUS else 0)
 		+ (if giant then TUNE.GIANT_DIST_BONUS else 0)
-		+ TUNE.BLACKHOLE_DIST_BONUS * holeCam
 	local heightTarget = TUNE.IDLE_HEIGHT
 		+ (if followAir then TUNE.FOLLOW_AIR_HEIGHT_BONUS else 0)
 		+ (if spectacle then TUNE.SPECTACLE_HEIGHT_BONUS else 0)
 		+ (if giant then TUNE.GIANT_HEIGHT_BONUS else 0)
-		+ TUNE.BLACKHOLE_HEIGHT_BONUS * holeCam
 	local fovTarget = TUNE.IDLE_FOV + (TUNE.TOP_FOV - TUNE.IDLE_FOV) * speedNorm
 		+ (if spectacle then TUNE.SPECTACLE_FOV_BONUS else 0)
 		+ (if giant then TUNE.GIANT_FOV_BONUS else 0)
@@ -772,9 +758,9 @@ local function step(dt: number)
 
 	local finalLookAt = lookAt:Lerp(focus, blend)
 
-	if LOG_CAMERA then
-		print(string.format("[CAMERA] yaw=%.3f sm=%.3f d=%.3f pos=(%.1f,%.1f,%.1f)",
-			yaw, Sm.yaw, Sm.yaw - prevYaw, camPos.X, camPos.Y, camPos.Z))
+	if LOG_CAMERA and Log.isVerbose() then
+		Log.printf("[CAMERA] yaw=%.3f sm=%.3f d=%.3f pos=(%.1f,%.1f,%.1f)",
+			yaw, Sm.yaw, Sm.yaw - prevYaw, camPos.X, camPos.Y, camPos.Z)
 	end
 	prevYaw = Sm.yaw
 

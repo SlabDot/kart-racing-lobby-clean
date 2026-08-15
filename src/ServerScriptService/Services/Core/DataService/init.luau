@@ -47,6 +47,15 @@ local function setByPath(root: any, path: {any}, value: any)
 	t[path[#path]] = value
 end
 
+local function deepCopy(value: any): any
+	if type(value) ~= "table" then return value end
+	local out = {}
+	for k, v in value do
+		out[k] = deepCopy(v)
+	end
+	return out
+end
+
 local function typeToValueClass(v: any): string?
 	local t = type(v)
 	if t == "number" then return "NumberValue" end
@@ -329,6 +338,30 @@ end
 -- reconciled against, so writing to it rewrites everyone's defaults.
 function DataService:Defaults(): any
 	return DataTemplate
+end
+
+-- Reset a LIVE profile back to DataTemplate, top-level key by top-level key, so every write goes out
+-- over the replica and the client rebuilds from defaults without rejoining. Keys named in `keep` are
+-- left untouched (purchases, staff rank — see the admin /wipe).
+--
+-- Deliberately not ProfileStore:RemoveAsync: the session that owns the key is still running and would
+-- save the old table straight back over the hole.
+function DataService:Wipe(player: Player, keep: { [string]: true }?): boolean
+	local profile = profiles[player]
+	if not profile then return false end
+	local fresh = deepCopy(DataTemplate)
+	for key in profile.Data do
+		if fresh[key] == nil and not (keep and keep[key]) then
+			self:Set(player, { key }, nil)
+		end
+	end
+	for key, value in fresh do
+		if not (keep and keep[key]) then
+			self:Set(player, { key }, value)
+		end
+	end
+	syncPublicAttrs(player, profile)
+	return true
 end
 
 function DataService:GetProfile(player: Player): any

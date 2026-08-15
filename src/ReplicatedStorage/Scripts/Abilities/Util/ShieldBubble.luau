@@ -462,19 +462,6 @@ function ShieldBubble.spawn(ownerId: number, kart: Model, body: BasePart, skinId
 	end
 	model.Parent = body
 
-	-- HOW THE SHELL FOLLOWS THE KART. Three tiers, cheapest first:
-	--
-	--   welded to the BODY  -- a still shell keeps the kart's full CFrame (see ringBase), which is
-	--     exactly what a weld does, so it rides the bodywork for free and the render bind stops
-	--     writing a pose at all. Same thing BalloonRig does for its sustained props.
-	--   welded to its own ROOT -- an ANIMATED shell spins/bobs relative to the kart, so it needs a
-	--     pose every frame; welding its pieces to the root makes that ONE CFrame write.
-	--   neither -- a shell with Crystal / Orbiter sub-models drives those individually, so it stays
-	--     all-anchored on Model:PivotTo and leans on the distance LOD instead.
-	--
-	-- Both welded tiers cost a frame of lag: welded parts re-solve on the PHYSICS step, which lands
-	-- after this frame is drawn. That is ~4 studs at racing pace and constant, against a pivot that
-	-- rewrote every part in the model every frame -- 150 of them on the old hexagon shell.
 	nextRigId += 1
 	local bindName = "ShieldBubbleGrow_" .. nextRigId
 	local startT = os.clock()
@@ -496,17 +483,12 @@ function ShieldBubble.spawn(ownerId: number, kart: Model, body: BasePart, skinId
 	local orbiters = orbitersOf(model)
 	local grownClock = 0
 
-	-- NOT WELDED, deliberately -- neither into one assembly nor onto the kart Body.
-	--
-	-- Welding the shell to a single root turned the per-frame follow into one CFrame write instead of
-	-- one per part, which was worth a lot when the authored shell was 148 hexagon MeshParts. It is
-	-- worth nothing now that a shell is three parts, and it was never free: welded children re-solve
-	-- on the PHYSICS step, which lands after the frame is drawn, so everything except the root
-	-- rendered a frame stale. That is ~4 studs at racing pace and more on a boost -- the shield
-	-- visibly hanging behind the kart, which is what it was reported as.
-	--
-	-- Model:PivotTo writes every part inside the render step instead, so the dome is exactly where
-	-- the kart is on the frame you see it. Three writes is not a cost worth chasing.
+	-- NOT WELDED, deliberately -- neither into one assembly nor onto the kart Body. A weld is one
+	-- CFrame write instead of one per part, which mattered when the shell was 148 hexagons, but
+	-- welded children re-solve on the PHYSICS step, which lands after the frame is drawn: everything
+	-- but the root renders a frame stale, ~4 studs at racing pace and more on a boost. That is the
+	-- shield visibly hanging behind the kart, which is what it kept being reported as. Model:PivotTo
+	-- writes inside the render step instead, so the dome is where the kart is on the frame you see.
 	--
 	-- Offset from the model's PIVOT to the middle of its visible geometry. MEASURED off the parts:
 	-- the authored root does not have to sit in the middle of the dome, and assuming it did is what
@@ -569,107 +551,23 @@ function ShieldBubble.spawn(ownerId: number, kart: Model, body: BasePart, skinId
 	-- has not moved is the single most expensive no-op in this file -- and once the membrane is out it
 	-- does not move except during an impact swell. Every shielded kart on screen was paying it per
 	-- frame, alongside its balloon rig and everything else bound at Camera+5.
+	-- Skipped only on an unchanged value, which is a true no-op: the shell's size is settled between
+	-- the grow and an impact swell.
 	local lastScale = -1
-	local scaleChanged: (() -> ())? = nil
 	local function scaleShell(s: number)
 		if math.abs(s - lastScale) > 1e-4 then
 			lastScale = s
 			model:ScaleTo(s)
-			-- ScaleTo scales the root's PivotOffset too, and the welded write below is built from it.
-			if scaleChanged then scaleChanged() end
 		end
 	end
 
-	-- BEHIND THE CAMERA is free for either path: a shield on a kart you are not looking at costs
-	-- nothing to leave where it is, because the pose written on the frame it comes back into view is
-	-- absolute and lands it in exactly the right place. Generous margin so nothing pops at the edge.
-	local PIVOT_VIS_DOT = -0.35
-	-- Throttling a pivot buys frames back and pays in TRAIL: a shell updated at interval T lags its
-	-- kart by up to speed x T, which at racing pace is ~8.5 studs per 30Hz step -- most of a kart
-	-- length, on a dome fitted snug (FIT_PADDING 0.92). So NEAR runs every frame, full stop. Capping
-	-- it at 1/60 looked free and was not: on a 120/144Hz display it skips frames, and a skipped frame
-	-- is the dome sitting where the kart WAS. The shell you are closest to is your own, and that is
-	-- the one thing here that must never lag. The far tiers still cap a multi-part skin across the map.
-	-- ...but only a HEAVY one. The standard shell is three parts, and it was paying 17-25 studs of that
-	-- trail out past 300 studs — the dome visibly detached from a rival or a bot. Three writes a frame
-	-- is not a saving worth that, so a light shell is never throttled.
-	local LIGHT_PART_BUDGET = 8
-	local PIVOT_LOD_NEAR = 100
-	local PIVOT_LOD_MID = 300
-	local PIVOT_LOD_FAR = 700
-	local PIVOT_NEAR_INTERVAL = 0
-	local PIVOT_MID_INTERVAL = 1 / 30
-	local PIVOT_FAR_INTERVAL = 1 / 15
-	local PIVOT_DISTANT_INTERVAL = 1 / 10
-	local PIVOT_LOD_CHECK = 0.25
-	local lastPivotCheckAt = 0
-	local lastPivotAt = -math.huge
-	local pivotInterval = 0
-	local lastPivotWritten: CFrame? = nil
-
-	local parts = 0
-	for _, d in model:GetDescendants() do
-		if d:IsA("BasePart") then
-			parts += 1
-		end
-	end
-	local lightShell = parts <= LIGHT_PART_BUDGET
-
-	-- Whether this frame may pay for a pivot at all. Gates floatOrbiters too: each orbiter is its
-	-- own PivotTo, so a throttled frame has no business paying for those either.
-	local function pivotDue(now: number, at: Vector3): boolean
-		local cam = workspace.CurrentCamera
-		if cam then
-			local camCF = cam.CFrame
-			local toShell = at - camCF.Position
-			local d = toShell.Magnitude
-			if d > 1e-3 and toShell.Unit:Dot(camCF.LookVector) < PIVOT_VIS_DOT then
-				return false -- behind us
-			end
-			if lightShell then
-				lastPivotAt = now
-				return true
-			end
-			-- Distance itself only re-tiers a few times a second; it cannot change fast enough to
-			-- matter and the magnitude above is already paid.
-			if now - lastPivotCheckAt >= PIVOT_LOD_CHECK then
-				lastPivotCheckAt = now
-				pivotInterval = if d <= PIVOT_LOD_NEAR
-					then PIVOT_NEAR_INTERVAL
-					elseif d <= PIVOT_LOD_MID then PIVOT_MID_INTERVAL
-					elseif d <= PIVOT_LOD_FAR then PIVOT_FAR_INTERVAL
-					else PIVOT_DISTANT_INTERVAL
-			end
-		else
-			pivotInterval = 0
-		end
-		if pivotInterval > 0 and now - lastPivotAt < pivotInterval then
-			return false
-		end
-		lastPivotAt = now
-		return true
-	end
-
-	scaleChanged = function()
-		-- The scale moved the tiles relative to the pivot, so the last written pose no longer
-		-- describes where they are; force the next frame to write rather than dedupe against it.
-		lastPivotWritten = nil
-	end
-
-	-- ...and even a due frame skips the write when nothing moved: a kart parked on the grid through
-	-- the countdown, or sitting in the lobby, holds one pose for seconds at a time.
+	-- The shell is posed EVERY frame: no distance LOD, no update interval, no off-screen cull, no
+	-- skip-if-it-barely-moved. All of those have been tried here and all of them ship the same
+	-- artifact -- a frame the shell did not get is the dome sitting where the kart WAS, which is
+	-- studs of visible trail at racing pace, or a dome left hanging in the road. `pivot` is where the
+	-- middle of the DOME belongs, so correct by the offset from the model's pivot to that middle --
+	-- measured every frame, not assumed, because an emerging crystal moves it.
 	local function pivotShell(pivot: CFrame)
-		local lp = lastPivotWritten
-		if lp
-			and (pivot.Position - lp.Position).Magnitude < 1e-3
-			and pivot.RightVector:Dot(lp.RightVector) > 0.999999
-			and pivot.UpVector:Dot(lp.UpVector) > 0.999999
-		then
-			return
-		end
-		lastPivotWritten = pivot
-		-- `pivot` is where the middle of the DOME belongs, so correct by the offset from the model's
-		-- pivot to that middle -- measured, not assumed.
 		model:PivotTo(pivot * CFrame.new(-centreFromPivot()))
 	end
 
@@ -710,10 +608,8 @@ function ShieldBubble.spawn(ownerId: number, kart: Model, body: BasePart, skinId
 			driveEmerge(os.clock() - grownClock)
 			local base = ringBase(body.CFrame * CFrame.new(localCentre), isAnim)
 			local pivot = (base + Vector3.new(0, animBob(anim, el, scale), 0)) * rot
-			if pivotDue(os.clock(), base.Position) then
-				pivotShell(pivot)
-				floatOrbiters(model, orbiters, anim, el, pivot)
-			end
+			pivotShell(pivot)
+			floatOrbiters(model, orbiters, anim, el, pivot)
 			return
 		end
 		-- Membrane grow: back-ease overshoot so it snaps out rather than inflating linearly. Crystals
@@ -721,10 +617,8 @@ function ShieldBubble.spawn(ownerId: number, kart: Model, body: BasePart, skinId
 		local e = TweenService:GetValue(t, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
 		scaleShell(scale * (GROW_FROM + (1 - GROW_FROM) * e))
 		local pivot = ringBase(body.CFrame * CFrame.new(localCentre), isAnim) * rot
-		if pivotDue(os.clock(), pivot.Position) then
-			pivotShell(pivot)
-			floatOrbiters(model, orbiters, anim, el, pivot)
-		end
+		pivotShell(pivot)
+		floatOrbiters(model, orbiters, anim, el, pivot)
 		for _, c in emergers do
 			c:ScaleTo(0.02)
 		end

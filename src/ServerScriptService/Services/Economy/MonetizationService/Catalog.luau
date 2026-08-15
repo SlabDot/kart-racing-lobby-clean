@@ -128,7 +128,17 @@ function Catalog.entries(): { Entry }
 		local spec = CatalogKinds.Kinds[kind]
 		local set = {}
 		for _, id in spec.ids() do
-			local priced = PriceConfig.voltsOr(kind :: any, id) > 0
+			-- Priced in EITHER currency. This used to ask only for a Volts price, which quietly closed
+			-- the catalogue to both skin economies: kart and ability skins are Robux-or-crate by design
+			-- (PriceConfig.Volts.ModelSkins / .AbilitySkins are deliberately empty), so every one of them
+			-- answered 0 and canBuy refused a perfectly good Robux purchase with "not-for-sale".
+			--
+			-- The Robux side is read from the AUTHORED table, never PriceConfig.robux(): that one falls
+			-- back to converting the Volts price, so it answers for everything and would make the check
+			-- meaningless.
+			local authoredRobux = (PriceConfig.Robux :: any)[kind]
+			authoredRobux = if authoredRobux then authoredRobux[id] else nil
+			local priced = PriceConfig.voltsOr(kind :: any, id) > 0 or (authoredRobux or 0) > 0
 			if priced and (spec.sellable == nil or spec.sellable(id)) then
 				set[id] = true
 				table.insert(out, {

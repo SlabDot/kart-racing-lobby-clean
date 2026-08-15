@@ -24,6 +24,13 @@ local ZoneService = {}
 local changed = Instance.new("BindableEvent")
 ZoneService.Changed = changed.Event
 
+-- The garage opening or closing WITHOUT the zone moving, which is the training case: Training
+-- outranks Garage, so `compute` keeps answering Training and Changed never fires. It is still a
+-- context switch, and the one nothing else was watching -- a Giant cast a moment before pressing M
+-- stayed on the player (and their kart) for the whole showroom session and followed them back out.
+local garageToggled = Instance.new("BindableEvent")
+ZoneService.GarageToggled = garageToggled.Event
+
 local WATCHED = {
 	Zones.TRAINING_ATTR,
 	Zones.GARAGE_ATTR,
@@ -65,10 +72,12 @@ local function compute(player: Player): string
 end
 
 local pending: { [Player]: true } = {}
+local garageOpen: { [Player]: true } = {}
 
 local function flush(player: Player)
 	if not player.Parent then
 		pending[player] = nil
+		garageOpen[player] = nil
 		return
 	end
 	local zone = compute(player)
@@ -85,8 +94,22 @@ local function flush(player: Player)
 	end
 	pending[player] = nil
 
+	-- Read after the revokes above, so a flag this zone just took away doesn't read as "still open".
+	local inGarage = player:GetAttribute(Zones.GARAGE_ATTR) == true
+	local garageMoved = inGarage ~= (garageOpen[player] == true)
+	if inGarage then
+		garageOpen[player] = true
+	else
+		garageOpen[player] = nil
+	end
+
 	local previous = player:GetAttribute(Zones.ATTR)
 	if zone == previous then
+		-- Only when the zone held still: a garage that opened or closed alongside a real transition is
+		-- already covered by the Changed handler below, and firing both would reset twice.
+		if garageMoved then
+			garageToggled:Fire(player)
+		end
 		return
 	end
 	player:SetAttribute(Zones.ATTR, zone)
@@ -146,9 +169,15 @@ function ZoneService:Start()
 	changed.Event:Connect(function(player: Player, zone: string, previous: string)
 		PlayerReset.onZoneChanged(player, zone, previous)
 	end)
+	-- The effect clear only, not onZoneChanged: nobody enters or leaves a zone here, and clearing
+	-- cooldowns on a garage toggle would make opening the showroom a free cooldown reset.
+	garageToggled.Event:Connect(function(player: Player)
+		PlayerReset.apply(player)
+	end)
 
 	Players.PlayerRemoving:Connect(function(player)
 		pending[player] = nil
+		garageOpen[player] = nil
 	end)
 	Players.PlayerAdded:Connect(bind)
 	for _, p in Players:GetPlayers() do

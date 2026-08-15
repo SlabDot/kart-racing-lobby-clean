@@ -24,13 +24,14 @@ local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local ModuleLoader = require(ReplicatedStorage.ModuleLoader)
+local Log = require(ReplicatedStorage.Scripts.Log)
 
 -- WHICH BUILD AM I ACTUALLY RUNNING. Studio does not re-run a module when its source syncs, and Argon
 -- does not sync at all while a session is in Play — so a test can silently exercise the code as it was
 -- when Play was pressed. This line is the answer: bump the string with any change worth confirming
 -- reached the session, and read it in the client Output before trusting anything else in there.
 local BUILD = "2026-08-11 tutorial-arrival-9"
-print(`[ClientInit] build {BUILD} | place={game.PlaceId} raceServer={workspace:GetAttribute("RaceServer")}`)
+Log.print(`[ClientInit] build {BUILD} | place={game.PlaceId} raceServer={workspace:GetAttribute("RaceServer")}`)
 
 -- Blink connects its OnClientEvent at REQUIRE time, and nothing required it until the loader reached
 -- KartController -> RemoteKartView, seconds into boot. The server broadcasts kart poses at 30Hz from

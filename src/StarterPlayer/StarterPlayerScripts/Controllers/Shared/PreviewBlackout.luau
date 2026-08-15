@@ -22,18 +22,20 @@ local painted: { Instance } = {}
 local conns: { RBXScriptConnection } = {}
 local repaintAt = 0
 
-local function paint(d: Instance)
+local function paint(d: Instance, shade: Color3?)
+	local flat = shade or BLACK
+	local seq = if shade then ColorSequence.new(shade) else BLACK_SEQ
 	if d:IsA("BasePart") then
-		d.Color = BLACK
+		d.Color = flat
 	elseif d:IsA("ParticleEmitter") then
-		d.Color = BLACK_SEQ
+		d.Color = seq
 		d.LightEmission = 0
 		d.LightInfluence = 0
 	elseif d:IsA("Beam") or d:IsA("Trail") then
-		d.Color = BLACK_SEQ
+		d.Color = seq
 		d.LightEmission = 0
 	elseif d:IsA("Decal") or d:IsA("Texture") then
-		d.Color3 = BLACK
+		d.Color3 = flat
 	elseif d:IsA("Light") then
 		d.Enabled = false -- no such thing as a black light; it would relight what we just blacked out
 	elseif d:IsA("SurfaceAppearance") then
@@ -41,10 +43,12 @@ local function paint(d: Instance)
 	end
 end
 
-function PreviewBlackout.paintTree(inst: Instance)
-	paint(inst)
+-- `shade` lifts the fill off pure black for art that IS black (a black hole reads as nothing against
+-- a blacked-out rig). Still one flat colour, so no detail leaks.
+function PreviewBlackout.paintTree(inst: Instance, shade: Color3?)
+	paint(inst, shade)
 	for _, d in inst:GetDescendants() do
-		paint(d)
+		paint(d, shade)
 	end
 end
 

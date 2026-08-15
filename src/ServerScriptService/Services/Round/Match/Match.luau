@@ -151,10 +151,10 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 		end
 	end
 
-	-- A lap is worth (starting team size / teammates still in the server) to its team, so a 2v2 that
-	-- drops to 1v2 counts each of the lone racer's laps double, a 3v3 down to one counts triple. Scaled
-	-- as the lap lands, not at the buzzer: the laps the leaver drove while the team was whole are worth
-	-- exactly what they were then. Never below 1 -- a bot filling in can't shrink a lap.
+	-- A lap is worth (biggest rival side / your side) to its team, so one racer against two counts every
+	-- lap double and against three triple — whether the team started short or lost someone. Scaled as
+	-- the lap LANDS, not at the buzzer: laps driven while the team was whole are worth what they were
+	-- then. Never below 1 — being the bigger side is its own advantage, not a penalty.
 	local lapCredit: { [number]: number } = {}
 	-- Which kart each bot is driving, filled when the grid spawns. The win screen renders a row's kart
 	-- from entry.kartId, and a bot has no profile to read one off.
@@ -162,25 +162,38 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 	local botUsers: { [number]: string } = {}
 	local botAvatars: { [number]: number } = {}
 
-	local function teamMultiplier(teamId: number?): number
-		local size = teamId and teamStartSize[teamId]
-		if not size or size <= 1 then
-			return 1
-		end
-		local present = 0
-		for _, uid in teamRoster[teamId] do
-			-- A bot never disconnects, so it is always present. Counting it absent would pay its
-			-- teammate the leaver multiplier for a partner sitting right there on the track.
+	-- Live head count of a side. A bot never disconnects, so it is always present — counting it absent
+	-- would pay its teammate the outnumbered multiplier for a partner sitting right there on the track.
+	local function teamSizeNow(teamId: number): number
+		local n = 0
+		for _, uid in teamRoster[teamId] or {} do
 			if uid < 0 then
-				present += 1
+				n += 1
 			else
 				local p = Players:GetPlayerByUserId(uid)
 				if p and p.Parent == Players then
-					present += 1
+					n += 1
 				end
 			end
 		end
-		return math.max(1, size / math.max(1, present))
+		return n
+	end
+
+	-- How outnumbered this side is, measured against the BIGGEST rival side (a three-way mode is
+	-- outnumbered by whoever is deepest, not by the sum of everyone else). In FFA every side is a
+	-- singleton, so this is 1 there by construction.
+	local function teamMultiplier(teamId: number?): number
+		local mine = if teamId then teamSizeNow(teamId) else 0
+		if mine <= 0 then
+			return 1
+		end
+		local biggest = 0
+		for ti in teamRoster do
+			if ti ~= teamId then
+				biggest = math.max(biggest, teamSizeNow(ti))
+			end
+		end
+		return math.max(1, biggest / mine)
 	end
 
 	-- MatchManager expands FFA into one team per player, so an all-singleton roster IS FFA. Tagging
@@ -1437,7 +1450,7 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 				local mult = teamMultiplier(teamOf[userId])
 				lapCredit[userId] = (lapCredit[userId] or 0) + (lapNo - prev) * mult
 				if mult > 1 then
-					MatchLog.event(id, "lap %d for %d counted x%.2f (teammate short)", lapNo, userId, mult)
+					MatchLog.event(id, "lap %d for %d counted x%.2f (outnumbered)", lapNo, userId, mult)
 				end
 				local racer = Players:GetPlayerByUserId(userId)
 				if racer then

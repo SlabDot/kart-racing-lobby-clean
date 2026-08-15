@@ -50,8 +50,8 @@ local function pick<T>(list: { T }): T
 	return list[math.random(1, #list)]
 end
 
--- The 8 numbered player karts. allKartIds also carries Default/Heavy and the admin shells (Tank,
--- Skate), and a bot grid full of admin karts reads as a staff event rather than a lobby.
+-- The 8 numbered player karts. allKartIds also carries the admin shells (Tank, Skate), and a bot grid
+-- full of admin karts reads as a staff event rather than a lobby.
 local function raceKartIds(): { string }
 	local out: { string } = {}
 	for _, id in KartConfigs.allKartIds() do

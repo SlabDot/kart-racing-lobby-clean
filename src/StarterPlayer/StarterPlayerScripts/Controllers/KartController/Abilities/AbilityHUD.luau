@@ -417,6 +417,7 @@ function AbilityHUD.attach(): Handle
 	MenuManager.register("AbilityLoadout", {
 		key = DEV_PANEL_KEY,
 		group = "panel",
+		roots = { panel :: Instance },
 		setOpen = function(open)
 			panel.Visible = open
 		end,

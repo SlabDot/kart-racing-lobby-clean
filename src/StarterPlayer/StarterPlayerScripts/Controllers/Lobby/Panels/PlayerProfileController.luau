@@ -34,6 +34,7 @@ local InputMode = require(Controllers:WaitForChild("Shared"):WaitForChild("Input
 local MenuManager = require(Controllers:WaitForChild("Shared"):WaitForChild("MenuManager"))
 local UIAnim = require(Controllers:WaitForChild("Shared"):WaitForChild("UIAnim"))
 local UiSound = require(Controllers:WaitForChild("Shared"):WaitForChild("UiSound"))
+local Log = require(ReplicatedStorage.Scripts.Log)
 
 local PlayerProfileController = {}
 
@@ -65,7 +66,7 @@ local MAP_FADE = TweenInfo.new(0.35, Enum.EasingStyle.Quad, Enum.EasingDirection
 local DEBUG = false
 local function dprint(...)
 	if DEBUG then
-		print("[PlayerProfile]", ...)
+		Log.print("[PlayerProfile]", ...)
 	end
 end
 
@@ -532,7 +533,7 @@ local function setTile(
 	end
 	stopTileShine(tile)
 	tileShines[tile] =
-		AbilityCard.dress(tile, AbilitySkinConfig.rarityOf(abilityId, skinId), AbilityCard.phaseFor(index))
+		AbilityCard.dress(tile, AbilitySkinConfig.rarityOf(abilityId, skinId))
 	tile.Visible = true
 end
 
@@ -735,7 +736,7 @@ function PlayerProfileController:Init()
 	-- hands the blur to MenuManager. `cue = false` — reveal/close play their own open/close cue.
 	MenuManager.register(MENU_ID, {
 		group = "panel",
-		roots = { cardGui :: GuiObject },
+		roots = { cardGui :: Instance },
 		modal = true,
 		exclusive = "profile", -- the card is the whole screen; MenuManager raises + drops it with us
 		freeze = false, -- a lobby overlay: keep walking while you read someone's card

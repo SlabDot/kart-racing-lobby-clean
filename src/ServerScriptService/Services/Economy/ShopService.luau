@@ -44,8 +44,7 @@ local function buy(player: Player, itemId: string, qty: number)
 	if not DataService:GetProfile(player) then
 		return reply(player, "buy", false, itemId, "no-profile", qty)
 	end
-	local cost = ItemShopConfig.costOf(itemId)
-	if not cost then
+	if not ItemShopConfig.costOf(itemId) then
 		return reply(player, "buy", false, itemId, "not-sold", qty)
 	end
 	-- Volts are still a price, so a crate bought with them is still a paid random item. Refused here
@@ -54,7 +53,9 @@ local function buy(player: Player, itemId: string, qty: number)
 	if PolicyConfig.isRandomItem(itemId) and PolicyConfig.restricted(player) then
 		return reply(player, "buy", false, itemId, "policy", qty)
 	end
-	local total = cost * qty
+	-- Asked for the WHOLE tier rather than multiplied here: a bulk tier is an authored discount, and
+	-- unit-price arithmetic on this side would charge full freight for a button offering three for 139.
+	local total = ItemShopConfig.totalCostOf(itemId, qty) or 0
 	local volts = tonumber(DataService:Get(player, "Coins")) or 0
 	if volts < total then
 		return reply(player, "buy", false, itemId, "not-enough-volts", qty)

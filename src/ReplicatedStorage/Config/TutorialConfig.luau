@@ -11,27 +11,20 @@
 	MatchmakingConfig.MatchPlaceId is armed. With it at 0 (the default, and always in Studio) the same
 	race runs as an in-lobby arena instead. See docs/tutorial.md.
 
-	HOW IT TEACHES. Not with words — a driver at 130 studs/s cannot read one. Two channels:
+	HOW IT TEACHES. One channel, and barely with words — a driver at 130 studs/s cannot read a
+	sentence. A CUE is a key glyph reading into up to three words ("[Q] to move forward"), or a pulse
+	on the real ability card, at the moment the thing becomes true. `action` names a KEYBIND, never a
+	key: the client resolves it per device, and per device it draws a DIFFERENT KIND of prompt — the
+	authored key cap on a keyboard, the pad's own button artwork on a controller, and on touch a click
+	icon sat on the on-screen button itself, since a phone has no key to draw. One row here, three
+	devices, no branching. See docs/tutorial-design.md.
 
-	  OBJECTIVES  a short standing list that ticks off ("Drift a corner" ✓). Glanceable, gives the
-	              player something to DO, and is the ONLY text the tutorial is allowed.
-	  CUES        a bare key glyph, or a pulse on the real ability card, at the moment the thing
-	              becomes true. `action` names a KEYBIND, never a key: the client resolves it per
-	              device, and per device it draws a DIFFERENT KIND of prompt — a key cap on a
-	              keyboard, the pad's own button artwork on a controller, and on touch a click icon
-	              sat on the on-screen button itself, since a phone has no key to draw. One row here,
-	              three devices, no branching. See docs/tutorial-design.md.
-	              A cue with a `slot` pulses the card AND presses its key (ShowSlotKeyCue): the pulse
-	              says which ability, the cap says which button, and a first-timer reads the card art
-	              long before the badge on the corner of it.
+	A cue with a `slot` pulses the card AND presses its key (ShowSlotKeyCue): the pulse says which
+	ability, the cap says which button, and a first-timer reads the card art long before the badge on
+	the corner of it. Those carry no words — the card IS the noun.
 
-	There are no cue strings. A beat that cannot be taught by pointing at the thing the player presses
-	is not a cue; it is an announcement, and this game does not have those. ]]
-
-export type Objective = {
-	id: string,
-	text: string, -- imperative and short: it sits on screen for the whole race
-}
+	A beat that cannot be taught by pointing at the thing the player presses is not a cue; it is an
+	announcement, and this game does not have those. ]]
 
 export type Cue = {
 	id: string,
@@ -46,6 +39,10 @@ export type Cue = {
 	trigger: string,
 	-- A KeybindConfig action id. The client turns it into whatever that player's device shows.
 	action: string?,
+	-- The words BESIDE the key, reading on from it: "[Q] to move forward". Keep it to a few words — it
+	-- is read at speed, in peripheral vision. Never names the key (the cap does that, per device).
+	-- Drawn only where a key is; a combo has no room.
+	text: string?,
 	-- ...or several, held TOGETHER (the rocket start is the handbrake + the gas). Wins over `action`.
 	-- An ENTRY may itself be a list, meaning "any one of these": drift is Shift + (A **or** D), and
 	-- the client renders a nested group joined by "/" rather than "+". See KeyHint.toGroups.
@@ -133,20 +130,18 @@ TutorialConfig.CueHoldTimeout = 25
 TutorialConfig.PollInterval = 0.5
 TutorialConfig.TrailingPlace = 3
 
--- THE CHECKLIST. Three, because a list you can't take in at a glance is a list nobody reads. Each is
--- something the server can actually SEE happen (TutorialService.poll), so none of them can be ticked
--- by accident or stick unticked when the player did it.
 -- THE LESSON SEQUENCE. A first-timer with three abilities on the bar presses one or none, so they are
 -- taught one at a time: the other two are HELD on cooldown (AbilityService.holdAbility) until their
 -- turn, which needs no new UI — the bar already draws a cooling slot, and a press already refuses.
 --
--- Ordered so each lesson has a moment where it is obviously the right answer, ending on the one with
--- a staged threat behind it:
+-- Ordered so each lesson has a moment where it is obviously the right answer, and each of the last two
+-- has a staged threat that MAKES that moment rather than waiting for one:
 --   1. NitroBoost  a straight, right after the start. Safe, instant payoff, "abilities make me fast".
---   2. Jump        quick and situational.
---   3. Shield      an opponent bot is told to fire at the player (BotDriver casts through
---                  AbilityService.forceActivate with a forcedVictimId), so the shield answers
---                  something real rather than being pressed at nothing.
+--   2. Jump        the partner drops its BEWARE wall across the road ahead. The wall is the reason to
+--                  press it, so the ability lands as an ANSWER instead of a button.
+--   3. Shield      an opponent fires a rocket at the player (BotDriver casts through
+--                  AbilityService.forceActivate with a forcedVictimId), and the bubble's immunity
+--                  gate is what makes it bounce.
 --
 -- `hold` is how long the untaught ones stay unavailable; it is re-applied while a lesson is live, so
 -- it never expires out from under the sequence.
@@ -159,53 +154,80 @@ TutorialConfig.LessonHold = 30
 -- False goes back to the pulse alone.
 TutorialConfig.ShowSlotKeyCue = true
 --
--- No lesson names its ability. The cue it sends carries the SLOT, and the client pulses that actual
--- card — the one already wearing the key badge the player has to press. A word like "SHIELD" over the
--- top adds a thing to read and nothing to know.
+-- A lesson's `text` is the words BESIDE the key cap, reading on from it: "[E] Use your JUMP ability!".
+-- The pulse still says which card and the cap still says which button; the words are there because a
+-- first-timer who has never met an ability bar does not know that the card and the key are the same
+-- instruction. Keep them short — the panel is a strip at the bottom of a screen being driven at.
 --
 -- THE ORDER IS THE SCHEDULE. runLessons sequences purely on FirstLessonDelay / LessonGap / the player
 -- answering; there is no per-lesson trigger to write. (There used to be `trigger` and `objective`
 -- fields here reading like they did something -- nothing had ever read either.)
+--
+-- TIME SLOWS FOR THE TWO STAGED BEATS. A wall arrives 40-odd studs ahead at 130 studs/s and a rocket
+-- closes in about a second: neither is enough time to find a key nobody has ever pressed. `slowMo`
+-- caps the player's kart for a moment (Effects.speedCap, applied by the sim both ends) while the
+-- client drops the pitch of the SFX bus, cools the grade and pulls the lens in — a slower kart READS
+-- as slower time once the sound goes with it.
+--
+-- The sim's own timebase is the one thing that may not be touched: the pose stream slews inside a
+-- +-5% warp band, so scaling dt to fake bullet time would desync the kart from the server.
+--
+-- It SNAPS BACK the instant they press the taught ability (AbilityService.onCast), which is both the
+-- payoff of the beat and a requirement — Jump launches at 85 studs/s and a 0.35 cap holds the kart
+-- near 48, so a jump taken inside the slow lands short of the wall it was meant to clear.
+TutorialConfig.SlowMoDefault = { factor = 0.35, seconds = 2.5 }
+
 TutorialConfig.Lessons = {
-	{ ability = "NitroBoost" },
-	{ ability = "Jump" },
-	{ ability = "Shield",
+	{ ability = "NitroBoost", text = "Use your NITRO ability!" },
+	-- THE WALL. The PARTNER drops it: BEWARE spawns its slab 14 studs BEHIND the caster and the
+	-- governor parks the ally just ahead of the player (BotConfig allyGap), so "behind the bot in
+	-- front" is "across the road in front of you". Bot [1] of the beginners roster already carries the
+	-- ability, so nothing here is a bot doing something it does not own.
+	--
+	-- stageMinRange is the one number that matters: a wall that rises 20 studs ahead cannot be jumped,
+	-- only crashed into. Below the floor the stage is skipped and retried on stageRepeat rather than
+	-- dropped, so a partner sitting too close just means the beat waits a beat.
+	--
+	-- stageAtPlayer = false because a wall has no victim — it is dropped, not aimed. Naming one would
+	-- also skip the caster's ram window, which is an owner-centric thing this cast still is.
+	{ ability = "Jump", text = "Use your JUMP ability!",
+		stageFrom = "T1", stageAbility = "BEWARE", stageAhead = true,
+		stageRange = 170, stageMinRange = 55, stageAtPlayer = false, stageRepeat = 7,
+		cueOnStage = true, slowMo = { factor = 0.35, seconds = 2.5 } },
+	{ ability = "Shield", text = "Use your SHIELD ability!",
 		-- The opponent that gets told to fire, and what at. nil = no staging.
 		--
-		-- THE MAGNET, not a rocket. A rocket is a hit: it lands, you are shoved, it is over, and the
-		-- shield's job is invisible unless the timing was perfect. The magnet is a STATE — a speed cap
-		-- with the field visibly strung between the two karts — so the player feels the problem,
-		-- presses the bubble, and watches it end. Shield calls Effects.cleanseHostile on raise and
-		-- SpeedCap is not in CLEANSE_KEEP, so raising it genuinely escapes a magnet already riding
-		-- you; there is no reaction window to hit and no way to be "too late".
-		-- stageRepeat is why the short live debuff (MagnetRig EnemyDurSec, 4s) is not a problem. The
-		-- opponent magnets them AGAIN on this cadence until they answer, so a player who reached for
-		-- the bubble a moment late gets another one coming rather than pressing it against nothing —
-		-- which would tick the lesson as taught having taught nothing. The alternative was lengthening
-		-- the magnet itself, retuning a live ability for every race in the game to fix one lesson.
-		-- 6s: pressure with a beat between, and ~3 attempts inside LessonTimeout.
-		-- It also does the second job the first race has: showing that the game HAS other abilities.
+		-- THE ROCKET. It is the one threat in the game that ANNOUNCES itself: RocketLauncher floats a
+		-- "!!" marker over an inbound missile on the targeted player's own client, so the beat has a
+		-- thing to point at before it lands rather than only after. What makes the bubble's job
+		-- visible is the immunity gate — every Effects.* the missile ends in refuses on an immune
+		-- kart, so a shielded player watches it detonate and keeps driving.
+		--
+		-- This used to be the magnet, chosen because a hit is over before the shield can matter while
+		-- a speed cap is a STATE you can escape late. With the slow-mo below there is time to answer
+		-- the hit itself, and "something was fired at me and I stopped it" is the lesson a first race
+		-- should leave behind. The magnet is still what the reactive hints below coach, so it is not
+		-- lost — it just isn't the scripted beat.
 		--
 		-- stageAhead = false because the beginners profile parks opponents just BEHIND the player
 		-- (BotConfig enemyGap), so demanding one in front is waiting for the place they are told not
-		-- to be — and a magnet needs no warning to be fair, unlike a rocket. stageRange is the
-		-- magnet's own reach (MagnetRig PullMaxStuds = 50), so the field reads as coming from a kart
-		-- the player can actually see.
-		stageFrom = "T2", stageAbility = "Magnetizer", stageAhead = false, stageRange = 45,
-		stageRepeat = 6,
-		-- CUE ON THE EFFECT, not on the lesson opening. This lesson stays silent and keeps Shield
-		-- LOCKED until the magnet is actually on the player — the Effects attribute the magnet stamps
-		-- (Effect_SpeedCap_Until) is what the coach watches. Only then does the card unlock and the
-		-- arrow appear.
+		-- to be. A rocket from behind normally arrives with no warning, which is exactly what the
+		-- marker and the slow-mo answer. stageRange is inside the launcher's own 190-stud fire range.
 		--
-		-- Cueing first taught the wrong thing twice over: the player raised the bubble while nothing
-		-- was happening, so they never saw it BLOCK anything, and by the time the magnet arrived the
-		-- shield had expired and its 15s recharge was running. Answering something you can feel is
-		-- the entire lesson. If the threat never lands (nobody in range), StageTimeout cues it anyway
-		-- rather than hold the sequence hostage.
-		cueOnEffect = "SpeedCap" },
-} :: { { ability: string, stageFrom: string?, stageAbility: string?, stageAhead: boolean?,
-	stageRange: number?, stageRepeat: number?, cueOnEffect: string? } }
+		-- stageRepeat: another one comes every 6s until they answer, so a player who pressed a moment
+		-- late gets a second chance instead of a lesson that ticked as taught having taught nothing.
+		stageFrom = "T2", stageAbility = "Rocket", stageAhead = false, stageRange = 180,
+		stageRepeat = 6,
+		-- CUE ON THE LAUNCH, not on the lesson opening and not on the hit. Until the rocket is in the
+		-- air this lesson stays silent and Shield stays LOCKED; the cue and the missile arrive
+		-- together, which is the only moment "press this" means anything. Cueing on the HIT would be
+		-- too late by definition, and cueing on open taught them to raise a bubble against nothing.
+		-- If nobody is ever in range, StageTimeout cues it anyway rather than hold the sequence.
+		cueOnStage = true, slowMo = { factor = 0.45, seconds = 2.5 } },
+} :: { { ability: string, text: string?, stageFrom: string?, stageAbility: string?,
+	stageAhead: boolean?, stageRange: number?, stageMinRange: number?, stageAtPlayer: boolean?,
+	stageRepeat: number?, cueOnEffect: string?, cueOnStage: boolean?,
+	slowMo: { factor: number, seconds: number }? } }
 
 -- ABILITIES THE FIELD MAY NOT USE YET, and the rule that decides when.
 --
@@ -268,14 +290,10 @@ TutorialConfig.Reactions = {
 TutorialConfig.ReactionHold = 4
 TutorialConfig.ReactionGap = 0
 
-TutorialConfig.Objectives = {
-	{ id = "lap", text = "Complete a lap" },
-	{ id = "drift", text = "Drift a corner" },
-	-- One row for the whole sequence: three separate ability rows would push the list past what a
-	-- driver can take in at a glance, which is the only thing this list has to be.
-	{ id = "abilities", text = "Use all 3 abilities" },
-} :: { Objective }
-
+-- THERE IS NO CHECKLIST. `lap` / `drift` / `abilities` are still WATCHED — TutorialService.complete
+-- reports each one to analytics — but nothing draws them: a standing list is a second thing to read on
+-- a screen whose whole rule is one instruction at a time, and the race is short enough to be its own
+-- goal.
 -- A staged lesson that never fires (the opponent is too far away to shoot) must not strand the
 -- sequence: past this the ability is released and cued anyway.
 TutorialConfig.StageTimeout = 12
@@ -308,13 +326,15 @@ TutorialConfig.Cues = {
 	--
 	-- The duration is a SAFETY CAP: it holds through the countdown and the GO cue below retires it.
 	{ id = "launch", trigger = "grid", once = true, duration = 30,
-		actions = { "throttle" } },
+		actions = { "throttle" }, text = "to move forward" },
 	-- Same single key at GO, with a short timer — the row does not change, it just stops. This is what
 	-- takes the grid cue down; without it the safety cap above would leave the cap up for half a lap.
-	{ id = "launchGo", trigger = "go", once = true, duration = 2, actions = { "throttle" } },
+	{ id = "launchGo", trigger = "go", once = true, duration = 2, actions = { "throttle" },
+		text = "to move forward" },
 	-- A player who has STOPPED has one problem and it is not the one the lesson plan is on. Shown
 	-- whatever else is happening, because nothing else matters until they are moving again.
-	{ id = "stopped", trigger = "stopped", once = false, duration = 6, action = "throttle" },
+	{ id = "stopped", trigger = "stopped", once = false, duration = 6, action = "throttle",
+		text = "to get going" },
 } :: { Cue }
 
 -- STOPPED, AND THEN RESCUED. Two stages off one condition: show them the throttle key first, and only

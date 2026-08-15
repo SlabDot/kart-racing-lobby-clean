@@ -16,8 +16,12 @@ local Shared = ReplicatedStorage:WaitForChild("Scripts")
 
 local Network = require(Shared:WaitForChild("Network"))
 local Signal = require(Shared:WaitForChild("Signal"))
-local PolicyConfig = require(ReplicatedStorage:WaitForChild("Config"):WaitForChild("PolicyConfig"))
-local Notice = require(script:FindFirstAncestor("Controllers"):WaitForChild("Shared"):WaitForChild("Notice"))
+local Config = ReplicatedStorage:WaitForChild("Config")
+local PolicyConfig = require(Config:WaitForChild("PolicyConfig"))
+local IconConfig = require(Config:WaitForChild("IconConfig"))
+local SharedUI = script:FindFirstAncestor("Controllers"):WaitForChild("Shared")
+local Notice = require(SharedUI:WaitForChild("Notice"))
+local RewardNotice = require(SharedUI:WaitForChild("RewardNotice"))
 
 local MonetizationController = {}
 local storefront: any = nil
@@ -99,7 +103,27 @@ function MonetizationController:Init()
 	-- a refusal that only some of them reported would leave the others looking broken.
 	Network.OnClientEvent("PolicyRefused"):Connect(function()
 		promptPending = false
-		Notice.fail(PolicyConfig.REFUSAL_TITLE, PolicyConfig.REFUSAL_BODY)
+		Notice.fail(PolicyConfig.REFUSAL_TITLE, PolicyConfig.REFUSAL_BODY, { icon = IconConfig.LOCK })
+	end)
+	-- What a RECEIPT just gave us. Every Volts buy answers on its own result remote and composes its own
+	-- toast from what it asked for; this is the Robux half, which no client can see coming -- the grant
+	-- happens inside ProcessReceipt with nothing going back to the button that prompted it.
+	--
+	-- Held for promptSettle, for the same reason the garage holds its unlock payoff: the grant lands
+	-- while Roblox's own purchase dialog may still be covering the screen, and a toast fired under that
+	-- has expired by the time the player can see it.
+	Network.OnClientEvent("RewardGranted"):Connect(function(payload)
+		if type(payload) ~= "table" then
+			return
+		end
+		task.delay(MonetizationController.promptSettle(), function()
+			if type(payload.refund) == "table" then
+				RewardNotice.duplicate(payload.refund.kind, payload.refund.id, payload.refund.volts or 0)
+			end
+			if type(payload.rewards) == "table" then
+				RewardNotice.granted(payload.rewards)
+			end
+		end)
 	end)
 	Network.OnClientEvent("StorefrontUpdated"):Connect(function(updated)
 		if type(updated) ~= "table" then
@@ -182,6 +206,13 @@ end
 
 function MonetizationController:GiftProduct(recipientUserId: number, productName: string)
 	Network:FireServer("GiftProduct", recipientUserId, productName)
+end
+
+-- Gift a catalogue item. Takes the SAME (kind, id) PromptCatalog does — the server resolves which
+-- product that is, refuses what the recipient already owns, and routes the receipt to them.
+function MonetizationController:GiftCatalog(recipientUserId: number, kind: string, id: string)
+	promptOpened()
+	Network:FireServer("GiftCatalog", recipientUserId, kind, id)
 end
 
 return MonetizationController

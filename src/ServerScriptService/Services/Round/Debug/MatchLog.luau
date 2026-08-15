@@ -4,12 +4,15 @@
 	is prefixed `[Match <id>]` so concurrent matches are easy to follow.
 
 	Two streams:
-	  • event/warn — ALWAYS on. The milestones you want even in a quiet console: begin, each phase, the
-	    vote winner, teardown, errors. ~6 lines per match.
+	  • event/warn — the milestones you want even in a quiet console: begin, each phase, the vote
+	    winner, teardown, errors. ~6 lines per match. `warn` is always on; `event` rides the global
+	    "LogVerbose" mute switch (Scripts/Log), so it is silent for live players.
 	  • trace      — GATED behind workspace attribute "MatchVerbose" (off by default). The noisy detail:
 	    arena slot, vote casts, per-tick oddities. Flip it with MatchLog.setVerbose(true) or the
 	    /matchverbose chat command when you're chasing something.
 ]]
+
+local Log = require(game:GetService("ReplicatedStorage").Scripts.Log)
 
 local MatchLog = {}
 
@@ -24,9 +27,9 @@ function MatchLog.setVerbose(on: boolean): boolean
 	return on == true
 end
 
--- Always-on milestone.
+-- Milestone.
 function MatchLog.event(id: string, fmt: string, ...)
-	print(("[Match " .. id .. "] " .. fmt):format(...))
+	Log.print(("[Match " .. id .. "] " .. fmt):format(...))
 end
 
 -- Always-on problem.

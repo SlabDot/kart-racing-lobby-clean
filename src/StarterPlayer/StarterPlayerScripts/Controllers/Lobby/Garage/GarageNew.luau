@@ -15,6 +15,7 @@ local Controllers = script:FindFirstAncestor("Controllers")
 local Data = require(Controllers:WaitForChild("DataController"))
 local Network = require(ReplicatedStorage.Scripts.Network)
 local CosmeticNew = require(ReplicatedStorage.Scripts.CosmeticNew)
+local Log = require(ReplicatedStorage.Scripts.Log)
 
 local GarageNew = {}
 
@@ -27,7 +28,16 @@ local listeners: { () -> () } = {}
 local queued: { [string]: boolean } = {}
 local flushing = false
 
+-- The answer, held until something moves it. Deriving it walks all five owned lists plus the seen list,
+-- and the callers ask PER TILE and per surface — the karts tab alone asks once per kart and again per
+-- model skin, so an uncached read turned one navigation into hundreds of full profile walks.
+--
+-- Every path that can change the answer goes through fire() or markSeen(), so invalidating in those two
+-- places is complete. Nothing here is time-based: a stale cache would be a dot that lies.
+local cache: { [string]: boolean }? = nil
+
 local function fire()
+	cache = nil
 	for _, fn in listeners do
 		task.spawn(fn)
 	end
@@ -83,24 +93,53 @@ end
 
 -- Unseeded profiles answer NOTHING is new rather than everything. The server backfills on join, and
 -- for the beat before that lands, a garage lit up end to end is a worse lie than an empty one.
-function GarageNew.isNew(key: string, id: string?): boolean
+--
+-- Asked during Init too, before the profile exists — the OnReady repaint above is what fills the dots
+-- in a moment later.
+function GarageNew.unseen(): { [string]: boolean }
 	bind()
+	if cache then
+		return cache
+	end
+	local out: { [string]: boolean } = {}
+	-- NOT cached: the profile arriving does not go through fire() until OnReady runs, and caching the
+	-- empty answer before that would freeze every dot off for the session.
+	if not Data:IsReady() or Data:Get(CosmeticNew.SEEDED_KEY) ~= true then
+		Log.printf("[NewDots] unseen=0 — BLOCKED: ready=%s seeded=%s (nothing can ever dot until both are true)",
+			tostring(Data:IsReady()), tostring(Data:Get(CosmeticNew.SEEDED_KEY)))
+		return out
+	end
+	local seen = seenSet()
+	local nOwned, nSeen, nUnseen = 0, 0, 0
+	local sample: { string } = {}
+	for _ in seen do
+		nSeen += 1
+	end
+	for entry in CosmeticNew.ownedEntries(function(k)
+		return Data:Get(k)
+	end) do
+		nOwned += 1
+		if not seen[entry] and not marked[entry] then
+			out[entry] = true
+			nUnseen += 1
+			if #sample < 6 then
+				table.insert(sample, entry)
+			end
+		end
+	end
+	cache = out
+	-- Only on a RECOMPUTE (the cache above swallows every repeat ask), so this is one line per actual
+	-- change rather than one per tile per refresh.
+	Log.printf("[NewDots] recompute: owned=%d seen=%d unseen=%d%s", nOwned, nSeen, nUnseen,
+		if nUnseen > 0 then " -> " .. table.concat(sample, ", ") else " (nothing to badge)")
+	return out
+end
+
+function GarageNew.isNew(key: string, id: string?): boolean
 	if not id or id == "" then
 		return false
 	end
-	-- Asked during Init, before the profile exists. Nothing is new until we can actually tell; the
-	-- OnReady repaint above is what fills the dots in a moment later.
-	if not Data:IsReady() or Data:Get(CosmeticNew.SEEDED_KEY) ~= true then
-		return false
-	end
-	local entry = CosmeticNew.entry(key, id)
-	if marked[entry] then
-		return false
-	end
-	local owned = CosmeticNew.ownedEntries(function(k)
-		return Data:Get(k)
-	end)
-	return owned[entry] == true and not seenSet()[entry]
+	return GarageNew.unseen()[CosmeticNew.entry(key, id)] == true
 end
 
 local function flush()

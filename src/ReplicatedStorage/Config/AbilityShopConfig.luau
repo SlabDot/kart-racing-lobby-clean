@@ -24,15 +24,20 @@ AbilityShopConfig.DefaultPrice = PriceConfig.DefaultVolts.Abilities
 AbilityShopConfig.Prices = PriceConfig.Volts.Abilities
 
 -- Inclusive upper bounds, ascending. Tier names must exist in RarityConfig.Tiers.
--- Rescaled with the 50..1500 Volts ladder in PriceConfig. On the OLD bands (450/600/800) that ladder
+-- Rescaled with the 50..2500 Volts ladder in PriceConfig. On the OLD bands (450/600/800) that ladder
 -- put nine of the twelve abilities in Rare and read as one grey wall of cards -- these are cut so the
 -- roster lands 4 Rare / 3 Epic / 3 Legendary / 2 Mythic. Reprice an ability and check this table.
+--
+-- The top of the ladder was raised on 2026-08-14 (Rocket 750 -> 1100, UFO 1000 -> 1600, BlackHole
+-- 1500 -> 2500) and the Epic/Legendary ceilings moved WITH it, so every ability kept the tier it had.
+-- The entry tiers were deliberately not repriced: a band edge only has to move when the prices
+-- straddling it do.
 AbilityShopConfig.RarityBands = {
 	{ maxPrice = 0, rarity = "Common" }, -- starters: everyone owns them, so they read as the base tier
 	{ maxPrice = 150, rarity = "Rare" }, -- MiniMode, Magnetizer, SlimeThrow, TNTDrop
-	{ maxPrice = 300, rarity = "Epic" }, -- BEWARE, DiscoFever, GiantMode
-	{ maxPrice = 750, rarity = "Legendary" }, -- BalloonBoost, Invisibility, Rocket
-	{ maxPrice = math.huge, rarity = "Mythic" }, -- UFO, BlackHole
+	{ maxPrice = 350, rarity = "Epic" }, -- BEWARE, DiscoFever, GiantMode
+	{ maxPrice = 1200, rarity = "Legendary" }, -- BalloonBoost, Invisibility, Rocket, DiveStomp
+	{ maxPrice = math.huge, rarity = "Mythic" }, -- UFO (pinned Legendary below), BlackHole
 }
 
 -- id -> tier, for an ability whose tier shouldn't follow its price. Every entry here is a place the

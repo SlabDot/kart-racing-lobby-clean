@@ -10,6 +10,7 @@
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
+local IconConfig = require(ReplicatedStorage.Config.IconConfig)
 local ShopConfig = require(ReplicatedStorage.Config.ShopConfig)
 
 local Controllers = script:FindFirstAncestor("Controllers")
@@ -21,15 +22,19 @@ local Notice = require(SharedUI:WaitForChild("Notice"))
 local Telemetry = require(SharedUI:WaitForChild("Telemetry"))
 local Monetization = require(Controllers:WaitForChild("Monetization"):WaitForChild("MonetizationController"))
 local DataController = require(Controllers:WaitForChild("DataController"))
+local ShopAudio = require(script.Parent:WaitForChild("ShopAudio"))
 
 local ShopBundles = {}
 
--- Both cards are named "Frame", so the pass is read off the authored Title. Order is the fallback,
--- for a card whose copy has been reworded.
-local PASS_BY_TITLE = {
+-- Which card is which pass, by instance NAME first (the contract), then by the authored Title copy
+-- (which is the designer's and moves), then by order. The cards were once both called "Frame", which is
+-- why the title was the primary key; they carry real names now and the name is the safer one.
+local PASS_BY_NAME = {
 	["Slime Bundle"] = "SlimeBundle",
+	["Vip Bundle"] = "VIPBundle",
 	["VIP Bundle"] = "VIPBundle",
 }
+local PASS_BY_TITLE = PASS_BY_NAME
 local PASS_ORDER = { "SlimeBundle", "VIPBundle" }
 
 local BUY_MOTION = { hover = 1.06, press = 0.94, wobble = 5 }
@@ -45,11 +50,16 @@ local ICON_BOB = { rise = 0.02, period = 2.1, tilt = 5 }
 local SHEEN_PULSE, SHEEN_PERIOD = 1.05, 2.7
 local CHIP_GLEAM_GAP = 3.4
 local CHIP_SHINE = { amount = 0.22, period = 3.1 }
+-- What an owned card's art is tinted to. Shared value with StockShopController and ShopHourly, so
+-- "already yours" looks the same wherever it is said.
+local OWNED_TINT = Color3.fromRGB(122, 123, 123)
+local WHITE = Color3.new(1, 1, 1)
 
 type Card = {
 	root: GuiObject,
 	pass: string,
 	chip: GuiObject?,
+	ownedPlate: GuiObject?, -- the authored "Owned" stamp that takes the buy chip's place
 	label: TextLabel?,
 	icon: GuiObject?,
 	sheen: GuiObject?,
@@ -111,34 +121,86 @@ local function gradientsUnder(root: GuiObject, names: { string }): { UIGradient 
 	return out
 end
 
+-- What each card was last painted as, so only the FLIP celebrates. refreshPrices runs on every
+-- storefront push and every profile change, and a toast per repaint would fire for someone else's
+-- purchase, on reopening the shop, and on a price refresh.
+local ownedSeen: { [string]: boolean } = {}
+-- Declared here, defined below: refreshPrices has to rebind the motion when a card flips to owned, and
+-- it is written above the loops it restarts.
+local startMotion: () -> ()
+
 function ShopBundles.refreshPrices()
+	-- Until the profile has replicated, "you don't own it" is a GUESS -- and recording that guess is
+	-- what made a bundle bought weeks ago congratulate you, unlock chime and all, every time you
+	-- rejoined and opened the shop: the guess lands as false, the real answer arrives a moment later,
+	-- and false -> true is indistinguishable from a purchase. bind() runs at BUILD time, well before
+	-- the replica, so this is the ordinary path rather than a race.
+	--
+	-- An unknown card still paints (as unowned, which is what it looks like anyway); it just remembers
+	-- nothing, so the first paint that KNOWS is the one that seeds the seen-set.
+	local known = DataController:IsReady()
 	for _, card in cards do
-		if not card.label then
-			continue
+		local owned = known and owns(card.pass)
+		if owned and ownedSeen[card.pass] == false then
+			local row = passRow(card.pass)
+			Notice.ok(row and row.title or card.pass, "Unlocked. Everything in it is yours.", { icon = IconConfig.SHOP })
+			if card.ownedPlate then
+				-- The stamp POPS on: it is arriving, where the card underneath is only changing state.
+				UIAnim.popIn(card.ownedPlate :: GuiObject)
+			end
+			UIAnim.punch(card.root, 1.06)
+			-- The big one: a bundle is bought once and kept, so it gets the unlock payoff rather than the
+			-- everyday buy chime every other card on the page plays.
+			ShopAudio.unlocked()
+			-- Rebound, not left running: setActive early-outs on an unchanged on/off state, so the loops
+			-- this card owns would otherwise keep advertising it until the panel was reopened.
+			task.defer(startMotion)
 		end
-		local price = robuxFor(card.pass)
-		;(card.label :: TextLabel).Text = if owns(card.pass)
-			then "OWNED"
-			elseif price then Money.robux(price)
-			else "SOON" -- the pass exists but is off sale; a price we can't charge must not be printed
+		if known then
+			ownedSeen[card.pass] = owned
+		end
+		-- OWNED is a state of the CARD, not a word where the price goes: the buy chip steps aside and
+		-- the authored plate takes its place, so a bundle you have offers nothing to press. The chip
+		-- reading "OWNED" left a button that still looked pressable and still prompted the pass.
+		if card.chip then
+			(card.chip :: GuiObject).Visible = not owned
+		end
+		if card.ownedPlate then
+			(card.ownedPlate :: GuiObject).Visible = owned
+		end
+		-- The art greys with it, on the same OWNED_TINT the ability wall and the hourly cards use. A
+		-- TINT, not a fade: transparency reads as half-loaded, where desaturating reads as spent.
+		if card.icon and card.icon:IsA("ImageLabel") then
+			(card.icon :: ImageLabel).ImageColor3 = if owned then OWNED_TINT else WHITE
+		end
+		if card.label and not owned then
+			local price = robuxFor(card.pass)
+			-- A price we cannot charge must not be printed: an off-sale pass publishes 0, and 0 on a
+			-- card reads as free.
+			;(card.label :: TextLabel).Text = if price then Money.robux(price) else "SOON"
+		end
 	end
 end
 
--- Ambient motion, held to the frames the shelf is on screen. Called by the controller from the
--- panel's setOpen; safe to call twice with the same state.
-function ShopBundles.setActive(on: boolean)
-	if on == animating then
-		return
-	end
-	animating = on
+-- Rebuild the loops for whatever the cards are NOW. Split out of setActive because that one early-outs
+-- when the on/off state hasn't changed -- so a bundle bought with the shop already open would have kept
+-- its motion running until the panel was closed and reopened.
+function startMotion()
 	for _, stop in motionStops do
 		stop()
 	end
 	table.clear(motionStops)
-	if not on then
+	if not animating then
 		return
 	end
 	for _, card in cards do
+		-- An owned bundle sits still. All of this -- the shine, the swirl, the breathing halo, the
+		-- hovering kart -- is there to pull the eye toward something you can buy, and a card advertising
+		-- itself to someone who already paid is the shelf shouting at the wrong person. It keeps its
+		-- Owned plate and its grey art, both of which are static by design.
+		if owns(card.pass) then
+			continue
+		end
 		table.insert(motionStops, UIAnim.shine(card.body, { amount = BODY_SHINE.amount, period = BODY_SHINE.period, phase = card.phase }))
 		table.insert(motionStops, UIAnim.shine(card.rim, { amount = BODY_SHINE.amount, period = BODY_SHINE.period, phase = card.phase }))
 		table.insert(motionStops, UIAnim.swirl(card.rim, { arc = RIM_SWIRL.arc, period = RIM_SWIRL.period, phase = card.phase }))
@@ -159,8 +221,10 @@ function ShopBundles.setActive(on: boolean)
 		-- took the rest of this loop -- every card after the first -- down with it.
 		local stopGleam = UIAnim.gleam(card.label, { gap = CHIP_GLEAM_GAP, delay = card.phase * 2 })
 		table.insert(motionStops, stopGleam)
-		local plate = card.chip and card.chip:FindFirstChild("Background")
-		local ramp = plate and plate:FindFirstChildOfClass("UIGradient")
+		local plate = card.chip and card.chip:FindFirstChild("Background", true)
+		-- ...or the chip's own ramp, where the art paints the button itself rather than a plate behind it.
+		local ramp = (plate and plate:FindFirstChildOfClass("UIGradient"))
+			or (card.chip and card.chip:FindFirstChildOfClass("UIGradient"))
 		if ramp then
 			local opts = table.clone(CHIP_SHINE) :: any
 			opts.phase = card.phase
@@ -169,11 +233,23 @@ function ShopBundles.setActive(on: boolean)
 	end
 end
 
+-- Ambient motion, held to the frames the shelf is on screen. Called by the controller from the
+-- panel's setOpen; safe to call twice with the same state.
+function ShopBundles.setActive(on: boolean)
+	if on == animating then
+		return
+	end
+	animating = on
+	startMotion()
+end
+
 local function bindCard(root: GuiObject, pass: string, index: number)
 	local title = root:FindFirstChild("Title")
 	local chip = root:FindFirstChild("Buy")
-	local hit = chip and chip:FindFirstChild("Main")
-	local label = chip and chip:FindFirstChild("Title")
+	-- The chip may BE the button (which is how the art ships now) or wrap one called `Main`. Asking only
+	-- for `Main` bound nothing: both bundles drew and priced correctly and simply could not be pressed.
+	local hit = if chip and chip:IsA("GuiButton") then chip else chip and chip:FindFirstChild("Main", true)
+	local label = chip and chip:FindFirstChild("Title", true)
 	local icon = root:FindFirstChild("Icon")
 	local sheen = root:FindFirstChild("Shine")
 	local halo = root:FindFirstChild("Glow")
@@ -190,6 +266,7 @@ local function bindCard(root: GuiObject, pass: string, index: number)
 		root = root,
 		pass = pass,
 		chip = if chip and chip:IsA("GuiObject") then chip else nil,
+		ownedPlate = root:FindFirstChild("Owned") :: GuiObject?,
 		label = if label and label:IsA("TextLabel") then label else nil,
 		icon = if icon and icon:IsA("GuiObject") then icon else nil,
 		sheen = if sheen and sheen:IsA("GuiObject") then sheen else nil,
@@ -203,7 +280,7 @@ local function bindCard(root: GuiObject, pass: string, index: number)
 	table.insert(cards, card)
 
 	if not (hit and hit:IsA("GuiButton") and chip and chip:IsA("GuiObject")) then
-		warn(`[ShopBundles] {pass} card has no Buy.Main button; it cannot be purchased`)
+		warn(`[ShopBundles] {pass} card's Buy is neither a button nor holds one; it cannot be purchased`)
 		return
 	end
 
@@ -217,12 +294,13 @@ local function bindCard(root: GuiObject, pass: string, index: number)
 	})
 	hit.Activated:Connect(function()
 		if owns(pass) then
-			Notice.ok(row and row.title or pass, "You already own this bundle.")
+			Notice.ok(row and row.title or pass, "You already own this bundle.", { icon = IconConfig.SHOP })
 			return
 		end
 		local price = robuxFor(pass)
 		if not price then
-			Notice.fail("Not on sale yet", "This bundle isn't buyable right now.")
+			ShopAudio.denied()
+			Notice.fail("Not on sale yet", "This bundle isn't buyable right now.", { icon = IconConfig.LOCK })
 			return
 		end
 		UIAnim.punch(root, 1.05)
@@ -235,6 +313,8 @@ end
 function ShopBundles.bind(section: GuiObject)
 	ShopBundles.setActive(false)
 	table.clear(cards)
+	-- Not cleared with the cards: a rebind is the shop being rebuilt, not the player un-owning a
+	-- bundle, and wiping this would toast every pass they already have on the next paint.
 	local index = 0
 	for _, root in section:GetChildren() do
 		if not root:IsA("GuiObject") then
@@ -242,7 +322,8 @@ function ShopBundles.bind(section: GuiObject)
 		end
 		index += 1
 		local title = root:FindFirstChild("Title")
-		local titled = if title and title:IsA("TextLabel") then PASS_BY_TITLE[title.Text] else nil
+		local titled = PASS_BY_NAME[root.Name]
+			or (if title and title:IsA("TextLabel") then PASS_BY_TITLE[title.Text] else nil)
 		local pass = titled or PASS_ORDER[index]
 		if not pass then
 			root.Visible = false

@@ -9,6 +9,7 @@
 
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local RarityConfig = Import("Config/RarityConfig")
+local RarityPaint = Import("RarityPaint")
 local UIAnim = Import("UIAnim")
 
 local AbilityCard = {}
@@ -21,31 +22,29 @@ end
 
 -- Colour + rotation only. Transparency belongs to the cooldown veil and the deal-in stagger, and
 -- Visible to the selected/active halo; writing either here would fight them.
+--
+-- The card's rake is WRITTEN rather than left to the art: this card is cloned into rails that a
+-- re-import can leave at any angle, and one number is what keeps its three layers agreeing.
 function AbilityCard.paint(root: GuiObject, rarity: string?): { UIGradient }
-	local art = RarityConfig.cardArt(rarity)
-	local painted: { UIGradient } = {}
-
-	local function repaint(node: Instance?, seq: ColorSequence, rotation: number)
-		local gradient = node and node:FindFirstChildOfClass("UIGradient")
-		if gradient then
-			gradient.Color = seq
-			gradient.Rotation = rotation
-			table.insert(painted, gradient)
-		end
-	end
-
+	-- Pinned, not name-resolved: this card is cloned into rails whose OTHER parts are also called Main
+	-- (a buy button, a holder), and the ability card has always meant this one.
 	local body = root:FindFirstChild("Main", true)
-	repaint(body, art.body, art.bodyRotation)
-	repaint(body and body:FindFirstChildOfClass("UIStroke"), art.rim, art.rimRotation)
-	repaint(root:FindFirstChild("Glow", true), art.rim, art.rimRotation) -- sheet gives rim + halo one ramp
-	return painted
+	return RarityPaint.card(root, rarity or "Common", {
+		body = body or {},
+		-- The rim IS the body's own stroke here; this card has no separate outline node.
+		rim = (body and body:FindFirstChildOfClass("UIStroke")) or {},
+		glow = root:FindFirstChild("Glow", true) or {},
+		rotation = RarityConfig.CARD_ROTATION,
+	})
 end
 
--- Paint AND animate. Returns stop(): call it before the card is destroyed or repainted — a playing
--- tween holds its instance alive, and the shine slides along each gradient's angle, which a new tier
--- rotates.
-function AbilityCard.dress(root: GuiObject, rarity: string?, phase: number?): () -> ()
-	return UIAnim.shine(AbilityCard.paint(root, rarity), { phase = phase })
+-- Paint AND animate. The card carries a TIER, so its light is the rarity scroll (UIAnim.scroll) rather
+-- than the offset slide every other card in the game wears -- and that rail has one clock, so there is
+-- no phase to stagger: two Epic cards side by side must read as one tier.
+-- Returns stop(): call it before the card is repainted, or the new tier's ramp is captured as the
+-- resting colour of the old one.
+function AbilityCard.dress(root: GuiObject, rarity: string?): () -> ()
+	return UIAnim.scroll(AbilityCard.paint(root, rarity))
 end
 
 return AbilityCard

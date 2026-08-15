@@ -7,6 +7,8 @@
 	mirror. Shared by LapTracker (per-match) and LapService (match place).
 ]]
 
+local Log = require(game:GetService("ReplicatedStorage").Scripts.Log)
+
 local Catchup = {}
 
 -- Reference kart is BaseTopSpeed 138 / BaseAccel 26.
@@ -39,7 +41,7 @@ local function setQuantized(kart: Model, name: string, value: number, step: numb
 	if kart:GetAttribute(name) ~= rounded then
 		kart:SetAttribute(name, rounded)
 		if workspace:GetAttribute("CatchupLog") == true then
-			print(string.format("[Catchup] %s %s = %.2f", kart.Name, name, rounded))
+			Log.printf("[Catchup] %s %s = %.2f", kart.Name, name, rounded)
 		end
 	end
 end

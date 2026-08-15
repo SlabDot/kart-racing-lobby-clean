@@ -54,32 +54,27 @@ local DEFAULT_SETTINGS = {
 -- when moving parallel to the face. Sometimes it looks better, sometimes it doesn't, it really depends from case to case
 
 -- sets up folders where SurfaceParts and SurfaceGuis will be stored
+-- Called again from AddFace: the folders are destroyed with the last face, so a later face (a new map
+-- loading in) would otherwise parent its surface to nil and never render.
 local function SetUpFolders(obj)
-	--[[if obj.GuiFolder == nil then
-		-- search workspace for already existing folder, if none found, create a new one
-		local folder = game.Players.LocalPlayer.PlayerGui:FindFirstChild("DistanceFade_SurfaceGuis")
-		if folder ~= nil then
-			obj.GuiFolder = folder
-		else
-			obj.GuiFolder = Instance.new("Folder")
-			obj.GuiFolder.Name = "DistanceFade_SurfaceGuis"
-			if game:GetService("RunService"):IsRunning() then
-				obj.GuiFolder.Parent = game.Players.LocalPlayer.PlayerGui
-			else
-				obj.GuiFolder.Parent = game.StarterGui --for when testing effect with StudioExecutor
-			end
+	if obj.GuiFolder == nil or obj.GuiFolder.Parent == nil then
+		local playerGui = game.Players.LocalPlayer.PlayerGui
+		local folder = playerGui:FindFirstChild("DistanceFade_SurfaceGuis")
+		if folder == nil then
+			folder = Instance.new("Folder")
+			folder.Name = "DistanceFade_SurfaceGuis"
+			folder.Parent = playerGui
 		end
+		obj.GuiFolder = folder
 	end
-	]]
-	if obj.WorkspaceFolder == nil then
+	if obj.WorkspaceFolder == nil or obj.WorkspaceFolder.Parent == nil then
 		local folder = game.Workspace:FindFirstChild("DistanceFade_SurfaceParts")
-		if folder ~= nil then
-			obj.WorkspaceFolder = folder
-		else
-			obj.WorkspaceFolder = Instance.new("Folder")
-			obj.WorkspaceFolder.Name = "DistanceFade_SurfaceParts"
-			obj.WorkspaceFolder.Parent = workspace
+		if folder == nil then
+			folder = Instance.new("Folder")
+			folder.Name = "DistanceFade_SurfaceParts"
+			folder.Parent = workspace
 		end
+		obj.WorkspaceFolder = folder
 	end
 end
 
@@ -89,7 +84,7 @@ function DistanceFade.new()
 		FaceSettings = {},
 		TargetParts = {},
 		WorkspaceFolder = nil,
-		--GuiFolder = nil,
+		GuiFolder = nil,
 	}
 	setmetatable(obj, DistanceFade)
 	obj.Settings = {}
@@ -354,7 +349,9 @@ end
 
 -- sets up surface part and SurfaceGui for a targeted face
 local function SetUpSurface(targetPart, normal, obj)
+	local faceName = targetPart.Name .. "_" .. normal.Name
 	local surfacePart = Instance.new("Part")
+	surfacePart.Name = faceName
 	surfacePart.Transparency = 1
 	surfacePart.Parent = obj.WorkspaceFolder
 	surfacePart.Size = Vector3.zero
@@ -366,10 +363,10 @@ local function SetUpSurface(targetPart, normal, obj)
 	local offset, rotation = GetNormalOffset(normal, targetPart)
 	surfacePart.CFrame = targetPart.CFrame * CFrame.new(offset) * rotation
 	local surfaceGui = Instance.new("SurfaceGui")
+	surfaceGui.Name = faceName
 	surfaceGui.ResetOnSpawn = false
 	surfaceGui.ClipsDescendants = true
-	--surfaceGui.Parent = obj.GuiFolder
-	surfaceGui.Parent = game.Players.LocalPlayer.PlayerGui
+	surfaceGui.Parent = obj.GuiFolder
 	surfaceGui.Adornee = surfacePart
 	surfaceGui.Face = Enum.NormalId.Front
 	surfaceGui.SizingMode = Enum.SurfaceGuiSizingMode.PixelsPerStud
@@ -394,6 +391,7 @@ function DistanceFade:AddFace(targetPart: BasePart, normal: Enum.NormalId?)
 	if normal == nil then
 		normal = Enum.NormalId.Front
 	end
+	SetUpFolders(self)
 	local surfacePart, surfaceGui = SetUpSurface(targetPart, normal, self)
 	local info = {
 		["SurfaceNormal"] = normal,
@@ -424,11 +422,10 @@ function DistanceFade:RemoveFace(targetPart: BasePart, normal: Enum.NormalId?)
 			self.WorkspaceFolder:Destroy()
 			self.WorkspaceFolder = nil
 		end
-		--[[if self.GuiFolder ~= nil and #self.GuiFolder:GetChildren() == 0 then
+		if self.GuiFolder ~= nil and #self.GuiFolder:GetChildren() == 0 then
 			self.GuiFolder:Destroy()
 			self.GuiFolder = nil
 		end
-		]]
 	end
 end
 
@@ -445,11 +442,10 @@ function DistanceFade:Clear()
 		self.WorkspaceFolder:Destroy()
 		self.WorkspaceFolder = nil
 	end
-	--[[if self.GuiFolder ~= nil and #self.GuiFolder:GetChildren() == 0 then
+	if self.GuiFolder ~= nil and #self.GuiFolder:GetChildren() == 0 then
 		self.GuiFolder:Destroy()
 		self.GuiFolder = nil
 	end
-	]]
 	table.clear(self.TargetParts)
 end
 

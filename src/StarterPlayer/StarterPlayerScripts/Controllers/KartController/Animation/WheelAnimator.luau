@@ -28,6 +28,7 @@ local ModuleUtils = require(Utilities:WaitForChild("ModuleUtils"))
 local MatchScene = require(Shared:WaitForChild("MatchScene"))
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local getLocalFocusPosition = Import("RemoteKartView_FocusPosition")
+local Log = Import("Scripts/Log")
 local ThrusterAnimator = require(script.Parent.ThrusterAnimator)
 local TurretAnimator = require(script.Parent.TurretAnimator)
 local SteeringMesh = require(script.Parent.SteeringMesh)
@@ -369,9 +370,9 @@ function WheelAnimator.attach(
 		local steerTarget = math.clamp(rawSteer + slideBias * SLIDE_BIAS_GAIN, -1, 1) * PEAK_STEER_RAD
 		steerAngle += (steerTarget - steerAngle) * MathUtil.expAlpha(dt, STEER_SMOOTH_TAU)
 
-		if LOG_WHEELS then
-			print(string.format("[WHEEL] in=%.4f target=%.4f cur=%.4f d=%.4f",
-				rawSteer, steerTarget, steerAngle, steerAngle - prevSteerLogged))
+		if LOG_WHEELS and Log.isVerbose() then
+			Log.printf("[WHEEL] in=%.4f target=%.4f cur=%.4f d=%.4f",
+				rawSteer, steerTarget, steerAngle, steerAngle - prevSteerLogged)
 			prevSteerLogged = steerAngle
 		end
 

@@ -261,7 +261,7 @@ function GarageStats.init(screen: ScreenGui)
 	end
 
 	MenuManager.register(MENU_ID, {
-		roots = { panel :: GuiObject },
+		roots = { panel :: Instance },
 		layered = true, -- over the garage, not instead of it
 		freeze = false, -- the garage already froze us on its way in
 		-- The world blur + the lobby chrome (the Volts pill) are MenuManager's to raise: it refcounts

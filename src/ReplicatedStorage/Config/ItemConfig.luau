@@ -37,11 +37,6 @@ ItemConfig.Items = {
 	-- the thing you bought and the thing in your bag are recognisably one object.
 	crate_basic = { name = "Basic Skin Wheel", icon = "📦", image = "rbxassetid://132449477716346", rarity = "Rare", kind = "crate", value = 0, maxStack = 999, desc = "Spin for a random kart spray." },
 	crate_gold = { name = "Exclusive Skin Wheel", icon = "🎁", image = "rbxassetid://78795702960791", rarity = "Legendary", kind = "crate", value = 0, maxStack = 999, desc = "Spin for a random ability skin." },
-
-	sticker_flame = { name = "Flame Sticker", icon = "🔥", rarity = "Rare", kind = "cosmetic", value = 120, maxStack = 1, desc = "A fiery kart sticker." },
-	sticker_bolt = { name = "Bolt Sticker", icon = "⚡", rarity = "Rare", kind = "cosmetic", value = 120, maxStack = 1, desc = "A lightning kart sticker." },
-	trail_rainbow = { name = "Rainbow Trail", icon = "🌈", rarity = "Legendary", kind = "cosmetic", value = 600, maxStack = 1, desc = "Leave a rainbow behind you." },
-	crown = { name = "Golden Crown", icon = "👑", rarity = "Mythic", kind = "cosmetic", value = 1500, maxStack = 1, desc = "Flex on the lobby." },
 } :: { [string]: Item }
 
 function ItemConfig.get(itemId: string): Item?

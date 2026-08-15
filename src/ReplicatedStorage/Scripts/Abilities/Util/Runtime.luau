@@ -20,6 +20,7 @@ local VFX = require(script.Parent:WaitForChild("VFX"))
 local Assets = require(script.Parent:WaitForChild("Assets"))
 local Scope = require(script.Parent:WaitForChild("Scope"))
 local Traps = require(script.Parent:WaitForChild("Traps"))
+local Threat = require(script.Parent:WaitForChild("Threat"))
 local Status = require(script.Parent:WaitForChild("StatusTracker"))
 
 local Runtime = {}
@@ -130,6 +131,14 @@ local function applyEffect(victim: any, entry: any, c: any)
 	-- this catches the victim-authoritative paths (trap trips, projectile detonations) that
 	-- resolve their own victim after the cast, plus any hostile kind whose setter isn't gated.
 	if not FRIENDLY_SAFE[entry.kind] and Karts.isImmune(victim.kart) then return end
+	-- AIR DODGE, opt-in per step (`airDodge = true`, or studs to override the default). A
+	-- ground-level attack must miss a kart that jumped or floated over it, but a server-stamped
+	-- effect lands off a victim list with no geometry left to test — so the step table says which
+	-- casts are ground-level rather than this guessing from the effect kind.
+	if entry.airDodge and not FRIENDLY_SAFE[entry.kind] then
+		local limit = if type(entry.airDodge) == "number" then entry.airDodge else Karts.AIR_DODGE_STUDS
+		if Karts.airHeight(victim.kart) > limit then return end
+	end
 	local fn = EFFECT[entry.kind]
 	if not fn then
 		if not warnedEffect[entry.kind] then
@@ -355,6 +364,7 @@ Runtime.registerPrim("projectile", "client", function(ctx)
 	proj.CanTouch = false
 	proj.CFrame = CFrame.lookAt(startPos, startPos + dir)
 	proj.Parent = MatchScene.vfxFolderForOwner(ctx.ownerId)
+	Threat.mark(proj, ctx.ownerId)
 
 	-- Optional authored rig riding the projectile: its launch burst fires once at spawn and
 	-- its trail rides the flight. Cloned from AbilityAssets/<id>/VFX/<projVfx>; the plain
@@ -571,6 +581,8 @@ function Runtime.compile(spec: any): any
 		Id = spec.Id, Name = spec.Name, Icon = spec.Icon, Image = spec.Image,
 		Description = spec.Description, Cooldown = spec.Cooldown, Shape = shape,
 	}
+	if spec.ActiveSeconds ~= nil then ability.ActiveSeconds = spec.ActiveSeconds end
+	if spec.ReportsFinish ~= nil then ability.ReportsFinish = spec.ReportsFinish end
 	if spec.AdminOnly ~= nil then ability.AdminOnly = spec.AdminOnly end
 	if spec.Disabled ~= nil then ability.Disabled = spec.Disabled end
 	-- Preserve an ability's public `Config` table; compile would otherwise drop it.

@@ -180,7 +180,7 @@ local enabled = false
 
 -- PC / console keybind legend: the non-obvious action keys (WASD steering is omitted — everyone knows
 -- it). Each authored row (named for its action) carries a Keybind chip + a Title; this fills both from
--- the live bind for the ACTIVE device, so a controller shows R1/L3/B and a keyboard shows ⇧/Ctrl/V.
+-- the live bind for the ACTIVE device, so a controller shows R1/L3/B and a keyboard shows SHIFT/CTRL/V.
 -- Visibility is owned by applyVisibility (kart held + non-touch + the Control Hints setting).
 --
 -- `pad` rows are the CONSOLE-only extras. A keyboard player can see their hands and knows where WASD
@@ -221,24 +221,11 @@ local function hintDevice(): string
 	return if InputMode.isGamepad() then "gamepad" else "keyboard"
 end
 
--- The legend spells the modifier keys out (icon + word) so a new player reads the key instead of guessing
--- a lone glyph; letter/named keys (V, Space) and gamepad buttons (R1…) already read fine as-is.
-local KEY_GLYPH = { LeftShift = "⇧", RightShift = "⇧", LeftControl = "⌃", RightControl = "⌃", LeftAlt = "⎇", RightAlt = "⎇" }
-local KEY_WORD = { LeftShift = "Shift", RightShift = "Shift", LeftControl = "Ctrl", RightControl = "Ctrl", LeftAlt = "Alt", RightAlt = "Alt" }
-
+-- Written out (SHIFT / R2 / L2 / R1 / R3) rather than drawn as a glyph or the engine's button artwork.
+-- Those are tiny at chip size, and the pad rows here are all triggers, shoulders and stick clicks --
+-- whose names are the SAME on every pad, unlike the face cluster where ✕○□△ vs ABXY diverge.
 local function hintKeyLabel(action: string, device: string): string
-	if device ~= "keyboard" then
-		-- Written out (R2 / L2 / R1 / R3) rather than drawn as the engine's button artwork. Those glyphs
-		-- are tiny at chip size and the four rows here are all triggers, shoulders and stick clicks --
-		-- whose names are the SAME on every pad, unlike the face cluster where ✕○□△ vs ABXY diverge.
-		return Keybinds.keyLabel(action, device)
-	end
-	local first = Keybinds.get(action, "keyboard")[1]
-	if not first then
-		return Keybinds.label(action, "keyboard")
-	end
-	local glyph = KEY_GLYPH[first.Name]
-	return if glyph then `{glyph} {KEY_WORD[first.Name]}` else first.Name
+	return Keybinds.keyLabel(action, device)
 end
 
 local function bindConsoleHints(find: (string) -> Instance?)
@@ -489,6 +476,12 @@ function InGameHud:Init()
 		if not PlayerState.isKarting() then
 			return false
 		end
+		-- ...and the zone alone is not enough while the showroom is up. The garage opened from training
+		-- keeps the Training zone (it outranks Garage), so the whole driving HUD — ability cards, touch
+		-- pad, keybind hints — stayed dealt over the podium, and the cards were live.
+		if PlayerState.isShowroom() then
+			return false
+		end
 		return hasKart() and (PlayerState.isTraining() or raceActive)
 	end
 
@@ -677,6 +670,8 @@ function InGameHud:Init()
 	end
 	device.subscribe(refreshAll)
 	kart.subscribe(refreshAll)
+	-- Its own signal, not PlayerState.Changed: opening the garage from training moves no zone.
+	PlayerState.ShowroomChanged:Connect(refreshAll)
 	-- Entering spectate, cycling to another racer, and the match ending under us all land as these two
 	-- attributes (the server owns both), so they are the whole spectate half of the composite.
 	player:GetAttributeChangedSignal(HINTS_PREF):Connect(refreshAll)

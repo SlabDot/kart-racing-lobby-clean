@@ -48,10 +48,9 @@ GarageState.selectedSkin = "Default" -- focused kart's previewed PAINT
 GarageState.selectedModelSkin = "Default" -- focused kart's previewed MODEL skin
 GarageState.subMode = "karts" -- lower pane on the KARTS tab: "karts" (stats) | "paint" (colours) | "skins" (model swaps)
 
--- card bundles the stage, the level-card nodes, the deep-link target and the `held` flag; ctaSlot the
--- authored CTA geometry. Both are tables so the modules below stay well under Luau's 200-local cap.
+-- card bundles the stage, the level-card nodes, the deep-link target and the `held` flag — one table
+-- so the modules below stay well under Luau's 200-local cap.
 GarageState.card = { bits = {} } :: { [string]: any }
-GarageState.ctaSlot = {} :: { [string]: any }
 GarageState.kartTiles = {} :: { [number]: any } -- bottom chooser rail (per-tile: btn, selectEffect, hoverBlur, isSelected, …)
 -- The rail is destroyed and rebuilt on every list change, which drops its scroll offset. These
 -- remember where each list was left so stepping into customise and back lands where you were.
@@ -82,9 +81,6 @@ GarageState.nameShadow = nil :: TextLabel?
 GarageState.rarityText = nil :: TextLabel?
 GarageState.rarityShadow = nil :: TextLabel?
 GarageState.cardGlow = nil :: UIStroke?
-GarageState.actionBtn = nil :: TextButton? -- EQUIP CTA (owned karts)
-GarageState.buyBtn = nil :: TextButton? -- BUY CTA (locked karts / abilities)
-GarageState.priceLabel = nil :: TextLabel? -- price / OWNED / EQUIPPED readout
 -- Carries authored InStock / OutStock|NoStock gradients (GarageRefresh.paintStock). The authored
 -- RestockTimer beside it is hidden at build and never bound -- the garage shows no reset clock.
 GarageState.stockLabel = nil :: TextLabel? -- InfoHolder.Stock: "In stock!" / "No stock!"

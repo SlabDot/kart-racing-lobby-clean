@@ -26,6 +26,7 @@ local Zones = require(ReplicatedStorage.Scripts.Zones)
 local DisplayName = require(ReplicatedStorage.Scripts.DisplayName)
 local PlayerCard = require(ReplicatedStorage.Scripts.PlayerCard)
 local Log = require(ReplicatedStorage.Scripts.Log)
+local IconConfig = require(ReplicatedStorage.Config.IconConfig)
 
 local Controllers = script:FindFirstAncestor("Controllers")
 local SharedUI = Controllers:WaitForChild("Shared")
@@ -431,7 +432,9 @@ local function bindCard(card: Frame)
 			-- the server — "your party is full" is its answer to give, and it knows the real seat count.
 			local why = if partyFull then nil else PartyController.busyWhy(entry.userId)
 			if why then
-				Notice.fail("Party", `{DisplayName.clip(entry.displayName)} is {PartyController.busyLine(why)}`)
+				Notice.fail("Party", `{DisplayName.clip(entry.displayName)} is {PartyController.busyLine(why)}`, {
+					icon = `rbxthumb://type=AvatarHeadShot&id={entry.userId}&w=150&h=150`,
+				})
 				return
 			end
 			Network:FireServer("PartyInviteRequest", { targetUserId = entry.userId })
@@ -1036,7 +1039,7 @@ function InviteFriendsController:Init()
 	-- picker round trip is `returnToPlay` above instead.
 	MenuManager.register(MENU_ID, {
 		group = "panel",
-		roots = { panel :: GuiObject, scrim :: GuiObject },
+		roots = { panel :: Instance, scrim :: Instance },
 		modal = true,
 		freeze = false,
 		label = "Invite Friends",
@@ -1087,7 +1090,7 @@ function InviteFriendsController:Start()
 
 	Network.OnClientEvent("DuelChallengeResult"):Connect(function(payload)
 		if type(payload) == "table" and payload.state == "declined" and MenuManager.isOpen(MENU_ID) then
-			Notice.fail(`{payload.name or "They"} declined your 1v1`)
+			Notice.fail("1v1 declined", `{payload.name or "They"} turned it down`, { icon = IconConfig.FLAG })
 		end
 	end)
 end

@@ -121,6 +121,11 @@ export type KartState = {
 	-- + accelerate mid-flight. nil = throttle/brake-inert air physics. 1.0 ≈ ground.
 	airControl: number?,
 	airControlUntil: number?,
+	-- Horizontal speed the air-control window must not bleed below (BalloonBoost): an ability
+	-- that lifts the kart is an escape, not a tax on momentum. Braking still slows you. nil =
+	-- the plain BaseTopSpeed envelope with its idle bleed. Until auto-clears both.
+	airSpeedFloor: number?,
+	airSpeedFloorUntil: number?,
 	-- Hint that this airborne window is intentional (Jump, BalloonBoost) so the
 	-- camera tracks altitude tightly instead of holding ground level.
 	cameraFollowAirUntil: number?,

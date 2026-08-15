@@ -5,6 +5,8 @@
 	VoltDropService places and pays them, VoltPickupController animates them.
 ]]
 
+local MapConfig = require(script.Parent.MapConfig)
+
 local VoltDropConfig = {}
 
 -- Under ReplicatedStorage.Assets.Templates. VoltVfx is the bolt WITH its sparkle emitters; the older
@@ -52,6 +54,90 @@ VoltDropConfig.Rush = table.freeze({
 	MaxVolts = 1,
 	Weekdays = {} :: { number }, -- 1 = Sunday … 7 = Saturday, UTC
 	Dates = {} :: { string }, -- "MM-DD", UTC
+})
+
+-- WHERE a drop lands. An anchor place scatters in a ring around a part authored in Studio; a map
+-- place follows the racing line of every live map, narrowed to one map when MapName is set. Every
+-- map name in MapConfig is a place of its own ("desert"), and `all` is the lot at once.
+export type Place = {
+	Label: string,
+	Anchors: { string }?, -- searched by name anywhere under Workspace
+	Radius: number?, -- studs around the anchor
+	Count: number?, -- default when the caller names no number
+	Maps: boolean?,
+	MapName: string?,
+	Here: boolean?, -- around the caller; the only place a global event can't use
+	Includes: { string }?,
+}
+
+VoltDropConfig.Places = {
+	lobby = { Label = "Lobby", Anchors = { "LobbySpawnLocation", "SpawnLocation" }, Radius = 110, Count = 40 },
+	training = { Label = "Training area", Anchors = { "TrainingSpawn" }, Radius = 150, Count = 40 },
+	maps = { Label = "Race maps", Maps = true },
+	here = { Label = "Around you", Here = true },
+	all = { Label = "Everywhere", Includes = { "lobby", "training", "maps" } },
+} :: { [string]: Place }
+
+VoltDropConfig.PlaceAliases = {
+	map = "maps", track = "maps", tracks = "maps", race = "maps", races = "maps",
+	train = "training", trainingarea = "training",
+	me = "here", front = "here",
+	hub = "lobby",
+	everywhere = "all", world = "all",
+}
+
+-- "desert" / "Lobby" / "maps" -> canonical key + spec. nil when the word names nothing.
+function VoltDropConfig.place(word: string?): (string?, Place?)
+	if not word or word == "" then
+		return nil, nil
+	end
+	local key = string.lower(word)
+	key = VoltDropConfig.PlaceAliases[key] or key
+	local spec = VoltDropConfig.Places[key]
+	if spec then
+		return key, spec
+	end
+	for _, name in MapConfig.GetAll() do
+		if string.lower(name) == key then
+			return key, { Label = name, Maps = true, MapName = name }
+		end
+	end
+	return nil, nil
+end
+
+-- Every place word a command will accept, for help text.
+function VoltDropConfig.placeNames(): { string }
+	local out = {}
+	for key in VoltDropConfig.Places do
+		table.insert(out, key)
+	end
+	for _, name in MapConfig.GetAll() do
+		table.insert(out, string.lower(name))
+	end
+	table.sort(out)
+	return out
+end
+
+-- The GLOBAL drop: one admin arms it and EVERY live server scatters the named place, restocking it
+-- until the clock runs out. Broadcast reaches the servers running now; the store is what a server
+-- booted mid-event reads, so a fresh server joins an event already in progress instead of sitting
+-- the rest of it out.
+VoltDropConfig.Event = table.freeze({
+	Topic = "VoltDropEvent",
+	Store = "VoltDropEvent",
+	Key = "Active",
+	-- Workspace attributes, so a client (the admin panel) can see the event without a remote of its
+	-- own: the running place and when it ends, both absent when nothing is on.
+	Attr = "VoltEvent",
+	EndsAttr = "VoltEventEnds",
+	DefaultMinutes = 15,
+	MaxMinutes = 12 * 60,
+	Count = 40, -- kept alive per place, per server
+	MinVolts = 1,
+	MaxVolts = 1,
+	Tick = 10, -- housekeeping period
+	Refresh = 60, -- restock a place this often
+	PollSeconds = 120, -- re-read the store; Broadcast is the fast path, this is the safety net
 })
 
 -- Client animation. The pop is what sells a drop landing: a pickup grows from nothing, overshoots,

@@ -90,7 +90,12 @@ export type MenuDef = {
 	-- this menu has closed -- the panel that reappears in the lobby with its close button dead, because
 	-- the registry has it flagged shut and close() early-returns. Any menu driving an unregistered
 	-- (whitelist-only) node wants this; it is a no-op for one whose visibility a UI.Huds policy owns.
-	roots: { GuiObject }?,
+	-- Name whatever UI reasons about as a UNIT: a Frame inside a container, but the ScreenGui itself for
+	-- a menu that owns one (the garage). Claiming the Frame inside a screen the pass switches off whole
+	-- leaves the screen unclaimed, which is the half that gets handed back.
+	-- A menu whose screen is only found later (an authored one behind a UI.wait) registers without it
+	-- and calls addRoots when it lands.
+	roots: { Instance }?,
 	-- Freeze the character while open (default TRUE — a menu is normally a "stop and look" state).
 	-- Set false for overlays you should be able to walk around behind, e.g. Settings.
 	freeze: boolean?,
@@ -122,12 +127,27 @@ local openStack: { string } = {} -- most-recent-open last (CLOSE_KEY closes the 
 -- Fired for every open AND close, whoever caused it. A menu can be reached from the hotbar, a world
 -- prompt, a keybind or a grouped peer's exclusivity close, so anything deriving state from "is this
 -- panel up" (the hotbar's unread notifications) has to hear it here rather than off one entry point.
-local observers: { (id: string, open: boolean) -> () } = {}
+-- `silent` is the third argument and carries WHY: false is the player dismissing this panel, true is a
+-- close they did not ask for (a grouped peer swapping it out, closeAll on the way into a race). An
+-- observer that OPENS something back must gate on it -- the shop and the garage each reopen the other
+-- when a detour ends, and answering a teardown that way put both of them up inside training.
+local observers: { (id: string, open: boolean, silent: boolean) -> () } = {}
 local pendingCloses = 0 -- async teardowns still in flight (see MenuDef.async)
 
 local function playerGui(): PlayerGui?
 	local lp = Players.LocalPlayer
 	return lp and lp:FindFirstChildOfClass("PlayerGui")
+end
+
+-- Tell UI this node's visibility follows this menu's open flag. Asked at RESTORE time, not now, so it
+-- always reflects the CURRENT state: without it an exclusive context that blanked the node on its way
+-- past switches it back on when it clears, over whatever is on screen by then, with the registry
+-- reading it as closed (see UI.own).
+local function claim(id: string, node: Instance?)
+	UI.own(node, function()
+		local e = entries[id]
+		return e ~= nil and e.open
+	end)
 end
 
 -- For `build` menus: create the ScreenGui on first open and run the build fn once.
@@ -149,6 +169,7 @@ local function ensureBuilt(id: string, entry: Entry)
 	gui.Enabled = false
 	gui.Parent = pg
 	entry.gui = gui
+	claim(id, gui) -- our own screen is a unit of its own to the exclusive pass; unclaimed it comes back
 	local ok, err = pcall(entry.def.build, gui)
 	if not ok then
 		warn(string.format("[MenuManager] build for %q errored: %s", id, tostring(err)))
@@ -590,7 +611,7 @@ local function setOpen(id: string, open: boolean, silent: boolean?)
 	settle()
 
 	for _, fn in observers do
-		task.spawn(fn, id, open)
+		task.spawn(fn, id, open, silent == true)
 	end
 end
 
@@ -605,11 +626,20 @@ function MenuManager.register(id: string, def: MenuDef)
 	else
 		entries[id] = { def = def, open = false, gui = nil, built = false }
 	end
-	-- Asked at restore time, not now, so it always reflects the CURRENT open state.
 	for _, root in def.roots or {} do
-		UI.own(root, function()
+		claim(id, root)
+	end
+	-- A setOpen menu with nothing claimed is invisible to UI's restore pass, which is the difference
+	-- between a panel that stays shut when a match blanks it and one that reappears over the race. Asked
+	-- late because an authored screen can arrive behind a UI.wait long after Init (see addRoots).
+	if not (def.roots or def.build) then
+		task.delay(20, function()
 			local e = entries[id]
-			return e ~= nil and e.open
+			if e and not e.def.roots then
+				warn(string.format(
+					"[MenuManager] %q declares no roots — UI can hand its panel back after it closes (see MenuDef.roots)",
+					id))
+			end
 		end)
 	end
 	if def.key then
@@ -637,6 +667,28 @@ function MenuManager.unregister(id: string)
 	entries[id] = nil
 end
 
+-- Declare a root after registration, for a menu whose screen is authored and only resolves later (the
+-- garage waits on KartsGarage). Registering without one and never adding it is the leak MenuDef.roots
+-- describes; this is how a late-bound screen closes that hole without holding up its registration.
+function MenuManager.addRoots(id: string, roots: { Instance })
+	local entry = entries[id]
+	if not entry then
+		warn(string.format("[MenuManager] addRoots for unknown menu %q", id))
+		return
+	end
+	local list = entry.def.roots
+	if not list then
+		list = {}
+		entry.def.roots = list
+	end
+	for _, root in roots do
+		if not table.find(list :: { Instance }, root) then
+			table.insert(list :: { Instance }, root)
+		end
+		claim(id, root)
+	end
+end
+
 function MenuManager.open(id: string)
 	setOpen(id, true)
 end
@@ -649,7 +701,7 @@ function MenuManager.toggle(id: string)
 	local entry = entries[id]
 	setOpen(id, not (entry and entry.open))
 end
-function MenuManager.observe(fn: (id: string, open: boolean) -> ()): () -> ()
+function MenuManager.observe(fn: (id: string, open: boolean, silent: boolean) -> ()): () -> ()
 	table.insert(observers, fn)
 	return function()
 		local idx = table.find(observers, fn)
@@ -657,6 +709,13 @@ function MenuManager.observe(fn: (id: string, open: boolean) -> ()): () -> ()
 			table.remove(observers, idx)
 		end
 	end
+end
+
+-- Yields until every async teardown has reported back (MenuDef.async). Grouped opens do this for
+-- themselves; this is for a screen that is NOT a menu and would otherwise rise into a panel's fade —
+-- the training ability picker opening through the garage's.
+function MenuManager.awaitPending()
+	awaitPending()
 end
 
 function MenuManager.isOpen(id: string): boolean
@@ -672,7 +731,7 @@ end
 -- Where a menu's content lives, for anything that has to reach INTO an open panel — gamepad
 -- navigation picking a button to select. Declared `roots` first (the accurate answer); a `build`
 -- menu's manager-owned ScreenGui otherwise.
-function MenuManager.rootsOf(id: string): { GuiObject }
+function MenuManager.rootsOf(id: string): { Instance }
 	local entry = entries[id]
 	if not entry then
 		return {}
@@ -701,11 +760,22 @@ function MenuManager.groupOpen(group: string): boolean
 	end
 	return false
 end
+-- Every menu that is up, most-recently-opened first.
+function MenuManager.openIds(): { string }
+	local out = table.clone(openStack)
+	table.sort(out) -- callers report this; a stable order reads the same every time
+	return out
+end
+
 -- Both are teardowns driven by something other than the player (a zone change, a match starting), so
 -- they close silently — a cue here would fire out of nowhere with no panel in front of you.
+-- Top of the stack down, so a layered child is dismissed before the panel it was sitting on rather
+-- than being swept along by it: the peer pass inside setOpen is exclusivity, not teardown order, and
+-- what it takes with it depends on which key `entries` happened to hand out first.
 function MenuManager.closeAll()
-	for id in entries do
-		setOpen(id, false, true)
+	local stack = table.clone(openStack)
+	for i = #stack, 1, -1 do
+		setOpen(stack[i], false, true)
 	end
 end
 function MenuManager.closeGroup(group: string)

@@ -33,12 +33,14 @@ local Players = game:GetService("Players")
 local Karts = require(script.Parent:WaitForChild("Karts"))
 local MatchScene = require(script.Parent.Parent.Parent:WaitForChild("MatchScene"))
 local Assets = require(script.Parent:WaitForChild("Assets"))
+local Threat = require(script.Parent:WaitForChild("Threat"))
 local VFX = require(script.Parent:WaitForChild("VFX"))
 local Traps = require(script.Parent:WaitForChild("Traps"))
 local Effects = require(script.Parent:WaitForChild("Effects"))
 local Scope = require(script.Parent:WaitForChild("Scope"))
 local Targeting = require(script.Parent:WaitForChild("Targeting"))
 local Mockups = require(script.Parent:WaitForChild("Mockups"))
+local Network = require(script.Parent.Parent.Parent:WaitForChild("Network"))
 
 local CONFIG = {
 	-- Targeting
@@ -48,7 +50,7 @@ local CONFIG = {
 	-- Armed launcher: ShotCount rockets, auto-fired at the nearest enemy in range then
 	-- reloaded. Ends when ammo runs out (RigLingerSec after the last shot) or after
 	-- MaxArmedSeconds if no enemy ever comes into range.
-	ShotCount = 3, -- rockets loaded per activation
+	ShotCount = 2, -- rockets loaded per activation
 	ReloadSec = 1.3, -- minimum time between launches (normal aimed cadence)
 	FireRangeStuds = 190, -- fire at any enemy within this range (any direction)
 	MaxArmedSeconds = 20, -- safety: despawn the rig if it never spends its ammo
@@ -93,32 +95,43 @@ local CONFIG = {
 	WeaveRateHz = 3.2, -- swings per second
 	WeaveRampSeconds = 0.25, -- ease-in before the weave reaches full amplitude
 	ArmingDistanceStuds = 13, -- within this of the target, detonate at closest approach
+	-- ROAD LEVEL. The homing used to chase the target's full 3D position, so a rocket simply
+	-- followed you up a jump. The aim point is clamped to just above the road UNDER the target
+	-- instead: jump (or float on balloons) and the rocket passes beneath you.
+	AimRoadLiftStuds = 4, -- how high above the road the aim point rides
+	BlastRiseStuds = 10, -- a kart this far above the detonation is over the blast, not in it
 	MissileSpawnUpStuds = 0, -- spawn right at the muzzle (where the loaded rocket sits)
 	MaxFlightSeconds = 18, -- detonate in place if it never reaches anyone
 	MaxRangeStuds = 700, -- detonate if it flies this far without a hit
 
-	-- Proximity fuse + blast. Sized to the training explosive barrels
-	-- (InteractiblePropService): a rocket that connects should throw you, spin you and take
-	-- the wheel off you, not nick your momentum. The old numbers were cut when the drift/air
-	-- salvo landed, but the one-shot effect channels stamp rather than accumulate (fling/
-	-- tumble/stun all overwrite on a fresh Until), so three simultaneous hits land as one --
-	-- the salvo was never the multiplier it looked like.
+	-- Proximity fuse + blast. A hit costs you SPEED, not the corner: a light shove off the
+	-- blast plus a ceiling on your pace. No spin and no input loss -- being tumbled and stunned made a
+	-- single rocket decide the race, and it read as a physics glitch besides.
 	ProximityFuseStuds = 6, -- detonate when this close to a kart
 	ExplosionRadiusStuds = 34,
 	ExplosionPeakStuds = 34,
-	HitSlowFactor = 0.85, -- cap forward speed to 85% on hit (1 = no slow)
-	HitSlowSeconds = 0.7, -- ...for this long
+	-- TWO SEPARATE CHANNELS, and picking the wrong one is what made a hit read as a wall. `slow`
+	-- MULTIPLIES ground velocity every tick, so ANY factor under 1 compounds against the
+	-- integrator and settles a driving kart at a standstill however gentle the number looks --
+	-- it is a pin, not a slow, which is exactly why the Tank's shell overrides it. A CAP just
+	-- holds a ceiling: you keep driving, you just can't keep up. The rocket wants the cap.
+	HitCapFactor = 0.65, -- hold forward speed under 65% of the victim's OWN top speed (1 = no cap)
+	HitCapSeconds = 1.5,
+	-- Per-tick multiply, so how hard it bites is a CURVE, not a percentage: 0.6 is a dead stop
+	-- inside a tick, 0.995 is ~26%/sec of drag the engine can partly fight back against, which is
+	-- the "bleed off, don't brake" the ceiling above wants under it. 1 = off. Above 1 ACCELERATES.
+	HitSlowFactor = 0.995,
+	HitSlowSeconds = 1.5, -- runs with the cap so the bleed and the ceiling lift together
 	-- Impact shove. Effects.knockback does nothing to a grounded kart (GroundedStep
 	-- zeroes airHorizontalVel each tick), so use a fling: the hop makes the kart briefly
 	-- airborne so the outward shove lands. Set both to 0 for none.
-	HitShoveOutStudsSec = 48, -- outward shove
-	HitHopUpStudsSec = 58, -- the hop is most of the launch, not just a ground-clearance nudge
-	-- Spin + control loss, the other half of what makes a barrel read as an explosion rather
-	-- than a bump. Stun halves velocity per tick AND zeroes input, so it's the real "you lost
-	-- this corner"; tumble is the visual. Any of the three at 0 skips that channel.
-	HitTumbleRateDeg = 540,
-	HitTumbleSeconds = 1.5,
-	HitStunSeconds = 0.6,
+	HitShoveOutStudsSec = 16, -- outward shove
+	HitHopUpStudsSec = 12, -- just enough hop for the shove to register, not a launch
+	-- Spin + control loss. Both OFF: a rocket nudges and slows, it doesn't take the wheel
+	-- off you. Any of the three at 0 skips that channel.
+	HitTumbleRateDeg = 0,
+	HitTumbleSeconds = 0,
+	HitStunSeconds = 0,
 
 	BoomColor = Color3.fromRGB(255, 140, 30),
 	BoomCore = Color3.fromRGB(255, 90, 30),
@@ -192,11 +205,21 @@ local CONFIG = {
 	LauncherShoulderOffset = CFrame.new(0, 1.1, -1.5) * CFrame.Angles(0, 0, 0), -- X = shoulder (0 = centered), Z = fore/aft (−Z = ahead)
 	LauncherYawOffsetDeg = 90, -- spin the launcher if its barrel axis is off (try 90 / -90 / 180)
 
-	Cooldown = 16.0,
+	-- 22 + the ~3s charged for a launcher spent at its normal cadence = the 25s wait this is tuned for.
+	-- A cast that never finds a target and times out pays more, which is the point of charging it.
+	Cooldown = 22.0,
 }
 
 local RocketLauncher = {}
 RocketLauncher.CONFIG = CONFIG
+
+-- Longest a launcher can stay on the kart: armed to the safety timeout, then the last round clearing
+-- the tube, the gunner's get-out and its ragdoll. The cooldown is booked from here and pulled forward
+-- to the real ending by reportFinished, so a normal cast (rockets spent in a few seconds) doesn't pay
+-- for the timeout it never hit.
+function RocketLauncher.activeSeconds(): number
+	return CONFIG.MaxArmedSeconds + CONFIG.RigLingerSec + CONFIG.BailAfterSec + CONFIG.RagdollLingerSec
+end
 
 -- Values the reusable Mockups.dartMissile fallback needs (was CONFIG-coupled).
 local MISSILE_OPTS = {
@@ -401,7 +424,16 @@ end
 local function blastKart(kart: Model, detonationPos: Vector3, C: { [string]: any })
 	local body = Karts.getBody(kart)
 	if not body then return end
-	Effects.slow(kart, C.HitSlowFactor, C.HitSlowSeconds)
+	-- Airborne over the boom: the blast is 34 studs wide, so without this the rocket you jumped
+	-- clean over still caught you on the way past.
+	local pos = Karts.getPos(kart) or body.Position
+	if (pos.Y - detonationPos.Y) > C.BlastRiseStuds then return end
+	if (C.HitCapFactor or 1) < 1 then
+		Effects.speedCap(kart, C.HitCapFactor, C.HitCapSeconds or 1.5)
+	end
+	if (C.HitSlowFactor or 1) < 1 then
+		Effects.slow(kart, C.HitSlowFactor, C.HitSlowSeconds)
+	end
 	if C.HitShoveOutStudsSec > 0 or C.HitHopUpStudsSec > 0 then
 		local away = (Karts.getPos(kart) or body.Position) - detonationPos
 		local flat = Vector3.new(away.X, 0, away.Z)
@@ -493,6 +525,17 @@ local function noTargetDir(launcherKart: Model): Vector3
 	return CFrame.Angles(0, math.rad(CONFIG.NoTargetYawOffsetDeg), 0):VectorToWorldSpace(flat)
 end
 
+-- Where the missile aims: the target's XZ, but never higher than AimRoadLiftStuds over the road
+-- beneath it. See the CONFIG note — this is what makes a jump a real dodge instead of the homing
+-- politely following the kart into the air.
+local function roadLevelAim(kart: Model?, C: { [string]: any }): Vector3?
+	local pos = Karts.getPos(kart)
+	if not pos then return nil end
+	local road = Karts.roadY(kart)
+	if not road then return pos end
+	return Vector3.new(pos.X, math.min(pos.Y, road + C.AimRoadLiftStuds), pos.Z)
+end
+
 -- Is this kart the local viewer's own? Rockets run client-locally on every client, so this is
 -- all the filtering the "!!" warning needs: only the targeted player's client builds one.
 local function isLocalKart(kart: Model?): boolean
@@ -504,7 +547,11 @@ end
 
 -- Floating "!!" over an inbound rocket, parented to the projectile so it rides along (the
 -- missile is CFrame-driven, same as TNTDrop's fuse label). Pulses so it reads as urgent.
-local function attachWarning(proj: BasePart): TextLabel
+local function attachWarning(proj: BasePart, ownerId: number?): TextLabel
+	-- The same moment, for the off-screen readout: this is where the game already knows a missile is
+	-- aimed at THIS player, and the "!!" can only be read once the rocket is in shot.
+	Threat.mark(proj, ownerId)
+
 	local gui = Instance.new("BillboardGui")
 	gui.Name = "RocketWarning"
 	gui.Size = UDim2.fromOffset(CONFIG.WarnSizePx.X, CONFIG.WarnSizePx.Y)
@@ -643,14 +690,14 @@ local function fireMissile(ownerId: number, launcherKart: Model, startCF: CFrame
 	-- Warn the racer being shot at, and only them. Re-checked on re-acquire below, so a missile
 	-- that switches onto you mid-flight still announces itself.
 	local warned = isLocalKart(lockedKart)
-	if warned then attachWarning(proj) end
+	if warned then attachWarning(proj, ownerId) end
 
 	local pos = startCF.Position + Vector3.new(0, C.MissileSpawnUpStuds, 0)
 	-- Launch straight at the target, not along the muzzle's facing (else it U-turns via
 	-- the capped homing). No target -> a clean kart-relative direction (noTargetDir).
 	local dir = noTargetDir(launcherKart)
 	do
-		local tb = Karts.getPos(initialTarget)
+		local tb = roadLevelAim(initialTarget, C)
 		if tb then
 			local toTarget = tb - pos
 			if toTarget.Magnitude > 1e-3 then dir = toTarget.Unit end
@@ -715,13 +762,13 @@ local function fireMissile(ownerId: number, launcherKart: Model, startCF: CFrame
 			lockedKart = if nearest then nearest.kart else nil
 			if not warned and isLocalKart(lockedKart) then
 				warned = true
-				attachWarning(proj)
+				attachWarning(proj, ownerId)
 			end
 		end
 
 		-- Steer toward the biased aim point (capped turn rate so it arcs, leaving
 		-- room to dodge).
-		local targetPos = Karts.getPos(lockedKart)
+		local targetPos = roadLevelAim(lockedKart, C)
 		if targetPos then
 			local want = (targetPos + aimBias - pos)
 			if want.Magnitude > 1e-3 then
@@ -1024,6 +1071,18 @@ end
 -- `forcedTarget`: a victim named by the cast (AbilityService.forceActivate's ctx.forcedVictimId).
 -- Every rocket locks onto it and the range gate is skipped, so a scripted shot chases its victim
 -- instead of whoever happens to be nearest the gunner.
+-- The launcher's recharge starts when the gunner is GONE, not when the button was pressed, and only
+-- this machine knows when that is (the rig is simulated per-client). The caster tells the server;
+-- every other client's copy stays quiet. See AbilityService.reportFinished — a report can only bring
+-- the recharge forward from the worst case already booked at cast.
+local function reportFinished(ownerId: number)
+	local me = Players.LocalPlayer
+	if not (RunService:IsClient() and me and me.UserId == ownerId) then return end
+	task.spawn(function()
+		Network:FireServer("AbilityFinished", "Rocket")
+	end)
+end
+
 local function armLauncher(ownerId: number, launcherKart: Model, rig: Model, body: BasePart, token: number, salvo: boolean, forcedTarget: Model?)
 	local scope = Scope.new()
 	scope:Add(rig) -- despawn the rig when the session ends
@@ -1049,6 +1108,7 @@ local function armLauncher(ownerId: number, launcherKart: Model, rig: Model, bod
 		if ended then return end
 		ended = true
 		scope:Clean()
+		reportFinished(ownerId)
 	end
 
 	-- Ammo spent: play ShootEnd, then partway through, bail the gunner off the kart,

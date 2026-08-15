@@ -2,12 +2,13 @@
 --@title: TasksPanelController
 --[[@description:
 	Drives the authored StarterGui.LobbyUI.Quests panel — the quest board behind the hotbar's Quests
-	button. One scrolling list holding two kinds of row: today's dailies (QuestConfig.Pool, rolled into
-	the profile by QuestService), then the lifetime ladders (QuestConfig.Achievements).
+	button. Two authored sections under one scroller: the "Daily Quests" block (`Main.Tasks`, three
+	fixed cards mirroring the always-on task strip) and the "Achievements" list of lifetime ladders
+	(`Main.Quest` rows, cloned from the authored template).
 
-	A ladder contributes ONE row — the step the player is on — so 26 steps take 7 rows and finishing
-	"Win 3 races" turns that row into "Win 5 races" instead of adding another. A finished ladder drops
-	out entirely.
+	An achievement contributes ONE row — the step the player is on — so 64 steps take 9 rows and
+	finishing "Win 3 races" turns that row into "Win 6 races" instead of adding another. A finished
+	ladder drops out entirely; the endless ones never finish.
 
 	Everything is read off the replicated profile; nothing here asks the server. Both tiers auto-claim
 	server-side, so there is no claim button — a completion arrives as a data change.
@@ -17,6 +18,9 @@
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local QuestConfig = require(ReplicatedStorage.Config.QuestConfig)
+local IconConfig = require(ReplicatedStorage.Config.IconConfig)
+local ItemConfig = require(ReplicatedStorage.Config.ItemConfig)
+local Format = require(ReplicatedStorage.Scripts.Format)
 
 local Controllers = script:FindFirstAncestor("Controllers")
 local SharedUI = Controllers:WaitForChild("Shared")
@@ -24,20 +28,34 @@ local UIAnim = require(SharedUI:WaitForChild("UIAnim"))
 local HudScale = require(SharedUI:WaitForChild("HudScale"))
 local MenuManager = require(SharedUI:WaitForChild("MenuManager"))
 local UI = require(SharedUI:WaitForChild("UI"))
+local ShadowText = require(SharedUI:WaitForChild("ShadowText"))
 local DataController = require(Controllers:WaitForChild("DataController"))
+local SprayPreview = require(Controllers:WaitForChild("Lobby"):WaitForChild("Garage"):WaitForChild("SprayPreview"))
 
 local TasksPanelController = {}
 
 local MENU_ID = "Quests"
 
--- The art ships a spacer pinned to the bottom of the list; rows have to sort ABOVE it.
-local SPACER = "PaddingBottom"
+-- The authored list is a fixed spine — padding, the two section headers and the daily block are all
+-- siblings of the ladder rows, so only frames named LADDER_ROW may be cloned or destroyed.
+local LADDER_ROW = "Quest"
+local DAILY_BLOCK = "Tasks"
+local HEADER = "BundlesText"
+-- Ladder rows sort after the "Achievements" header (LayoutOrder -1) and before PaddingBottom; every row
+-- needs a DISTINCT order, since the clones all share one name and ties fall back to it.
+local LADDER_ORDER = 0
 local ROW_STAGGER = 0.045
+local DONE_GLOW = Color3.fromRGB(120, 226, 150)
 
 local main: Frame?
 local list: ScrollingFrame?
 local rowTemplate: Frame?
 local rows: { Frame } = {}
+local dailyCards: { Frame } = {}
+local dailyBlock: GuiObject?
+local dailyHeader: GuiObject?
+local ladderHeader: GuiObject?
+local timerLabel: TextLabel?
 local open = false
 
 local function pathTo(root: Instance?, ...): any
@@ -61,6 +79,8 @@ type Row = {
 	target: number,
 	volts: number,
 	spray: string?,
+	crate: string?,
+	crateQty: number?,
 	claimed: boolean,
 }
 
@@ -99,8 +119,8 @@ local function dailyRows(): { Row }
 		local done = claimed[id] == true
 		table.insert(out, {
 			key = id,
-			title = quest.desc,
-			image = quest.image,
+			title = QuestConfig.objective(quest),
+			image = QuestConfig.iconFor(quest),
 			have = if done then quest.target else math.min(quest.target, tonumber(progress[id]) or 0),
 			target = quest.target,
 			volts = quest.volts,
@@ -121,12 +141,14 @@ local function ladderRows(): { Row }
 		end
 		table.insert(out, {
 			key = QuestConfig.tierId(ladder, tier),
-			title = QuestConfig.ladderTitle(ladder, tier),
-			image = ladder.image,
+			title = QuestConfig.objective(ladder),
+			image = QuestConfig.iconFor(ladder),
 			have = math.min(tier.target, lifetimeOf(ladder.stat)),
 			target = tier.target,
 			volts = tier.volts,
 			spray = tier.spray,
+			crate = tier.crate,
+			crateQty = tier.crateQty,
 			-- A claimed step is never the next one, so a ladder row is always live.
 			claimed = false,
 		})
@@ -174,15 +196,117 @@ end
 -- already claimed is the only way to tell a real completion from a repaint.
 local claimedSeen: { [string]: boolean } = {}
 
-local function dressRow(card: Frame, row: Row, animate: boolean?)
-	local title = card:FindFirstChild("Title")
-	if title and title:IsA("TextLabel") then
-		title.Text = row.title
+local function setText(node: Instance?, text: string)
+	if node and node:IsA("TextLabel") then
+		node.Text = text
 	end
-	local count = card:FindFirstChild("Progress")
-	if count and count:IsA("TextLabel") then
-		count.Text = `{row.have}/{row.target}`
+end
+
+-- What the reward chip shows. The authored label under it is a drop CHANCE; these rewards are certain,
+-- so it carries what you GET instead. A `spray` is drawn as the can rather than an image.
+type Prize = { text: string, image: string?, spray: string? }
+
+-- ONE chip per row, which is why a step pays one thing (QuestConfig, "one reward per step"). The order
+-- below is the tie-break if that ever stops holding: the spray or the wheel is what a step is remembered
+-- as. There is no room for a second chip — the art puts the progress counter immediately left of it.
+local WHEEL_TEXT: { [string]: string } = {
+	crate_basic = "Wheel",
+	crate_gold = "Gold Wheel",
+}
+
+local function prizeOf(row: Row): Prize?
+	if row.spray then
+		return { text = row.spray, spray = row.spray }
 	end
+	local crate = if row.crate then ItemConfig.get(row.crate) else nil
+	if crate then
+		local qty = math.max(1, row.crateQty or 1)
+		local name = WHEEL_TEXT[row.crate :: string] or crate.name
+		return { text = if qty > 1 then `×{qty} {name}` else name, image = crate.image }
+	end
+	if row.volts > 0 then
+		return { text = `+{Format.comma(row.volts)}`, image = IconConfig.VOLTS }
+	end
+	return nil
+end
+
+-- A spray shows as the CAN, the same SprayPreview viewport the garage tiles and the wheel shop mount:
+-- a paint's Pattern is a tiling wrap meant to be seen stretched over a kart, and at chip size it reads
+-- as anonymous noise. Which can is mounted is remembered on the chip, because a row is reused across
+-- repaints and rebuilding the viewport every data change would rebuild it several times a race.
+local SPRAY_ATTR = "SprayShown"
+
+local function dressChip(chip: Instance?, prize: Prize?)
+	if not (chip and chip:IsA("GuiObject")) then
+		return
+	end
+	chip.Visible = prize ~= nil
+	if not prize then
+		return
+	end
+	setText(chip:FindFirstChild("Chance"), prize.text)
+
+	local holder = chip:FindFirstChild("Main")
+	if not (holder and holder:IsA("GuiObject")) then
+		return
+	end
+	local icon = holder:FindFirstChild("AbilityIcon")
+	local shown = chip:GetAttribute(SPRAY_ATTR)
+	if prize.spray then
+		if shown ~= prize.spray then
+			chip:SetAttribute(SPRAY_ATTR, prize.spray)
+			SprayPreview.mount(holder, prize.spray)
+		end
+		-- The can IS the icon; the flat art underneath would show through it.
+		if icon and icon:IsA("GuiObject") then
+			icon.Visible = false
+		end
+		return
+	end
+	chip:SetAttribute(SPRAY_ATTR, nil)
+	-- Unconditional, not gated on the attribute: the second chip is cloned off the first, which may
+	-- have had a can mounted at the time, and that copy comes over with no attribute to remember it by.
+	local can = holder:FindFirstChildOfClass("ViewportFrame")
+	if can then
+		can:Destroy()
+	end
+	if icon and icon:IsA("ImageLabel") then
+		icon.Visible = true
+		icon.Image = prize.image or IconConfig.VOLTS
+	end
+end
+
+-- A completion arrives as a data change (auto-claim), so the only way to tell a real one from a
+-- repaint of an already-done quest is remembering what was claimed last pass.
+local function celebrate(node: GuiObject?, row: Row, animate: boolean?): boolean
+	local flip = row.claimed and not claimedSeen[row.key]
+	claimedSeen[row.key] = row.claimed
+	if flip and animate and node then
+		UIAnim.punch(node, 1.45)
+		UIAnim.flash(node, Color3.fromRGB(255, 214, 110))
+		-- No sound: the always-on task strip owns the completion cue and this panel sits over it.
+	end
+	return flip
+end
+
+local function countText(row: Row): string
+	return `{Format.comma(row.have)}/{Format.comma(row.target)}`
+end
+
+-- `spare` is the art's second chip, authored for a two-reward look this deliberately does not use.
+local function dressPrize(host: Instance?, name: string, spare: string, row: Row): GuiObject?
+	local chip = host and host:FindFirstChild(name)
+	dressChip(chip, prizeOf(row))
+	local extra = host and host:FindFirstChild(spare)
+	if extra and extra:IsA("GuiObject") then
+		extra.Visible = false
+	end
+	return if chip and chip:IsA("GuiObject") then chip else nil
+end
+
+local function dressLadder(card: Frame, row: Row, animate: boolean?)
+	setText(card:FindFirstChild("Title"), row.title)
+	setText(card:FindFirstChild("Progress"), countText(row))
 	setFill(card:FindFirstChild("ProgressBar"), if row.target > 0 then row.have / row.target else 0, animate)
 
 	-- Blank keeps whatever the art ships, so a quest with no id yet just wears the authored icon.
@@ -191,46 +315,89 @@ local function dressRow(card: Frame, row: Row, animate: boolean?)
 		icon.Image = row.image
 	end
 
-	-- The reward chip. Its authored label is a drop CHANCE; these rewards are certain, so it carries
-	-- what you get instead — the spray when there is one, since that is the part worth crossing the
-	-- room for, and the Volts otherwise.
-	local chip = pathTo(card, "Rewards", "Ability")
-	local chance = chip and chip:FindFirstChild("Chance")
-	if chance and chance:IsA("TextLabel") then
-		chance.Text = if row.spray then row.spray else `+{row.volts}`
-	end
+	celebrate(dressPrize(card:FindFirstChild("Rewards"), "Ability", "Reward2", row), row, animate)
 
-	if row.claimed and not claimedSeen[row.key] and animate and chip and chip:IsA("GuiObject") then
-		UIAnim.punch(chip, 1.45)
-		UIAnim.flash(chip, Color3.fromRGB(255, 214, 110))
-		-- No sound: the always-on task strip owns the completion cue and this panel sits over it.
+	-- A ladder row only ever shows the step you are ON, so its full-row cover has nothing to cover.
+	local cover = card:FindFirstChild("Completed")
+	if cover and cover:IsA("GuiObject") then
+		cover.Visible = false
 	end
-	claimedSeen[row.key] = row.claimed
+end
+
+-- The daily card is the strip's art, not the ladder's: different label names, two reward chips, and a
+-- check-mark cover instead of a claimed chip.
+local function dressDaily(card: Frame, row: Row, animate: boolean?)
+	setText(card:FindFirstChild("QuestTitle"), row.title)
+	setText(card:FindFirstChild("QuestProgress"), countText(row))
+	setFill(card:FindFirstChild("ProgressBar"), if row.target > 0 then row.have / row.target else 0, animate)
+
+	dressPrize(card, "Reward", "Reward2", row)
+
+	local cover = card:FindFirstChild("Completed")
+	local flip = celebrate(if cover and cover:IsA("GuiObject") then cover else nil, row, animate)
+	if cover and cover:IsA("GuiObject") then
+		if row.claimed and flip and animate then
+			cover.Visible = true
+			UIAnim.popIn(cover)
+			UIAnim.flash(card, DONE_GLOW)
+		else
+			cover.Visible = row.claimed
+		end
+	end
+end
+
+-- Counts down to the daily roll, which is the DAILY block's clock: the ladders below it are lifetime
+-- and never reset. Nothing is asked of the server -- the boundary is the same UTC midnight QuestService
+-- rolls the set on (QuestConfig.resetsAt).
+local function paintTimer()
+	if timerLabel then
+		local now = os.time()
+		local label = timerLabel :: TextLabel
+		label.Text = Format.clock(QuestConfig.resetsAt(now) - now)
+		-- The art ships the digits switched OFF (the word beside them is on), so nothing was ever drawn
+		-- however right the text was.
+		label.Visible = true
+	end
 end
 
 local function paint(animate: boolean?)
 	if not list then
 		return
 	end
-	local model: { Row } = {}
-	for _, row in dailyRows() do
-		table.insert(model, row)
+	paintTimer()
+
+	local dailies = dailyRows()
+	for i, card in dailyCards do
+		local row = dailies[i]
+		if row then
+			dressDaily(card, row, animate)
+		end
+		card.Visible = row ~= nil
 	end
-	for _, row in ladderRows() do
-		table.insert(model, row)
+	-- Before the first roll lands the section is empty; the block keeps its authored height whether the
+	-- cards are up or not, so both it and its header go down together.
+	if dailyHeader then
+		dailyHeader.Visible = #dailies > 0
+	end
+	if dailyBlock then
+		dailyBlock.Visible = #dailies > 0
 	end
 
-	for i, row in model do
+	local ladders = ladderRows()
+	for i, row in ladders do
 		local card = rowAt(i)
 		if not card then
 			break
 		end
-		card.LayoutOrder = i
-		dressRow(card, row, animate)
+		card.LayoutOrder = LADDER_ORDER + i
+		dressLadder(card, row, animate)
 		card.Visible = true
 	end
-	for i = #model + 1, #rows do
+	for i = #ladders + 1, #rows do
 		rows[i].Visible = false
+	end
+	if ladderHeader then
+		ladderHeader.Visible = #ladders > 0
 	end
 end
 
@@ -238,6 +405,11 @@ end
 
 local function visibleRows(): { Frame }
 	local out: { Frame } = {}
+	for _, card in dailyCards do
+		if card.Visible then
+			table.insert(out, card)
+		end
+	end
 	for _, card in rows do
 		if card.Visible then
 			table.insert(out, card)
@@ -308,27 +480,69 @@ function TasksPanelController:Init()
 	end
 	list = scroll :: ScrollingFrame
 
-	-- The authored row STAYS as the hidden template; the design ships five filled samples and the
-	-- roster decides the count. PaddingBottom is the list's bottom spacer, not a row.
+	-- The design ships several filled ladder samples; one becomes the hidden template and the roster
+	-- decides the count. Everything else in the list — padding, headers, the daily block — is spine.
 	for _, child in scroll:GetChildren() do
-		if child:IsA("Frame") and child.Name ~= SPACER then
+		if child:IsA("Frame") and child.Name == LADDER_ROW then
 			if not rowTemplate then
 				rowTemplate = child :: Frame
 				;(child :: Frame).Visible = false
 			else
 				child:Destroy()
 			end
+		elseif child:IsA("Frame") and child.Name == HEADER then
+			local label = child:FindFirstChildWhichIsA("TextLabel")
+			if label and label.Text:lower():find("daily") then
+				dailyHeader = child
+			else
+				ladderHeader = child
+			end
 		end
 	end
+	-- The art says "All Quests"; the ladders under it are Achievements — lifetime, progressive, claimed
+	-- once. Written here rather than in the art so the two words can't drift apart, and AFTER the loop
+	-- above, which tells the two headers apart by reading them.
+	ShadowText.set(ladderHeader, "Achievements")
+
 	if not rowTemplate then
 		warn("[TasksPanel] no Quest row to clone from; quests panel disabled")
 		main = nil
 		return
 	end
 
+	-- The daily block is FIXED art: three authored cards, one per QuestConfig.DailyCount. They are
+	-- dressed in place, never cloned — the block has no layout room for a fourth.
+	local block = scroll:FindFirstChild(DAILY_BLOCK)
+	dailyBlock = if block and block:IsA("GuiObject") then block else nil
+	for _, child in if block then block:GetChildren() else {} do
+		if child:IsA("Frame") then
+			table.insert(dailyCards, child :: Frame)
+		end
+	end
+	table.sort(dailyCards, function(a, b)
+		return a.Name < b.Name
+	end)
+	if #dailyCards < QuestConfig.DailyCount then
+		warn(`[TasksPanel] {#dailyCards} daily cards authored for {QuestConfig.DailyCount} dailies; the rest cannot show`)
+	end
+
+	local timer = pathTo(main, "Header", "Timer")
+	local countdown = timer and timer:FindFirstChild("Countdown")
+	timerLabel = if countdown and countdown:IsA("TextLabel") then countdown else nil
+	-- The widget was copied over from the stock shop, where the word is "Restock in:". Written rather
+	-- than left to the art: what resets here is the day's quests.
+	local word = timer and timer:FindFirstChild("Title")
+	if word and word:IsA("TextLabel") then
+		word.Text = "Daily Resets in:"
+	end
+	if timer and not timerLabel then
+		warn("[TasksPanel] Header.Timer has no Countdown label; the daily clock is off")
+	end
+	paintTimer() -- the authored placeholder must not survive the first frame
+
 	MenuManager.register(MENU_ID, {
 		group = "panel",
-		roots = { main :: GuiObject },
+		roots = { main :: Instance },
 		modal = true,
 		freeze = false, -- a lobby overlay: keep walking while you read it
 		label = "Quests",
@@ -357,6 +571,18 @@ function TasksPanelController:Start()
 	else
 		warn("[TasksPanel] Header.Close.TextButton missing; panel cannot be closed by its own button")
 	end
+
+	-- Only while the panel is up, so a closed board costs nothing per second. A day boundary crossed
+	-- while it is open lands as a Quests data change (QuestService's own tick rolls the set), which
+	-- repaints everything else.
+	task.spawn(function()
+		while true do
+			task.wait(1)
+			if open then
+				paintTimer()
+			end
+		end
+	end)
 
 	DataController:OnReady(function()
 		if open then

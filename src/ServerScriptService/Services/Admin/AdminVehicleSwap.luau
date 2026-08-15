@@ -109,7 +109,7 @@ function AdminVehicleSwap.giveVehicle(player: Player, kartId: string): (boolean,
 	if type(kartId) ~= "string" or not KartConfigs.exists(kartId) then
 		return false, "unknown-kart"
 	end
-	-- A KartConfigs row is NOT a model: "Default" and "Heavy" have configs but no template, and the
+	-- A KartConfigs row is NOT a model: "Default" has a config but no template, and the
 	-- spawn lifecycle destroys the existing kart before it discovers that. Refuse up front, because
 	-- everything below this line writes to the persisted profile.
 	if not hasTemplate(kartId) then

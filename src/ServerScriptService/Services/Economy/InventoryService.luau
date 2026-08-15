@@ -6,10 +6,10 @@
 	client sees inventory changes via its replica (DataController:Get("Inventory")).
 
 	Remotes:
-		CrateOpenRequest (C->S) crateId
+		CrateOpenRequest (C->S) crateId, qty        -- qty crates in ONE request, clamped to MAX_OPEN
 		ItemUseRequest   (C->S) itemId
 		ItemGiftRequest  (C->S) itemId, targetUserId
-		InventoryResult  (S->C) action, ok, reason, extra   -- extra={itemId,qty} on crate open
+		InventoryResult  (S->C) action, ok, reason, extra   -- extra={crateId,opens} on crate open
 ]]
 
 local Players = game:GetService("Players")
@@ -21,6 +21,9 @@ local Network = require(Shared.Network)
 local RateLimit = require(Shared.RateLimit)
 local ItemConfig = require(Config.ItemConfig)
 local CrateConfig = require(Config.CrateConfig)
+local CatalogKinds = require(Config.CatalogKinds)
+local KartSkinConfig = require(Config.KartSkinConfig)
+local RarityConfig = require(Config.RarityConfig)
 local AnalyticsConfig = require(Config.AnalyticsConfig)
 
 local Import = require(script:FindFirstAncestor("Services").Import)
@@ -36,6 +39,9 @@ local InventoryService = {}
 -- Per second. Each crate open is a weighted roll plus a profile write, so it is the one remote here
 -- worth being strict about; using a consumable is cheaper and players do spam it.
 local OPEN_RATE = 2
+-- The biggest bulk chip on the item card. A request asking for more is clamped, not refused: the art
+-- and this number are allowed to disagree without costing the player their press.
+local MAX_OPEN = 10
 local USE_RATE = 5
 local GIFT_RATE = 1 -- two profile writes and a notice on someone else's screen
 
@@ -45,6 +51,20 @@ end
 
 -- Volts paid when a roll can't actually be granted (duplicate skin, full stack). Returns what was
 -- paid so the reveal can show it.
+-- Which open the server SPEAKS for -- the one wheel watchers see and the one line chat announces.
+-- Rarest first, so a ten-open is remembered by its best pull rather than by whatever came out first.
+local function bestOpen(opens: { { [string]: any } }): { [string]: any }
+	local best, bestRank = opens[1], -1
+	for _, open in opens do
+		local headline = open.rewards[1]
+		local rank = if headline then RarityConfig.rank(CatalogKinds.look(headline).rarity) else -1
+		if rank > bestRank then
+			best, bestRank = open, rank
+		end
+	end
+	return best
+end
+
 local function payRefund(player: Player, amount: number, sku: string): number
 	if amount <= 0 then
 		return 0
@@ -153,27 +173,39 @@ function InventoryService:GiftItem(sender: Player, target: Player, itemId: strin
 	return true
 end
 
--- Consume one crate, roll one weighted drop, hand it over. The drop is a GRANT, so a crate can pay
--- out anything a shop product can and this needs no per-reward branch.
---
--- Returns (ok, reason, extra) where extra is what the client reveal draws: the rewards as
--- { kind, id, qty } pairs (kind "Volts" / "Items" / a CatalogKinds kind), plus any duplicate refund.
-function InventoryService:OpenCrate(player: Player, crateId: string): (boolean, string?, { [string]: any }?)
-	local drops = CrateConfig.dropsFor(crateId)
-	if not drops or #drops == 0 then
-		return false, "not-a-crate"
-	end
-	if not self:RemoveItem(player, crateId, 1) then
-		return false, "none-owned"
-	end
-	Analytics.funnel(player, "Crate", "OpenPressed", { crateId = crateId })
+local function skinWearable(player: Player, skinId: string): boolean
+	local KartShop = Import("KartShopService")
+	local _, kartId = KartSkinConfig.findSkin(skinId)
+	return kartId ~= nil and KartShop.ownsKart(player, kartId) and not KartShop.ownsModelSkin(player, skinId)
+end
 
+-- Point a kart-skin drop at a kart in the GARAGE. What the table decides is the rarity of the pull;
+-- which skin that rarity lands on is decided by what the player can actually wear, the same way a
+-- spray's kart is (KartShopService.rollSprayKart). Without it the commonest outcome of the skin tail
+-- is a look for a kart they don't own -- rare, and invisible.
+--
+-- Only redirects onto skins the crate ALREADY rolls, and only when there is somewhere to redirect to:
+-- own every skin your karts can wear and the original stands, so a locked-kart skin and a duplicate
+-- both stay possible at their printed odds.
+local function redirectModelSkin(player: Player, drops, drop: CrateConfig.Drop): CrateConfig.Drop
+	local ids = (drop :: any).modelSkins
+	if not ids or #ids ~= 1 or skinWearable(player, ids[1]) then
+		return drop
+	end
+	return CrateConfig.rollWhere(drops, function(candidate)
+		local other = (candidate :: any).modelSkins
+		return other ~= nil and #other == 1 and skinWearable(player, other[1])
+	end) or drop
+end
+
+-- Roll ONE drop off an already-paid-for crate and hand it over. The drop is a GRANT, so a crate can
+-- pay out anything a shop product can and this needs no per-reward branch. Returns nil only when the
+-- crate is misconfigured (every weight <= 0), which is the caller's cue to give that crate back.
+local function rollOne(self, player: Player, crateId: string, drops): { [string]: any }?
 	local drop = CrateConfig.roll(drops)
+	drop = drop and redirectModelSkin(player, drops, drop)
 	if not drop then
-		-- The crate is misconfigured (every weight <= 0). Give the crate back rather than eat it.
-		self:AddItem(player, crateId, 1, AnalyticsConfig.RewardSource.Crate)
-		warn(`[Inventory] {crateId} has no rollable drops`)
-		return false, "not-a-crate"
+		return nil
 	end
 
 	-- `true`: a spray out of a wheel unlocks on ONE of your karts, not the whole garage. Buying it in
@@ -183,8 +215,8 @@ function InventoryService:OpenCrate(player: Player, crateId: string): (boolean, 
 	-- Anything the grant couldn't land -- a skin already owned, an item at its stack cap -- is paid
 	-- back, or the roll is simply lost and the reveal celebrates nothing.
 	local refund = 0
-	for _, missed in report.missed do
-		refund += CrateConfig.refundFor(crateId, Grants.voltsValueOf(missed))
+	for _, _missed in report.missed do
+		refund += CrateConfig.refundFor(crateId)
 	end
 	refund = payRefund(player, refund, crateId)
 
@@ -200,6 +232,40 @@ function InventoryService:OpenCrate(player: Player, crateId: string): (boolean, 
 	for _, entry in report.missed do
 		table.insert(rewards, { kind = entry.kind, id = entry.id, qty = entry.qty, kart = entry.kart, duplicate = true })
 	end
+	return { rewards = rewards, refund = refund }
+end
+
+-- Consume `qty` crates and roll each one. Bulk is ONE request, not N: the open rate limit would eat a
+-- ten-tap loop, and ten separate debits are ten profile writes for one player decision.
+--
+-- Returns (ok, reason, extra) where extra is what the client reveal draws: one entry per crate opened,
+-- each { rewards = { { kind, id, qty } ... }, refund = n } -- kind is "Volts" / "Items" / a
+-- CatalogKinds kind. A partial batch never happens: the crates are taken up front or nothing is.
+function InventoryService:OpenCrate(player: Player, crateId: string, qty: number?): (boolean, string?, { [string]: any }?)
+	local drops = CrateConfig.dropsFor(crateId)
+	if not drops or #drops == 0 then
+		return false, "not-a-crate"
+	end
+	local count = math.clamp(math.floor(tonumber(qty) or 1), 1, MAX_OPEN)
+	if not self:RemoveItem(player, crateId, count) then
+		return false, "none-owned"
+	end
+	Analytics.funnel(player, "Crate", "OpenPressed", { crateId = crateId, qty = count })
+
+	local opens = {}
+	for _ = 1, count do
+		local open = rollOne(self, player, crateId, drops)
+		if not open then
+			-- Misconfigured crate. Give back whatever is left unrolled rather than eating it.
+			self:AddItem(player, crateId, count - #opens, AnalyticsConfig.RewardSource.Crate)
+			warn(`[Inventory] {crateId} has no rollable drops`)
+			break
+		end
+		table.insert(opens, open)
+	end
+	if #opens == 0 then
+		return false, "not-a-crate"
+	end
 
 	-- The payoff is a WHEEL thrown in the world, so the people standing around see it too. Watchers are
 	-- told straight away; the OWNER's copy rides the InventoryResult reply below instead, because that
@@ -207,7 +273,12 @@ function InventoryService:OpenCrate(player: Player, crateId: string): (boolean, 
 	-- a flat card if the world reveal refuses to play. Told what the SERVER granted, never asked.
 	-- Watchers are told WHICH wheel it was so they see the same shell the opener does; the duplicate
 	-- and the refund are deliberately left out, being nobody else's business.
-	local headline = rewards[1]
+	--
+	-- ONE wheel for the batch, its best pull: a ten-open is one player decision, and throwing ten
+	-- wheels onto every other screen in the server turns somebody else's spending spree into everyone
+	-- else's problem. The opener still gets all ten -- those are theirs to watch.
+	local best = bestOpen(opens)
+	local headline = best.rewards[1]
 	if headline then
 		for _, other in Players:GetPlayers() do
 			if other ~= player then
@@ -216,10 +287,10 @@ function InventoryService:OpenCrate(player: Player, crateId: string): (boolean, 
 		end
 	end
 
-	Analytics.funnel(player, "Crate", "RewardShown", { crateId = crateId, rarity = rewards[1] and rewards[1].id })
-	Import("ChatAnnounce").unboxed(player, rewards, crateId)
-	QuestService.AddProgress(player, "crates", 1)
-	return true, nil, { crateId = crateId, rewards = rewards, refund = refund }
+	Analytics.funnel(player, "Crate", "RewardShown", { crateId = crateId, rarity = headline and headline.id })
+	Import("ChatAnnounce").unboxed(player, best.rewards, crateId)
+	QuestService.AddProgress(player, "crates", #opens)
+	return true, nil, { crateId = crateId, opens = opens }
 end
 
 function InventoryService:Init()
@@ -237,11 +308,11 @@ function InventoryService:Start()
 	local useLimit = RateLimit.New(USE_RATE)
 	local giftLimit = RateLimit.New(GIFT_RATE)
 
-	Network.OnServerEvent("CrateOpenRequest"):Connect(function(player, crateId)
+	Network.OnServerEvent("CrateOpenRequest"):Connect(function(player, crateId, qty)
 		if type(crateId) ~= "string" or not openLimit:CheckRate(player) then
 			return
 		end
-		local ok, reasonOrNil, extra = self:OpenCrate(player, crateId)
+		local ok, reasonOrNil, extra = self:OpenCrate(player, crateId, if type(qty) == "number" then qty else 1)
 		if ok then
 			reply(player, "open", true, nil, extra)
 		else

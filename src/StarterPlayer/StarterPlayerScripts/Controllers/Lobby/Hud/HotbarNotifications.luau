@@ -1,8 +1,14 @@
 --@title: HotbarNotifications
 --[[@description: Unread counts on the bottom-hotbar buttons (Shop / Quests / Garage / Backpack),
-	drawn into each button's authored `Notification` badge. A count is whatever is waiting behind that
-	tab; opening the tab reads it and the badge clears. Layout lives in Studio -- this fills, shows and
-	animates it. ]]
+	drawn into each button's authored `Notification` badge. Layout lives in Studio -- this fills, shows
+	and animates it.
+
+	Two kinds of unread, because "opening the tab reads it" is only true of one of them:
+	  * SESSION -- a shelf rotated, an item came into reach, a quest completed. The EVENT is the unread
+	    thing, so opening the tab is genuinely reading it and the badge clears.
+	  * STICKY -- an owned cosmetic nobody has looked at (GarageNew). Walking into the garage and back
+	    out does not read a spray buried two strips down, so these survive the open and go out one by
+	    one as the tiles are actually clicked. ]]
 
 local Players = game:GetService("Players")
 
@@ -14,6 +20,9 @@ local UIAnim = Import("UIAnim")
 local MenuManager = Import("MenuManager")
 local Network = Import("Scripts/Network")
 local Notice = Import("Notice")
+local IconConfig = Import("Config/IconConfig")
+local GarageNew = Import("GarageNew")
+local Log = Import("Scripts/Log")
 
 local HotbarNotifications = {}
 
@@ -22,22 +31,25 @@ local TABS = { "Shop", "Quests", "Garage", "Backpack" }
 
 local MAX_SHOWN = 9
 
-local RESTOCK_TOAST: { [string]: { title: string, body: string } } = {
-	Garage = { title = "Karts restocked", body = "New karts on the garage shelf" },
-	Shop = { title = "Shop restocked", body = "New abilities in stock" },
+local RESTOCK_TOAST: { [string]: { title: string, body: string, icon: string } } = {
+	Garage = { title = "Karts restocked", body = "New karts on the garage shelf", icon = IconConfig.KART },
+	Shop = { title = "Shop restocked", body = "New abilities in stock", icon = IconConfig.ABILITY },
 }
 
 type Badge = { frame: GuiObject, amount: TextLabel?, shown: number }
 
 local badges: { [string]: Badge } = {}
 
--- Per tab, the set of things waiting behind it. A SET, not a counter: the same crate landing twice in
--- one frame (profile write + inventory replica) must not read as two unread items, and a tab opened
--- mid-arrival must clear exactly what it showed.
+-- Per tab, the set of SESSION events waiting behind it. A SET, not a counter: the same crate landing
+-- twice in one frame (profile write + inventory replica) must not read as two unread items, and a tab
+-- opened mid-arrival must clear exactly what it showed.
 local pending: { [string]: { [string]: boolean } } = {}
 
+-- Per tab, the STICKY set: derived from the profile, never marked or cleared here. Opening the tab
+-- does not touch it — only actually viewing the item does, which is what GarageNew records.
+local sticky: { [string]: { [string]: boolean } } = {}
+
 local inventorySeen: { [string]: number } = {}
-local ownedSeen: { [string]: { [string]: boolean } } = {}
 -- Items already inside the wallet's reach when we started watching. "Became affordable" is a one-time
 -- event per item per session, so an id lands here the first time it is seen affordable and never fires
 -- again -- otherwise every Volts payout re-announces the same shelf.
@@ -48,14 +60,9 @@ local toastedCycle: { [string]: number } = {}
 
 -- OWNED LISTS ---------------------------------------------------------------
 
--- Which profile lists feed which tab. A gain in any of them is one unread item on that tab.
-local OWNED_KEYS: { [string]: string } = {
-	OwnedKarts = "Garage",
-	OwnedKartSkins = "Garage",
-	OwnedKartModelSkins = "Garage",
-	OwnedAbilities = "Garage",
-	OwnedAbilitySkins = "Garage",
-}
+-- Every list GarageNew tracks (karts, sprays, model skins, abilities, ability skins) is a garage tile,
+-- so all unseen cosmetics land on the one tab.
+local STICKY_TAB = "Garage"
 
 local function listSet(key: string): { [string]: boolean }
 	local out: { [string]: boolean } = {}
@@ -70,15 +77,14 @@ local function listSet(key: string): { [string]: boolean }
 	return out
 end
 
-local function owns(key: string, id: string): boolean
-	return listSet(key)[id] == true
-end
-
 -- COUNTS --------------------------------------------------------------------
 
 local function countFor(tab: string): number
 	local n = 0
 	for _ in pending[tab] do
+		n += 1
+	end
+	for _ in sticky[tab] do
 		n += 1
 	end
 	return n
@@ -119,9 +125,31 @@ local function mark(tab: string, reason: string)
 	render(tab)
 end
 
+-- SESSION only. The sticky set is deliberately untouched: opening the garage is not reading the spray
+-- sitting two strips inside it, and a badge that clears on the doorway is the reason a player never
+-- found what they were being told about.
 local function clear(tab: string)
 	pending[tab] = {}
 	render(tab)
+end
+
+-- The whole sticky set is re-derived rather than diffed. It is small (owned minus seen), and the two
+-- things that move it — a grant arriving and a tile being clicked — both change it by an unknown
+-- amount, so recomputing is both simpler and the only version that cannot drift.
+local function scanUnseen()
+	local set: { [string]: boolean } = {}
+	local n = 0
+	for entry in GarageNew.unseen() do
+		set[entry] = true
+		n += 1
+	end
+	sticky[STICKY_TAB] = set
+	local session = 0
+	for _ in pending[STICKY_TAB] or {} do
+		session += 1
+	end
+	Log.printf("[NewDots] hotbar %s badge: sticky=%d session=%d total=%d", STICKY_TAB, n, session, n + session)
+	render(STICKY_TAB)
 end
 
 -- SOURCES -------------------------------------------------------------------
@@ -140,19 +168,6 @@ local function scanInventory(silent: boolean?)
 			mark("Backpack", "item:" .. tostring(id))
 		end
 		inventorySeen[id] = have
-	end
-end
-
-local function scanOwned(silent: boolean?)
-	for key, tab in OWNED_KEYS do
-		local now = listSet(key)
-		local before = ownedSeen[key]
-		for id in now do
-			if not (before and before[id]) and not silent then
-				mark(tab, key .. ":" .. id)
-			end
-		end
-		ownedSeen[key] = now
 	end
 end
 
@@ -200,7 +215,7 @@ local function onShelf(tab: string, idField: string, ownedKey: string, payload: 
 		if text and cycle and cycle > (toastedCycle[tab] or 0) then
 			toastedCycle[tab] = cycle
 			if Players.LocalPlayer:GetAttribute("Setting_StockNotifications") ~= false then
-				Notice.ok(text.title, text.body)
+				Notice.ok(text.title, text.body, { icon = text.icon })
 			end
 		end
 	end
@@ -217,6 +232,7 @@ local function bind()
 	end
 	for _, tab in TABS do
 		pending[tab] = {}
+		sticky[tab] = {}
 		affordSeen[tab] = {}
 		local button = hotbar:FindFirstChild(tab)
 		local frame = button and button:FindFirstChild("Notification")
@@ -246,6 +262,14 @@ function HotbarNotifications:Start()
 
 	MenuManager.observe(function(id: string, open: boolean)
 		if open and pending[id] then
+			local session, stuck = 0, 0
+			for _ in pending[id] do
+				session += 1
+			end
+			for _ in sticky[id] or {} do
+				stuck += 1
+			end
+			Log.printf("[NewDots] %s opened: clearing %d session marks, KEEPING %d unseen items", id, session, stuck)
 			clear(id)
 		end
 	end)
@@ -292,20 +316,21 @@ function HotbarNotifications:Start()
 		mark("Quests", "done:" .. id)
 	end)
 
+	-- Fires on a grant landing, on the server confirming a read, and on the optimistic mark a tile click
+	-- makes — which is what drops the count the instant the player clicks, rather than a round trip
+	-- later. GarageNew answers "nothing" until the profile is ready, so this is safe before OnReady and
+	-- is re-fired by GarageNew itself once the data lands.
+	GarageNew.onChanged(scanUnseen)
+	scanUnseen()
+
 	DataController:OnReady(function()
 		scanInventory(true)
-		scanOwned(true)
 
 		-- Wrapped: OnChange hands the listener (new, old), and a truthy `new` landing in `silent` would
 		-- make every scan after the seed record without ever counting.
 		DataController:OnChange("Inventory", function()
 			scanInventory()
 		end)
-		for key in OWNED_KEYS do
-			DataController:OnChange(key, function()
-				scanOwned()
-			end)
-		end
 		DataController:OnChange("Coins", function()
 			scanAfford("Garage", "kartId", "OwnedKarts")
 			scanAfford("Shop", "abilityId", "OwnedAbilities")

@@ -4,9 +4,12 @@
 	Single source of truth for the rarity tiers -- Common..Mythic, then Admin for personal/dev-only
 	items -- their ascending order, display colour and whether they animate (Mythic cycles a
 	rainbow), plus the gradients that re-hue an authored card to an accent colour. Used by the
-	garage stand LEDs, showcase badge, roster ordering, ability HUD. Two authored palettes live here
-	verbatim: CardArt (the ability card) and TierRamp (the scrolling ramp a tier NAME wears).
+	garage stand LEDs, showcase badge, roster ordering, ability HUD. The palettes themselves are
+	authored as UIGradients in ReplicatedStorage.Assets.Gradients and read into TierRamp; CardArt (the
+	ability card) is derived from that.
 ]]
+
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local RarityConfig = {}
 
@@ -17,15 +20,17 @@ export type Tier = {
 }
 
 RarityConfig.Tiers = {
-	Common = { order = 1, color = Color3.fromRGB(95, 210, 120) },
+	-- Silver, tracking the ramp below. It has to move with it: this colour is the flat-accent half of the
+	-- design (stand LEDs, the garage tile's halo) sitting right next to the ramp's card, and a green glow
+	-- around a silver card reads as two different tiers on one tile.
+	Common = { order = 1, color = Color3.fromRGB(168, 169, 171) },
 	Rare = { order = 2, color = Color3.fromRGB(80, 150, 245) },
 	Epic = { order = 3, color = Color3.fromRGB(180, 95, 245) },
 	Legendary = { order = 4, color = Color3.fromRGB(245, 200, 60) },
 	Mythic = { order = 5, color = Color3.fromRGB(230, 60, 60), rainbow = true },
 	-- Above Mythic, and NOT for sale: personal/dev-only items (a KartSkin `Owners` allowlist, an
-	-- AbilitySkin `AdminOnly`). The garage's own green, taken deeper and fully saturated so it doesn't
-	-- read as Common's pale mint. NOT rainbow -- that animation is Mythic's tell, and two animated top
-	-- tiers read as the same tier.
+	-- AbilitySkin `AdminOnly`). The garage's own green, taken deeper and fully saturated. NOT rainbow --
+	-- that animation is Mythic's tell, and two animated top tiers read as the same tier.
 	Admin = { order = 6, color = Color3.fromRGB(35, 190, 95) },
 } :: { [string]: Tier }
 
@@ -101,9 +106,10 @@ RarityConfig.rimGradient = gradient({
 	{ at = 1, hue = 0.02, sat = 0.42, val = 1.28 },
 })
 
--- The authored sheet's rim ANGLE: four of its six tiers share this one, so it doubles as the angle
--- for a rim re-hued onto something with no tier of its own (a kart paint, a locked item).
-RarityConfig.RIM_ROTATION = 18.5669994
+-- The rake every rarity gradient on a CARD shares -- body, rim and halo, whatever the tier. One angle
+-- rather than the sheet's six, so a rail of mixed tiers reads as one row of cards instead of six
+-- gradients pointing different ways. Text is the other case and takes 0 (see TierRamp).
+RarityConfig.CARD_ROTATION = 40
 
 -- DARK card body: near-black at both ends with the tier colour showing through the middle. Mirrors
 -- the in-race ability card (authored black -> 0,60,134 -> black), where the art has to sit UNDER a
@@ -130,78 +136,6 @@ export type CardArt = {
 	rimRotation: number,
 }
 
-local BODY_ROTATION = 48.4182854
-local BODY_MID = 0.576923072
-
-local function art(bodyMid: Color3, rimRotation: number, rimMid: number, rimA: Color3, rimB: Color3, rimC: Color3): CardArt
-	return {
-		body = ColorSequence.new({
-			ColorSequenceKeypoint.new(0, BLACK),
-			ColorSequenceKeypoint.new(BODY_MID, bodyMid),
-			ColorSequenceKeypoint.new(1, BLACK),
-		}),
-		bodyRotation = BODY_ROTATION,
-		rim = ColorSequence.new({
-			ColorSequenceKeypoint.new(0, rimA),
-			ColorSequenceKeypoint.new(rimMid, rimB),
-			ColorSequenceKeypoint.new(1, rimC),
-		}),
-		rimRotation = rimRotation,
-	}
-end
-
--- The ability card art, transcribed tier-for-tier from the authored "NEW ABILITY COLORS" sheet in
--- StarterGui.SharedUI. Hand-drawn, so none of it falls out of `color` above (Rare's body is a dark
--- 0,60,134 against a 80,150,245 tier colour) -- a card reads its palette from here rather than
--- re-hueing one accent. The odd literals are the sheet's own floats: most of these stops were never
--- picked as whole 0-255 values, so rounding them to fromRGB would repaint the design, not copy it.
--- `rim` doubles as the halo -- the sheet gives Main's stroke and the Glow image the same gradient.
-RarityConfig.CardArt = {
-	Common = art(
-		Color3.fromRGB(158, 157, 157), -33, 0.485000014,
-		Color3.new(0.902494848, 0.910734713, 0.938536644),
-		Color3.new(0.413565278, 0.42209506, 0.412588686),
-		Color3.new(0.947707355, 0.943801045, 0.911055148)
-	),
-	Rare = art(
-		Color3.new(0, 0.236907482, 0.526461065), 18.566761, 0.485576928,
-		Color3.new(0.0908203125, 0.848469973, 1),
-		Color3.new(0, 0.183333337, 1),
-		Color3.new(0, 0.966666639, 1)
-	),
-	Epic = art(
-		Color3.fromRGB(143, 0, 158), -17, 0.485000014,
-		Color3.new(0.921278715, 0.132494092, 0.886915386),
-		Color3.new(0.069443807, 0, 0.928145289),
-		Color3.new(0.938063622, 0.11493095, 0.947707355)
-	),
-	Legendary = art(
-		Color3.fromRGB(147, 103, 0), 18.5669994, 0.485000014,
-		Color3.new(0.984756231, 0.505073607, 0),
-		Color3.new(0.956115067, 0.963530958, 0),
-		Color3.new(0.990692019, 0.55373466, 0)
-	),
-	Mythic = art(
-		Color3.fromRGB(158, 0, 15), 18.5669994, 0.485000014,
-		Color3.new(0.938536644, 0, 0),
-		Color3.new(0.14082551, 0, 0.00912489556),
-		Color3.new(0.947707355, 0, 0.0526588857)
-	),
-	-- The one tier with no entry on the authored sheet: built by rotating Mythic's stops onto the
-	-- garage green, so it keeps the bright/near-black/bright rim rhythm the other five share. Clean
-	-- values on purpose -- there is no design here to round away.
-	Admin = art(
-		Color3.fromRGB(0, 120, 45), 18.5669994, 0.485000014,
-		Color3.new(0, 0.938536644, 0.352941185),
-		Color3.new(0, 0.14082551, 0.0470588244),
-		Color3.new(0.145098045, 0.947707355, 0.400000006)
-	),
-} :: { [string]: CardArt }
-
-function RarityConfig.cardArt(rarity: string?): CardArt
-	return (rarity and RarityConfig.CardArt[rarity]) or RarityConfig.CardArt.Common
-end
-
 export type Ramp = {
 	color: ColorSequence,
 	rotation: number,
@@ -220,43 +154,73 @@ local function ramp(rotation: number, stops: { RampStop }): Ramp
 	return { color = ColorSequence.new(keypoints), rotation = rotation, cycle = cycle }
 end
 
--- The TIER RAMP: the treatment a label that NAMES a tier wears, transcribed from the authored sheet at
--- StarterGui.LobbyUI.Gradients (one label per tier, each carrying its own UIGradient). A second
--- verbatim copy like CardArt above, and for the same reason -- these stops were drawn, not derived, so
--- rounding them repaints the design. Note the two top tiers alternate colour/BLACK across five stops
--- and rake at 39 degrees while the lower four are a flat three-stop sweep: that contrast IS how Mythic
--- and Admin read as above the rest, so don't normalise it.
+-- The authored sheet: ReplicatedStorage.Assets.Gradients, one UIGradient per ramp below, named for it.
+-- Editing a palette means dragging its stops in Studio's gradient editor, not retyping float triples
+-- here. Missing or unnamed gradients fall through to the transcribed stops, which stay the fallback so
+-- the sheet is never load-bearing for boot.
+local SHEET = ReplicatedStorage:FindFirstChild("Assets")
+SHEET = SHEET and SHEET:FindFirstChild("Gradients")
+
+local function authored(name: string): Ramp?
+	local gradient = SHEET and SHEET:FindFirstChild(name)
+	if not (gradient and gradient:IsA("UIGradient")) then
+		return nil
+	end
+	local keypoints = (gradient :: UIGradient).Color.Keypoints
+	local cycle: { Color3 } = table.create(#keypoints)
+	for i, keypoint in keypoints do
+		cycle[i] = keypoint.Value
+	end
+	return { color = (gradient :: UIGradient).Color, rotation = (gradient :: UIGradient).Rotation, cycle = cycle }
+end
+
+local function sheetRamp(name: string, rotation: number, stops: { RampStop }): Ramp
+	return authored(name) or ramp(rotation, stops)
+end
+
+-- The TIER RAMP: the palette of a tier, read from the authored sheet, with the stops below as the
+-- fallback -- they were drawn, not derived, so rounding them to fromRGB would repaint the design rather
+-- than record it. A label naming a tier wears it as-is (RarityText); the ability card is built from it
+-- (CardArt, below). Note the two top tiers alternate colour/BLACK across five stops where the lower
+-- four are a flat three-stop sweep: that contrast IS how Mythic and Admin read as above the rest, so
+-- don't normalise it. Every ramp runs flat -- text is read left to right, and a raked ramp on a short
+-- word crosses it diagonally and reads as a slanted gradient rather than as the tier. Cards take the
+-- rake instead (CARD_ROTATION).
 -- `cycle` is the stop COLOURS with their times dropped -- what UIAnim.cycle scrolls, spacing them
 -- evenly around a loop. The authored times only describe the ramp at rest.
 RarityConfig.TierRamp = {
-	Common = ramp(0, {
-		{ at = 0, color = Color3.new(0.000534065766, 0.942931235, 0.155672535) },
-		{ at = 0.519861817, color = Color3.new(0.930342555, 1, 0) },
-		{ at = 1, color = Color3.new(0, 0.933791101, 0.209018081) },
+	-- Silver, not the green-to-yellow this used to be: green is what Volts, the queue and every "go"
+	-- affordance in the game are, and the bottom tier reading as one of them made a starter ability look
+	-- like a reward. Common is now the absence of a colour, which is also what the authored ability card
+	-- always did (its body was a flat grey while the sheet's other five carried a hue).
+	Common = sheetRamp("Common", 0, {
+		{ at = 0, color = Color3.new(0.65882355, 0.662745118, 0.670588255) },
+		{ at = 0.5, color = Color3.new(0.921568632, 0.925490201, 0.937254906) },
+		{ at = 1, color = Color3.new(0.65882355, 0.662745118, 0.670588255) },
 	}),
-	Rare = ramp(0, {
+	Rare = sheetRamp("Rare", 0, {
 		{ at = 0, color = Color3.new(0.137254909, 1, 0.929411769) },
 		{ at = 0.493955106, color = Color3.new(0.0694571435, 0.719123542, 0.964279175) },
 		{ at = 1, color = Color3.new(0, 0.431372553, 1) },
 	}),
-	Epic = ramp(0, {
+	Epic = sheetRamp("Epic", 0, {
 		{ at = 0, color = Color3.new(0.944823384, 0.0949111134, 0.963363111) },
 		{ at = 0.519861817, color = Color3.new(0.468332827, 0, 1) },
 		{ at = 1, color = Color3.new(0.964919508, 0, 0.952468157) },
 	}),
-	Legendary = ramp(0, {
+	Legendary = sheetRamp("Legendary", 0, {
 		{ at = 0, color = Color3.new(0.993362308, 0.64724195, 0) },
 		{ at = 0.523316085, color = Color3.new(0.885770977, 0.973708689, 0) },
 		{ at = 1, color = Color3.new(1, 0.615686297, 0) },
 	}),
-	Mythic = ramp(39, {
+	Mythic = sheetRamp("Mythic", 0, {
 		{ at = 0, color = Color3.new(0.882352948, 0, 0) },
 		{ at = 0.25, color = BLACK },
 		{ at = 0.5, color = Color3.new(0.877822399, 0, 0) },
 		{ at = 0.75, color = BLACK },
 		{ at = 1, color = Color3.new(1, 0, 0) },
 	}),
-	Admin = ramp(39, {
+	Admin = sheetRamp("Admin", 0, {
 		{ at = 0, color = Color3.new(0.000595101854, 0.841107786, 0.0328221545) },
 		{ at = 0.25, color = BLACK },
 		{ at = 0.5, color = Color3.new(0, 0.838117063, 0.00413519517) },
@@ -265,9 +229,9 @@ RarityConfig.TierRamp = {
 	}),
 } :: { [string]: Ramp }
 
--- The sheet's seventh ramp, which belongs to no tier. Kept because it is the only spectrum on the
--- sheet: reach for it when something has to read as beyond the ladder rather than high on it.
-RarityConfig.RAINBOW_RAMP = ramp(0, {
+-- Belongs to no tier. Kept because it is the only spectrum on the sheet: reach for it when something
+-- has to read as beyond the ladder rather than high on it.
+RarityConfig.RAINBOW_RAMP = sheetRamp("Rainbow", 0, {
 	{ at = 0, color = Color3.fromRGB(255, 56, 99) },
 	{ at = 0.25, color = Color3.fromRGB(255, 185, 64) },
 	{ at = 0.5, color = Color3.fromRGB(105, 255, 160) },
@@ -275,8 +239,50 @@ RarityConfig.RAINBOW_RAMP = ramp(0, {
 	{ at = 1, color = Color3.fromRGB(179, 57, 255) },
 })
 
+-- Also tierless: the magenta that the retired Workspace.Gradients rails carried as
+-- "ExclusiveGradient", folded in here when those rails went.
+RarityConfig.EXCLUSIVE_RAMP = sheetRamp("Exclusive", 0, {
+	{ at = 0, color = Color3.new(1, 0.3686274588108063, 0.9372549057006836) },
+	{ at = 0.4922279715538025, color = Color3.new(0.785736083984375, 0.18717871606349945, 0.9681397676467896) },
+	{ at = 1, color = Color3.new(1, 0, 0.615686297416687) },
+})
+
 function RarityConfig.tierRamp(rarity: string?): Ramp
 	return (rarity and RarityConfig.TierRamp[rarity]) or RarityConfig.TierRamp.Common
+end
+
+local BODY_MID = 0.576923072
+-- How far the tier's colour is taken down for the card BODY. A card carries an icon and a name over
+-- it, so it shows the tier as a dark bloom between two blacks; at ramp brightness it drowns them.
+local BODY_DEPTH = 0.57
+
+-- The ability card, built from the ramp above rather than from a second hand-transcribed sheet: the
+-- card, the tier word and the crate plate then cannot drift apart, because there is one palette. `rim`
+-- doubles as the halo -- Main's stroke and the Glow image take the same gradient.
+-- The body's bloom is the ramp's LAST stop, not its middle: the two top tiers alternate colour/BLACK,
+-- so their midpoint is black and would leave a Mythic card with no tier in it at all.
+local function fromRamp(rarity: string): CardArt
+	local ramp = RarityConfig.tierRamp(rarity)
+	local lit = ramp.cycle[#ramp.cycle]
+	return {
+		body = ColorSequence.new({
+			ColorSequenceKeypoint.new(0, BLACK),
+			ColorSequenceKeypoint.new(BODY_MID, Color3.new(lit.R * BODY_DEPTH, lit.G * BODY_DEPTH, lit.B * BODY_DEPTH)),
+			ColorSequenceKeypoint.new(1, BLACK),
+		}),
+		bodyRotation = RarityConfig.CARD_ROTATION,
+		rim = ramp.color,
+		rimRotation = RarityConfig.CARD_ROTATION,
+	}
+end
+
+RarityConfig.CardArt = {} :: { [string]: CardArt }
+for rarity in RarityConfig.TierRamp do
+	RarityConfig.CardArt[rarity] = fromRamp(rarity)
+end
+
+function RarityConfig.cardArt(rarity: string?): CardArt
+	return (rarity and RarityConfig.CardArt[rarity]) or RarityConfig.CardArt.Common
 end
 
 return RarityConfig

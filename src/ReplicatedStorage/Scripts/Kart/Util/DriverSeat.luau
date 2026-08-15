@@ -10,6 +10,20 @@ local DriverSeat = {}
 
 DriverSeat.AnchorName = "SeatAnchor"
 
+-- The rider's real locomotion, stashed on the Humanoid by the mount so unmount can restore it. Named
+-- here rather than inside the (server-only) mount because the CLIENT has to be able to ask whether the
+-- mount is holding a humanoid before it freezes one of its own.
+DriverSeat.SAVED_WALKSPEED_ATTR = "KartMount_WalkSpeed"
+DriverSeat.SAVED_JUMPPOWER_ATTR = "KartMount_JumpPower"
+
+-- True while the kart mount owns this humanoid's WalkSpeed/JumpPower. Anything else that freezes the
+-- character must stand down for it: the live values are the mount's zeroes, so capturing them as "the
+-- original" and writing them back after the rider dismounts leaves the player walking at 0 with no way
+-- to get their speed back. That is the garage opened from training (M) and then left (L).
+function DriverSeat.mountHolds(humanoid: Humanoid): boolean
+	return typeof(humanoid:GetAttribute(DriverSeat.SAVED_WALKSPEED_ATTR)) == "number"
+end
+
 function DriverSeat.part(kart: Model): BasePart?
 	return kart:FindFirstChildWhichIsA("Seat", true)
 end

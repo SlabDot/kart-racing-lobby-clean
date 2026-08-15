@@ -138,6 +138,11 @@ local BOOST_JUMP = 14
 --
 -- NO WORDS AND NO NUMBERS. A driver at speed reads a shape, not a sentence, and the bar's own reading
 -- has to survive underneath: the fill still says speed the whole time the edge is saying charge.
+--
+-- OFF for now: it was more feedback than the driver wanted mid-slide. Nothing else here is drift
+-- feedback, so the nitro treatment (bar tint, number, flame hues) is untouched — and the release
+-- still colours the boost blue, because that is the nitro reading, not this one.
+local DRIFT_EDGE = false
 local DRIFT_FAIL = Color3.fromRGB(255, 96, 88)
 -- How long the edge holds its verdict colour after a drift ends, and the fade out of it.
 local VERDICT_TIME = 0.45
@@ -402,7 +407,7 @@ function KartHUD.attach(state: any, stats: any): Handle
 	local edgeRing: Frame? = nil
 	local edge: UIStroke? = nil
 	local edgeMask: UIGradient? = nil
-	if barTrack then
+	if DRIFT_EDGE and barTrack then
 		local track = barTrack :: GuiObject
 		local ring = Instance.new("Frame")
 		ring.Name = "DriftEdge"
@@ -424,7 +429,7 @@ function KartHUD.attach(state: any, stats: any): Handle
 		local mask = Instance.new("UIGradient")
 		mask.Parent = made
 		edgeRing, edge, edgeMask = ring, made, mask
-	else
+	elseif DRIFT_EDGE then
 		Log.print("[KartHUD] no SpeedBar track under Bar; the drift edge has nowhere to draw")
 	end
 

@@ -38,6 +38,14 @@ local UserInputService = game:GetService("UserInputService")
 
 ReplicatedFirst:RemoveDefaultLoadingScreen()
 
+-- ReplicatedFirst runs before ReplicatedStorage has replicated, so Log is resolved on first use
+-- rather than at load: waiting for it up here would hold the screen back. Every call site is late.
+local Log: any
+local function logPrint(...: any)
+	Log = Log or require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Log"))
+	Log.print(...)
+end
+
 local FAILSAFE_SECONDS = 30
 -- Don't flash past the intro on an already-cached load.
 local MIN_SHOW = 2
@@ -275,7 +283,7 @@ local function warmMap(gridPos: Vector3)
 		end
 		pcall(ContentProvider.PreloadAsync, ContentProvider, table.move(items, i, math.min(i + BATCH - 1, #items), 1, {}))
 	end
-	print(`[LoadingScreen] track warmed: {#parts} part(s), {#items} asset(s) around the grid`)
+	logPrint(`[LoadingScreen] track warmed: {#parts} part(s), {#items} asset(s) around the grid`)
 	mapWarm = true
 end
 
@@ -396,7 +404,7 @@ task.spawn(function()
 		task.wait(0.1)
 	end
 	if skipped then
-		print(`[LoadingScreen] skipped by the player at {math.floor(os.clock() - start)}s `
+		logPrint(`[LoadingScreen] skipped by the player at {math.floor(os.clock() - start)}s `
 			.. `(boot={player:GetAttribute(BOOT_ATTR)})`)
 	elseif timedOut then
 		warn(`[LoadingScreen] gave up after {FAILSAFE_SECONDS + extra}s (loaded={game:IsLoaded()} `
@@ -408,12 +416,12 @@ task.spawn(function()
 	elseif raceServer() and not mapWarm then
 		-- No phase named a grid before GRID_WAIT. Ordinary on a server whose round hasn't reached
 		-- Selection yet, so it is not a fault to report.
-		print("[LoadingScreen] no track to warm (no phase named the grid yet)")
+		logPrint("[LoadingScreen] no track to warm (no phase named the grid yet)")
 	elseif player:GetAttribute(BOOT_ATTR) ~= true then
 		warn(`[LoadingScreen] client boot didn't report ready within {BOOT_GRACE}s of load; opening anyway`)
 	end
 	if extra > 0 then
-		print(`[LoadingScreen] {HOLD_ATTR} held the screen an extra {extra}s`)
+		logPrint(`[LoadingScreen] {HOLD_ATTR} held the screen an extra {extra}s`)
 	end
 	-- Before the fade, so it measures what the player waited rather than what the tween took.
 	workspace:SetAttribute(SECONDS_ATTR, math.floor((os.clock() - start) * 10) / 10)

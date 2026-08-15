@@ -6,8 +6,8 @@
 	which decides between a reserved match server and running it here. This module owns
 	occupancy and the countdown; it does not know how a match starts.
 
-	A short-handed station can also be started by hand: Start on the queue card is a vote, and when
-	everyone standing there has cast one the same countdown runs early. It needs two occupied pads —
+	A short-handed station can also be started by hand: ONE press of Start on the queue card runs the
+	same countdown early. It needs two occupied pads —
 	uneven shapes (3v1, 1v2) are startable, an empty other side is not — and it stays closed
 	(`startOpen`) for START_OPEN_AFTER seconds, which the card spends recruiting on its InviteFriends
 	banner instead.
@@ -366,14 +366,16 @@ local function isStartOpen(station: QueueLayout.Station): boolean
 	return waited >= math.min(START_OPEN_AFTER, WAIT_SECONDS)
 end
 
--- Unanimous, and startable. Not sticky: someone stepping onto a free pad during the countdown has not
--- voted, so this goes false again and tick cancels the countdown it started.
+-- ONE press is enough. It used to need every seated player, which meant the short-handed station the
+-- button exists for -- a lone racer facing a full pad -- could never start: their single vote was 1 of
+-- 3 and the card sat on "READY 1/3" until the wait timer ran out. Everyone standing here queued to
+-- race, so the only thing a press decides is whether they race NOW.
 local function startReady(station: QueueLayout.Station): boolean
 	if not isStartOpen(station) then
 		return false
 	end
-	local ready, total = startVotes(station)
-	return total > 0 and ready == total
+	local ready = startVotes(station)
+	return ready > 0
 end
 
 -- Which seated players are ready, for the card (it draws its own button off whether YOU are in here).

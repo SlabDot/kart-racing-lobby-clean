@@ -27,7 +27,7 @@ local ANCHORS = { "EndTrail1", "EndTrail2" }
 -- the body (and these attachments) down toward the wheels.
 local RIDE_HEIGHT = 0.6
 -- Drift anchors, not TireTrails: the tyre-contact ones sit low enough that suspension travel
--- sinks the trail into the road. Heavy has no Drifting/Back, so fall back down the chain.
+-- sinks the trail into the road. Not every kart authors Drifting/Back, so fall back down the chain.
 local ANCHOR_SETS = { { "Drifting", "Back" }, { "Drifting" }, { "TireTrails" } }
 
 local function anchorFolder(container: Instance): Instance?

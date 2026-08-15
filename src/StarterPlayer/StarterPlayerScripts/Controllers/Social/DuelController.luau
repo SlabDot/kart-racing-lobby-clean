@@ -6,6 +6,7 @@
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Network = require(ReplicatedStorage.Scripts.Network)
+local IconConfig = require(ReplicatedStorage.Config.IconConfig)
 local Controllers = script:FindFirstAncestor("Controllers")
 local RequestPrompt = require(Controllers:WaitForChild("Shared"):WaitForChild("RequestPrompt"))
 local Notice = require(Controllers:WaitForChild("Shared"):WaitForChild("Notice"))
@@ -39,13 +40,13 @@ local function onResult(payload: any)
 	-- sharing a cue made "they declined" arrive looking exactly like "challenge sent".
 	local state = payload.state
 	if state == "sent" then
-		Notice.ok("Challenge sent", `To {who}`, { duration = RESULT_TIME })
+		Notice.ok("Challenge sent", `To {who}`, { duration = RESULT_TIME, icon = IconConfig.FLAG })
 	elseif state == "declined" then
-		Notice.fail("1v1 declined", `{who} turned it down`, { duration = RESULT_TIME })
+		Notice.fail("1v1 declined", `{who} turned it down`, { duration = RESULT_TIME, icon = IconConfig.FLAG })
 	elseif state == "unavailable" then
-		Notice.fail("They're busy", `{who} isn't free for a 1v1 right now`, { duration = RESULT_TIME })
+		Notice.fail("They're busy", `{who} isn't free for a 1v1 right now`, { duration = RESULT_TIME, icon = IconConfig.FLAG })
 	elseif state == "failed" then
-		Notice.fail("The 1v1 couldn't start", "Try again in a moment", { duration = RESULT_TIME })
+		Notice.fail("The 1v1 couldn't start", "Try again in a moment", { duration = RESULT_TIME, icon = IconConfig.HOURGLASS })
 	end
 end
 

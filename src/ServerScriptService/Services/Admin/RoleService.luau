@@ -33,11 +33,30 @@ local function grantedRole(player: Player): string?
 	return if type(stored) == "string" and #stored > 0 then RoleConfig.resolve(stored) else nil
 end
 
+-- The one role nobody assigns: it is OWNERSHIP, read live off the pass. Asked rather than granted so
+-- it can never drift -- there is no moment where a refund or a mis-fired grant leaves someone wearing
+-- a tag they no longer paid for, and nothing has to remember to hand it out on join.
+--
+-- The VIP Bundle `replaces` VIP, so HasGamepass("VIP") answers true for bundle owners too and this
+-- needs to know about one name.
+local function ownsVip(player: Player): string?
+	local ok, owns = pcall(function()
+		return Import("MonetizationService"):HasGamepass(player, "VIP")
+	end)
+	return if ok and owns then "VIP" else nil
+end
+
 local function effectiveRole(player: Player): string?
 	local staff = RoleConfig.staffRole(player.UserId)
 	local granted = grantedRole(player)
-	if RoleConfig.rank(granted) > RoleConfig.rank(staff) then return granted end
-	return staff
+	local best = if RoleConfig.rank(granted) > RoleConfig.rank(staff) then granted else staff
+	-- VIP sits under every staff rank, so this can only ever fill an EMPTY tag: a Tester who buys VIP
+	-- keeps reading TESTER rather than being demoted by a purchase.
+	local vip = ownsVip(player)
+	if RoleConfig.rank(vip) > RoleConfig.rank(best) then
+		return vip
+	end
+	return best
 end
 
 local function storedHidden(player: Player): boolean
@@ -51,6 +70,12 @@ local function refresh(player: Player)
 	local hidden = storedHidden(player)
 	player:SetAttribute(HIDE_ATTR, hidden or nil)
 	player:SetAttribute(ATTR, if hidden then nil else effectiveRole(player))
+end
+
+-- Re-stamp one player. Public because ownership can move mid-session (a VIP pass bought, gifted, or
+-- picked up by the join-time sync) and the tag is read live rather than stored.
+function RoleService.refreshFor(player: Player)
+	refresh(player)
 end
 
 function RoleService.roleOf(player: Player): string?

@@ -11,6 +11,7 @@
 
 local MathUtil = require(script.Parent.Parent.Parent.Util.MathUtil)
 local LiveAttr = require(script.Parent.Parent.Parent.Util.LiveAttr)
+local Log = require(script.Parent.Parent.Parent.Parent.Log)
 local forwardFromYaw = MathUtil.forwardFromYaw
 
 local WallBounce = {}
@@ -67,9 +68,9 @@ function WallBounce.apply(
 	state.wallBounceCooldown = BOUNCE_COOLDOWN_TICKS
 
 	if LiveAttr.bool("Kart_BounceLog", false) then
-		print(string.format(
+		Log.printf(
 			"[WallBounce] rebound  approach=%5.1f sine=%.2f  vBefore=%6.1f -> vAfter=%6.1f  wallN=(%+.2f,%+.2f)",
-			approach, sine, preTickVel, state.velocity, n.X, n.Z))
+			approach, sine, preTickVel, state.velocity, n.X, n.Z)
 	end
 end
 

@@ -13,6 +13,7 @@
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
 
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local DisplayName = Import("Scripts/DisplayName")
@@ -31,6 +32,12 @@ local NameTagController = {}
 local FOLDER_NAME = "RoleNameTags"
 local TEMPLATE_PATH = { "Assets", "Templates", "PlayerNameplate" }
 
+-- TextScaled is hard-capped at 100px by the engine, so once the plate is drawn taller than ~125px the
+-- name stops growing while every badge around it (all pure scale) keeps going: the star/flame, Plus and
+-- platform glyphs visibly slide away from the name as a phone pinch-zooms in, and snap back on zoom out.
+-- Past that size the plate is frozen in pixels instead, which keeps the row's proportions fixed.
+local MAX_PLATE_PX = 120
+
 type Entry = {
 	gui: BillboardGui,
 	name: TextLabel,
@@ -44,6 +51,7 @@ type Entry = {
 	plus: ImageLabel?,
 	humanoid: Humanoid?,
 	rankShine: (() -> ())?,
+	pinned: boolean?,
 }
 
 local entries: { [Player]: Entry } = {}
@@ -96,7 +104,33 @@ local function build(player: Player, head: BasePart): Entry?
 		plus = main and main:FindFirstChild("Plus") :: ImageLabel?,
 		humanoid = nil,
 		rankShine = nil,
+		pinned = nil,
 	}
+end
+
+local function pinnedSize(): UDim2
+	local size = (template :: BillboardGui).Size
+	local aspect = if size.Y.Scale > 0 then size.X.Scale / size.Y.Scale else 8
+	return UDim2.fromOffset(MAX_PLATE_PX * aspect, MAX_PLATE_PX)
+end
+
+local function clampPlates()
+	local camera = workspace.CurrentCamera
+	local source = template
+	if not (camera and source) then return end
+	local studsToPixels = camera.ViewportSize.Y / (2 * math.tan(math.rad(camera.FieldOfView) * 0.5))
+	local eye = camera.CFrame.Position
+	for _, entry in entries do
+		local adornee = entry.gui.Adornee
+		if not (adornee and adornee:IsA("BasePart")) then continue end
+		local distance = (adornee.Position - eye).Magnitude
+		if distance <= 0 then continue end
+		local pin = source.Size.Y.Scale * studsToPixels / distance > MAX_PLATE_PX
+		if pin ~= entry.pinned then
+			entry.pinned = pin
+			entry.gui.Size = if pin then pinnedSize() else source.Size
+		end
+	end
 end
 
 local function paint(player: Player, entry: Entry)
@@ -110,10 +144,9 @@ local function paint(player: Player, entry: Entry)
 	-- Staff rank: the authored label carries its own rainbow gradient, so only the TEXT is touched --
 	-- the ramp is Denis's and is never recoloured per role.
 	--
-	-- It is lit the way the garage's rarity word is (UIAnim.shine): the ramp slides along its own angle
+	-- It is lit the way the garage's rarity word is (UIAnim.shine): the colours travel through the ramp
 	-- so OWNER reads as a live tag rather than a printed one. Started once per plate and left alone --
-	-- every role shares the one ramp, so a rank change has nothing to restart. clear() MUST stop it: a
-	-- playing tween holds the plate alive past Destroy.
+	-- every role shares the one ramp, so a rank change has nothing to restart.
 	if entry.rank then
 		local roleId = player:GetAttribute("Role")
 		local role = RoleConfig.get(if type(roleId) == "string" then roleId else nil)
@@ -122,7 +155,7 @@ local function paint(player: Player, entry: Entry)
 			entry.rank.Text = string.upper(role.label or "")
 			if not entry.rankShine then
 				local gradient = entry.rank:FindFirstChildOfClass("UIGradient")
-				entry.rankShine = if gradient then UIAnim.shine({ gradient }) else nil
+				entry.rankShine = if gradient then UIAnim.scroll({ gradient }) else nil
 			end
 		elseif entry.rankShine then
 			entry.rankShine()
@@ -263,6 +296,8 @@ function NameTagController:Start()
 			return
 		end
 		template = node :: BillboardGui
+
+		RunService.RenderStepped:Connect(clampPlates)
 
 		Players.PlayerAdded:Connect(track)
 		Players.PlayerRemoving:Connect(forget)

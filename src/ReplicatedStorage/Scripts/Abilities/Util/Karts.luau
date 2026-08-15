@@ -116,13 +116,40 @@ end
 -- tag leaves the chassis. Model:GetBoundingBox() counts all of it, and every fit measured off the raw
 -- box therefore grew with whatever happened to be up: the shield sized itself to swallow the balloons,
 -- and the shell in turn doubled the reach that kart-extent reads hand to training props.
+--
+-- The tag is opt-in and callers forget it, so structure backstops it: a kart is loose parts plus
+-- colour/effect FOLDERS and never nests a Model (true of all 23 templates), which makes any Model
+-- inside one somebody's prop -- a garage showpiece, a gunner rig, a decoy twin. Untagged, those
+-- lifted the shield dome 1.4-3.5 studs off the chassis it is supposed to be centred on.
+local function isChassisPart(kart: Model, part: BasePart): boolean
+	if CollectionService:HasTag(part, KART_PROBE_TAG) then
+		return false
+	end
+	-- A part that cannot collide, be touched OR be queried is not something the kart can touch
+	-- anything WITH: it is a VFX carrier (every effect scrubs all three on the way in -- nitro
+	-- plumes weld theirs straight onto the Body, where the Model rule below never sees them).
+	-- Every kart template's bodywork sets all three; the one part that doesn't is the Seat, which
+	-- sits inside the box anyway.
+	if not part.CanCollide and not part.CanTouch and not part.CanQuery then
+		return false
+	end
+	local node: Instance? = part.Parent
+	while node and node ~= kart do
+		if node:IsA("Model") or (node:IsA("Folder") and node.Name:sub(-9) == "Showpiece") then
+			return false
+		end
+		node = node.Parent
+	end
+	return true
+end
+
 function Karts.chassisBounds(kart: Model): (CFrame, Vector3)
 	local body = Karts.getBody(kart)
 	local base = if body then body.CFrame else kart:GetPivot()
 	local inv = base:Inverse()
 	local lo: Vector3?, hi: Vector3? = nil, nil
 	for _, d in kart:GetDescendants() do
-		if not d:IsA("BasePart") or CollectionService:HasTag(d, KART_PROBE_TAG) then
+		if not d:IsA("BasePart") or not isChassisPart(kart, d) then
 			continue
 		end
 		local cf = inv * d.CFrame
@@ -143,10 +170,22 @@ function Karts.chassisBounds(kart: Model): (CFrame, Vector3)
 	return base * CFrame.new((lo + hi) * 0.5), hi - lo
 end
 
--- Horizontal half-extent of the bodywork: how far from its centre a kart can touch something.
-function Karts.chassisReach(kart: Model): number
-	local _, size = Karts.chassisBounds(kart)
-	return math.max(size.X, size.Z) * 0.5
+-- The bodywork's flat FOOTPRINT -- its box and half extents -- for "can the kart touch this" tests.
+-- A kart is twice as long as it is wide, so the single radius these used to take (max(length, width)
+-- / 2, a circle drawn round the longest axis) reached a whole kart length out to the SIDE, where the
+-- bodywork stops half that far: props were knocked over by a kart that drove past them.
+function Karts.chassisFootprint(kart: Model): (CFrame, Vector3)
+	local cf, size = Karts.chassisBounds(kart)
+	return cf, size * 0.5
+end
+
+-- Flat (XZ) gap from `point` to that box: 0 anywhere inside it, else the distance to its nearest
+-- face or corner. Cheap enough per prop; the box itself is what costs, so callers cache it.
+function Karts.flatGap(cf: CFrame, half: Vector3, point: Vector3): number
+	local p = cf:PointToObjectSpace(point)
+	local dx = math.max(math.abs(p.X) - half.X, 0)
+	local dz = math.max(math.abs(p.Z) - half.Z, 0)
+	return math.sqrt(dx * dx + dz * dz)
 end
 
 -- Authoritative world position of a kart. Server: injected provider reads the sim state; client / no
@@ -192,6 +231,46 @@ function Karts.getSpeed(kart: Model?): number
 	end
 	local attr = kart:GetAttribute("Speed")
 	return if typeof(attr) == "number" then attr else 0
+end
+
+-- AIR DODGE. Ground-level attacks (the black hole throat, a rocket blast, a thrown gob) test flat
+-- XZ distance, which grips a kart that has jumped clean over them. A kart this far above the
+-- attack's own plane has cleared it: the ability jump tops out ~17 studs and a balloon float ~42,
+-- so both counter, while a curb or a ramp crest does not.
+Karts.AIR_DODGE_STUDS = 10
+
+-- Height above the road, for the callers with no natural plane to measure against (see
+-- Runtime's `airDodge`). Measured from the sim position, i.e. the body centre, so a grounded kart
+-- reads its ride height rather than 0. Cached because the callers are per-tick effect applies.
+local AIR_PROBE_STUDS = 300
+local AIR_CACHE_SEC = 0.1
+local roadCache: { [Model]: { at: number, y: number? } } = setmetatable({}, { __mode = "k" }) :: any
+
+-- Y of the road under `kart`, nil over a void. The whole match scene is excluded so other karts
+-- and their VFX never read as ground.
+function Karts.roadY(kart: Model?): number?
+	if not kart then return nil end
+	local cached = roadCache[kart]
+	local t = os.clock()
+	if cached and t - cached.at < AIR_CACHE_SEC then return cached.y end
+	local pos = Karts.getPos(kart)
+	if not pos then return nil end
+	local rcp = RaycastParams.new()
+	rcp.FilterType = Enum.RaycastFilterType.Exclude
+	rcp.IgnoreWater = true
+	local sceneRoot = workspace:FindFirstChild(MatchScene.MATCHES_ROOT)
+	rcp.FilterDescendantsInstances = if sceneRoot then { sceneRoot } else {}
+	local hit = workspace:Raycast(pos, Vector3.new(0, -AIR_PROBE_STUDS, 0), rcp)
+	local y = if hit then hit.Position.Y else nil
+	roadCache[kart] = { at = t, y = y }
+	return y
+end
+
+function Karts.airHeight(kart: Model?): number
+	local y = Karts.roadY(kart)
+	if not y then return 0 end
+	local pos = Karts.getPos(kart)
+	return if pos then pos.Y - y else 0
 end
 
 -- Resolve (kart, body) for OnActivated. Prefers dispatcher-supplied kartModel, falls

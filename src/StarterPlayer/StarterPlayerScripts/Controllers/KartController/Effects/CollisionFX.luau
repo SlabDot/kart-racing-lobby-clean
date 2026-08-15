@@ -8,6 +8,7 @@
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local SoundKit = Import("Scripts/SoundKit")
+local Log = Import("Scripts/Log")
 local VfxGate = require(script.Parent:WaitForChild("VfxGate"))
 
 local CollisionFX = {}
@@ -46,7 +47,7 @@ function CollisionFX.attach(kartModel: Model): Handle
 		}
 	end
 	if logOn() then
-		print(string.format("[CollisionFX] attach OK for %s (Body=%s)", kartModel.Name, body.Name))
+		Log.printf("[CollisionFX] attach OK for %s (Body=%s)", kartModel.Name, body.Name)
 	end
 
 	-- No explicit Texture: Roblox's default renders, an asset URI might 404 invisible.
@@ -128,14 +129,14 @@ function CollisionFX.attach(kartModel: Model): Handle
 		local sinceLast = now - lastTriggered
 		if sinceLast < COOLDOWN_S then
 			if logOn() then
-				print(string.format("[CollisionFX] trigger() SKIPPED (cooldown, %.2fs since last)", sinceLast))
+				Log.printf("[CollisionFX] trigger() SKIPPED (cooldown, %.2fs since last)", sinceLast)
 			end
 			return
 		end
 		lastTriggered = now
 		if not body or not body.Parent then
 			if logOn() then
-				print("[CollisionFX] trigger() SKIPPED — body unparented")
+				Log.print("[CollisionFX] trigger() SKIPPED — body unparented")
 			end
 			return
 		end
@@ -145,9 +146,9 @@ function CollisionFX.attach(kartModel: Model): Handle
 		sound.Volume = MIN_VOLUME + (MAX_VOLUME - MIN_VOLUME) * t
 		sound:Play()
 		if logOn() then
-			print(string.format(
+			Log.printf(
 				"[CollisionFX] trigger(impact=%.1f, t=%.2f) FIRED on %s at (%.1f, %.1f, %.1f)",
-				impactSpeed or 0, t, kartModel.Name, body.Position.X, body.Position.Y, body.Position.Z))
+				impactSpeed or 0, t, kartModel.Name, body.Position.X, body.Position.Y, body.Position.Z)
 		end
 	end
 

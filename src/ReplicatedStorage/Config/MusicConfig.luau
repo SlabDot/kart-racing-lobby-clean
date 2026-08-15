@@ -61,6 +61,7 @@ return {
 		Ocean = "RaceOcean",
 		Desert = "RaceDesert",
 		Forest = "RaceForest",
+		Studs = "RaceStuds",
 	},
 
 	-- Set name -> track entries. Entries are a SoundLibrary Sound name OR a raw
@@ -85,7 +86,9 @@ return {
 		},
 		RaceForest = {
 			"Music Race Forest",
-			"Music Race Forest 2",
+		},
+		RaceStuds = {
+			"Music Race Studs",
 		},
 		RaceFinale = {
 			"Music Race Forest",

@@ -183,8 +183,11 @@ local EXCLUSIVE = {
 	-- on the queue, which outlives the picker menu — see below). SelectorUI is SELF_OWNED, so a context
 	-- that blanks it never hands it back, and the picker stayed dark for the whole match.
 	selection = { SelectorUI = true, MatchBackdrop = true },
-	-- Race over (PostRace): blank the whole screen down to the end screen — the three sections of the
-	-- authored WinPanel (Banner cinematic, Panels stat cards, Actions rematch/leave + player card).
+	-- Race over (PostRace): blank the whole screen down to the end screen — the sections of the authored
+	-- WinPanel (Holder = the player card, Result = the win/lose word, WashState = the green/red tint,
+	-- Actions = rematch/leave; Banner and Panels are the previous design's, kept so an older place file
+	-- still shows its end screen). EVERY section has to be listed by name: this whitelist is what a
+	-- renamed section falls off, and the symptom is the section simply never appearing.
 	-- Everything else (kart HUD, mobile controls, chrome) hides until the player rematches or leaves.
 	-- Set by RematchBarController on the PostRace packet, which lands BEFORE the VICTORY/DEFEAT banner —
 	-- so RaceBanner has to be listed or the watcher re-hides it the frame it shows itself and only the
@@ -194,8 +197,8 @@ local EXCLUSIVE = {
 	-- land before the phase packet that drops this context.
 	-- HitVignette for the same reason as RaceBanner, one layer further out: it is the VICTORY/DEFEAT
 	-- wash that frames the banner, raised by the same packet this context blanks the screen for.
-	results = { Banner = true, Panels = true, Actions = true, RaceBanner = true, Notice = true,
-		HitVignette = true },
+	results = { Holder = true, Result = true, WashState = true, Actions = true, Banner = true,
+		Panels = true, RaceBanner = true, Notice = true, HitVignette = true },
 	-- The garage is reachable from training (M), where the player keeps their kart — so unlike the
 	-- lobby, the driving HUD (ability bar, touch controls, training hint) is live and would sit on top
 	-- of the showroom. Blank to the garage itself; ScreenFade covers the open/close either way.
@@ -228,7 +231,9 @@ local EXCLUSIVE = {
 	},
 	-- Viewing another player's profile: the card is the whole screen, so the lobby chrome, the daily
 	-- tasks strip and the touch controls all clear out behind it. Set by PlayerProfileController.
-	profile = { PlayerProfileUI = true },
+	-- ModalBackgrounds for the same reason it is listed under stockShop below: it is MenuManager's
+	-- backdrop art, not a HUD.
+	profile = { PlayerProfileUI = true, ModalBackgrounds = true },
 	-- The rotating ability shelf: the shop IS the screen while it's up, so the lobby chrome, the tasks
 	-- strip and the currency HUD all clear out behind it. Notice rides along because the shop's own
 	-- answers go through it ("Bought X!", "Not enough Volts") -- blanking that would swallow the reply
@@ -270,8 +275,11 @@ local function alwaysShown(name: string): boolean
 	-- the screen mid-context blanked it on arrival (PlayerGui.ChildAdded re-runs this pass). They are
 	-- never up unless something is pointing, and Pointer mirrors its target's own visibility, so being
 	-- exempt cannot leave one stranded over a screen that has gone.
+	-- Spotlight is the same pair of hands as Pointer: the tint AROUND the taught button. It is only up
+	-- while something is pointing, and it follows its target's own visibility, so exempting it cannot
+	-- strand a dim over a screen that has gone.
 	return name == "SettingsPanel" or name == "Notice" or name == "ZoneCoverV2"
-		or name == "Pointer" or name == "KeyHint"
+		or name == "Pointer" or name == "KeyHint" or name == "Spotlight"
 		or string.sub(name, 1, 6) == "Topbar"
 end
 

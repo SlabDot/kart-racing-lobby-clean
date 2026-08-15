@@ -164,15 +164,14 @@ local SKINS: { Skin } = {
 		Color = Color3.fromRGB(176, 176, 182),
 		Description = "Welded panels. Looks built, not bought." },
 }
-PriceConfig.stampPrices("Paints", SKINS)
-
 -- Exposed for the showcase UI to iterate.
 KartShopConfig.Skins = SKINS
 KartShopConfig.Prices = PRICES
 
--- A spray's tier. Listed rather than banded off price, because the split is not a price split: the
--- five plain colours are the starter set and stay Common however dear they get, while everything with
--- a pattern or a material behind it climbs. Unlisted ids read Common.
+-- A spray's tier, and therefore its price -- the ladder is PriceConfig.VoltsByRarity.Paints and the
+-- stamp below is what applies it. The five plain colours are the starter set; everything with a
+-- pattern or a material behind it climbs. Unlisted ids read Common, so a new spray costs the Common
+-- price until it is listed here.
 local RARITIES: { [string]: string } = {
 	Crimson = "Common",
 	Citrus = "Common",
@@ -190,18 +189,22 @@ local RARITIES: { [string]: string } = {
 	Malachite = "Epic",
 	Glacier = "Epic",
 
+	-- Legendary is the ceiling: a spray is a colour, and Mythic is the tier the kart and ability skins
+	-- are sold at. Rainbow and VIP sat there and made the top of the paint ladder read as the top of
+	-- the game's.
 	SugarRush = "Legendary",
 	Nether = "Legendary",
 	Diamond = "Legendary",
-
-	Rainbow = "Mythic",
-	VIP = "Mythic",
+	Rainbow = "Legendary",
+	VIP = "Legendary",
 }
 KartShopConfig.Rarities = RARITIES
 
 function KartShopConfig.rarityOf(skinId: string?): string
 	return (skinId and RARITIES[skinId]) or "Common"
 end
+
+PriceConfig.stampByRarity("Paints", SKINS, KartShopConfig.rarityOf)
 
 -- Which role each chassis part belongs to. A multi-panel kart splits its shell over a dozen meshes
 -- in a few colour families, and the MODEL already says which is which: the artist groups the panels

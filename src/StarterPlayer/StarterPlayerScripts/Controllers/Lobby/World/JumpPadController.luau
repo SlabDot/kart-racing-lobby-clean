@@ -116,7 +116,7 @@ local function poll()
 	end
 end
 
--- Registered here rather than in the garage itself: the stand deep-link is pad data, and a Q-prompted
+-- Registered here rather than in the garage itself: the stand deep-link is pad data, and an E-prompted
 -- pedestal (tagged LobbyInteract instead of JumpPad) must resolve its target the same way.
 function JumpPadController:Init()
 	InteractionController.registerPanel("garage", function(part)

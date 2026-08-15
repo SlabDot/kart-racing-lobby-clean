@@ -1,11 +1,14 @@
 --!strict
 --@title: ActionFeed
 --[[@description:
-	Kill-feed events: "<caster> <verb> <victim> with <ABILITY>", shown to everyone racing on the
-	caster's match layer. report() is surface-aware because ability hits land on two surfaces:
-	server-stamped effects report straight from the server, while victim-authoritative hits (traps,
-	projectiles) can only be seen on the victim's own client, which reports them for re-broadcast.
-	The server always sets the victim to the SENDER, so a client can only ever claim it was hit.
+	Kill-feed events: "<caster> VERB <victim>" over the ability's icon, shown to everyone racing on the
+	caster's match layer. Two kinds of line go out: the CAST (every activation, victimless — a shield or
+	a boost is news too) and each LANDING it produces. A cast line is withheld from the caster alone, so
+	nobody is told about their own shield while everyone else is. report() is surface-aware because
+	ability hits land on two: server-stamped effects report straight from the server, while
+	victim-authoritative hits (traps, projectiles) can only be seen on the victim's own client, which
+	reports them for re-broadcast. The server always sets the victim to the SENDER, so a client can only
+	ever claim it was hit.
 ]]
 
 local Players = game:GetService("Players")
@@ -29,10 +32,10 @@ ActionFeed.REPORT = "ActionFeedHit" -- victim client -> server
 -- surfaces can report the same landing; collapse them into one line.
 local DEDUPE_WINDOW = 0.8
 local REPORT_RATE = 4 -- reports/sec accepted per player
-local CAST_GRACE = 0.5 -- how long a cast line waits to see whether the cast connected
-local GROUP_WINDOW = 0.5 -- victims of one cast landing inside this share a single line
 
--- Past-tense verb for the middle of the line. Anything unlisted reads "hit".
+-- Past-tense verb for the middle of the line, shown UPPERCASE between the two headshots. ONE word:
+-- the slot is a stamp, not a sentence, and a phrase ("made dance") set in caps reads as a caption.
+-- Anything unlisted reads "hit".
 local VERBS: { [string]: string } = {
 	AnvilDrop = "flattened",
 	BananaPeel = "peeled",
@@ -41,16 +44,16 @@ local VERBS: { [string]: string } = {
 	BoxingGlove = "punched",
 	CongaLine = "hooked",
 	CutTheBrakes = "sabotaged",
-	DiscoFever = "made dance",
+	DiscoFever = "hypnotized",
 	DiveStomp = "stomped",
 	Earthquake = "shook",
 	FartCloud = "gassed",
-	FreakyFriday = "swapped with",
+	FreakyFriday = "swapped",
 	FrostBlast = "froze",
 	FrostNova = "froze",
 	HomingSwarm = "swarmed",
 	IceLance = "skewered",
-	Magnetizer = "reeled in",
+	Magnetizer = "yanked",
 	OilSpill = "slicked",
 	Rocket = "rocketed",
 	Shatterwave = "shattered",
@@ -60,7 +63,7 @@ local VERBS: { [string]: string } = {
 	SpikeStrip = "spiked",
 	StaticShock = "shocked",
 	TarTrail = "tarred",
-	TNTDrop = "blew up",
+	TNTDrop = "bombed",
 	TripMine = "mined",
 	UFO = "abducted",
 	UFOAbduction = "abducted",
@@ -71,9 +74,44 @@ local VERBS: { [string]: string } = {
 local SKIN_VERBS: { [string]: string } = {
 	BlackHole_Singularity = "crushed",
 	BlackHole_Tornado = "twisted",
-	Rocket_Wingman = "shot down",
+	Rocket_Wingman = "sniped",
 	SlimeThrow_Tomato = "splattered",
-	TNTDrop_TimeBomb = "bombed",
+}
+
+-- What the CASTER did, for the victimless cast line. Same one-word rule as VERBS. Anything unlisted
+-- falls back to the ability's own name (resolved by the controller, which holds the catalog).
+local CAST_VERBS: { [string]: string } = {
+	BalloonBoost = "ballooned",
+	BEWARE = "walled",
+	BlackHole = "summoned",
+	BoxingGlove = "swung",
+	CloneCar = "cloned",
+	CutTheBrakes = "sabotaged",
+	DiscoFever = "partied",
+	DiveStomp = "dove",
+	Earthquake = "shook",
+	FreakyFriday = "swapped",
+	FrostBlast = "chilled",
+	FrostNova = "frosted",
+	GiantMode = "supersized",
+	HomingSwarm = "swarmed",
+	IceLance = "hurled",
+	Invisibility = "vanished",
+	Jump = "hopped",
+	Magnetizer = "magnetized",
+	MiniMode = "shrank",
+	NitroBoost = "boosted",
+	OilSpill = "spilled",
+	Rocket = "armed",
+	Shatterwave = "shattered",
+	Shield = "shielded",
+	Shockwave = "blasted",
+	SlimeThrow = "flung",
+	SmokeScreen = "smoked",
+	SpikeStrip = "spiked",
+	TNTDrop = "lobbed",
+	TripMine = "mined",
+	UFO = "beamed",
 }
 
 function ActionFeed.verb(abilityId: string, skinId: string?): string
@@ -86,9 +124,15 @@ function ActionFeed.verb(abilityId: string, skinId: string?): string
 	return VERBS[abilityId] or "hit"
 end
 
+-- nil = unlisted; the caller names the ability instead.
+function ActionFeed.castVerb(abilityId: string, skinId: string?): string?
+	if skinId and SKIN_VERBS[skinId] then
+		return SKIN_VERBS[skinId]
+	end
+	return CAST_VERBS[abilityId]
+end
+
 local lastSeen: { [string]: number } = {}
-local lastHit: { [string]: number } = {} -- casterId!abilityId -> when that pair last LANDED
-local pending: { [string]: { number } } = {} -- casterId!abilityId -> victims collecting for one line
 -- Who a CAST has already named. A sustained ability keeps re-stamping its effects for as long as it
 -- runs -- BlackHole holds its catch for SuctionDuration, DiscoFever for the whole party -- and every
 -- restamp that fell past a fixed time window printed the same line again, so one cast read as half a
@@ -110,11 +154,6 @@ local function fresh(key: string): boolean
 		for k, t in lastSeen do
 			if now - t >= DEDUPE_WINDOW then
 				lastSeen[k] = nil
-			end
-		end
-		for k, t in lastHit do
-			if now - t >= 5 then -- only has to outlive CAST_GRACE
-				lastHit[k] = nil
 			end
 		end
 	end
@@ -175,21 +214,10 @@ local function layerFor(userId: number): string
 	return if player then MatchLayer.viewLayer(player) else ""
 end
 
--- The row has ONE victim slot, and targeting hands victims over in scene order, so an AoE that swept
--- up a racer plus a pile of bots used to head the line with whichever bot came first. A real player
--- is who the line is about; bots only front the line when they are all there is.
-local function pickVictim(victims: { number }): number
-	for _, id in victims do
-		if Players:GetPlayerByUserId(id) then
-			return id
-		end
-	end
-	return victims[1]
-end
-
--- `victims` nil = a cast line ("Armin used TORNADO") rather than a landing. Several victims collapse
--- into one headshot plus a "+N" tail.
-local function emit(casterId: number, victims: { number }?, abilityId: string)
+-- One line per victim: an AoE that swept up five racers names all five, one after another, rather
+-- than heading the line with one of them and a "+4" tail nobody can read a name out of.
+-- victimId 0 = the victimless CAST line, which the caster themself never receives.
+local function emit(casterId: number, victimId: number, abilityId: string)
 	local event = remote(ActionFeed.EVENT)
 	if not event then
 		return
@@ -199,24 +227,19 @@ local function emit(casterId: number, victims: { number }?, abilityId: string)
 	-- "BLACK HOLE"). Read here rather than trusted from the report.
 	local skinId = Karts.getSkin(Karts.findByOwner(casterId), abilityId)
 	local casterName = nameFor(casterId)
-	local victimId = victims and pickVictim(victims)
-	local victimName = nil
-	if victimId then
-		victimName = nameFor(victimId)
-		if #(victims :: { number }) > 1 then
-			victimName ..= ` +{#(victims :: { number }) - 1}`
-		end
-	end
+	local victimName = if victimId ~= 0 then nameFor(victimId) else ""
 	for _, viewer in Players:GetPlayers() do
+		if victimId == 0 and viewer.UserId == casterId then
+			continue
+		end
 		if MatchLayer.hears(layer, MatchLayer.viewLayer(viewer)) then
 			event:FireClient(viewer, casterId, casterName, victimId, victimName, abilityId, skinId)
 		end
 	end
 end
 
--- Server-side "an ability landed on someone" subscribers (the garage stat sheet). They hang off
--- broadcast rather than emit: emit collapses an AoE into ONE feed line, and a stat counter wants each
--- victim. The per-victim dedupe above has already run by then, so a listener sees one call per landing.
+-- Server-side "an ability landed on someone" subscribers (the garage stat sheet). The per-victim
+-- dedupe above has already run by then, so a listener sees one call per landing.
 local hitListeners: { (number, number, string) -> () } = {}
 
 function ActionFeed.onHit(fn: (casterId: number, victimId: number, abilityId: string) -> ())
@@ -224,8 +247,6 @@ function ActionFeed.onHit(fn: (casterId: number, victimId: number, abilityId: st
 	table.insert(hitListeners, fn)
 end
 
--- One AoE cast lands on everyone at once and would otherwise print a row per victim, so a landing
--- opens a short collection window and the whole group goes out as one line.
 local function broadcast(casterId: number, victimId: number, abilityId: string)
 	local key = `{casterId}!{abilityId}`
 	local named = namedByCast[key]
@@ -240,20 +261,7 @@ local function broadcast(casterId: number, victimId: number, abilityId: string)
 	for _, fn in hitListeners do
 		task.spawn(fn, casterId, victimId, abilityId)
 	end
-	lastHit[key] = os.clock() -- stamped now, not at flush, so the cast line still stands down
-	local group = pending[key]
-	if group then
-		table.insert(group, victimId)
-		return -- its flush is already scheduled
-	end
-	pending[key] = { victimId }
-	task.delay(GROUP_WINDOW, function()
-		local victims = pending[key]
-		pending[key] = nil
-		if victims and #victims > 0 then
-			emit(casterId, victims, abilityId)
-		end
-	end)
+	emit(casterId, victimId, abilityId)
 end
 
 -- Called from the ability engine wherever an effect lands on a kart. Self-effects are not feed
@@ -282,9 +290,12 @@ function ActionFeed.report(casterId: number?, victimId: number?, abilityId: stri
 	end
 end
 
--- Server only: a cast went out ("Armin used TORNADO"). Held back briefly because an offensive cast
--- is better described by the hit it lands — if one arrives inside the grace window, that line stands
--- alone instead of the feed saying the same cast twice.
+-- Server only: a cast went out. Everyone racing alongside sees it — a shield, a boost or an
+-- invisibility affects nobody but is exactly the thing you need to know went up — EXCEPT the caster,
+-- who watched themself do it. The landings it goes on to produce are their own lines, so an offensive
+-- ability reads as the cast and then as each hit.
+-- It also opens the cast's victim set, which is what makes a sustained ability name each racer it
+-- catches exactly once (see `namedByCast`).
 function ActionFeed.reportCast(casterId: number?, abilityId: string?)
 	if not IS_SERVER then
 		return
@@ -292,19 +303,8 @@ function ActionFeed.reportCast(casterId: number?, abilityId: string?)
 	if type(casterId) ~= "number" or type(abilityId) ~= "string" or abilityId == "" then
 		return
 	end
-	-- Before the freshness check, which is only about not printing the CAST line twice: a suppressed
-	-- duplicate line is still a real cast, and its victims deserve one each.
 	namedByCast[`{casterId}!{abilityId}`] = {}
-	if not fresh(`{casterId}>cast>{abilityId}`) then
-		return
-	end
-	local castAt = os.clock()
-	task.delay(CAST_GRACE, function()
-		if (lastHit[`{casterId}!{abilityId}`] or 0) >= castAt then
-			return
-		end
-		emit(casterId, nil :: { number }?, abilityId)
-	end)
+	emit(casterId, 0, abilityId)
 end
 
 -- Server only: accept victim reports. The sender IS the victim, so the only claim being trusted is

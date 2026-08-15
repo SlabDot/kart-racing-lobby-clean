@@ -35,6 +35,11 @@ LobbyGuideConfig.ShopItem = "MiniMode"
 -- take. Must stay >= the MiniMode Volts price in PriceConfig.
 LobbyGuideConfig.MinVolts = 50
 
+-- Once the purchase lands the wall is a dead end, so the guide points at the panel's close plate and
+-- then closes it itself this many seconds later. A first-timer who does not recognise the X still
+-- ends up back in the lobby where the next beat's arrow is.
+LobbyGuideConfig.ShopCloseDelay = 4
+
 export type Step = {
 	id: string,
 	-- Resolved with Workspace:FindFirstChild(landmark, true). `part` names the descendant BasePart to
@@ -43,12 +48,22 @@ export type Step = {
 	landmark: string,
 	part: string?,
 	label: string,
+	-- Set where the beat ends in a purchase: while the ability wall is open the guide parks its click
+	-- icon on this item's buy button, because a beam that stops at the shelf has nothing to say once
+	-- the player is looking at a wall of twenty cards.
+	shopItem: string?,
 }
 
 LobbyGuideConfig.Steps = {
 	-- Armin's stand. GroupRing is the floor ring that opens the shelf, so the beam lands on the spot
 	-- they have to physically stand in rather than on the mesh behind it.
-	{ id = "merchant", landmark = "AbilityShop", part = "GroupRing", label = "Buy Mini Mode" },
+	{
+		id = "merchant",
+		landmark = "AbilityShop",
+		part = "GroupRing",
+		label = "Buy Mini Mode",
+		shopItem = LobbyGuideConfig.ShopItem,
+	},
 	-- A Teleporter volume is the artist saying "a player stands here" (see Scripts/QueueLayout), so
 	-- the pads are aimed at through those rather than through the station's art.
 	{ id = "queue", landmark = "QUEUE 1", part = "Teleporter", label = "Race here" },

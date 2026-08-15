@@ -12,6 +12,7 @@
 ]]
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local StarterPlayer = game:GetService("StarterPlayer")
 
 local DriverSeat = require(ReplicatedStorage.Scripts.Kart.Util.DriverSeat)
 
@@ -22,8 +23,8 @@ local SEAT_WELD_NAME = "KartSeatWeld"
 
 -- The rider's real (walking) locomotion, stashed on the Humanoid while mounted so unmount restores the
 -- authored lobby values (StarterPlayer.CharacterWalkSpeed = 35 here) instead of a hardcoded 16.
-local SAVED_WALKSPEED_ATTR = "KartMount_WalkSpeed"
-local SAVED_JUMPPOWER_ATTR = "KartMount_JumpPower"
+local SAVED_WALKSPEED_ATTR = DriverSeat.SAVED_WALKSPEED_ATTR
+local SAVED_JUMPPOWER_ATTR = DriverSeat.SAVED_JUMPPOWER_ATTR
 
 local function findHRP(character: Model): BasePart?
 	local hrp = character:FindFirstChild("HumanoidRootPart")
@@ -100,6 +101,17 @@ function KartDriverMount.mount(seatPart: BasePart, character: Model): boolean
 	local savedJump = hum:GetAttribute(SAVED_JUMPPOWER_ATTR)
 	local origWalk = if typeof(savedWalk) == "number" then savedWalk else hum.WalkSpeed
 	local origJump = if typeof(savedJump) == "number" then savedJump else hum.JumpPower
+	-- Never stash a zero as the rider's real locomotion. Something else may have frozen this humanoid
+	-- before we got here (the garage's character pin is the one that did), and taking its zero as the
+	-- original means the unmount hands the player back a character that cannot walk -- with nothing left
+	-- on the humanoid to recover the true value from. A rider is zeroed while mounted either way, so
+	-- there is no legitimate 0 to preserve here.
+	if origWalk <= 0 then
+		origWalk = StarterPlayer.CharacterWalkSpeed
+	end
+	if origJump <= 0 then
+		origJump = StarterPlayer.CharacterJumpPower
+	end
 
 	KartDriverMount.unmount(character)
 

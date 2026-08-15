@@ -21,6 +21,7 @@ local Workspace = game:GetService("Workspace")
 local Shared = ReplicatedStorage:WaitForChild("Scripts")
 local Network = require(Shared:WaitForChild("Network"))
 local Enums = require(Shared:WaitForChild("Enums"))
+local Log = require(Shared:WaitForChild("Log"))
 
 local Scripts = script.Parent.Parent:WaitForChild("Shared")
 local CameraKit = require(Scripts:WaitForChild("CameraKit"))
@@ -44,7 +45,7 @@ end
 local DEBUG = false
 local function dbg(...)
 	if DEBUG then
-		print("[MatchView]", ...)
+		Log.print("[MatchView]", ...)
 	end
 end
 

@@ -126,6 +126,15 @@ local function ensureRow(p: Player): Frame?
 		hit.MouseLeave:Connect(function()
 			paint(row, row == selected)
 		end)
+		-- MouseLeave is not fired for a button that is hidden or covered while the cursor is on it (the
+		-- board closing under a hover, a panel opening over it), which used to leave that one row lit
+		-- for the rest of the session. GuiState is the engine's own hit test and does say so.
+		hit:GetPropertyChangedSignal("GuiState"):Connect(function()
+			local state = hit.GuiState
+			if state == Enum.GuiState.Idle or state == Enum.GuiState.NonInteractable then
+				paint(row, row == selected)
+			end
+		end)
 		hit.Activated:Connect(function()
 			UiSound.play(UiSound.OPEN, 0.45)
 			PlayerInfoPanel.toggle(p)
@@ -205,6 +214,9 @@ function LeaderboardController.open()
 		return
 	end
 	repaint() -- fill BEFORE it is on screen; a board that populates as it slides reads as a stutter
+	for _, row in rows do
+		paint(row, row == selected) -- the board opens with nothing lit but the card that is up
+	end
 	gen += 1
 	board.Enabled = true
 	local frame = main :: Frame
@@ -286,23 +298,37 @@ local function resolve(wait: boolean): boolean
 	selected = nil
 	found.Enabled = false
 
-	-- The hovered look is a second authored row, not a colour picked here.
-	local lit = scroll:FindFirstChild("FrameHovered")
-	restFill, hoverFill = nil, nil
-	if lit and lit:IsA("Frame") then
-		restFill, hoverFill = proto.BackgroundColor3, lit.BackgroundColor3
-	else
-		warn("[Leaderboard] ScrollingFrame.FrameHovered missing; rows won't light on hover")
-	end
-
 	-- EVERY authored Frame in the list is art (the prototype and its hovered twin), never an entry —
 	-- rows are clones named Row_<userId>, and a UIListLayout skips a hidden child. Hidden as a set
-	-- rather than one by one, so a template renamed or duplicated in Studio (FrameHovered spent a while
-	-- as a second "Frame") can't leave a ghost row sitting in the board.
+	-- rather than one by one, so a template renamed or duplicated in Studio can't leave a ghost row
+	-- sitting in the board.
+	local art: { Frame } = {}
 	for _, child in scroll:GetChildren() do
 		if child:IsA("Frame") and not child.Name:match("^Row_") then
 			child.Visible = false
+			table.insert(art, child)
 		end
+	end
+
+	-- The hovered look is the second authored row, not a colour picked here — and it is taken as "the
+	-- authored frame that is not the prototype" rather than by name. The twin has shipped as both
+	-- "FrameHovered" and a second "Frame", and while it was the latter the name lookup silently cost
+	-- the board every hover it had.
+	local named = scroll:FindFirstChild("FrameHovered")
+	local lit: Frame? = if named and named:IsA("Frame") then named else nil
+	if not lit then
+		for _, frame in art do
+			if frame ~= proto then
+				lit = frame
+				break
+			end
+		end
+	end
+	restFill, hoverFill = nil, nil
+	if lit then
+		restFill, hoverFill = proto.BackgroundColor3, (lit :: Frame).BackgroundColor3
+	else
+		warn("[Leaderboard] only one authored row under ScrollingFrame; rows won't light on hover")
 	end
 
 	local card = found:FindFirstChild("PlayerInfo")
@@ -407,8 +433,12 @@ function LeaderboardController:Start()
 		if not standingsIcon then
 			return
 		end
-		local usable = ScoreboardController.ownsTab()
-			or not (UI.exclusiveActive() or PlayerState.isTraining())
+		-- The showroom refuses OUTRIGHT, ahead of the scoreboard's claim: it is a room of its own with its
+		-- own chrome, and the topbar is exempt from exclusive blanking (see UI's whitelist), so `showcase`
+		-- alone never takes this icon down.
+		local usable = not PlayerState.isShowroom()
+			and (ScoreboardController.ownsTab()
+				or not (UI.exclusiveActive() or PlayerState.isTraining()))
 		standingsIcon:setEnabled(usable)
 	end
 
@@ -428,6 +458,9 @@ function LeaderboardController:Start()
 	standingsIcon.selected:Connect(toggleStandings)
 	UI.onChanged(syncStandingsIcon)
 	PlayerState.observe(syncStandingsIcon)
+	-- The garage opened from training moves NO zone (Training outranks Garage), so observe above never
+	-- fires for it — this is the only signal that the showroom went up or came down.
+	PlayerState.ShowroomChanged:Connect(syncStandingsIcon)
 	syncStandingsIcon()
 
 	if not board then
@@ -454,6 +487,12 @@ function LeaderboardController:Start()
 	-- way back, since only Tab reopens it.
 	PlayerState.observe(function()
 		if PlayerState.isTraining() then
+			LeaderboardController.close()
+		end
+	end)
+	-- And so does the showroom, which is not a zone change (see the icon sync above).
+	PlayerState.ShowroomChanged:Connect(function()
+		if PlayerState.isShowroom() then
 			LeaderboardController.close()
 		end
 	end)

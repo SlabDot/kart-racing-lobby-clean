@@ -11,7 +11,8 @@
 	It holds until the ground under you exists rather than for a fixed beat.
 
 	`show()` / `hide()` drive the same screen by hand, for a wait that isn't a teleport at all -- the
-	matchmaking hold being the reason it exists.
+	matchmaking hold being the reason it exists. `cover()` is the same hold but yields until the screen
+	is solid and hands back its release, for a cut the caller makes itself (the garage).
 
 	Art is authored at StarterGui.ZoneCoverV2.
 ]]
@@ -30,6 +31,7 @@ local UI = require(SharedUI:WaitForChild("UI"))
 local UIAnim = require(SharedUI:WaitForChild("UIAnim"))
 local UiSound = require(SharedUI:WaitForChild("UiSound"))
 local PlayerState = require(SharedUI:WaitForChild("PlayerState"))
+local ScreenFade = require(SharedUI:WaitForChild("ScreenFade"))
 
 local TransitionCoverController = {}
 
@@ -40,10 +42,10 @@ local player = Players.LocalPlayer
 local PLACE: { [string]: string } = {
 	[Zones.Zone.Lobby] = "lobby",
 	[Zones.Zone.Queue] = "lobby",
-	-- NOT its own place. The garage is a camera state, not a teleport, and KartShowcaseController
-	-- already covers its own teardown with ScreenFade -- which yields until black, so the camera
-	-- fly-back happens unseen. Keying a second cover to the zone can only ever be LATE: InGarage is
-	-- cleared through the server, so the attribute lands after the fade has already revealed the lobby.
+	-- NOT its own place, but it IS covered: KartShowcaseController drives this same screen by hand
+	-- through cover(), which yields until solid so the camera jump across the map happens unseen.
+	-- Keying it to the zone instead can only ever be LATE -- InGarage round-trips through the server,
+	-- so the attribute lands after the camera has already moved.
 	[Zones.Zone.Garage] = "lobby",
 	[Zones.Zone.Training] = "training",
 	[Zones.Zone.Match] = "arena",
@@ -427,6 +429,15 @@ end
 
 -- PUBLIC --------------------------------------------------------------------
 
+local function armManualLimit(token: number)
+	task.delay(MANUAL_LIMIT, function()
+		if manual and token == generation then
+			warn(`[TransitionCover] manual hold ran past {MANUAL_LIMIT}s; dropping it so the player is not stuck`)
+			lower(token)
+		end
+	end)
+end
+
 -- Hold the cover open until hide(). For a wait that is not a teleport -- matchmaking searching for
 -- players is the case this exists for.
 function TransitionCoverController.show(_label: string?)
@@ -436,12 +447,40 @@ function TransitionCoverController.show(_label: string?)
 	end
 	manual = true
 	showSlow() -- a hand-driven hold is a wait by definition; nothing to escalate into
-	task.delay(MANUAL_LIMIT, function()
+	armManualLimit(token)
+end
+
+-- Hold the cover open and YIELD until the screen is solid, for a caller whose next act is a cut it
+-- must not be seen making -- the garage's camera jump across the map is the case this exists for.
+-- Returns the release; calling it wipes away. Unlike show(), the wait card only appears if the caller
+-- turns out to be slow, because a move is not a wait and a tip that flashes for 200ms is noise.
+-- Falls back to ScreenFade's plain black when the authored art is missing, so a caller can hand its
+-- cut over unconditionally.
+function TransitionCoverController.cover(): () -> ()
+	local token = raise()
+	if not token then
+		local tk = ScreenFade.fadeOut()
+		return function()
+			ScreenFade.fadeIn(nil, tk)
+		end
+	end
+	manual = true
+	armManualLimit(token)
+	task.delay(SLOW_AFTER, function()
 		if manual and token == generation then
-			warn(`[TransitionCover] manual hold ran past {MANUAL_LIMIT}s; dropping it so the player is not stuck`)
-			lower(token)
+			showSlow()
 		end
 	end)
+	task.wait(FADE_IN)
+	return function()
+		-- A superseded session must not wipe away its replacement's cover; lower() already refuses a
+		-- stale token, and clearing `manual` here would let playAuto stomp the newer hold.
+		if token ~= generation then
+			return
+		end
+		manual = false
+		lower(token)
+	end
 end
 
 function TransitionCoverController.hide()

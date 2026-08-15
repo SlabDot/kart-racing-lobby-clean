@@ -162,6 +162,22 @@ local function floorUnder(character: Model): CFrame?
 	return CFrame.lookAt(ground, ground + facing) * CFrame.Angles(0, -math.pi / 2, 0)
 end
 
+-- Level floor CFrame under the kart the player is on NOW. Position AND heading come from the sim
+-- state, never from the model: the server never moves the Body, so its CFrame is still the pose it was
+-- spawned in -- reading the rotation there would face a rebuilt kart back the way the player first
+-- drove in. Yaw only, so a rebuild that lands while the kart is airborne or on its side doesn't hand
+-- it back in that pose. `state.yaw` is seeded by Tick.initialState from the Y euler of the CFrame it
+-- was spawned on, so this is the exact inverse and the heading survives the round trip.
+local function kartFloor(player: Player): CFrame?
+	local kart = KartService:GetKartModel(player)
+	local state = if kart then KartService:LiveStateByModel(kart) else nil
+	if not (kart and state and state.position) then
+		return nil
+	end
+	local ground = state.position - Vector3.new(0, kart:GetExtentsSize().Y / 2, 0)
+	return CFrame.new(ground) * CFrame.Angles(0, state.yaw or 0, 0)
+end
+
 -- Where a free-roamer's kart should be rebuilt: under the kart it is on now (the live sim position --
 -- the server never moves the Body itself), falling back to the character.
 function TrainingService.cruiseFloor(player: Player): CFrame?
@@ -208,24 +224,35 @@ function TrainingService.isCruising(player: Player): boolean
 	return cruising[player] == true
 end
 
--- Rebuild a training player's kart at the training spawn. Anything that respawns a LIVE kart has to
--- come through here: the garage is reachable from training, and a plain KartService.RespawnKart
--- claims a lobby pad, which drops the player outside the area they opened the garage from.
+-- Rebuild a training player's kart WHERE IT IS. Anything that respawns a LIVE kart has to come
+-- through here: the garage is reachable from training, and a plain KartService.RespawnKart claims a
+-- lobby pad, which drops the player outside the area they opened the garage from.
+-- Under the live kart, not at the training spawn: every caller is a garage action (an equip, a skin,
+-- the reconcile on the way out), and rebuilding at the entrance threw the player back across the area
+-- mid-showroom -- which, seen from the garage camera, reads as a teleport with no cause. The entrance
+-- slots stay as the fallback for a player with no live kart to stand on.
 -- kartId nil = keep whatever they have equipped. False if they aren't in training (caller's cue to
--- fall back to a normal respawn) or the spawn is missing.
+-- fall back to a normal respawn) or there is nowhere to put the kart.
+local leaveTraining: (player: Player) -> ()
+
 local function respawnInPlace(player: Player, kartId: string?): boolean
 	if not isTraining(player) then
 		return false
 	end
-	local floor = if cruising[player] then TrainingService.cruiseFloor(player) else spawnFloorCFrame()
+	local floor = kartFloor(player)
+		or (if cruising[player] then TrainingService.cruiseFloor(player) else spawnFloorCFrame())
 	if not floor then
 		warn(`[TrainingService] no floor for {player.Name} (missing {SPAWN_PART_NAME}?); cannot rebuild in place`)
 		return false
 	end
 	if not KartService:SpawnFor(player, kartId, floor) then
-		-- The old kart is already gone by the time SpawnFor can fail, so this is the player left on
-		-- foot in the training area -- never a silent no-op.
-		warn(`[TrainingService] in-place respawn failed for {player.Name} (kart={kartId or "equipped"})`)
+		-- The old kart is already gone by the time SpawnFor can fail, so this is a player standing in the
+		-- training area on foot: the go-back gate polls for a KART, so nothing out here can see them and
+		-- the area has no exit left that they can drive to. Send them home rather than leave them in a
+		-- state the rest of the service does not model -- and say so, because a rebuild that failed once
+		-- will fail again on the next equip.
+		warn(`[TrainingService] in-place respawn failed for {player.Name} (kart={kartId or "equipped"}); returning them to the lobby`)
+		leaveTraining(player)
 		return false
 	end
 	KartService.SetDriveEnabled(player, true)
@@ -293,7 +320,7 @@ local function enterTraining(player: Player)
 	refreshDisplay()
 end
 
-local function leaveTraining(player: Player)
+function leaveTraining(player: Player)
 	if not isTraining(player) then
 		return
 	end

@@ -5,8 +5,6 @@
 	this fills it and wires it. The LOBBY layout is the authored one and is never written to; the pill
 	is the only wallet in the game, so it slides right over the garage and back. ]]
 
-local RunService = game:GetService("RunService")
-
 local Controllers = script:FindFirstAncestor("Controllers")
 local DataController = require(Controllers:WaitForChild("DataController"))
 local Import = require(Controllers:WaitForChild("Shared"):WaitForChild("Import"))
@@ -14,10 +12,16 @@ local UI = Import("UI")
 local UIAnim = Import("UIAnim")
 local VoltFly = Import("VoltFly")
 local Money = Import("Money")
+local CountUp = Import("CountUp")
 
 local CurrencyHudController = {}
 
 local ROLL_TIME = 0.35
+-- A PAYOFF rolls at the win screen's pace instead, with its tick and its coin: a reveal has spent
+-- several seconds building up to this number, and the balance quietly catching up in a third of a
+-- second is not an answer to that. Ordinary gains keep the short roll -- every Volt picked up on a lap
+-- would otherwise tick for three quarters of a second.
+local PAYOFF_ROLL = CountUp.REWARD_TIME
 local PACKS_TAB = "Volts"
 
 -- PARKING. NEVER write a pixel Offset into this pill — the authored layout is pure Scale and an
@@ -241,6 +245,12 @@ end
 -- reaches you. So the money is banked silently and the wheel releases the bolts when it is done.
 -- Only the amount that is held is affected: anything else earned meanwhile flies as it always did.
 local held = 0
+-- The arming window (see `expect`): while `os.clock()` is under this, an unexplained gain is banked
+-- rather than shown, because a reveal is on its way to claim it. Generation-stamped so a release
+-- retires the failsafe that would otherwise pay the same pot out twice.
+local armedUntil = 0
+local armGen = 0
+local ARM_LIFE = 12 -- covers a ten-open's stagger; a request that dies must not freeze the wallet
 
 -- Volts just landed: in a race the wallet comes up for them and goes away again. Restarted by every
 -- gain, so a burst of pickups holds it open rather than flickering it once per bolt.
@@ -297,7 +307,7 @@ end
 -- `punchPill` is for the callers that are the ONLY feedback: when the fly-to-wallet cue plays, VoltFly
 -- owns the pill's reaction (a swell held through the flight, then a hard kick per landing) and a punch
 -- from here lands a frame later and flattens it back to 1.08.
-local function paint(animate: boolean?, punchPill: boolean?)
+local function paint(animate: boolean?, punchPill: boolean?, payoff: boolean?)
 	local label = amount
 	if not label then
 		return
@@ -323,18 +333,29 @@ local function paint(animate: boolean?, punchPill: boolean?)
 		label.TextColor3 = GAIN_TINT
 		UIAnim.springTo(label, { TextColor3 = amountRest })
 	end
-	rolling = task.spawn(function()
-		local started = os.clock()
-		while true do
-			local alpha = math.min((os.clock() - started) / ROLL_TIME, 1)
-			label.Text = withCommas(math.floor(from + (target - from) * alpha + 0.5))
-			if alpha >= 1 then
-				break
+	-- Only a GAIN can be a payoff. A payoff that counted a purchase down would tick and land on a coin
+	-- for money leaving the wallet.
+	local celebrate = payoff == true and target > from
+	rolling = CountUp.run(label, from, target, {
+		duration = if celebrate then PAYOFF_ROLL else ROLL_TIME,
+		format = withCommas,
+		silent = not celebrate,
+		onDone = function()
+			rolling = nil
+			if not celebrate then
+				return
 			end
-			RunService.RenderStepped:Wait()
-		end
-		rolling = nil
-	end)
+			-- The landing, mirroring the flash the win screen puts on its reward row. A number that has
+			-- been climbing for three quarters of a second has to ARRIVE at something; the gold above
+			-- was tuned to cool over a roll half this long and is long gone by now. Late enough that
+			-- VoltFly's own per-bolt kicks are finished, so this is not flattening one of them.
+			if pill then
+				UIAnim.punch(pill, 1.18)
+			end
+			label.TextColor3 = GAIN_TINT
+			UIAnim.springTo(label, { TextColor3 = amountRest })
+		end,
+	})
 end
 
 -- A gain flies in before it counts: the bolts leave the thing that paid them and the number only
@@ -343,14 +364,24 @@ end
 -- The delta is measured against what the LABEL currently shows, not against the change listener's
 -- `old` argument -- `shown` is the one value guaranteed to be the last thing the player actually saw,
 -- whatever the replica hands us and however many changes landed mid-roll.
-local function applyGain()
+-- `payoff`: these Volts are the end of something the player watched -- a wheel's prize or the refund
+-- for a duplicate. Set by releaseHeld, because being HELD is what makes a payout a payoff: a reveal
+-- banked it up front precisely so the wallet would not answer before the reveal did.
+local function applyGain(payoff: boolean?)
 	local gained = coins() - shown - held
+	-- Armed: something the player set in motion is about to explain these Volts, so bank them and let
+	-- it pay them out. Without this the gain is spent HERE, on the frame the balance replicated, which
+	-- for a crate is before the wheel has even been thrown.
+	if gained > 0 and os.clock() < armedUntil then
+		held += gained
+		return
+	end
 	if gained > 0 then
 		-- Before the burst, so the wallet is on screen (and measurable) by the time the bolts are
 		-- looking for somewhere to land.
 		reveal()
 		if VoltFly.burst(gained, function()
-			paint(true, false)
+			paint(true, false, payoff)
 		end) then
 			return
 		end
@@ -358,7 +389,7 @@ local function applyGain()
 	if held > 0 then
 		return -- the wallet has not been told about these yet; rolling the number would give them away
 	end
-	paint(true, true)
+	paint(true, true, payoff)
 end
 
 -- Bank `amount` silently: it is in the profile already, but the wallet will not fly or count it until
@@ -367,15 +398,42 @@ function CurrencyHudController.hold(amount: number)
 	held += math.max(0, math.floor(amount))
 end
 
+-- ARM the wallet for a payout it cannot yet size. hold() alone can never catch a crate: the balance
+-- reaches the client BEFORE the remote that explains it -- DataService:Increment replicates inline and
+-- the reply is fired after it, on a different remote -- so by the time a reveal has been told what it
+-- won, the wallet has already flown the Volts in and set `shown` to the new balance. The release then
+-- computes a gain of zero and paints nothing, which is a refund landing with no animation at all.
+-- The client does not need to be told, though: it knows it asked to open the crate. So it arms the
+-- wallet at the REQUEST, and every gain that lands while armed is banked instead of shown.
+function CurrencyHudController.expect(seconds: number?)
+	local life = math.max(seconds or ARM_LIFE, 0.1)
+	armedUntil = os.clock() + life
+	armGen += 1
+	local mine = armGen
+	-- Nothing ever came to claim it: the request was refused, or the reveal could not play. These are
+	-- Volts the player owns and they must never be left sitting invisible behind the counter.
+	task.delay(life, function()
+		if armGen == mine then
+			armedUntil = 0
+			CurrencyHudController.releaseHeld()
+		end
+	end)
+end
+
 -- Let the held Volts land. Releases ALL of them, not a matching amount: a caller that never gets to
 -- release (a reveal torn down by a zone change) must not be able to strand Volts the player owns
 -- behind a counter that only the next hold would clear.
 function CurrencyHudController.releaseHeld()
+	-- Disarm FIRST, or applyGain below banks the very gain it was called to pay out. Bumping the
+	-- generation also retires the pending expect() failsafe, which would otherwise fire later and
+	-- release a pot this call has already spent.
+	armedUntil = 0
+	armGen += 1
 	if held <= 0 then
 		return
 	end
 	held = 0
-	applyGain()
+	applyGain(true)
 end
 
 function CurrencyHudController:Init()
@@ -463,7 +521,11 @@ function CurrencyHudController:Start()
 		-- The delta is measured against what the LABEL currently shows, not against the listener's `old`
 		-- argument — `shown` is the one value guaranteed to be the last thing the player actually saw,
 		-- whatever the replica hands us and however many changes landed mid-roll.
-		DataController:OnChange("Coins", applyGain)
+		-- Wrapped, NOT passed straight: OnChange hands the callback the new balance, which would arrive
+		-- as `payoff` and make every ordinary gain celebrate itself.
+		DataController:OnChange("Coins", function()
+			applyGain()
+		end)
 	end)
 end
 

@@ -12,12 +12,13 @@ local Assets = require(script.Parent.Util:WaitForChild("Assets"))
 local Effects = require(script.Parent.Util:WaitForChild("Effects"))
 local ActionFeed = require(script.Parent.Parent:WaitForChild("ActionFeed"))
 local Scope = require(script.Parent.Util:WaitForChild("Scope"))
+local Threat = require(script.Parent.Util:WaitForChild("Threat"))
 
 local ABILITY_ID = "DiscoFever"
 
 local CONFIG = {
 	Radius = 40,
-	Duration = 9, -- party length: ball, music, dance-notes, and the sway all run this long
+	Duration = 8, -- party length: ball, music, dance-notes, and the sway all run this long
 	-- Nobody in the party gets slowed to a crawl — they get a speed CEILING, as a fraction of their own
 	-- kart's top speed. The caster is immune: they drive through their own party untouched.
 	SpeedCapFactor = 0.6,
@@ -284,7 +285,11 @@ return {
 	Icon = "🪩",
 	Image = "rbxassetid://103028396841056",
 	Description = "A disco ball drops and nearby karts can't drive straight.",
-	Cooldown = 32.0,
+	-- 21 + the 4s charged for an 8s party = the 25s wait this ability is tuned for. Raising Duration
+	-- lengthens the wait unless this comes down with it.
+	Cooldown = 21.0,
+	-- The recharge runs from the end of the party, not from the press.
+	ActiveSeconds = CONFIG.Duration,
 	Shape = "aoe",
 	Config = CONFIG,
 
@@ -399,6 +404,9 @@ return {
 		local zone = zoneOrigin(ctx, epicentreId)
 		-- Life passed explicitly: a nil life now means "caller owns it", which is the garage showpiece.
 		local ball = if zone then launchBallAt(zone, skinId) else dropBallAbove(body, skinId, CONFIG.Duration)
+		-- The ball IS the zone (a drift-cast one is left hanging where it was thrown), so it is the thing
+		-- worth marking rather than the caster who has driven off.
+		Threat.mark(ball, ownerId)
 		playMusic(if zone and ball then ballHost(ball) or body else body, skinId)
 
 		-- The notes track the AURA, not the cast: karts driving into the party pick them up, karts

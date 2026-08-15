@@ -305,7 +305,7 @@ return Runtime.compile({
 	Icon = "🟢",
 	Image = CONFIG.SlimeImage,
 	Description = "Splatters slime across the nearest opponent's screen.",
-	Cooldown = 12.0,
+	Cooldown = 15.0,
 	Shape = "nearest",
 	Range = CONFIG.Range,
 	-- NOT requireTarget. With Range 80 in a spread-out race the nearest opponent is usually further
@@ -334,7 +334,9 @@ return Runtime.compile({
 		-- Launch + rough flight so the server foul lands with the splat, not the cast. Scales off the
 		-- flight cap, so it tracked the projectile getting ~3.5x faster instead of holding the effect
 		-- back half a second after the gob had already landed.
-		{ prim = "effect", on = "server", kind = "slip",
+		-- airDodge: the gob is thrown flat, so the projectile below already misses a kart in the air —
+		-- without the same gate here the server foul landed anyway and the throw was undodgeable.
+		{ prim = "effect", on = "server", kind = "slip", airDodge = true,
 			delay = function(ctx) return launchDelayOn(ctx.casterKart) + CONFIG.MaxFlightSeconds * 0.5 end,
 			awaitTarget = CONFIG.HoldSeconds,
 			steer = CONFIG.SlimeSteerFactor, wander = CONFIG.SlimeWanderRad, cap = CONFIG.SlimeSpeedCap,
@@ -406,6 +408,8 @@ return Runtime.compile({
 				else CONFIG.MaxFlightSeconds * 0.5
 			task.delay(flight, function()
 				if not (targetKart.Parent and targetBody.Parent) then return end
+				-- Same gate as the slip step, so a racer who jumped the throw doesn't wear the splat.
+				if Karts.airHeight(targetKart) > Karts.AIR_DODGE_STUDS then return end
 				attachDrip(targetKart, targetBody, CONFIG.OverlayDuration, look)
 				Assets.playSoundWithFallback("SlimeThrow", "Splat", targetBody, 0.85, CONFIG.SplatSoundId, 0.85)
 				local targetUserId = targetKart:GetAttribute("OwnerUserId")

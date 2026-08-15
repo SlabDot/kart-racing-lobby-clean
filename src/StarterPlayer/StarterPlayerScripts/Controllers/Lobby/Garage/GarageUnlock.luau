@@ -26,11 +26,13 @@ local KartSkinConfig = require(Config.KartSkinConfig)
 local RarityConfig = require(Config.RarityConfig)
 local DataController = require(Controllers.DataController)
 local AbilityCard = require(Controllers:WaitForChild("Shared"):WaitForChild("AbilityCard"))
+local RarityPaint = require(Controllers:WaitForChild("Shared"):WaitForChild("RarityPaint"))
 local AbilityIcon = require(Controllers:WaitForChild("Shared"):WaitForChild("AbilityIcon"))
 local AbilityPreviews = require(Controllers:WaitForChild("Shared"):WaitForChild("AbilityPreviews"))
 local HudScale = require(Controllers:WaitForChild("Shared"):WaitForChild("HudScale"))
 local IconBadge = require(Controllers:WaitForChild("Shared"):WaitForChild("IconBadge"))
 local Notice = require(Controllers:WaitForChild("Shared"):WaitForChild("Notice"))
+local RewardNotice = require(Controllers:WaitForChild("Shared"):WaitForChild("RewardNotice"))
 local RarityVfx = require(Controllers:WaitForChild("Shared"):WaitForChild("RarityVfx"))
 local Monetization = require(Controllers:WaitForChild("Monetization"):WaitForChild("MonetizationController"))
 local UIAnim = require(Controllers:WaitForChild("Shared"):WaitForChild("UIAnim"))
@@ -87,6 +89,17 @@ local FIELDS = {
 	"OwnedKartSkins",
 	"OwnedKartModelSkins",
 	"OwnedAbilitySkins",
+}
+
+-- The same lists as a CatalogKinds kind, which is the vocabulary every OTHER surface that describes an
+-- item speaks -- the toasts here go through the shared composer so a skin unlocked in the garage and
+-- the same skin bought from the shop say the same sentence.
+local KIND_OF: { [string]: string } = {
+	OwnedKarts = "Karts",
+	OwnedAbilities = "Abilities",
+	OwnedKartSkins = "Paints",
+	OwnedKartModelSkins = "ModelSkins",
+	OwnedAbilitySkins = "AbilitySkins",
 }
 
 local seen: { [string]: { [string]: boolean }? } = {}
@@ -212,20 +225,22 @@ local function describe(field: string, id: string): Item?
 end
 
 -- ── the card + screen flash ─────────────────────────────────────────────────
--- LAYOUT LIVES IN STUDIO: StarterGui.KartsGarage.UnlockCard (Glow / Outer / Main{Word, Rule, Subtitle})
+-- LAYOUT LIVES IN STUDIO: StarterGui.KartsGarage.UnlockCard (Shine / Main{Title, Rule, Name, Icon})
 -- and .UnlockFlash. Both are deliberately left OUT of the HUD's CarFrame (see GarageHud.build) so an
 -- ability preview's clean-view can't fade the one thing that has to be read.
 --
--- What CODE owns here is the data, never the design: the Subtitle's words, the tier colour on the Rule
--- and Subtitle, and the card's tier art — the same Main-fill / rim / Glow ramps every other card in the
--- game wears, painted through Shared/AbilityCard. Size, position, font and corner radius are all yours.
+-- What CODE owns here is the data, never the design: the words, the tier colour on the Rule and on the
+-- Title's + Shine's authored gradients, and the card's tier art — the same Main-fill / rim / Glow ramps
+-- every other card in the game wears, painted through Shared/AbilityCard. Size, position, font, corner
+-- radius and every gradient's ROTATION are all yours.
 
 local card: Frame? = nil
-local cardWord: TextLabel? = nil
-local cardSub: TextLabel? = nil
+local cardTitle: TextLabel? = nil
+local cardName: TextLabel? = nil
 local cardRule: Frame? = nil
 local cardIcon: ImageLabel? = nil
 local cardRuleRest: UDim2? = nil -- the authored width the rule grows back out to
+local cardTierGradients: { UIGradient } = {}
 local cardShine: (() -> ())? = nil
 local flashFrame: Frame? = nil
 local warnedMissing = false
@@ -250,11 +265,20 @@ local function resolveCard(): Frame?
 		return nil
 	end
 	flashFrame = screen:FindFirstChild("UnlockFlash", true) :: Frame?
-	cardWord = main:FindFirstChild("Word", true) :: TextLabel?
-	cardSub = main:FindFirstChild("Subtitle", true) :: TextLabel?
+	cardTitle = main:FindFirstChild("Title", true) :: TextLabel?
+	cardName = main:FindFirstChild("Name", true) :: TextLabel?
 	cardRule = main:FindFirstChild("Rule", true) :: Frame?
 	cardRuleRest = if cardRule then cardRule.Size else nil
 	cardIcon = main:FindFirstChild("Icon", true) :: ImageLabel?
+	-- The two surfaces that carry the tier: the headline and the sweep behind the card. Both ship a
+	-- gradient drawn in gold, and only its COLOUR is rewritten per unlock.
+	table.clear(cardTierGradients)
+	for _, host in { cardTitle, holder:FindFirstChild("Shine", true) } do
+		local gradient = host and host:FindFirstChildOfClass("UIGradient")
+		if gradient then
+			table.insert(cardTierGradients, gradient)
+		end
+	end
 	holder.Visible = false
 	HudScale.attach(holder, { min = 0.7, max = 1 })
 	-- Pins every transparency in the tree at its authored value BEFORE anything hides it: captured
@@ -303,23 +327,31 @@ local function showCard(item: Item, my: number, T)
 	if not c then
 		return
 	end
-	-- One fact per label: the headline says WHAT KIND, the subtitle says WHICH ONE. Both are TextScaled,
-	-- so a line that also carried the tier shrank the name to unreadable -- and the tier is already on
-	-- the card art, the rule and the subtitle's own colour.
-	if cardWord then
-		cardWord.Text = string.upper(`NEW {item.kind} UNLOCKED`)
+	-- One fact per label: the headline says WHAT KIND, the name says WHICH ONE. Both are TextScaled, so
+	-- a line that also carried the tier shrank the name to unreadable -- and the tier is already on the
+	-- headline's gradient, the card art and the rule.
+	if cardTitle then
+		cardTitle.Text = string.upper(`NEW {item.kind} UNLOCKED`)
 	end
-	if cardSub then
-		cardSub.Text = string.upper(item.name)
-		cardSub.TextColor3 = item.accent
+	if cardName then
+		-- Left at its authored white on purpose: the name is the one line that reads the same for every
+		-- item, and a gradient behind it would multiply anything written here anyway.
+		cardName.Text = string.upper(item.name)
 	end
 	-- The card wears its TIER, exactly as the ability bar and the pickers do: body fill, rim and halo
 	-- from the authored sheet, lit by the same shine. A paint has no tier and falls back to Common's
-	-- art — its own swatch is on the rule and the subtitle, which is where a paint's identity lives.
+	-- art — its own colour re-hued into the same ramp shape is what it wears instead.
 	if cardShine then
 		cardShine()
 	end
-	cardShine = AbilityCard.dress(c, item.rarity)
+	local painted = AbilityCard.paint(c, item.rarity)
+	-- The art's own extra tier gradients, on top of the three the card painter knows about. Not
+	-- scrolled: UIAnim.shine below already owns every gradient in this list.
+	for _, gradient in cardTierGradients do
+		RarityPaint.ramp(gradient, item.rarity, { accent = item.accent, scroll = false, keepAngle = true })
+		table.insert(painted, gradient)
+	end
+	cardShine = UIAnim.scroll(painted)
 	-- Hidden rather than left alone when the item has no art: the slot ships with placeholder kart
 	-- art, and IconBadge only ever paints over a slot, so an ability unlock would wear a kart.
 	if cardIcon then
@@ -338,11 +370,11 @@ local function showCard(item: Item, my: number, T)
 	-- Motion first, fade second: a slideIn started after the fade cancels it and leaves the card
 	-- parked invisible at the end of its travel.
 	UIAnim.punch(c, 1.12)
-	if cardWord then
-		UIAnim.slideIn(cardWord, Vector2.new(0, -22), { skipFade = true, scale = 1.3 })
+	if cardTitle then
+		UIAnim.slideIn(cardTitle, Vector2.new(0, -22), { skipFade = true, scale = 1.3 })
 	end
-	if cardSub then
-		UIAnim.slideIn(cardSub, Vector2.new(0, 16), { skipFade = true, delay = 0.06 })
+	if cardName then
+		UIAnim.slideIn(cardName, Vector2.new(0, 16), { skipFade = true, delay = 0.06 })
 	end
 	-- Grows back out to the width the design drew, so retuning the rule in Studio retunes the animation.
 	if cardRule and rest then
@@ -766,6 +798,7 @@ function GarageUnlock.claim(field: string, focusedId: string?, reveal: (() -> ()
 	if #gained == 0 then
 		return false
 	end
+	local kind = KIND_OF[field]
 	local hero: Item? = nil
 	for _, id in gained do
 		local item = describe(field, id)
@@ -774,8 +807,16 @@ function GarageUnlock.claim(field: string, focusedId: string?, reveal: (() -> ()
 		end
 		if id == focusedId and not hero then
 			hero = item
+			-- The payoff IS the announcement for this one, so it is claimed rather than toasted: the
+			-- purchase that caused it raises its own toast off the same remote a beat later, and two
+			-- systems that cannot see each other were saying the same thing twice.
+			if kind then
+				RewardNotice.claim(kind, id)
+			end
+		elseif kind then
+			RewardNotice.one(kind, id)
 		else
-			Notice.ok(`{item.name} unlocked`, item.kind)
+			Notice.ok(`{item.name} unlocked`, item.kind, { icon = item.image })
 		end
 	end
 	if not hero then

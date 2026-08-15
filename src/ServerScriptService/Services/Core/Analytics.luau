@@ -33,6 +33,7 @@ local Network = require(Shared.Network)
 local RateLimit = require(Shared.RateLimit)
 local Zones = require(Shared.Zones)
 local AnalyticsConfig = require(Config.AnalyticsConfig)
+local Log = require(ReplicatedStorage.Scripts.Log)
 local Import = require(script:FindFirstAncestor("Services").Import)
 
 -- Roblox only charts breakdowns on these keys, and only the first three exist. Read off the enum
@@ -183,7 +184,7 @@ function Analytics.funnel(player: Player, funnelName: string, stepName: string, 
 
 	local packed = pack(funnelName, fields)
 	if not LIVE then
-		print(`[Analytics] {funnelName} {step}/{#funnel.steps} {stepName} ({player.Name})`)
+		Log.print(`[Analytics] {funnelName} {step}/{#funnel.steps} {stepName} ({player.Name})`)
 		return
 	end
 	pcall(function()
@@ -208,7 +209,7 @@ function Analytics.onboarding(player: Player, stepName: string, fields: { [strin
 
 	local packed = pack("Onboarding", fields)
 	if not LIVE then
-		print(`[Analytics] Onboarding {step} {stepName} ({player.Name})`)
+		Log.print(`[Analytics] Onboarding {step} {stepName} ({player.Name})`)
 		return
 	end
 	pcall(function()
@@ -234,7 +235,7 @@ function Analytics.economy(
 		else Enum.AnalyticsEconomyFlowType.Source
 
 	if not LIVE then
-		print(`[Analytics] economy {flow} {math.abs(amount)} {currency} {transaction} ({player.Name})`)
+		Log.print(`[Analytics] economy {flow} {math.abs(amount)} {currency} {transaction} ({player.Name})`)
 		return
 	end
 	local packed = if fields then packList(fields, transaction) else nil
@@ -254,7 +255,7 @@ end
 
 function Analytics.custom(player: Player, eventName: string, value: number?, fields: { any }?)
 	if not LIVE then
-		print(`[Analytics] custom {eventName}={value or 1} ({player.Name})`)
+		Log.print(`[Analytics] custom {eventName}={value or 1} ({player.Name})`)
 		return
 	end
 	local packed = if fields then packList(fields, eventName) else nil
@@ -275,7 +276,12 @@ function Analytics.spentVolts(player: Player, amount: number, transaction: strin
 	Analytics.economy(player, AnalyticsConfig.Flow.Sink, AnalyticsConfig.CURRENCY_SOFT, amount, balance, transaction, sku, fields)
 end
 
+-- Same deal for the sources and the "earn" quest, with one exclusion: a quest payout is itself an
+-- earn, so counting it would let an earn quest finish itself and cascade into the next one.
 function Analytics.earnedVolts(player: Player, amount: number, transaction: string, sku: string?, fields: { any }?)
+	if amount > 0 and transaction ~= AnalyticsConfig.Transaction.QuestReward then
+		Import("QuestService").AddProgress(player, "earn", amount)
+	end
 	local balance = if DataService then tonumber(DataService:Get(player, "Coins")) or 0 else 0
 	Analytics.economy(player, AnalyticsConfig.Flow.Source, AnalyticsConfig.CURRENCY_SOFT, amount, balance, transaction, sku, fields)
 end
@@ -289,6 +295,7 @@ end
 -- Logged on every level gained, not only the ones that pay Volts -- the payout is configurable and
 -- one payout path doesn't have it, so progression would otherwise be invisible there.
 function Analytics.levelUp(player: Player, scope: string, level: number, id: string?)
+	Import("QuestService").AddProgress(player, "levels", 1)
 	Analytics.custom(player, "LevelUp", level, { scope, id } :: { any })
 end
 

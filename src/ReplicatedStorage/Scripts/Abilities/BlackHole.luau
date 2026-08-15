@@ -10,6 +10,7 @@ local Karts = require(script.Parent.Util:WaitForChild("Karts"))
 local Scope = require(script.Parent.Util:WaitForChild("Scope"))
 local Assets = require(script.Parent.Util:WaitForChild("Assets"))
 local Effects = require(script.Parent.Util:WaitForChild("Effects"))
+local Threat = require(script.Parent.Util:WaitForChild("Threat"))
 local MatchScene = require(script.Parent.Parent:WaitForChild("MatchScene"))
 local ActionFeed = require(script.Parent.Parent:WaitForChild("ActionFeed"))
 
@@ -31,7 +32,7 @@ local CONFIG = {
 	GrowTime = 1.5,
 	-- Garage resting idle only: multiplies the art's PreviewScale. If the browsing garage ever feels
 	-- heavy, this is the first dial to turn down — or drop the ShowPiece entirely.
-	IdleScale = 0.45,
+	IdleScale = 0.85,
 }
 
 local CATCH_POLL = 0.25
@@ -67,6 +68,16 @@ local function playVariant(skinId: string?): { [string]: any }
 		merged[k] = val
 	end
 	return merged
+end
+
+-- Inside the throat: flat XZ reach AND under the lip. The height gate is the whole point — every
+-- one of these tests used to be XZ-only, so the hole gripped, fed and flung a kart that had jumped
+-- clean over it. Mirrors the same gate in the Vortex sim step (Effects), which is the authority.
+local function caught(kart: Model, holePos: Vector3, radius: number, riseLimit: number?): boolean
+	local pos = Karts.getPos(kart)
+	if not pos then return false end
+	if (pos.Y - holePos.Y) > (riseLimit or Karts.AIR_DODGE_STUDS) then return false end
+	return Vector3.new(pos.X - holePos.X, 0, pos.Z - holePos.Z).Magnitude <= radius
 end
 
 local function holePosition(kart: Model?): Vector3?
@@ -180,6 +191,9 @@ return Runtime.compile({
 	-- IdleScale on top of PreviewScale because a resting piece has to be quieter than a played one:
 	-- this art is 79 emitters and it sits on screen the whole time you browse, not for one 4s clip.
 	ShowPiece = {
+		-- The rig is already black, so the standard locked blackout erases it entirely. Lift the lock
+		-- tone far enough that the swirl still reads as a hole against the garage.
+		lockShade = Color3.fromRGB(126, 120, 146),
 		build = function(kart: Model, kit: any): Instance?
 			local vfxFolder = Assets.getFolder(ABILITY_ID, "VFX", Karts.getSkin(kart, ABILITY_ID))
 			local grounded = vfxFolder ~= nil and vfxFolder:GetAttribute("Grounded") == true
@@ -207,9 +221,7 @@ return Runtime.compile({
 				-- radial pull), so composing it with a lift still reads as being swallowed. Twister
 				-- HOLDS the funnel wall and climbs it instead. It gates on nothing itself, hence the
 				-- catch check here — without it the funnel hoisted every kart on the map.
-				local pos = Karts.getPos(opp.kart) or opp.body.Position
-				local flat = Vector3.new(pos.X - holePos.X, 0, pos.Z - holePos.Z)
-				if flat.Magnitude <= play.CatchRadius then
+				if caught(opp.kart, holePos, play.CatchRadius) then
 					Effects.twister(opp.kart, holePos, play.WallRadius, play.Lift, CONFIG.SuctionDuration)
 					ActionFeed.report(ownerId, opp.ownerId, ABILITY_ID)
 				end
@@ -229,9 +241,7 @@ return Runtime.compile({
 				repeat
 					for _, opp in stamped do
 						if not opp.body.Parent then continue end
-						local pos = Karts.getPos(opp.kart) or opp.body.Position
-						local flat = Vector3.new(pos.X - holePos.X, 0, pos.Z - holePos.Z)
-						if flat.Magnitude <= Effects.VORTEX_RADIUS then
+						if caught(opp.kart, holePos, Effects.VORTEX_RADIUS) then
 							ActionFeed.report(ownerId, opp.ownerId, ABILITY_ID)
 						end
 					end
@@ -248,9 +258,12 @@ return Runtime.compile({
 				if not play.Updraft then
 					Effects.clear(opp.kart, "Vortex")
 				end
+				-- The twister carried its own victims up the funnel, so the height gate can't apply to
+				-- the release — that IS the payoff. The singularity keeps it: whoever jumped out isn't flung.
+				local rise = if play.Updraft then math.huge else nil
+				if not caught(opp.kart, holePos, CONFIG.LaunchRadius, rise) then continue end
 				local away = (Karts.getPos(opp.kart) or opp.body.Position) - holePos
 				local flat = Vector3.new(away.X, 0, away.Z)
-				if flat.Magnitude > CONFIG.LaunchRadius then continue end
 				local dir = if flat.Magnitude > 1e-3 then flat.Unit else Vector3.new(1, 0, 0)
 				Effects.fling(opp.kart, dir, play.LaunchOutSpeed, play.LaunchUpSpeed)
 			end
@@ -313,6 +326,7 @@ return Runtime.compile({
 		local lensing = not (vfxFolder and vfxFolder:GetAttribute("Lensing") == false)
 
 		holder.Parent = MatchScene.localVfxParent()
+		Threat.mark(holder, ownerId)
 		scope:Add(holder)
 
 		-- Ramp every emitter's particle SIZE up over GrowTime; ScaleTo doesn't reliably
@@ -393,8 +407,11 @@ return Runtime.compile({
 			scope:Connect(RunService.RenderStepped, function()
 				local myBody = Karts.getBody(localKart)
 				if not myBody then return end
-				local d = ((Karts.getPos(localKart) or myBody.Position) - holePos).Magnitude
+				local myPos = Karts.getPos(localKart) or myBody.Position
+				local d = (myPos - holePos).Magnitude
 				local t = 1 - math.clamp(d / CONFIG.DistortRadius, 0, 1)
+				-- Cleared the lip: the pull no longer has you, so neither should the warp.
+				if (myPos.Y - holePos.Y) > Karts.AIR_DODGE_STUDS then t = 0 end
 				-- Skip the property + attribute writes when the distortion hasn't meaningfully moved (far
 				-- from the hole, or stationary), so we're not re-stamping identical values every frame.
 				if math.abs(t - lastT) < 0.002 then return end
@@ -406,17 +423,6 @@ return Runtime.compile({
 				if localKart then
 					localKart:SetAttribute("BlackHoleWarpFov", t * CONFIG.DistortMaxFov)
 				end
-			end)
-		end
-
-		-- The hole opens BEHIND the caster, where the default trail camera can't see it. Pull the rig
-		-- back and up for the life of the cast; KartCamera's own dist/height smoothing eases both ends,
-		-- so this only has to say when.
-		if RunService:IsClient() and lp and lp.UserId == ownerId and activator then
-			local casterKart = activator
-			casterKart:SetAttribute("BlackHoleCamPull", 1)
-			scope:Add(function()
-				casterKart:SetAttribute("BlackHoleCamPull", 0)
 			end)
 		end
 

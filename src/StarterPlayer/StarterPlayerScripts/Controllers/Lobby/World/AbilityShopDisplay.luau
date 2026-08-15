@@ -39,6 +39,7 @@ local Controllers = script:FindFirstAncestor("Controllers")
 local AbilityConfigs = require(ReplicatedStorage.Scripts.Abilities)
 local AbilityStandConfig = require(ReplicatedStorage.Config.AbilityStandConfig)
 local AbilityShopConfig = require(ReplicatedStorage.Config.AbilityShopConfig)
+local StockShopConfig = require(ReplicatedStorage.Config.StockShopConfig)
 local RarityConfig = require(ReplicatedStorage.Config.RarityConfig)
 local DataController = require(Controllers.DataController)
 local Monetization = require(Controllers:WaitForChild("Monetization"):WaitForChild("MonetizationController"))
@@ -60,6 +61,10 @@ local PANEL_NAME = "AbilityPanelDisplay"
 local SHOP_NAME = "AbilityShop"
 local RING_NAME = "GroupRing"
 local SLOT_ATTR = "LoadoutSlot"
+-- The countdown label inside the stand's billboard. Adopted BY THE LABEL'S NAME, not by walking down
+-- to it: it hangs off an attachment on a part whose name is a typo ("TImer"), and the sign is the one
+-- thing in the room that should still work after somebody fixes that.
+local CLOCK_LABEL = "RestockText"
 
 local SHOP_MENU = "StockShop" -- the panel StockShopController registers with MenuManager
 
@@ -374,7 +379,7 @@ local function paintLoadoutBar(bar: GuiObject)
 			stop()
 		end
 		barShines[card :: GuiObject] =
-			AbilityCard.dress(card :: GuiObject, AbilityIcon.rarity(abilityId), AbilityCard.phaseFor(index))
+			AbilityCard.dress(card :: GuiObject, AbilityIcon.rarity(abilityId))
 	end
 end
 
@@ -495,6 +500,62 @@ end
 local releaseRing: (() -> ())? = nil
 local boundRing: BasePart? = nil
 
+-- RESTOCK CLOCK --------------------------------------------------------------
+-- What the stand's billboard counts down to: the shelf the GroupRing opens, not the panels behind it
+-- (those are fixed podium headliners and never rotate).
+--
+-- Read straight off the CLOCK, with no remote and no attribute to wait on. StockShopService decides
+-- the shelf the same way -- StockShopConfig.cycleAt is a pure function of the instant -- so the sign
+-- and the shelf cannot disagree, and it is already right the first time a player walks past instead of
+-- blank until they have opened the panel once.
+--
+-- Held STRONGLY, and re-found the moment it goes away. A weak-keyed cache is wrong here even though
+-- the label belongs to the streamed lobby: nothing else in Lua references it, and Roblox is free to
+-- collect the wrapper while the instance is still happily parented in the world — which leaves the
+-- clock ticking over an empty table and the sign frozen on whatever it last said.
+local clockLabel: TextLabel? = nil
+
+local function findClockLabel(): TextLabel?
+	local held = clockLabel
+	if held and held.Parent then
+		return held
+	end
+	clockLabel = nil
+	-- Only reached after streaming took the sign away; `consider` hands the new one over directly, so
+	-- this walk is the fallback rather than the every-second path.
+	local shop = Workspace:FindFirstChild(SHOP_NAME, true)
+	for _, inst in if shop then shop:GetDescendants() else {} do
+		if inst:IsA("TextLabel") and inst.Name == CLOCK_LABEL then
+			clockLabel = inst
+			break
+		end
+	end
+	return clockLabel
+end
+
+-- Nobody watches nine minutes of a ten-minute countdown; the end is the part that has to be felt.
+local URGENT_SECONDS = 10
+local lastLeft: number? = nil
+
+local function paintClock()
+	local label = findClockLabel()
+	if not label then
+		return
+	end
+	local now = os.time()
+	local _, endsAt = StockShopConfig.cycleAt(now)
+	local left = math.max(0, endsAt - now)
+	-- The roll is instant (both sides derive it), so this only shows if a client's clock has run past
+	-- the boundary the server is still on.
+	label.Text = if left <= 0
+		then "~ Restocking… ~"
+		else ("~ Restock in %02d:%02d ~"):format(math.floor(left / 60), left % 60)
+	if left ~= lastLeft and left <= URGENT_SECONDS then
+		UIAnim.punch(label, 1.1)
+	end
+	lastLeft = left
+end
+
 local function adoptRing(ring: BasePart)
 	if ring == boundRing then
 		return
@@ -507,6 +568,11 @@ local function adoptRing(ring: BasePart)
 end
 
 local function consider(inst: Instance)
+	if inst:IsA("TextLabel") and inst.Name == CLOCK_LABEL then
+		clockLabel = inst
+		paintClock()
+		return
+	end
 	if not inst:IsA("BasePart") then
 		return
 	end
@@ -544,6 +610,18 @@ function AbilityShopDisplay:Start()
 		for _, inst in shop:GetDescendants() do
 			consider(inst)
 		end
+
+		-- ITS OWN THREAD, and started before the wiring below rather than after it. Parked at the tail of
+		-- this one, the clock was hostage to every call in front of it: one throw anywhere above (a
+		-- storefront repaint, a keybind hook) and the countdown silently never ticks again. Only reached
+		-- where a stand exists, so the match place spawns nothing.
+		task.spawn(function()
+			while true do
+				paintClock()
+				task.wait(1)
+			end
+		end)
+
 		shop.DescendantAdded:Connect(consider)
 		shop.DescendantRemoving:Connect(function(inst)
 			livePanels[inst] = nil

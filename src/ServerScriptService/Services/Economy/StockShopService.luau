@@ -77,6 +77,31 @@ local function offerAt(slot: number): StockShopConfig.Offer?
 	return nil
 end
 
+local function isShelved(abilityId: string): boolean
+	for _, offer in offers do
+		if offer.abilityId == abilityId then
+			return true
+		end
+	end
+	return false
+end
+
+local function isSellable(abilityId: string): boolean
+	for _, id in pool do
+		if id == abilityId then
+			return true
+		end
+	end
+	return false
+end
+
+-- Whether `abilityId` can be bought with Volts right now, for the OTHER surfaces that sell the same
+-- abilities (the garage's ability tab). Only an ability the shelf can carry is gated: a starter, an
+-- excluded one or an empty pool answers true. Same shape as KartStockService.canBuy.
+function StockShopService.canBuy(abilityId: string): boolean
+	return not isSellable(abilityId) or isShelved(abilityId)
+end
+
 local function reply(player: Player, ok: boolean, abilityId: string, reason: string?)
 	Network:FireClient("StockBuyResult", player, ok, abilityId, reason or "")
 end

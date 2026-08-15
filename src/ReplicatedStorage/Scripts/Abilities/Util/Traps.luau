@@ -11,6 +11,7 @@ local CollectionService = game:GetService("CollectionService")
 
 local Karts = require(script.Parent:WaitForChild("Karts"))
 local Assets = require(script.Parent:WaitForChild("Assets"))
+local Threat = require(script.Parent:WaitForChild("Threat"))
 local MatchScene = require(script.Parent.Parent.Parent:WaitForChild("MatchScene"))
 
 local Traps = {}
@@ -133,6 +134,10 @@ local function watchLocal(
 	if not victimKart then return end
 	local victimBody = Karts.getBody(victimKart)
 	if not victimBody then return end
+
+	-- Past the victim resolve, so this marks only traps that can actually hit THIS player — the same
+	-- filter the watcher itself runs, which is why the rear markers need no ability knowledge.
+	Threat.mark(container, activatorId)
 
 	local fired = false
 	scope:Connect(RunService.Heartbeat, function()

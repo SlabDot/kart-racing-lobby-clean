@@ -14,6 +14,7 @@ local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local AbilityConfigs = Import("Scripts/Abilities")
 local DataController = Import("DataController")
 local SlotConfig = Import("Scripts/Abilities/Util/AbilitySlotConfig")
+local IconConfig = Import("Config/IconConfig")
 local SlotState = Import("AbilitySlotState")
 local AbilityIcon = Import("AbilityIcon")
 local AbilityCard = Import("AbilityCard")
@@ -374,12 +375,12 @@ local function cooldownToast(abilityId: string?, remain: number?)
 	-- A lesson lock is not a cooldown and must not quote one: the seconds the server would report are
 	-- the current top-up, not a wait the player can plan around.
 	if isHeldAbility(abilityId) then
-		Notice.fail("Not this one", string.format("%s is locked for now", name))
+		Notice.fail("Not this one", string.format("%s is locked for now", name), { icon = IconConfig.LOCK })
 		return
 	end
-	Notice.fail("On cooldown", if remain and remain > 0
+	Notice.fail("On cooldown", (if remain and remain > 0
 		then string.format("%s is ready in %.1fs", name, remain)
-		else string.format("%s isn't ready yet", name))
+		else string.format("%s isn't ready yet", name)), { icon = IconConfig.HOURGLASS })
 end
 
 -- A press the local gate dropped before the server ever heard it: no AbilityActivateResult is coming to
@@ -447,20 +448,18 @@ local function onCoolEnd(slot: Slot)
 end
 
 -- Swap a card to its ability's tier. The authored bar ships one tier's art on every slot, so a Mythic
--- and a starter looked identical mid-race. The palette is RarityConfig.CardArt — the "NEW ABILITY
--- COLORS" sheet verbatim — so a card here is the sheet's card, not an approximation of it. Tier comes
--- from AbilityIcon (equipped skin first, then the ability's own), the same source the garage cards use.
--- Only colour + rotation move: transparency belongs to the cooldown + ready animations above, and
--- writing it here would fight them. An empty slot keeps Common's silver, the sheet's own blank look.
--- Tier art + its shine, through the shared AbilityCard painter so this card and the picker's cannot
--- drift apart. Tier comes from AbilityIcon (equipped skin first, then the ability's own), the same
--- source the garage cards use; an empty slot keeps Common's silver, the sheet's own blank look.
--- Restarted per repaint, and staggered per slot so the row does not breathe as one block.
-local function paintRarity(slot: Slot, index: number)
+-- and a starter looked identical mid-race. Tier art + its shine go on through the shared AbilityCard
+-- painter, so this card and the picker's cannot drift apart; tier comes from AbilityIcon (equipped
+-- skin first, then the ability's own), the same source the garage cards use, and an empty slot falls
+-- back to Common. Only colour + rotation move: transparency belongs to the cooldown + ready animations
+-- above, and writing it here would fight them.
+-- Restarted per repaint. NOT staggered per slot: the tier scroll runs on one shared clock, so two
+-- slots holding the same tier read as that tier rather than as two colours.
+local function paintRarity(slot: Slot)
 	if slot.shine then
 		slot.shine()
 	end
-	slot.shine = AbilityCard.dress(slot.frame, AbilityIcon.rarity(slot.abilityId), AbilityCard.phaseFor(index))
+	slot.shine = AbilityCard.dress(slot.frame, AbilityIcon.rarity(slot.abilityId))
 end
 
 local function renderSlot(i: number)
@@ -482,7 +481,7 @@ local function renderSlot(i: number)
 			slot.icon.ImageTransparency = 1
 		end
 	end
-	paintRarity(slot, i)
+	paintRarity(slot)
 	setGlow(slot, not slot.cooling)
 	-- Swapping the equipped ability mid-session (loadout change, slot unlock) pops the new card in so the
 	-- change is visible on a HUD the player isn't looking directly at.

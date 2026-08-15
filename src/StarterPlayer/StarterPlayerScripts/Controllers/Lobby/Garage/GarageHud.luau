@@ -6,9 +6,13 @@
 	close fade plus the ability-preview clean-view.
 ]]
 
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Workspace = game:GetService("Workspace")
 
+local IconConfig = require(ReplicatedStorage.Config.IconConfig)
+
 local Controllers = script:FindFirstAncestor("Controllers")
+local AbilityIcon = require(Controllers:WaitForChild("Shared"):WaitForChild("AbilityIcon"))
 local MenuManager = require(Controllers:WaitForChild("Shared"):WaitForChild("MenuManager"))
 local UIAnim = require(Controllers:WaitForChild("Shared"):WaitForChild("UIAnim"))
 local UI = require(Controllers:WaitForChild("Shared"):WaitForChild("UI"))
@@ -149,9 +153,9 @@ function GarageHud.build()
 	-- thing that fixes it: the BUY widget flinches, so the eye goes to the button that would unlock it
 	-- rather than to the door that just said no.
 	--
-	-- Out of stock is NOT a money problem, so it gets its own answer — flashing the wallet for it would
-	-- point at a balance that may be perfectly fine. Same split onAction already makes when BUY is
-	-- pressed, which is what keeps a refusal here reading the same as a refusal there.
+	-- NOT the wallet. "You don't own this" is not a money problem -- the balance may be perfectly fine --
+	-- and flashing the Volts pill for it answers a question nobody asked. The BUY button is the fix, so
+	-- the BUY button is what lights (flashBuy picks the half that can actually be pressed).
 	local function refuseLocked(): boolean
 		if S.mode == "abilities" then
 			local id = S.currentAbility()
@@ -159,8 +163,10 @@ function GarageHud.build()
 				return false
 			end
 			GarageAudio.denied()
-			Refresh.denyPurchase()
-			Notice.fail("You don't own this ability", "Buy it first to customise it")
+			Refresh.flashBuy()
+			Notice.fail("You don't own this ability", "Buy it first to customise it", {
+				icon = AbilityIcon.image(id) or IconConfig.ABILITY,
+			})
 			return true
 		end
 		local desc = S.currentKart()
@@ -170,10 +176,10 @@ function GarageHud.build()
 		GarageAudio.denied()
 		if desc and not Stock.inStock(desc.Id) then
 			Refresh.denyStock()
-			Notice.fail("That kart is out of stock", "Come back when it restocks")
+			Notice.fail("That kart is out of stock", "Come back when it restocks", { icon = IconConfig.HOURGLASS })
 		else
-			Refresh.denyPurchase()
-			Notice.fail("You don't own this kart", "Buy it first to customise it")
+			Refresh.flashBuy()
+			Notice.fail("You don't own this kart", "Buy it first to customise it", { icon = IconConfig.KART })
 		end
 		return true
 	end
@@ -353,17 +359,17 @@ function GarageHud.build()
 		currency.Visible = false
 	end
 	-- CloseButton is now the authored X widget (same art as the settings panel's ExitButton): a FRAME
-	-- whose `Main` is the actual ImageButton, so binding the frame would silently do nothing. Tilt it
-	-- Tilt only, NO `lights`: bindButton dims a light node the moment it binds (+0.45 transparency, so a
-	-- hover has something to brighten toward), and on this widget the Effects glow is enough of the art
-	-- that dimming it read as the whole X going see-through. It keeps its authored look now.
+	-- whose `Main` is the actual ImageButton, so binding the frame would silently do nothing.
+	-- Scale only. NO `wobble`: the X is a big square glyph, so a press tilt read as the art coming
+	-- loose rather than as a poke. NO `lights` either: bindButton dims a light node the moment it binds
+	-- (+0.45 transparency, so a hover has something to brighten toward), and on this widget the Effects
+	-- glow is enough of the art that dimming it read as the whole X going see-through.
 	local closeWidget = carFrame:FindFirstChild("CloseButton", true)
 	local closeHit = closeWidget and (closeWidget:FindFirstChild("Main") or closeWidget)
 	if closeHit and closeHit:IsA("GuiButton") then
 		closeHit.Active = true
 		UIAnim.bindButton(closeHit, {
 			target = if closeWidget:IsA("GuiObject") then closeWidget else nil,
-			wobble = 6,
 		})
 		closeHit.Activated:Connect(function()
 			MenuManager.close("Garage")
@@ -398,45 +404,10 @@ function GarageHud.build()
 		end, { scale = 0.62 })
 	end
 
-	local cta = carFrame:FindFirstChild("CTA", true)
-	if cta then
-		S.actionBtn = cta:FindFirstChild("EquipButton", true) :: TextButton
-		S.buyBtn = cta:FindFirstChild("BuyButton", true) :: TextButton?
-		S.priceLabel = cta:FindFirstChild("PriceLabel", true) :: TextLabel?
-		if not S.actionBtn then
-			-- Loud, because GarageRefresh indexes S.actionBtn unguarded and the symptom otherwise lands
-			-- there as a bare nil index with nothing naming the CTA.
-			warn("[KartShowcase] CTA.EquipButton missing — the equip/buy slot is dead for this session")
-		end
-		-- Authored slot geometry, captured before any mode reshapes it (see resetCtaSlots).
-		if S.actionBtn then
-			S.ctaSlot.size = S.actionBtn.Size
-			S.ctaSlot.equipPos = S.actionBtn.Position
-			S.ctaSlot.buyPos = if S.buyBtn then S.buyBtn.Position else S.actionBtn.Position
-		end
-		bindBtn(S.actionBtn, Actions.onAction)
-		-- Secondary slot: BUY everywhere else, PREVIEW on the ability-skins sub-mode (no buy path yet).
-		bindBtn(S.buyBtn, function()
-			if S.mode == "abilities" and S.subMode == "abilitySkins" then
-				Actions.previewAbilitySkin()
-			else
-				Actions.onAction() -- buys when locked, equips when owned
-			end
-		end)
-		S.card.customiseBtn = cta:FindFirstChild("CustomiseBtn", true)
-		S.card.backBtn = cta:FindFirstChild("BackBtn", true)
-		bindBtn(S.card.customiseBtn, function()
-			Nav.setStage("customise")
-		end)
-		bindBtn(S.card.backBtn, function()
-			Nav.setStage("browse")
-		end)
-	end
-
 	-- The stock pair. Both ship their two looks as authored gradients, so binding them is all this
 	-- does; GarageRefresh.paintStock picks the half to show.
 	S.stockLabel = carFrame:FindFirstChild("Stock", true) :: TextLabel?
-	-- The authored RestockTimer is hidden rather than removed from the design: "NOT IN STOCK!" is the
+	-- The authored RestockTimer is hidden rather than removed from the design: "No Stock!" is the
 	-- whole message here, and a clock counting down beside it only invited someone to wait instead of
 	-- looking at the rest of the roster. The shelf itself is unchanged.
 	local restock = carFrame:FindFirstChild("RestockTimer", true)
@@ -628,11 +599,12 @@ end
 -- Opening order: the frame of the screen first (title, tabs), then the content it wraps. Unlisted
 -- children sort last; the wallet is not here because the garage no longer draws one.
 local INTRO_ORDER = { TitleHolder = 1, ModeTabs = 2, CloseButton = 4, RightHolder = 5, CTA = 6, BottomHolder = 7 }
--- Open() calls animateIn BEFORE its ScreenFade.fadeIn(0.18) — everything up to here happens under a
--- black cover so the camera cut isn't seen. So the panels have to WAIT for that cover to lift, or they
--- fly in behind it and are simply on-screen by the time the player can see anything. This is the whole
--- reason the entrance looked instant; it wasn't fast, it was hidden.
-local INTRO_LEAD_IN = 0.17
+-- Open() calls animateIn BEFORE it releases the zone cover — everything up to here happens under a
+-- full-screen cover so the camera cut isn't seen. So the panels have to WAIT for that cover to lift, or
+-- they fly in behind it and are simply on-screen by the time the player can see anything. This is the
+-- whole reason the entrance looked instant; it wasn't fast, it was hidden. Paced against the wipe
+-- (TransitionCoverController.WIPE_OUT), which takes longer to clear than the plain fade it replaced.
+local INTRO_LEAD_IN = 0.32
 local INTRO_STAGGER = 0.06
 -- Deliberately slacker + slower than POP: a long glide with a soft settle, so the assembly is legible
 -- rather than a snap. Frequency is what governs the travel time here, not the damping.
@@ -646,7 +618,7 @@ function GarageHud.animateIn()
 	S.group.Visible = true
 	-- Snap the tree back to authored, no ramp: a previous close or clean-view can have left it faded,
 	-- and there is nothing to reveal here anyway — the panels are parked off-screen by slideIn below
-	-- and the whole beat plays under ScreenFade's black cover.
+	-- and the whole beat plays under the zone cover.
 	UIAnim.fadeTree(S.carFrame, 0, 0)
 	-- Each panel flies in from its own edge instead of the whole HUD rising as one slab. Motion only
 	-- (skipFade): these subtrees animate their own transparencies (the rail's tile glows, the info

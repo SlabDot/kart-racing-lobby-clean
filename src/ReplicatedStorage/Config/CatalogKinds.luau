@@ -177,7 +177,10 @@ CatalogKinds.ProductIds = {
 	["Karts:Kart4"] = 3612561825, -- Formula Car
 	["Karts:Kart6"] = 3612561862, -- Super Car
 
-	["ModelSkins:Kart1_HoverKart"] = 3612562066, -- Hover Kart
+	-- Kart1_HoverKart has NO row and must not get one. It is a leaderboard reward with no Robux price
+	-- (PriceConfig.Robux.ModelSkins), so an id here sells nothing -- and the id it used to carry,
+	-- 3612562066, is the Volt pack's (ShopConfig "VoltPack1"). Two rows claiming one product id means
+	-- whichever registers its receipt handler last wins, and the purchase grants the wrong thing.
 	["ModelSkins:Kart5_HotShot"] = 3612562122, -- Hotshot
 	["ModelSkins:Kart7_RoadHog"] = 3612562182, -- Road Hog
 	["ModelSkins:Kart3_Ambulance"] = 3612562224, -- Ambulance
@@ -287,6 +290,13 @@ function CatalogKinds.look(reward: Reward): Look
 		}
 	end
 	local name, rarity = CatalogKinds.describe(reward.kind, reward.id)
+	-- A paint is NAMED for its colour alone ("Candy", "Diamond"), which reads as some other kind of
+	-- thing wherever it stands next to karts and skins. Every surface that showed one was appending the
+	-- word itself, so it belongs here with the rest of the vocabulary. `describe` is deliberately left
+	-- bare -- it answers "what is this id", which ownership and grant paths ask.
+	if reward.kind == "Paints" then
+		name ..= " Spray"
+	end
 	return { name = name, rarity = rarity, icon = KIND_ICON[reward.kind] or "❔" }
 end
 

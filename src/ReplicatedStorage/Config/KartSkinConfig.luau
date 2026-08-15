@@ -11,6 +11,8 @@
 ]]
 
 local PriceConfig = require(script.Parent.PriceConfig)
+-- Safe to require: ShopConfig is a leaf, it pulls in nothing of its own.
+local ShopConfig = require(script.Parent.ShopConfig)
 
 local KartSkinConfig = {}
 
@@ -326,6 +328,14 @@ end
 -- Where a locked skin comes from, when that is something other than the two the buy buttons already
 -- say by being there. nil = the card's rarity line stands on its own.
 function KartSkinConfig.obtainedFrom(skin: KartSkin): string?
+	-- Asked of the GRANTS first, because a skin can be bundle content without being marked
+	-- Source == "Gamepass": Kart5_Slime is a "Crate" skin that the Slime Bundle also hands over, and it
+	-- is kept out of the crates precisely so the bundle stays the only way to get it. Reading the grant
+	-- is what makes the card name the bundle instead of quietly showing nothing.
+	local pass = ShopConfig.passGranting("ModelSkins", skin.Id)
+	if pass then
+		return pass.title
+	end
 	if skin.Source ~= "Gamepass" then
 		return nil
 	end

@@ -24,6 +24,11 @@ local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 -- By path, not Import(): the Step type below is read off this module, and Import() hands back `any`.
 local LobbyGuideConfig = require(game:GetService("ReplicatedStorage").Config:WaitForChild("LobbyGuideConfig"))
 local Notice = Import("Notice")
+local IconConfig = Import("Config/IconConfig")
+local Pointer = Import("Pointer")
+local MenuManager = Import("MenuManager")
+local GarageData = Import("GarageData")
+local DataController = Import("DataController")
 local Log = Import("Scripts/Log")
 
 local LobbyGuideController = {}
@@ -37,6 +42,15 @@ local RECHECK = 1
 
 local liveStep: string? = nil
 local liveTarget: BasePart? = nil
+local pointedNode: GuiObject? = nil
+-- Pointer.attention's stop() is the ONLY thing that ends the pulse -- Pointer.clear takes the icon down
+-- and leaves the node breathing. Dropping this handle is what kept the bought card animating under the
+-- icon that had already moved to the close plate.
+local stopAttention: (() -> ())? = nil
+-- The item the live beat sent them to buy, HELD past the beat itself: the server advances to the queue
+-- step the moment they own it, and the player is still standing in front of the open wall.
+local shopItem: string? = nil
+local closingAt: number? = nil
 local beam: Beam? = nil
 local originAttachment: Attachment? = nil
 local targetAttachment: Attachment? = nil
@@ -72,6 +86,73 @@ local function resolveTarget(step: LobbyGuideConfig.Step, root: BasePart): BaseP
 		return best
 	end
 	return if landmark:IsA("Model") then landmark.PrimaryPart else nil
+end
+
+-- Nothing here holds the wall open: a player who closes it themselves (or has it closed for them)
+-- clears `closingAt`, and this then finds its arming stale and does nothing.
+local function armAutoClose(item: string)
+	local armed = closingAt
+	task.delay(LobbyGuideConfig.ShopCloseDelay, function()
+		if closingAt ~= armed or shopItem ~= item then
+			return
+		end
+		local StockShop = Import("StockShopController")
+		if StockShop.IsOpen() then
+			StockShop.close()
+		end
+	end)
+end
+
+-- THE BEAM ENDS AT THE SHELF; the click icon carries it the rest of the way. Once the wall is open the
+-- player is looking at twenty cards, and "the one you were sent here for" is not something a beam
+-- outside the UI can say.
+--
+-- Pointer is a SINGLETON shared with the ability picker and the tutorial's touch cues. Every icon this
+-- raises is taken down through its own stop(), so the pulse can never outlive the beat that asked for
+-- it; a system that took the icon over meanwhile re-points it on its own sweep.
+local function updateShopPointer()
+	local step = liveStep and LobbyGuideConfig.stepById(liveStep)
+	local liveItem = step and step.shopItem
+	-- Lazily: the ability wall is a lobby panel that loads well after this controller, and requiring it
+	-- at the top would pull the whole shop into this module's boot.
+	local StockShop = if liveItem or shopItem then Import("StockShopController") else nil
+	local open = StockShop ~= nil and StockShop.IsOpen()
+	if not open then
+		shopItem, closingAt = liveItem, nil
+	else
+		shopItem = liveItem or shopItem
+	end
+
+	local node: GuiObject? = nil
+	local item = shopItem
+	if open and item then
+		if GarageData.owns("Abilities", item) then
+			-- BOUGHT, and the beat is already over server-side. Pointing at the card again would read as
+			-- "buy it again", so the icon moves to the way OUT -- and the panel closes itself for a player
+			-- who does not recognise the X, because the next beat's arrow is out in the lobby.
+			node = StockShop.closeNode()
+			if not closingAt then
+				closingAt = os.clock() + LobbyGuideConfig.ShopCloseDelay
+				armAutoClose(item)
+			end
+		else
+			closingAt = nil
+			node = StockShop.reveal(item)
+		end
+	end
+	if node and node == pointedNode and Pointer.isOn(node) then
+		return
+	end
+	if stopAttention then
+		stopAttention()
+		stopAttention, pointedNode = nil, nil
+	end
+	if node then
+		-- Spotlit: the wall is twenty cards and a first-timer has no way to tell which one the beat
+		-- meant. Legal here where it is not in a race -- the player is stood still in a menu.
+		stopAttention = Pointer.attention(node, { spotlight = true })
+		pointedNode = node
+	end
 end
 
 local function clearVisuals()
@@ -158,11 +239,15 @@ local function ensureLoop()
 					draw(root, target)
 				end
 			end
+			-- Here as well as off MenuManager: the wall rebuilds its cards on a shelf rotation, so the
+			-- node the icon is parked on can be destroyed under it while the panel stays open.
+			updateShopPointer()
 			task.wait(RECHECK)
 		end
 		looping = false
 		liveTarget = nil
 		clearVisuals()
+		updateShopPointer()
 	end)
 end
 
@@ -170,6 +255,7 @@ local function refresh()
 	local stepId = player:GetAttribute(LobbyGuideConfig.ATTR)
 	if typeof(stepId) ~= "string" or stepId == "" then
 		liveStep = nil
+		updateShopPointer()
 		return
 	end
 	local step = LobbyGuideConfig.stepById(stepId)
@@ -181,7 +267,7 @@ local function refresh()
 		liveStep = stepId
 		liveTarget = nil
 		clearVisuals()
-		Notice.ok("Follow the arrows", step.label)
+		Notice.ok("Follow the arrows", step.label, { icon = if step.shopItem then IconConfig.SHOP else IconConfig.FLAG })
 	end
 	ensureLoop()
 end
@@ -190,6 +276,15 @@ function LobbyGuideController:Init() end
 
 function LobbyGuideController:Start()
 	player:GetAttributeChangedSignal(LobbyGuideConfig.ATTR):Connect(refresh)
+	-- Immediate, where the loop below is only the safety net: the icon has to be on the card by the
+	-- time the open animation settles, not up to a second later.
+	MenuManager.observe(function()
+		updateShopPointer()
+	end)
+	-- Same reason: the icon has to leave the card the instant the purchase lands, not on the next sweep.
+	DataController:OnReady(function()
+		DataController:OnChange("OwnedAbilities", updateShopPointer)
+	end)
 	player.CharacterAdded:Connect(function()
 		task.wait(0.5)
 		liveTarget = nil

@@ -21,4 +21,18 @@ function Format.comma(n: number): string
 	return if n < 0 then "-" .. grouped else grouped
 end
 
+-- A countdown, DIGITS ONLY: MM:SS, widening to H:MM:SS past the hour. Every widget that draws one
+-- ships its own word beside it ("Restock in:"), so a sentence here says it twice. Zero-padded and
+-- fixed-width per band, because those labels are right-aligned and auto-sized -- "9:59" against
+-- "10:00" shifts the whole row once a second.
+function Format.clock(seconds: number): string
+	local left = math.max(0, math.floor(seconds))
+	local hours = left // 3600
+	local minutes = (left % 3600) // 60
+	if hours > 0 then
+		return string.format("%d:%02d:%02d", hours, minutes, left % 60)
+	end
+	return string.format("%02d:%02d", minutes, left % 60)
+end
+
 return Format

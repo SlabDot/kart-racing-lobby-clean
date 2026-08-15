@@ -28,11 +28,14 @@ Keybinds.ATTR_PREFIX = ATTR_PREFIX
 local heldGamepad: { [Enum.KeyCode]: boolean } = {}
 local listeners: { () -> () } = {}
 
+-- The left/right twins of a modifier read as ONE key to a player, so both sides print the same word.
+-- Spelt out rather than drawn (⇧): the glyph is a guess at chip size, and the side marker it used to
+-- carry (⇧ᴿ) named a distinction nobody makes.
 local PRETTY: { [string]: string } = {
 	Left = "←", Right = "→", Up = "↑", Down = "↓",
-	LeftShift = "⇧", RightShift = "⇧ᴿ",
-	LeftControl = "Ctrl", RightControl = "Ctrlᴿ",
-	LeftAlt = "Alt", RightAlt = "Altᴿ",
+	LeftShift = "SHIFT", RightShift = "SHIFT",
+	LeftControl = "CTRL", RightControl = "CTRL",
+	LeftAlt = "ALT", RightAlt = "ALT",
 	MouseButton1 = "LMB", MouseButton2 = "RMB", MouseButton3 = "MMB",
 	ButtonA = "A", ButtonB = "B", ButtonX = "X", ButtonY = "Y",
 	ButtonL1 = "L1", ButtonL2 = "L2", ButtonL3 = "L3",
@@ -201,8 +204,9 @@ function Keybinds.label(action: string, device: string): string
 	return if #parts == 0 then UNBOUND else table.concat(parts, "/")
 end
 
--- The PRIMARY bind, for a chip with room for one key: drift is Shift OR RightShift, and label()'s
--- "⇧/⇧ᴿ" reads as a chord you have to press both of.
+-- The PRIMARY bind, for a chip with room for one key: drift is LeftShift OR RightShift, and label()'s
+-- "SHIFT/SHIFT" reads as a chord you have to press both of. This is what every surface uses, the
+-- Controls tab included -- label() survives for the touch answer it falls back to.
 function Keybinds.keyLabel(action: string, device: string): string
 	local first = Keybinds.get(action, device)[1]
 	return if first then (PRETTY[first.Name] or first.Name) else Keybinds.label(action, device)

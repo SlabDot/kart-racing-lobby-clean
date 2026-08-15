@@ -36,6 +36,7 @@ local Import = require(script:FindFirstAncestor("Services").Import)
 local Gamepasses = require(script.Gamepasses)
 local Products = require(script.Products)
 local Gifts = require(script.Gifts)
+local Notify = require(script.Notify)
 local Storefront = require(script.Storefront)
 local Signal = require(Shared.Signal)
 local Network = require(Shared.Network)
@@ -58,6 +59,12 @@ function MonetizationService:Init()
 	Analytics = Import("Analytics")
 
 	Gamepasses.Init(DataService, require(script.GamepassList), require(script.GamepassAwards))
+	-- The VIP chat tag is a ROLE read live off pass ownership, so it has to be re-asked the moment
+	-- ownership moves rather than at the next join. Wired from this side because Gamepasses is handed
+	-- its dependencies and has no importer of its own.
+	Gamepasses.OwnershipChanged = function(player)
+		Import("RoleService").refreshFor(player)
+	end
 	Products.Init(DataService, require(script.ProductHandlers))
 	Gifts.Init(DataService, Gamepasses, Products)
 	Storefront.Init(Products, Gamepasses)
@@ -66,9 +73,10 @@ function MonetizationService:Init()
 	end)
 
 	for _, name in {
-		"RequestGamepass", "RequestProduct", "GiftGamepass", "GiftProduct",
+		"RequestGamepass", "RequestProduct", "GiftGamepass", "GiftProduct", "GiftCatalog",
 		"ShopPaymentFinished", "ProductPurchaseStatus", "PolicyRefused",
 		"GiftSent", "GiftFailed", "GiftReceived", "GiftValidationFailed",
+		Notify.REMOTE,
 	} do
 		Network.getRemoteEvent(name)
 	end
@@ -81,10 +89,20 @@ function MonetizationService:Start()
 	local requestProductLimit = RateLimit.New(PURCHASE_RATE)
 	local giftGamepassLimit = RateLimit.New(GIFT_RATE)
 	local giftProductLimit = RateLimit.New(GIFT_RATE)
+	local giftCatalogLimit = RateLimit.New(GIFT_RATE)
 
 	Network.OnServerEvent("RequestGamepass"):Connect(function(player, gamepassName)
 		if not requestGamepassLimit:CheckRate(player) then return end
 		if type(gamepassName) ~= "string" then return end
+		-- The same bar the products path applies below, for the same reason: a pass that hands over a
+		-- WHEEL is a paid random item however it is sold. No pass grants one today, which is exactly why
+		-- this belongs here now -- the day one does, the gate is already shut rather than being one more
+		-- thing somebody has to remember.
+		if PolicyConfig.isRandomGamepass(gamepassName) and PolicyConfig.restricted(player) then
+			Network:FireClient("ShopPaymentFinished", player, false)
+			Network:FireClient("PolicyRefused", player, gamepassName)
+			return
+		end
 		Network:FireClient("ProductPurchaseStatus", player, "Begin")
 		Analytics.funnel(player, "Purchase", "PromptShown", {
 			currency = AnalyticsConfig.CURRENCY_HARD,
@@ -169,6 +187,27 @@ function MonetizationService:Start()
 		local recipient = Players:GetPlayerByUserId(recipientUserId)
 		if not recipient then return end
 		Gifts.GiftProduct(gifter, recipient, productName)
+	end)
+
+	-- What the person you are about to gift already owns, so their shelf can leave those cards out.
+	-- Answers for players in THIS server only, one kind at a time, ids only.
+	local ownedLimit = RateLimit.New(GIFT_RATE)
+	Network.getRemoteFunction("GiftTargetOwned").OnServerInvoke = function(asker, recipientUserId, kind)
+		if not ownedLimit:CheckRate(asker) then return {} end
+		if type(recipientUserId) ~= "number" then return {} end
+		local recipient = Players:GetPlayerByUserId(recipientUserId)
+		if not recipient or recipient == asker then return {} end
+		return Gifts.OwnedIdsFor(recipient, if type(kind) == "string" then kind else "Abilities")
+	end
+
+	-- Gifting a catalogue item: same (kind, id) the ordinary buy takes, so there is no second product
+	-- to keep in step on the dashboard. Gifts.GiftCatalog resolves the product and owns every refusal.
+	Network.OnServerEvent("GiftCatalog"):Connect(function(gifter, recipientUserId, kind, id)
+		if not giftCatalogLimit:CheckRate(gifter) then return end
+		if type(recipientUserId) ~= "number" or type(kind) ~= "string" or type(id) ~= "string" then return end
+		local recipient = Players:GetPlayerByUserId(recipientUserId)
+		if not recipient then return end
+		Gifts.GiftCatalog(gifter, recipient, kind, id)
 	end)
 
 	MarketplaceService.PromptGamePassPurchaseFinished:Connect(function(player, passId, wasPurchased)

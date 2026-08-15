@@ -186,7 +186,17 @@ function MatchHudController:Start()
 
 	-- The authored image overlay (SharedUI.Countdown, driven by CountdownController) owns the 3/2/1/GO
 	-- visuals whenever it ships; this code-built text is only a last-resort fallback without it.
-	local hasOverlay = StarterGui:FindFirstChild("Countdown", true) ~= nil
+	--
+	-- Asked for the NUMBERED IMAGES, not the name: three shop/quest restock clocks ship a label called
+	-- Countdown too, and any of them satisfying this would switch off the fallback on a place where the
+	-- real overlay is missing — leaving no countdown at all.
+	local hasOverlay = false
+	for _, node in StarterGui:GetDescendants() do
+		if node.Name == "Countdown" and node:FindFirstChild("1") then
+			hasOverlay = true
+			break
+		end
+	end
 	Network.OnClientEvent("Countdown"):Connect(function(n)
 		if type(n) ~= "number" or hasOverlay then
 			return

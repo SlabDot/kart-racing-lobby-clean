@@ -4,11 +4,13 @@
 	through stat tabs (Win Streaks / Time Played / Most Wins / Highest Level), each backed by an
 	OrderedDataStore; present players' stats are pushed on join/leave/periodically, the global top N
 	is fetched on a cadence and cached, and the display auto-rotates through the tabs (with a
-	"Loading…" state until the first fetch lands). The Duels board renders the live 1v1 queue. All
-	rendered server-side (replicates to every client). Every DataStore call is pcall-guarded.
+	"Loading…" state until the first fetch lands). The Duels board renders the live 1v1 queue.
+	Every DataStore call is pcall-guarded.
 
-	The stat board paints whichever art it finds: the imported UserSlot card list ("Slots") or the
-	original Holder/Rows design ("Board").
+	The STAT board's art now lives in StarterGui (a SurfaceGui adorned to the board part), so it is
+	per-player and out of this service's reach: the data and the rotation stay here and go out over
+	`LeaderboardState`, and LeaderboardTabsController paints each client's own copy. The Duels and
+	Matches boards are still Workspace SurfaceGuis and are still painted here.
 ]]
 
 local Players = game:GetService("Players")
@@ -21,7 +23,7 @@ local Config = require(ReplicatedStorage.Config.LeaderboardConfig)
 local MatchScene = require(ReplicatedStorage.Scripts.MatchScene)
 local Network = require(ReplicatedStorage.Scripts.Network)
 local RateLimit = require(ReplicatedStorage.Scripts.RateLimit)
-local DisplayName = require(ReplicatedStorage.Scripts.DisplayName)
+local Zones = require(ReplicatedStorage.Scripts.Zones)
 local Import = require(script:FindFirstAncestor("Services").Import)
 local DataService = Import("DataService")
 
@@ -30,52 +32,30 @@ local LeaderboardService = {}
 local SPECTATE_GUI = "Spectate Display"
 
 local BG = Color3.fromRGB(13, 16, 28)
-local PANEL = Color3.fromRGB(20, 26, 44)
 local ROW = Color3.fromRGB(26, 32, 52)
-local TOP_ROW = Color3.fromRGB(38, 44, 70)
 local SUBTLE = Color3.fromRGB(150, 158, 185)
 local WHITE = Color3.fromRGB(245, 247, 255)
 
--- "Board" = the original Holder/Rows design, "Slots" = the imported UserSlot card list. Only the
--- rows holder and the row template differ; the chrome around them is looked up the same way.
-type StatRefs = {
-	layout: "Board" | "Slots",
-	rows: Instance, rowTemplate: Frame,
-	header: TextLabel?, live: GuiObject?,
-	loading: GuiObject?, empty: GuiObject?, tabs: { GuiObject? },
+-- What the clients are painting right now. Kept so a player who joins mid-rotation can be answered
+-- with the live board instead of sitting on "Loading…" until the next tab change.
+type StatState = {
+	tab: number,
+	loading: boolean,
+	rows: { { userId: number, display: string, user: string, text: string } },
 }
 
 local stores: { [string]: OrderedDataStore } = {}
 local nameCache: { [number]: { display: string, user: string } } = {}
 local cachedRows: { [string]: { { userId: number, value: number } } } = {}
-local statRefs: StatRefs? = nil
+local statBoard = false -- this place has the stat board model (a match server has none)
+local statState: StatState? = nil
 local duelsHolder: Frame? = nil
 local matchesSurfaces: { MatchesRefs } = {}
 local currentTab = 1
 -- os.clock() the shown tab may rotate away at. A tap pushes it out to PIN_SECONDS so whoever pressed
 -- gets to read the board instead of watching it slide on 6 seconds later.
 local nextRotateAt = 0
-local PIN_SECONDS = 14
-
-local function accentOf(board): Color3
-	local a = board.accent
-	return if a then Color3.fromRGB(a[1], a[2], a[3]) else Color3.fromRGB(120, 90, 255)
-end
-
--- An Icon element is authored as either art or an emoji, per tab, and the two are mid-migration —
--- so paint by what the element IS rather than by what the board has. Transparency likewise: an
--- ImageLabel ignores TextTransparency, which is what dimmed the inactive tabs.
-local function paintIcon(icon: Instance?, board, transparency: number?)
-	if icon and icon:IsA("ImageLabel") then
-		if board.iconImage then
-			icon.Image = board.iconImage
-		end
-		icon.ImageTransparency = transparency or 0
-	elseif icon and icon:IsA("TextLabel") then
-		icon.Text = board.icon
-		icon.TextTransparency = transparency or 0
-	end
-end
+local PIN_SECONDS = 30
 
 local function comma(n: number): string
 	local s = tostring(math.floor(n + 0.5))
@@ -139,11 +119,12 @@ local function cacheNames(userIds: { number })
 	end
 end
 
--- The authored art draws every string twice: a "<name>[Shadow]" label with a "<name>[Text]" copy
--- stacked on it. Both need the same string or the shadow shows through as the old sample text.
+-- Older authored art draws every string twice: a "<name>[Shadow]" label with a "<name>[Text]" copy
+-- stacked on it, and both need the same string or the shadow shows through as the old sample text.
+-- The current Spectate slot uses a single label with a UIStroke instead, so a plain name resolves too.
 local function setStacked(root: Instance, name: string, text: string)
-	local label = root:FindFirstChild(name .. "[Shadow]", true) :: TextLabel?
-	if not label then
+	local label = (root:FindFirstChild(name .. "[Shadow]", true) or root:FindFirstChild(name, true)) :: TextLabel?
+	if not (label and label:IsA("TextLabel")) then
 		return
 	end
 	label.Text = text
@@ -237,236 +218,43 @@ local function ensureSurface(boardModelName: string): Frame?
 	return holder
 end
 
--- BOARD (fills the authored Workspace SurfaceGui) ----------------------------
+-- STAT BOARD (broadcast; the art lives in each client's PlayerGui) -----------
 
-local function findStatSurface(): StatRefs?
-	local lb = boardsFolder()
-	local model = lb and lb:FindFirstChild(Config.StatBoardModel)
-	-- Authored SurfaceGui lives on the DisplaySurface part (mounted off the Screen mesh).
-	local sg = model and model:FindFirstChild("LeaderboardDisplay", true)
-	if not sg then
-		warn("[LeaderboardService] authored LeaderboardDisplay missing on the stat board")
-		return nil
-	end
-
-	-- Slots art: a scrolling list of UserSlot cards. Header / Live / Loading / Empty / Tabs sit
-	-- alongside it under the SurfaceGui, outside the list the rows are painted into.
-	local list = sg:FindFirstChild("DisplayHolder")
-	list = list and list:FindFirstChild("ScrollingFrame")
-	local slot = list and list:FindFirstChild("UserSlot")
-	local legacyHolder = sg:FindFirstChild("Holder")
-	local tabsFrame = sg:FindFirstChild("Tabs") or (legacyHolder and legacyHolder:FindFirstChild("Tabs"))
-	local tabs: { GuiObject? } = {}
-	for i = 1, #Config.Boards do
-		tabs[i] = tabsFrame and tabsFrame:FindFirstChild("Tab" .. i) :: GuiObject?
-	end
-	if list and slot and slot:IsA("Frame") then
-		slot.Visible = false
-		return {
-			layout = "Slots",
-			rows = list,
-			rowTemplate = slot,
-			header = sg:FindFirstChild("Header") :: TextLabel?,
-			live = sg:FindFirstChild("Live") :: GuiObject?,
-			loading = sg:FindFirstChild("Loading") :: GuiObject?,
-			empty = sg:FindFirstChild("Empty") :: GuiObject?,
-			tabs = tabs,
-		}
-	end
-
-	local holder = legacyHolder
-	local body = holder and holder:FindFirstChild("Body")
-	if not (holder and body and tabsFrame) then
-		warn("[LeaderboardService] authored LeaderboardDisplay missing on the stat board")
-		return nil
-	end
-	return {
-		layout = "Board",
-		rows = body:FindFirstChild("Rows") :: Frame,
-		rowTemplate = body:FindFirstChild("RowTemplate") :: Frame,
-		header = holder:FindFirstChild("Header") :: TextLabel?,
-		live = holder:FindFirstChild("Live") :: GuiObject?,
-		loading = body:FindFirstChild("Loading") :: TextLabel?,
-		empty = body:FindFirstChild("Empty") :: TextLabel?,
-		tabs = tabs,
-	}
-end
-
--- Identity for the client's row hit-target (LeaderboardTabsController opens the profile card). Set
--- before the row is parented so it replicates WITH the row — a ChildAdded listener that has to poll
--- for a late attribute is a race the client loses on the first paint.
-local function stampIdentity(row: Instance, userId: number, info: { display: string, user: string })
-	row:SetAttribute("UserId", userId)
-	row:SetAttribute("DisplayName", info.display)
-	row:SetAttribute("Username", info.user)
-end
-
--- Repaint the row already holding this rank rather than rebuilding it. The list used to be destroyed
--- and re-cloned wholesale on every tab switch and every fetch, which flashed the board, snapped the
--- scroll back to the top, and — because the client hangs a hit target on each row as it arrives —
--- pulled the press target out from under the cursor. Every painter below is idempotent, so a reused
--- row ends up identical to a fresh one. Returns whether it still needs parenting: a new row is
--- parented LAST, so its identity attributes replicate with it.
-local function rowFor(refs: StatRefs, rank: number): (Frame, boolean)
-	local existing = (refs.rows :: Instance):FindFirstChild("Row" .. rank)
-	if existing and existing:IsA("Frame") and existing ~= refs.rowTemplate then
-		return existing, false
-	end
-	local row = refs.rowTemplate:Clone()
-	row.Name = "Row" .. rank
-	return row, true
-end
-
--- Drop rows past the end of a list that just got shorter.
-local function pruneRows(refs: StatRefs, keep: number)
-	for _, c in (refs.rows :: Instance):GetChildren() do
-		if c:IsA("Frame") and c ~= refs.rowTemplate then
-			local rank = tonumber(c.Name:match("^Row(%d+)$") or "")
-			if not rank or rank > keep then
-				c:Destroy()
-			end
+-- One wire shape for every client. Names are resolved and the value is formatted HERE: the client
+-- has no UserService batch and no reason to re-derive "3h 24m" from a board config it would then
+-- have to keep in step with this file.
+local function buildState(loading: boolean): StatState
+	local board = Config.Boards[currentTab]
+	local rows: { { userId: number, display: string, user: string, text: string } } = {}
+	if not loading then
+		for _, entry in cachedRows[board.stat] or {} do
+			local info = infoFor(entry.userId)
+			table.insert(rows, {
+				userId = entry.userId,
+				display = info.display,
+				user = info.user,
+				text = valueText(board, entry.value, true),
+			})
 		end
 	end
+	return { tab = currentTab, loading = loading, rows = rows }
 end
 
-local function buildRow(refs: StatRefs, rank: number, userId: number, value: number, board, isTop: boolean)
-	local info = infoFor(userId)
-	local row, isNew = rowFor(refs, rank)
-	row.LayoutOrder = rank
-	row.Visible = true
-	stampIdentity(row, userId, info)
-	row.Size = UDim2.fromScale(1, if isTop then 0.2 else 0.145)
-	row.BackgroundColor3 = if isTop then TOP_ROW else ROW
-	local stroke = row:FindFirstChild("Stroke")
-	if stroke and stroke:IsA("UIStroke") then
-		stroke.Enabled = isTop
-		stroke.Color = accentOf(board)
-	end
-	local rankL = row:FindFirstChild("Rank") :: TextLabel?
-	if rankL then
-		rankL.Text = "#" .. rank
-		rankL.TextColor3 = if isTop then accentOf(board) else SUBTLE
-	end
-	local avatar = row:FindFirstChild("Avatar") :: ImageLabel?
-	if avatar then
-		avatar.Image = "rbxthumb://type=AvatarHeadShot&id=" .. userId .. "&w=150&h=150"
-	end
-	local nameL = row:FindFirstChild("PlayerName") :: TextLabel?
-	if nameL then
-		nameL.Text = info.display
-	end
-	local userL = row:FindFirstChild("Username") :: TextLabel?
-	if userL then
-		userL.Text = "@" .. info.user
-	end
-	local pill = row:FindFirstChild("Pill")
-	if pill then
-		(pill :: Frame).BackgroundColor3 = accentOf(board)
-		paintIcon(pill:FindFirstChild("Icon"), board)
-		local val = pill:FindFirstChild("Value") :: TextLabel?
-		if val then
-			val.Text = valueText(board, value)
-		end
-	end
-	if isNew then
-		row.Parent = refs.rows
-	end
-end
-
-local RANK_TIERS = { "1st", "2nd", "3rd", "4th" }
-
--- The slot card, its accent line and its place text each ship one gradient per podium tier, named
--- for it. Leave this row's tier enabled and switch the rest off; past 4th they all wear 4th's.
-local function applyRankTier(row: Instance, rank: number)
-	local tier = RANK_TIERS[math.min(rank, #RANK_TIERS)]
-	for _, d in row:GetDescendants() do
-		if d:IsA("UIGradient") and table.find(RANK_TIERS, d.Name) then
-			d.Enabled = d.Name == tier
-		end
-	end
-end
-
-local ORDINALS = { "st", "nd", "rd" }
-
-local function ordinal(n: number): string
-	local tens = n % 100
-	local suffix = if tens >= 11 and tens <= 13 then "th" else ORDINALS[n % 10] or "th"
-	return n .. suffix
-end
-
--- The slot's value label and its badge both keep the art's names ("Wins", inside an ImageLabel called
--- "Streak") on every tab; `unit` is what the label actually reads.
-local SLOT_VALUE = "Wins"
-
--- The badge is found through the value label it holds rather than by its own name: that name is the
--- stat the art happened to ship with, and the flame stayed on the badge through Time Played, Most
--- Wins and Highest Level alike.
-local function slotBadge(row: Instance): Instance?
-	local value = row:FindFirstChild(SLOT_VALUE .. "[Shadow]", true)
-	return value and value.Parent
-end
-
-local function buildSlotRow(refs: StatRefs, rank: number, userId: number, value: number, board)
-	local info = infoFor(userId)
-	local row, isNew = rowFor(refs, rank)
-	row.LayoutOrder = rank
-	row.Visible = true
-	stampIdentity(row, userId, info)
-	applyRankTier(row, rank)
-	setStacked(row, "Place", ordinal(rank))
-	setStacked(row, "Displayname", DisplayName.clip(info.display))
-	setStacked(row, "Username", DisplayName.clipUser(info.user))
-	setStacked(row, SLOT_VALUE, valueText(board, value, true))
-	paintIcon(slotBadge(row), board)
-	if isNew then
-		row.Parent = refs.rows :: any
-	end
-end
-
-local function renderStatBoard(boardIndex: number, rows: { { userId: number, value: number } }?, loading: boolean)
-	local refs = statRefs
-	if not refs then
+-- Lobby-side only. The board is a prop in the hub: a racer cannot see it, and on a busy server that
+-- is most of the room taking a full top-N table every six seconds for a screen they are nowhere near.
+-- Nobody misses an update by being away — the client asks (`LeaderboardStateRequest`) as it re-enters.
+local function broadcast(loading: boolean)
+	if not statBoard then
 		return
 	end
-	local board = Config.Boards[boardIndex]
-
-	if refs.header then
-		refs.header.Text = if loading then "Loading…" else board.title
-	end
-	if refs.live then
-		refs.live.Visible = not loading
-	end
-	if refs.loading then
-		refs.loading.Visible = loading
-	end
-	if refs.empty then
-		refs.empty.Visible = (not loading) and (not rows or #rows == 0)
-	end
-	-- Paint with the list hidden and reveal it once every row is final. One property instead of the
-	-- ~50 the rows themselves change, so if replication splits the batch across frames the worst a
-	-- client sees is a blank list for a frame — never half of the previous tab's names and gradients
-	-- sitting next to half of the new one's.
-	local holder = refs.rows :: any
-	holder.Visible = false
-	if not loading and rows then
-		for rank, entry in rows do
-			if refs.layout == "Slots" then
-				buildSlotRow(refs, rank, entry.userId, entry.value, board)
-			else
-				buildRow(refs, rank, entry.userId, entry.value, board, rank == 1)
-			end
-		end
-	end
-	-- Slots art keeps its template inside the list it paints into, so pruning never touches it.
-	pruneRows(refs, if loading or not rows then 0 else #rows)
-	holder.Visible = (not loading) and rows ~= nil and #rows > 0
-
-	for i, tab in refs.tabs do
-		if tab then
-			local active = i == boardIndex
-			tab.BackgroundColor3 = if active then accentOf(Config.Boards[i]) else PANEL
-			tab.BackgroundTransparency = if active then 0 else 0.2
-			paintIcon(tab:FindFirstChild("Icon"), Config.Boards[i], if active then 0 else 0.25)
+	local state = buildState(loading)
+	statState = state
+	for _, p in Players:GetPlayers() do
+		local zone = p:GetAttribute(Zones.ATTR)
+		-- nil = ZoneService hasn't stamped this player yet, which only happens on the way in — and the
+		-- way in is the lobby.
+		if zone == nil or Zones.isLobbySide(zone :: string) then
+			Network:FireClient("LeaderboardState", p, state)
 		end
 	end
 end
@@ -475,9 +263,7 @@ end
 -- the board without also resetting the dwell — a tab that repainted its way to a longer life would
 -- make the rotation drift with the fetch cadence.
 local function repaintCurrent()
-	local board = Config.Boards[currentTab]
-	local rows = cachedRows[board.stat]
-	renderStatBoard(currentTab, rows, rows == nil)
+	broadcast(cachedRows[Config.Boards[currentTab].stat] == nil)
 end
 
 local function showTab(index: number, pinned: boolean?)
@@ -754,10 +540,18 @@ local function buildSlotRow(refs: MatchesRefs, m: MatchSnap, order: number)
 	setStacked(row, "Round", m.id)
 	setStacked(row, "Players", slotPlayersText(m))
 
-	-- The art has no phase pill, so the slot's divider carries the phase colour instead.
+	-- The art has no phase pill, so the slot's divider carries the phase colour instead. The divider is
+	-- a white frame under a UIGradient, so tinting BackgroundColor3 shows nothing -- the gradient is the
+	-- colour, and it gets rebuilt rather than disabled so the divider keeps its shading.
 	local line = row:FindFirstChild("Line") :: GuiObject?
 	if line then
-		line.BackgroundColor3 = phaseColor(m.phase)
+		local color = phaseColor(m.phase)
+		local grad = line:FindFirstChildOfClass("UIGradient")
+		if grad then
+			grad.Color = ColorSequence.new(color, color:Lerp(Color3.new(0, 0, 0), 0.25))
+		else
+			line.BackgroundColor3 = color
+		end
 	end
 	row.Parent = refs.rows
 end
@@ -874,9 +668,7 @@ local function fetchAll()
 	end
 	-- The shown tab is holding whatever the last fetch gave it (or "Loading…" on the first pass), and
 	-- with the rotation now deadline-driven nothing else repaints it until it changes.
-	if statRefs then
-		repaintCurrent()
-	end
+	repaintCurrent()
 end
 
 local function duelsSnapshot(): { [string]: any }
@@ -899,19 +691,16 @@ function LeaderboardService:Init()
 		end)
 		stores[board.store] = if ok then store else nil
 	end
-	statRefs = findStatSurface()
-	if statRefs then
-		-- The place FILE ships whatever rows were saved into it last (blank cards off an older template),
-		-- and rowFor would repaint one of those instead of cloning the authored slot. Wipe them before
-		-- the first paint so every row on the board was built here.
-		pruneRows(statRefs :: StatRefs, 0)
-	end
+	-- The board MODEL is the only thing left to look for: the art moved to StarterGui, so its presence
+	-- says nothing about whether this place has a board to feed.
+	local lb = boardsFolder()
+	statBoard = (lb and lb:FindFirstChild(Config.StatBoardModel)) ~= nil
 	duelsHolder = ensureSurface(Config.DuelsBoardModel)
 	matchesSurfaces = findMatchesSurfaces()
 end
 
 function LeaderboardService:Start()
-	if not (statRefs or duelsHolder or #matchesSurfaces > 0) then
+	if not (statBoard or duelsHolder or #matchesSurfaces > 0) then
 		return -- no boards in this place (e.g. a match server)
 	end
 
@@ -924,7 +713,17 @@ function LeaderboardService:Start()
 	end
 
 	-- First paint: Loading until the first fetch lands.
-	renderStatBoard(currentTab, nil, true)
+	broadcast(true)
+
+	-- A client asks for the board when its GUI is ready (and again if it is rebuilt on respawn); a
+	-- broadcast it missed by a second would otherwise leave it on "Loading…" until the next rotation.
+	local helloLimit = RateLimit.New(2)
+	Network.getRemoteEvent("LeaderboardStateRequest").OnServerEvent:Connect(function(player)
+		if not (statBoard and helloLimit:CheckRate(player)) then
+			return
+		end
+		Network:FireClient("LeaderboardState", player, statState or buildState(true))
+	end)
 
 	-- Fetch the global top N on a cadence into the cache.
 	task.spawn(function()

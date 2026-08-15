@@ -18,6 +18,7 @@ local Enums = require(Shared.Enums)
 local MatchScene = require(Shared.MatchScene)
 local DisplayName = require(Shared.DisplayName)
 local RoundConfig = require(Config.RoundConfig)
+local IconConfig = require(Config.IconConfig)
 
 local SharedUI = script.Parent.Parent:WaitForChild("Shared")
 local Notice = require(SharedUI:WaitForChild("Notice"))
@@ -208,7 +209,7 @@ local function onLapUpdated(payload: any)
 	lapsLabel.Text = LapDisplay.counter(lap, lapGoal)
 	-- Flash the new lap, but stay quiet on the final lap (RaceResults handles the finish).
 	if not (lapGoal and lap >= lapGoal) then
-		Notice.flash(`LAP {lap}!`, { duration = 1.2 })
+		Notice.flash(`LAP {lap}!`, { duration = 1.2, icon = IconConfig.FLAG })
 	end
 end
 
@@ -216,7 +217,7 @@ end
 local function onLapRejected(payload: any)
 	if type(payload) ~= "table" then return end
 	if payload.userId == player.UserId then
-		Notice.fail("Go through all the checkpoints!", nil, { duration = 1.6 })
+		Notice.fail("Lap didn't count", "Go through all the checkpoints", { duration = 1.6, icon = IconConfig.FLAG })
 	end
 end
 

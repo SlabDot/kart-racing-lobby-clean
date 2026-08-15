@@ -148,14 +148,16 @@ local TIER = {
 	Admin = { wobble = 1.5, rings = 4, beam = true, gold = true },
 }
 
+-- Written the way the rest of the game writes them. The plate used to shout every line; a tier the
+-- garage calls "Legendary" reading as "LEGENDARY" here is the same drift as a name in block capitals.
 local KIND_WORD = {
-	Karts = "KART",
-	Abilities = "ABILITY",
-	Paints = "PAINT",
-	ModelSkins = "KART SKIN",
-	AbilitySkins = "ABILITY SKIN",
-	Volts = "VOLTS",
-	Items = "ITEM",
+	Karts = "Kart",
+	Abilities = "Ability",
+	Paints = "Paint",
+	ModelSkins = "Kart Skin",
+	AbilitySkins = "Ability Skin",
+	Volts = "Volts",
+	Items = "Item",
 }
 
 local function tierOf(rarity: string?)
@@ -424,7 +426,9 @@ end
 -- `info` is what the SERVER decided about this roll -- { duplicate, refund, volts } -- and only ever
 -- arrives on your own. It is display: every Volt in it was already paid when the crate was opened, and
 -- nothing here can grant or change them.
-export type Info = { duplicate: boolean?, refund: number?, volts: number?, crate: string? }
+-- `batched`: one of several wheels from a single open, whose Volts the CALLER is holding (see
+-- heldVolts). The last wheel of a batch is NOT batched -- it is the one that pays the pot out.
+export type Info = { duplicate: boolean?, refund: number?, volts: number?, crate: string?, batched: boolean? }
 
 local function amountOf(value: any): number
 	return math.max(0, math.floor(tonumber(value) or 0))
@@ -441,7 +445,12 @@ function WheelReveal.play(reward, owner: Player?, info: Info?): boolean
 	-- are credited the moment the crate is opened and both belong at the END of the reveal: a wheel
 	-- that pays its Volts into your wallet while it is still rolling has given you the answer before
 	-- the lid is off, whichever kind of Volts they are.
-	local heldVolts = refund + amountOf(info and info.volts)
+	-- ...unless this reveal is one of a BATCH. A ten-open credits every Volt on the server the moment
+	-- the request lands, but the wheels are thrown one after another, so a reveal can only hold what it
+	-- has reached: everything belonging to wheels still in the queue would show up in the wallet while
+	-- they were waiting their turn. The caller holds the batch up front and the last wheel releases it,
+	-- so these ones hold nothing (`releaseHeld` clears the whole pot, not a share).
+	local heldVolts = if info and info.batched then 0 else refund + amountOf(info and info.volts)
 
 	-- WHICH KART a spray unlocked for. A crate scopes one to a single kart and says so in `kart`; a
 	-- shop purchase covers the garage and leaves it nil. The `"Kart3:Crimson"` form is the same fact
@@ -478,8 +487,14 @@ function WheelReveal.play(reward, owner: Player?, info: Info?): boolean
 	-- purchase bought, and a Rare drop out of it landing as a plain wheel reads as the wrong crate
 	-- opening. A wheel's own item tier decides which shell it is, so a new crate picks its look by
 	-- being authored Legendary rather than by being named here.
+	--
+	-- The crate DECIDES, it does not merely vote: ORing the prize's own tier in here is what made a
+	-- Basic Wheel throw the golden shell whenever it happened to roll a Legendary, which is the same
+	-- wrong-crate read in the other direction -- and it spoiled the pull before the lid was off. The
+	-- prize tier is the fallback only for a reveal with no wheel behind it at all (an admin /wheel, a
+	-- drop), where there is no shell to be faithful to.
 	local crateItem = if info and type(info.crate) == "string" then ItemConfig.get(info.crate) else nil
-	local golden = tier.gold or (crateItem ~= nil and tierOf(crateItem.rarity).gold)
+	local golden = if crateItem then tierOf(crateItem.rarity).gold else tier.gold
 
 	local assets = ReplicatedStorage:FindFirstChild("Assets")
 	local box = assets and assets:FindFirstChild(ASSET_FOLDER)
@@ -551,7 +566,7 @@ function WheelReveal.play(reward, owner: Player?, info: Info?): boolean
 		Shadows = false,
 	})
 
-	local kindWord = KIND_WORD[reward.kind] or string.upper(reward.kind)
+	local kindWord = KIND_WORD[reward.kind] or reward.kind
 	-- The tier is already on the plate's art and in its colour, so the line under the name says the one
 	-- thing the art cannot. A paint and a pile of Volts have no tier worth naming.
 	-- A DUPLICATE says so instead: the prize is still named and still shown, because it IS what the
@@ -559,15 +574,24 @@ function WheelReveal.play(reward, owner: Player?, info: Info?): boolean
 	-- A spray says WHERE it can go instead of its tier: a paint's rarity is already the colour you are
 	-- looking at, while "which kart is this for" is the one thing you cannot see and the thing that
 	-- decides whether it is any use to you.
-	local sprayScope = if paintKart then string.upper(select(1, CatalogKinds.describe("Karts", paintKart))) else "ALL KARTS"
+	local sprayScope = if paintKart then select(1, CatalogKinds.describe("Karts", paintKart)) else "All Karts"
 	-- A duplicate spray still leads with the kart. "DUPLICATE" alone answers the wrong question: what
 	-- you need to know is WHICH kart already had it, or the refund looks arbitrary.
-	local state = if refund > 0 then `DUPLICATE  ·  +{refund} VOLTS` elseif duplicate then "DUPLICATE" else nil
-	local sub = if reward.kind == "Paints" then `{sprayScope}  ·  {state or kindWord}`
+	-- A refund is the loudest thing on the plate, not a caption: the prize above it is one you already
+	-- own, so the Volts ARE what you got and they have to be readable from where the wheel lands.
+	local state = if refund > 0 then `Refunded +{refund} Volts` elseif duplicate then "Already Owned" else nil
+	-- THE TIER, ALONE. The kind is already legible from the thing standing on the plate -- you can see
+	-- that it is a kart, and the name above says which -- so pairing it with the tier spent the biggest
+	-- line of the payoff restating what was already on screen. The tier is the part the reveal is
+	-- actually about.
+	-- A spray shows the kart and nothing else: "SPRAY" after it is the same restatement the tier line
+	-- above dropped, and the can on the plate has already said it. A duplicate takes the standard state
+	-- line instead, so the refund reads the same here as on every other kind.
+	local sub = if reward.kind == "Paints" then (state or sprayScope)
 		elseif state then state
 		elseif reward.kind == "Volts" then kindWord
-		else `{kindWord}  ·  {string.upper(look.rarity)}`
-	local nameplate, faces = PrizePlate.build(model, PLATE_HEIGHT, look.name, sub, accent)
+		else look.rarity
+	local nameplate, faces = PrizePlate.build(model, PLATE_HEIGHT, look.name, sub, accent, state ~= nil)
 	for _, face in faces do
 		-- Pinned at the authored values BEFORE anything hides it: captured later, from a plate already
 		-- transparent, the base would read 1 and it could never fade back in.
@@ -861,7 +885,7 @@ function WheelReveal.play(reward, owner: Player?, info: Info?): boolean
 				cue("Coin", 0.5, nil, speaker)
 				local stops = {}
 				for _, face in faces do
-					UIAnim.fadeTree(face, 0, 0.2)
+					PrizePlate.reveal(face)
 					table.insert(stops, PrizePlate.dress(face, look.rarity))
 				end
 				entry.shine = function()
@@ -924,13 +948,10 @@ function WheelReveal.play(reward, owner: Player?, info: Info?): boolean
 		local flash = if seq >= burstAt then FLASH * math.exp(-(seq - burstAt) * FLASH_FALL) else 0
 		glow.Brightness = 4 * out * (1 - flight * 0.5) + flash
 
-		-- The plate turns to face you wherever you are standing, and clears off the moment the prize
-		-- starts moving: by then it has been read, and a label chasing what it labels is noise.
-		if cam then
-			local platePos = at + Vector3.yAxis * PLATE_UP
-			local eye = cam.CFrame.Position
-			nameplate.CFrame = CFrame.lookAt(platePos, Vector3.new(eye.X, platePos.Y, eye.Z))
-		end
+		-- The plate rides over the prize and clears off the moment it starts moving: by then it has been
+		-- read, and a label chasing what it labels is noise. Only its POSITION is written -- the plate is
+		-- a BillboardGui on this anchor and turns to face the camera on its own.
+		nameplate.CFrame = CFrame.new(at + Vector3.yAxis * PLATE_UP)
 		if flight > 0 and not launched then
 			launched = true
 			cue("Turbo 2", 0.35, 1.3, speaker)

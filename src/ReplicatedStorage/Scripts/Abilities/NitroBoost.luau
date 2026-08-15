@@ -111,7 +111,7 @@ return Runtime.compile({
 	Icon = "🚀",
 	Image = "rbxassetid://117480413760370",
 	Description = "A long surge of speed, flames building red to blue.",
-	Cooldown = 24.0,
+	Cooldown = 23.0,
 	-- The ram only comes with the drift combo, so the server grants it only when its own copy of the
 	-- kart's drift state agrees -- matching the `state.drift` branch in the apply step below.
 	RamWindow = { Duration = DRIFT_NITRO_DURATION, RequiresDrift = true },

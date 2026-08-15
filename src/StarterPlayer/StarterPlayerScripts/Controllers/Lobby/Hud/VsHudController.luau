@@ -7,8 +7,8 @@
 	The card's bottom slot holds two authored sections and shows exactly one (all three stacked overflow
 	the card). Until the station has rivals AND has waited START_OPEN_AFTER seconds (`startOpen`, the
 	server's call) it recruits: the InviteFriends banner, whose Invite opens the Invite Friends panel.
-	Past that the banner gives way to Start, a READY-CHECK — it fires QueueStartRequest and the station
-	goes early only once everyone standing there has pressed it. Leaving is walking off the pad.
+	Past that the banner gives way to Start — it fires QueueStartRequest and ONE press sends the station
+	into its countdown, however short-handed it is. Leaving is walking off the pad.
 	The card sizes ITSELF (applySize): every authored width inside it resolves off the card's height, so
 	a 5v5 or a 2v2v2 station is a wider card rather than tiles spilling out of the art. ]]
 
@@ -26,6 +26,7 @@ local Notice = require(Shared:WaitForChild("Notice"))
 local ShadowText = require(Shared:WaitForChild("ShadowText"))
 local Network = require(ReplicatedStorage.Scripts.Network)
 local PlayerCard = require(ReplicatedStorage.Scripts.PlayerCard)
+local IconConfig = require(ReplicatedStorage.Config.IconConfig)
 
 local VsHudController = {}
 
@@ -372,21 +373,16 @@ local function swapSection(node: GuiObject?, on: boolean, punch: GuiObject?)
 	end
 end
 
--- Start is unanimous, so the button has to say where the check is up to: pressing it and watching
--- nothing happen is the one failure mode a ready-check has.
-local function paintStart(open: boolean, ready: number, total: number, mine: boolean)
+-- One press starts the station, so the button confirms YOUR press rather than counting votes: a
+-- fraction here would say the countdown is waiting on people it isn't waiting on.
+local function paintStart(open: boolean, ready: number, _total: number, mine: boolean)
 	startOpen = open
 	swapSection(startFrame, open, startTitle)
 	swapSection(inviteSection, not open)
 	if not startTitle then
 		return
 	end
-	local label
-	if ready > 0 then
-		label = string.format("%s %d/%d", if mine then READY_WORD else startText, ready, total)
-	else
-		label = startText
-	end
+	local label = if mine or ready > 0 then READY_WORD else startText
 	if startTitle.Text ~= label then
 		startTitle.Text = label
 	end
@@ -612,7 +608,7 @@ function VsHudController:Start()
 		local padFull = events:FindFirstChild("QueuePadFull")
 		if padFull and padFull:IsA("RemoteEvent") then
 			padFull.OnClientEvent:Connect(function()
-				Notice.fail("Pad's full", "Step onto another one")
+				Notice.fail("Pad's full", "Step onto another one", { icon = IconConfig.LOCK })
 			end)
 		end
 	end)

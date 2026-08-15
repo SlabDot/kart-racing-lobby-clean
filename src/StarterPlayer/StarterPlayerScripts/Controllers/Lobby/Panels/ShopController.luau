@@ -12,12 +12,14 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Shared = ReplicatedStorage.Scripts
 local Config = ReplicatedStorage.Config
 local Network = require(Shared.Network)
+local IconConfig = require(Config.IconConfig)
 local ItemConfig = require(Config.ItemConfig)
 local ItemShopConfig = require(Config.ItemShopConfig)
 local ShopConfig = require(Config.ShopConfig)
 local CatalogKinds = require(Config.CatalogKinds)
 local CrateConfig = require(Config.CrateConfig)
 local RarityConfig = require(Config.RarityConfig)
+local Log = require(Shared.Log)
 
 local Controllers = script:FindFirstAncestor("Controllers")
 local DataController = require(Controllers.DataController)
@@ -32,6 +34,7 @@ local MenuManager = require(SharedUI:WaitForChild("MenuManager"))
 local UI = require(SharedUI:WaitForChild("UI"))
 local Telemetry = require(SharedUI:WaitForChild("Telemetry"))
 local Notice = require(SharedUI:WaitForChild("Notice"))
+local RewardNotice = require(SharedUI:WaitForChild("RewardNotice"))
 
 local ShopController = {}
 
@@ -252,11 +255,15 @@ local function paintItems(cratesOnly: boolean)
 				title = `{item.icon} {item.name}`,
 				price = `{listing.cost} ⚡`,
 				rarity = item.rarity,
-				dim = not affordable,
+				-- NOT dimmed and NOT locked when it costs more than you have. A card you cannot afford is
+				-- the one most worth pressing: it is how a player finds out they need Volts, and the press
+				-- takes them to the packs. Greyed out and inert, it just looked broken.
 				onClick = function()
 					Telemetry.step("Purchase", "ItemViewed", { itemId = listing.itemId })
 					if affordable then
 						Network:FireServer("ShopBuyRequest", listing.itemId)
+					else
+						RewardNotice.shortOnVolts()
 					end
 				end,
 			})
@@ -459,7 +466,7 @@ function ShopController:Init()
 
 	MenuManager.register("Shop", {
 		group = "panel",
-		roots = { panel :: GuiObject },
+		roots = { panel :: Instance },
 		modal = true,
 		freeze = false, -- a lobby overlay: keep walking while you browse
 		setOpen = function(on)
@@ -487,12 +494,26 @@ function ShopController:Start()
 
 	-- The server sends WHY a Volts purchase was refused; repainting alone made a refusal look
 	-- identical to a success minus the balance change.
-	Network.OnClientEvent("ShopResult"):Connect(function(action, ok, itemId, reason)
+	Network.OnClientEvent("ShopResult"):Connect(function(action, ok, itemId, reason, qty)
+		-- Crates are the WHEEL shelf's listings and it answers for them on this same remote. Both panels
+		-- would otherwise raise a toast each for one press; this one owns everything that is not a wheel.
+		if CrateConfig.isCrate(itemId) then
+			return repaint()
+		end
 		if ok == false then
-			warn(string.format("[Shop] %s refused for %s: %s", tostring(action), tostring(itemId), tostring(reason)))
+			Log.printf("[Shop] %s refused for %s: %s", tostring(action), tostring(itemId), tostring(reason))
 			-- The warn goes to a console the player cannot see, so until now the comment above was only
 			-- half true: the repaint was still the whole answer.
-			Notice.fail(REFUSAL[reason] or `Couldn't {tostring(action)} that`)
+			if reason == "not-enough-volts" then
+				RewardNotice.shortOnVolts()
+			else
+				local refused = ItemConfig.get(itemId)
+				Notice.fail(`Couldn't {tostring(action)} that`, REFUSAL[reason], {
+					icon = (refused and refused.image) or IconConfig.SHOP,
+				})
+			end
+		elseif action == "buy" then
+			RewardNotice.one("Items", itemId, tonumber(qty) or 1)
 		end
 		repaint()
 	end)

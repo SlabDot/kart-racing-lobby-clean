@@ -127,6 +127,7 @@ local function aspectOf(frame: GuiObject): number
 end
 
 function SprayPreview.mount(host: GuiObject, skinId: string, over: Tune?): ViewportFrame?
+	local t = tuned(over)
 	local tmpl = template(CAN_TEMPLATE)
 	if not tmpl then
 		return nil
@@ -136,7 +137,6 @@ function SprayPreview.mount(host: GuiObject, skinId: string, over: Tune?): Viewp
 		old:Destroy()
 	end
 
-	local t = tuned(over)
 	local rest = math.rad(t.restYawDeg)
 	local can = tmpl:Clone()
 	can.Name = CAN_NAME

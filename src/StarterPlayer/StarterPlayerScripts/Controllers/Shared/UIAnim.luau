@@ -855,12 +855,12 @@ function UIAnim.dots(root: GuiObject, on: boolean)
 	dotLoops[root] = stop
 end
 
--- Ambient shine for gradient art (the rarity cards): slides a gradient's highlight back and forth so
--- the card reads as lit rather than printed. A card passes its body + rim + glow gradients together.
+-- Ambient shine for gradient art that is NOT a tier ramp -- a bundle card, a buy chip, an equip plate:
+-- slides a gradient's highlight back and forth so the art reads as lit rather than printed. A rarity
+-- ramp wants scroll() instead; this is the subtler, tunable one, and it stays the default for buttons.
 -- It OSCILLATES rather than sweeping one way because UIGradient does not tile: a full sweep drags the
 -- ramp off the object and parks its end colour across the card, which reads as the art dying every
--- cycle. The tier ramps are symmetric (body is BLACK -> tier -> BLACK, rim is bright -> dark -> bright),
--- so a small slide always has a highlight somewhere on the card and never exposes a flat end.
+-- cycle. So a small slide always has a highlight somewhere on the card and never exposes a flat end.
 -- `phase` (0..1) staggers cards against each other; a grid shimmering in lockstep reads as the whole
 -- screen pulsing instead of light moving across it.
 -- Returns stop(): cancels and restores the authored offsets. Cards that get destroyed MUST be stopped —
@@ -986,14 +986,17 @@ end
 --
 -- Rewrites Color rather than Offset because the palette is treated as a LOOP: the stops are respaced
 -- evenly around a circle and rotated, and the colour crossing the 0/1 seam is sampled so both ends
--- always agree. That is why this can run one way forever where shine has to oscillate -- there is no
--- end of the ramp to drag into view.
+-- always agree. That is why this can run one way forever where shine's slide has to oscillate -- there
+-- is no end of the ramp to drag into view.
 local CYCLE_PERIOD = 3
 -- Two stops of the same tier can land nearer than a ColorSequence allows keypoints to be, and equal
 -- times are a hard error, so a stop this close to the seam yields to it.
 local CYCLE_EDGE = 1e-3
 
-local cycling: { [UIGradient]: { colors: { Color3 }, base: ColorSequence } } = {}
+-- `key` identifies the PALETTE, not the table holding it: scroll() samples a ramp per gradient, so
+-- twenty Legendary cards arrive as twenty distinct lists of the same six colours and would otherwise
+-- each rebuild an identical ColorSequence every frame.
+local cycling: { [UIGradient]: { colors: { Color3 }, base: ColorSequence, key: string } } = {}
 local cycleConn: RBXScriptConnection? = nil
 local cycleStop: (() -> ())? = nil
 
@@ -1038,7 +1041,7 @@ local function startCycling()
 		local progress = (os.clock() % CYCLE_PERIOD) / CYCLE_PERIOD
 		-- One sequence per PALETTE, not per gradient: six tiers can be on screen at once and every
 		-- label of a tier gets the identical ramp, so building it once is the whole per-frame cost.
-		local built: { [{ Color3 }]: ColorSequence } = {}
+		local built: { [string]: ColorSequence } = {}
 		local live = false
 		for g, entry in cycling do
 			if not g.Parent then
@@ -1046,10 +1049,10 @@ local function startCycling()
 				continue
 			end
 			live = true
-			local seq = built[entry.colors]
+			local seq = built[entry.key]
 			if not seq then
 				seq = scrolled(entry.colors, progress)
-				built[entry.colors] = seq
+				built[entry.key] = seq
 			end
 			g.Color = seq
 		end
@@ -1060,9 +1063,17 @@ local function startCycling()
 	cycleStop = registerLoop(stopCycling)
 end
 
+local function paletteKey(colors: { Color3 }): string
+	local parts = table.create(#colors)
+	for i, c in colors do
+		parts[i] = string.format("%d.%d.%d", math.floor(c.R * 255), math.floor(c.G * 255), math.floor(c.B * 255))
+	end
+	return table.concat(parts, "|")
+end
+
 -- One shared loop and one shared clock for every scrolling gradient in the game -- deliberately no
--- `phase`, unlike shine. Two labels naming the SAME tier that drift out of step read as two different
--- tiers, which is the one thing the ramp exists to prevent.
+-- `phase`. Two labels naming the SAME tier that drift out of step read as two different tiers, which is
+-- the one thing the ramp exists to prevent.
 -- Registering a gradient twice replaces its entry, so a label repainted to another tier just swaps
 -- palettes. Destroyed gradients drop out of the rail by themselves, so a caller that never stops leaks
 -- nothing; stop() is for a gradient that OUTLIVES its animation (repainted to a static accent).
@@ -1072,7 +1083,8 @@ function UIAnim.cycle(gradient: UIGradient, colors: { Color3 }): () -> ()
 	end
 	local live = cycling[gradient]
 	-- Re-registering keeps the FIRST base: by now gradient.Color is a mid-scroll frame, not a ramp.
-	cycling[gradient] = { colors = colors, base = live and live.base or gradient.Color }
+	cycling[gradient] =
+		{ colors = colors, base = live and live.base or gradient.Color, key = paletteKey(colors) }
 	startCycling()
 	return function()
 		local entry = cycling[gradient]
@@ -1085,6 +1097,69 @@ function UIAnim.cycle(gradient: UIGradient, colors: { Color3 }): () -> ()
 		end
 		if next(cycling) == nil and cycleStop then
 			cycleStop()
+		end
+	end
+end
+
+-- How finely an authored ramp is sampled before it goes on the rail. `scrolled` adds two seam stops,
+-- and a ColorSequence takes 20 keypoints.
+local SCROLL_SAMPLES = 12
+
+local function colorAt(seq: ColorSequence, t: number): Color3
+	local keypoints = seq.Keypoints
+	for i = 1, #keypoints - 1 do
+		local a, b = keypoints[i], keypoints[i + 1]
+		if t <= b.Time then
+			local span = b.Time - a.Time
+			return if span <= 0
+				then b.Value
+				else a.Value:Lerp(b.Value, math.clamp((t - a.Time) / span, 0, 1))
+		end
+	end
+	return keypoints[#keypoints].Value
+end
+
+-- The RARITY look, and only that: the tier's colours travel through the art the way the tagged rails do
+-- (Controllers/Shared/Gradients). cycle() runs a named PALETTE through a gradient; this runs whatever
+-- ramp the gradient is already wearing, which is what a painted card needs -- its body ramp is dark ->
+-- tier -> dark and its rim is the bright one, and neither is a palette anyone can name.
+--
+-- Nothing moves: not the offset, not the angle, only the colour. That is the whole difference from
+-- shine(), and it is deliberately NOT the default -- a buy chip or an equip plate is not a tier and
+-- should keep the subtle slide. Use this only where the gradient carries a rarity.
+--
+-- No `phase`, unlike shine: the rail has one clock (see cycle), so a card's body, rim, glow and tier
+-- word travel together and two cards of a tier read as the same tier instead of drifting apart.
+-- Returns stop(): hands every gradient back its resting ramp. A destroyed gradient drops off the rail
+-- by itself; one that OUTLIVES its animation must be stopped.
+function UIAnim.scroll(gradients: { UIGradient }): () -> ()
+	if reduced then
+		return function() end
+	end
+	local stops: { () -> () } = {}
+	for _, gradient in gradients do
+		-- Already scrolling a tier palette (RarityPaint painted it): that scroll owns the colours, and
+		-- re-sampling here would capture a mid-scroll frame as the resting ramp.
+		if cycling[gradient] then
+			continue
+		end
+		local seq = gradient.Color
+		local colors = table.create(SCROLL_SAMPLES)
+		local flat = true
+		for k = 1, SCROLL_SAMPLES do
+			local c = colorAt(seq, (k - 1) / SCROLL_SAMPLES)
+			colors[k] = c
+			flat = flat and c == colors[1]
+		end
+		-- A solid plate has nothing to travel, and putting it on the rail costs a frame to redraw the
+		-- one colour it already has.
+		if not flat then
+			table.insert(stops, UIAnim.cycle(gradient, colors))
+		end
+	end
+	return function()
+		for _, stop in stops do
+			stop()
 		end
 	end
 end

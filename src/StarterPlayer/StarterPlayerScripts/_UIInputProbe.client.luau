@@ -10,6 +10,8 @@ local GuiService = game:GetService("GuiService")
 local Players = game:GetService("Players")
 local UserInputService = game:GetService("UserInputService")
 
+local Log = require(game:GetService("ReplicatedStorage").Scripts.Log)
+
 local player = Players.LocalPlayer
 local on = false
 
@@ -38,10 +40,10 @@ local function dumpAtCursor()
 	local inset = GuiService:GetGuiInset()
 	local m = UserInputService:GetMouseLocation()
 	local objs = pg:GetGuiObjectsAtPosition(m.X - inset.X, m.Y - inset.Y)
-	print(string.format("[UIProbe] MouseBehavior=%s  cursor=(%d,%d)  %d object(s), top first:",
-		UserInputService.MouseBehavior.Name, m.X, m.Y, #objs))
+	Log.printf("[UIProbe] MouseBehavior=%s  cursor=(%d,%d)  %d object(s), top first:",
+		UserInputService.MouseBehavior.Name, m.X, m.Y, #objs)
 	for i, o in objs do
-		print(string.format("  %2d. %s", i, describe(o)))
+		Log.printf("  %2d. %s", i, describe(o))
 	end
 end
 
@@ -59,9 +61,9 @@ local function dumpScreenGuis()
 	table.sort(guis, function(a, b)
 		return a.DisplayOrder > b.DisplayOrder
 	end)
-	print(string.format("[UIProbe] %d enabled ScreenGui(s), top first:", #guis))
+	Log.printf("[UIProbe] %d enabled ScreenGui(s), top first:", #guis)
 	for _, g in guis do
-		print(string.format("  do=%-5d %s", g.DisplayOrder, g.Name))
+		Log.printf("  do=%-5d %s", g.DisplayOrder, g.Name)
 	end
 end
 
@@ -69,7 +71,7 @@ UserInputService.InputBegan:Connect(function(input, _gameProcessed)
 	-- Deliberately ignores gameProcessed: the whole point is to probe when a GUI is eating input.
 	if input.KeyCode == Enum.KeyCode.F10 then
 		on = not on
-		print(string.format("[UIProbe] %s — click anywhere to dump the GUI stack under the cursor", if on then "ON" else "OFF"))
+		Log.printf("[UIProbe] %s — click anywhere to dump the GUI stack under the cursor", if on then "ON" else "OFF")
 		if on then
 			dumpScreenGuis()
 		end

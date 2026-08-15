@@ -303,6 +303,9 @@ register({
 		local toHole = Vector3.new(pos.X - state.position.X, 0, pos.Z - state.position.Z)
 		local d = toHole.Magnitude
 		if d > VORTEX_RADIUS then return end -- outside the rim: no grip yet
+		-- The mouth has HEIGHT. Flat XZ alone let the throat reach straight up forever, so a kart
+		-- mid-jump was hauled back out of the air; over the lip and it is over the hole.
+		if (state.position.Y - pos.Y) > Karts.AIR_DODGE_STUDS then return end
 		local dt = stats.FixedDt
 		-- Closeness 0 at the rim -> 1 at the throat (clamped, since d can dip
 		-- below INNER while still swirling). Drives all three intensities.
@@ -487,7 +490,7 @@ register({
 		state.justLeftGround = false
 
 		-- Poor traction, not zero: momentum trickles off and speed is capped to a fraction of this
-		-- kart's OWN top speed (same proportional rule as Disco, so a Heavy isn't punished harder
+		-- kart's OWN top speed (same proportional rule as Disco, so a slow kart isn't punished harder
 		-- than a Default). The victim keeps throttle and steering the whole time.
 		if typeof(state.velocity) == "number" then
 			state.velocity = state.velocity * LEVITATE_VEL_DAMP
@@ -594,7 +597,7 @@ register({
 			return
 		end
 		if typeof(stats.BaseTopSpeed) ~= "number" then return end
-		-- A FRACTION of the victim's own top speed, so a Heavy and a Default are throttled by the
+		-- A FRACTION of the victim's own top speed, so a slow kart and a fast one are throttled by the
 		-- same proportion (same rule as Disco and Levitate).
 		local cap = stats.BaseTopSpeed * math.max(factor, 0)
 		if state.velocity > cap then
@@ -832,7 +835,7 @@ register({
 
 		local capFactor = kartModel:GetAttribute("Effect_Disco_CapFactor")
 		if typeof(capFactor) == "number" and typeof(stats.BaseTopSpeed) == "number" then
-			-- A FRACTION of this kart's own top speed, so a Heavy (92) and a Default (138) are
+			-- A FRACTION of this kart's own top speed, so a slow kart and a fast one are
 			-- throttled by the same proportion rather than one barely noticing a flat number.
 			local cap = stats.BaseTopSpeed * capFactor
 			if state.velocity > cap then

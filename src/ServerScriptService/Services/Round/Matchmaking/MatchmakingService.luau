@@ -373,8 +373,8 @@ local function fillWithBots(channel: string, modeId: string)
 		return
 	end
 
-	print(string.format("[MatchmakingService] %s %s waited %ds — starting with %d human(s) + %d bot(s)",
-		channel, modeId, MatchmakingConfig.BotFillSeconds, #party, #botTeamIds))
+	Log.printf("[MatchmakingService] %s %s waited %ds — starting with %d human(s) + %d bot(s)",
+		channel, modeId, MatchmakingConfig.BotFillSeconds, #party, #botTeamIds)
 	startMatch(party, teams, mode, channel, botTeamIds)
 	broadcastQueue(channel, modeId)
 end
