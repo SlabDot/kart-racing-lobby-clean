@@ -61,7 +61,7 @@ VoltDropConfig.Rush = table.freeze({
 -- map name in MapConfig is a place of its own ("desert"), and `all` is the lot at once.
 export type Place = {
 	Label: string,
-	Anchors: { string }?, -- searched by name anywhere under Workspace
+	Anchors: { string }?, -- searched by name anywhere under Workspace; part, model or folder
 	Radius: number?, -- studs around the anchor
 	Count: number?, -- default when the caller names no number
 	Maps: boolean?,
@@ -73,23 +73,58 @@ export type Place = {
 VoltDropConfig.Places = {
 	lobby = { Label = "Lobby", Anchors = { "LobbySpawnLocation", "SpawnLocation" }, Radius = 110, Count = 40 },
 	training = { Label = "Training area", Anchors = { "TrainingSpawn" }, Radius = 150, Count = 40 },
+	queue = { Label = "Queue pads", Anchors = { "QUEUE 1", "QueuePads" }, Radius = 70, Count = 30 },
+	shop = { Label = "Shops", Anchors = { "SHOP 1", "Shops" }, Radius = 45, Count = 20 },
+	wheel = { Label = "Golden wheel", Anchors = { "GoldenWheelDisplay", "LobbyWheel" }, Radius = 22, Count = 12 },
 	maps = { Label = "Race maps", Maps = true },
 	here = { Label = "Around you", Here = true },
+	hubs = { Label = "Lobby + training", Includes = { "lobby", "training" } },
 	all = { Label = "Everywhere", Includes = { "lobby", "training", "maps" } },
+	everything = {
+		Label = "Everywhere + every prop",
+		Includes = { "lobby", "training", "queue", "shop", "wheel", "maps" },
+	},
 } :: { [string]: Place }
 
 VoltDropConfig.PlaceAliases = {
 	map = "maps", track = "maps", tracks = "maps", race = "maps", races = "maps",
 	train = "training", trainingarea = "training",
 	me = "here", front = "here",
-	hub = "lobby",
+	hub = "lobby", spawn = "lobby",
+	pads = "queue", queues = "queue", pad = "queue",
+	shops = "shop", store = "shop", stores = "shop",
+	wheels = "wheel", golden = "wheel", goldenwheel = "wheel",
+	offtrack = "hubs", indoors = "hubs",
 	everywhere = "all", world = "all",
+	chaos = "everything", insane = "everything", max = "everything",
 }
 
--- "desert" / "Lobby" / "maps" -> canonical key + spec. nil when the word names nothing.
+local COMPOSITE_SEPARATORS = "[%+,&]"
+
+-- "desert" / "Lobby" / "maps" / "lobby+desert" -> canonical key + spec. A composite is resolved into
+-- an Includes spec of the parts that named something, so anything that walks Includes (targetsOf,
+-- coversMap) handles it without knowing composites exist. nil when the word names nothing.
 function VoltDropConfig.place(word: string?): (string?, Place?)
 	if not word or word == "" then
 		return nil, nil
+	end
+	if string.find(word, COMPOSITE_SEPARATORS) then
+		local keys, labels, seen = {}, {}, {}
+		for part in string.gmatch(word, "[^%+,&]+") do
+			local key, spec = VoltDropConfig.place((string.gsub(part, "%s", "")))
+			if key and spec and not seen[key] then
+				seen[key] = true
+				table.insert(keys, key)
+				table.insert(labels, spec.Label)
+			end
+		end
+		if #keys == 0 then
+			return nil, nil
+		end
+		if #keys == 1 then
+			return VoltDropConfig.place(keys[1])
+		end
+		return table.concat(keys, "+"), { Label = table.concat(labels, " + "), Includes = keys }
 	end
 	local key = string.lower(word)
 	key = VoltDropConfig.PlaceAliases[key] or key
@@ -103,6 +138,41 @@ function VoltDropConfig.place(word: string?): (string?, Place?)
 		end
 	end
 	return nil, nil
+end
+
+-- Does this place scatter around the CALLER anywhere in it? A global event has no caller, so it is
+-- the one thing every server cannot reproduce -- and a composite can smuggle it in ("lobby+here").
+function VoltDropConfig.usesHere(spec: Place): boolean
+	if spec.Here then
+		return true
+	end
+	for _, sub in spec.Includes or {} do
+		local _, subSpec = VoltDropConfig.place(sub)
+		if subSpec and VoltDropConfig.usesHere(subSpec) then
+			return true
+		end
+	end
+	return false
+end
+
+-- The places a PICKER offers, in the order it cycles them: the broad ones first, then the corners of
+-- the lobby, then one entry per map. `here` is left out -- it needs a caller, so it belongs to the
+-- command and not to a button somebody might press for a global event.
+function VoltDropConfig.pickerPlaces(): { { key: string, label: string } }
+	local out = {}
+	local function add(key: string)
+		local resolved, spec = VoltDropConfig.place(key)
+		if resolved and spec then
+			table.insert(out, { key = resolved, label = spec.Label })
+		end
+	end
+	for _, key in { "all", "everything", "hubs", "lobby", "training", "maps", "queue", "shop", "wheel" } do
+		add(key)
+	end
+	for _, name in MapConfig.GetAll() do
+		add(string.lower(name))
+	end
+	return out
 end
 
 -- Every place word a command will accept, for help text.

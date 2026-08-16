@@ -40,6 +40,36 @@ LobbyGuideConfig.MinVolts = 50
 -- ends up back in the lobby where the next beat's arrow is.
 LobbyGuideConfig.ShopCloseDelay = 4
 
+-- HOLD THEM IN THE PURCHASE. While the guided shelf is open and the item is still unbought, the panel
+-- refuses to close and the player cannot walk off: the whole beat is one purchase, and a first-timer
+-- who wanders out of it is left in a lobby with an arrow pointing back at a wall they have already
+-- decided is not for them.
+--
+-- Every way out is covered by MenuManager's close guard rather than by hiding the X -- the close key
+-- and the gamepad's B go through the same door, and on a pad that door is the only one there is.
+LobbyGuideConfig.LockUntilBought = true
+
+-- ...and the ceiling on that, because a hold with no end is a brick. Three minutes is far past any
+-- honest attempt at a 50-Volt purchase, so reaching it means something is wrong (a shelf that never
+-- drew, a price they cannot meet) -- at which point being stuck is strictly worse than being free.
+-- Released once per session: it does not re-arm on the next open.
+LobbyGuideConfig.LockSeconds = 180
+
+-- ONE THING AT A TIME, until the beats are walked. A player who is being pointed at a shelf can open
+-- the garage, the backpack, the settings, or wander into the training area -- and every one of those
+-- is a screen the arrow is not on, with no way back to the beat except the arrow they just left.
+--
+-- The lock is SESSION-LIVE, never a profile flag: it lasts exactly as long as the guide is running on
+-- this server, so nothing can outlive the run that raised it.
+LobbyGuideConfig.HoldLobby = true
+
+-- ...except these. The guided shelf has to open or the beat it is running cannot be answered.
+LobbyGuideConfig.AllowedMenus = { StockShop = true }
+
+-- What the refusal says. Kept here because it is the one sentence the player reads twice.
+LobbyGuideConfig.HoldTitle = "Finish the tutorial first"
+LobbyGuideConfig.HoldBody = "Follow the arrow"
+
 export type Step = {
 	id: string,
 	-- Resolved with Workspace:FindFirstChild(landmark, true). `part` names the descendant BasePart to

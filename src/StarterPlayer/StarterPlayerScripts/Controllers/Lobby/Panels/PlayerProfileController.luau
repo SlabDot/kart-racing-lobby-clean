@@ -58,6 +58,7 @@ local PROMPT_HEIGHT = 52
 local SENT_TINT = Color3.fromRGB(120, 235, 160)
 local FAILED_TINT = Color3.fromRGB(255, 120, 120)
 local RECEIPT_TIME = 2 -- how long a row wears its answer before returning to its resting look
+local SENT_GREY = Color3.fromRGB(122, 126, 136)
 -- Shown for a player who has never finished a race, so the card is never backdrop-less.
 local FALLBACK_MAP = "Underwater"
 local MAP_FADE = TweenInfo.new(0.35, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
@@ -108,6 +109,7 @@ local actionConns: { RBXScriptConnection } = {}
 local rowBusy: { [Instance]: boolean } = {}
 local rowRest: { [Instance]: string } = {} -- authored Title text, captured before the first swap
 local rowToken: { [Instance]: number } = {} -- newest receipt wins; a late one can't restore over it
+local colorRest: { [Instance]: Color3 } = {} -- authored colour, captured before the first grey-out
 local challengeRow: Frame?
 
 local function isGamepadMode(): boolean
@@ -363,6 +365,16 @@ end
 -- The button's own label IS the receipt; neither request answers instantly (the party invite has no
 -- ack at all), so without it a press looks like nothing happened. The Invite row ships the authored
 -- Equip/Equipped pair, so its "sent" look is the designer's rather than a tint from here.
+local function greyOut(gui: Instance?, sent: boolean)
+	if gui and (gui:IsA("ImageLabel") or gui:IsA("ImageButton")) then
+		colorRest[gui] = colorRest[gui] or gui.ImageColor3
+		gui.ImageColor3 = if sent then SENT_GREY else colorRest[gui]
+	elseif gui and gui:IsA("GuiObject") then
+		colorRest[gui] = colorRest[gui] or gui.BackgroundColor3
+		gui.BackgroundColor3 = if sent then SENT_GREY else colorRest[gui]
+	end
+end
+
 local function dressRow(row: Instance, text: string?, sent: boolean)
 	local title = row:FindFirstChild("Title")
 	if title and title:IsA("TextLabel") then
@@ -371,6 +383,7 @@ local function dressRow(row: Instance, text: string?, sent: boolean)
 		UIAnim.punch(title, 1.12)
 	end
 	StateArt.toggle(row, sent, "Equipped", "Equip")
+	greyOut(row:FindFirstChild("Main"), sent)
 end
 
 -- Both the press and any later answer land here, so a decline replaces the "Sent!" it arrives on top

@@ -54,11 +54,20 @@ end
 
 -- opts.pressScale: depressed scale (default 0.92). Buttons with no named shine layer animate scale only.
 -- opts.holdTint: colour the button's face takes WHILE HELD, restoring its authored tint on release.
-function PressFx.attach(frame: GuiObject, opts: { pressScale: number?, holdTint: Color3? }?): { down: () -> (), up: () -> () }
+-- opts.shine: the rim to light, for art that carries one under a name this doesn't know (an ability
+-- card's rim is the card's OWN stroke, not a dedicated shine layer).
+-- opts.with: sibling layers that make up one button and must depress together. The pedals are a single
+-- nested frame, but a card is a rim + a fill + a name drawn side by side, and moving only the fill reads
+-- as the card twitching — while scaling the CARD is what a UIListLayout would reflow on.
+function PressFx.attach(frame: GuiObject, opts: { pressScale: number?, holdTint: Color3?,
+	shine: UIStroke?, with: { GuiObject }? }?): { down: () -> (), up: () -> () }
 	opts = opts or {}
 	local pressScale = opts.pressScale or 0.92
-	local scale = ensureScale(frame)
-	local shine = findShine(frame)
+	local scales = { ensureScale(frame) }
+	for _, node in opts.with or {} do
+		table.insert(scales, ensureScale(node))
+	end
+	local shine = opts.shine or findShine(frame)
 	local face = if opts.holdTint then findFace(frame) else nil
 	local faceRest = if face then face.ImageColor3 else nil
 	-- The authored rims are ScaledSize: Thickness is a FRACTION of the button, not pixels (~0.04 = a
@@ -69,7 +78,9 @@ function PressFx.attach(frame: GuiObject, opts: { pressScale: number?, holdTint:
 	local restThick = if shine then shine.Thickness else 0
 
 	local function down()
-		spr.target(scale, SNAP[1], SNAP[2], { Scale = pressScale })
+		for _, scale in scales do
+			spr.target(scale, SNAP[1], SNAP[2], { Scale = pressScale })
+		end
 		if face and opts.holdTint then
 			spr.target(face, 1, 12, { ImageColor3 = opts.holdTint })
 		end
@@ -82,7 +93,9 @@ function PressFx.attach(frame: GuiObject, opts: { pressScale: number?, holdTint:
 	end
 
 	local function up()
-		spr.target(scale, SNAP[1], SNAP[2], { Scale = 1 })
+		for _, scale in scales do
+			spr.target(scale, SNAP[1], SNAP[2], { Scale = 1 })
+		end
 		if face and faceRest then
 			spr.target(face, 1, 12, { ImageColor3 = faceRest })
 		end

@@ -284,7 +284,7 @@ return {
 	Name = "Dance Party",
 	Icon = "🪩",
 	Image = "rbxassetid://103028396841056",
-	Description = "A disco ball drops and nearby karts can't drive straight.",
+	Description = "A disco ball appears above your kart, making nearby racers lose control.",
 	-- 21 + the 4s charged for an 8s party = the 25s wait this ability is tuned for. Raising Duration
 	-- lengthens the wait unless this comes down with it.
 	Cooldown = 21.0,

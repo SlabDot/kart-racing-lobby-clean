@@ -37,7 +37,8 @@ local PASS_BY_NAME = {
 local PASS_BY_TITLE = PASS_BY_NAME
 local PASS_ORDER = { "SlimeBundle", "VIPBundle" }
 
-local BUY_MOTION = { hover = 1.06, press = 0.94, wobble = 5 }
+-- The WHOLE card lifts, so the numbers are gentler than a chip's: 6% on a full card is a lurch.
+local CARD_MOTION = { hover = 1.04, press = 0.97, wobble = 2 }
 -- The card's art is one hue told four ways (body, halo, rim, inner rim). Sliding those ramps together
 -- is what makes the card read as lit rather than printed; the rim ALSO swirls, on a period that does
 -- not divide the slide's, so the highlight never retraces the same path.
@@ -246,9 +247,6 @@ end
 local function bindCard(root: GuiObject, pass: string, index: number)
 	local title = root:FindFirstChild("Title")
 	local chip = root:FindFirstChild("Buy")
-	-- The chip may BE the button (which is how the art ships now) or wrap one called `Main`. Asking only
-	-- for `Main` bound nothing: both bundles drew and priced correctly and simply could not be pressed.
-	local hit = if chip and chip:IsA("GuiButton") then chip else chip and chip:FindFirstChild("Main", true)
 	local label = chip and chip:FindFirstChild("Title", true)
 	local icon = root:FindFirstChild("Icon")
 	local sheen = root:FindFirstChild("Shine")
@@ -279,18 +277,20 @@ local function bindCard(root: GuiObject, pass: string, index: number)
 	}
 	table.insert(cards, card)
 
-	if not (hit and hit:IsA("GuiButton") and chip and chip:IsA("GuiObject")) then
-		warn(`[ShopBundles] {pass} card's Buy is neither a button nor holds one; it cannot be purchased`)
-		return
-	end
-
+	-- The whole card is the button. A bundle is one product told over an entire tile, so the chip was
+	-- never the thing being pointed at -- pressing the art and having nothing happen reads as broken.
+	local hit = UIAnim.cardHit(root)
 	UIAnim.bindButton(hit, {
-		target = chip,
-		hover = BUY_MOTION.hover,
-		press = BUY_MOTION.press,
-		wobble = BUY_MOTION.wobble,
-		card = root,
-		lights = if halo and halo:IsA("GuiObject") then { halo } else nil,
+		target = root,
+		hover = CARD_MOTION.hover,
+		press = CARD_MOTION.press,
+		wobble = CARD_MOTION.wobble,
+		card = if chip and chip:IsA("GuiObject") then chip else nil,
+		-- The hover light is the SHEEN, never the halo. `Glow` is not a glow: it is the card's own
+		-- silhouette one size up, sitting behind it, so only a thin ring of it is ever visible — fading
+		-- that in and out is a change you cannot see, and it parked the halo at 0.45 transparency at rest,
+		-- below the opaque the designer drew. `Shine` is an actual highlight, so flaring it reads.
+		lights = if sheen and sheen:IsA("GuiObject") then { sheen } else nil,
 	})
 	hit.Activated:Connect(function()
 		if owns(pass) then

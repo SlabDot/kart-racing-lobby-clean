@@ -372,13 +372,39 @@ local function motionTarget(button: GuiButton): GuiObject
 	return button
 end
 
+-- A whole authored card made pressable: a transparent full-bleed button over its art, so the hover and
+-- the click land anywhere on the card rather than only on the little Buy chip inside it. It sits above
+-- every descendant, so the chip it covers stops receiving input -- bind the action to this instead.
+-- Reused on a rebind rather than stacked.
+function UIAnim.cardHit(card: GuiObject): TextButton
+	local existing = card:FindFirstChild("CardHit")
+	if existing and existing:IsA("TextButton") then
+		return existing
+	end
+	local top = card.ZIndex
+	for _, node in card:GetDescendants() do
+		if node:IsA("GuiObject") then
+			top = math.max(top, node.ZIndex)
+		end
+	end
+	local hit = Instance.new("TextButton")
+	hit.Name = "CardHit"
+	hit.Size = UDim2.fromScale(1, 1)
+	hit.BackgroundTransparency = 1
+	hit.AutoButtonColor = false
+	hit.Text = ""
+	hit.ZIndex = top + 1
+	hit.Parent = card
+	return hit
+end
+
 -- opts.target: animate a DIFFERENT node than the one taking the input — for authored buttons whose
 -- click target is a transparent overlay sitting on top of the art (the hotbar entries: `Button`
 -- covers `Icon`, so the Button gets the hover and the Icon gets the motion). Overrides motionTarget.
 -- opts.lift: on hover, also slide the target UP by this many px (springs back on leave) — a subtle
--- rise on top of the scale, e.g. inventory slots lifting when pointed at. NOT for a UIListLayout /
--- UIGridLayout child: the layout positions those internally and ignores the Position property
--- outright, so the rise is a silent no-op. Target a node INSIDE the layout item instead.
+-- rise on top of the scale, e.g. inventory slots lifting when pointed at. Works on a UIListLayout /
+-- UIGridLayout child too, where Position is the layout's to write: there the card's CONTENT is what
+-- rises (see springLift), so the effect is the same and the layout is left alone.
 -- opts.wobble: tilt the target by this many degrees while pressed, springing back through zero on
 -- release — a physical "poke" bounce on top of the scale.
 -- opts.lights: authored glow/sheen nodes that sit a touch dim at rest and flare to their authored
@@ -403,10 +429,59 @@ function UIAnim.bindButton(button: GuiButton, opts: { hover: number?, press: num
 
 	-- Captured at bind time (not homeOf, which riseIn/sinkOut also drive) so a lifted slot always
 	-- springs back to exactly where it was authored.
+	--
+	-- A LAYOUT CHILD cannot be moved at all: UIListLayout / UIGridLayout rewrite Position on every pass,
+	-- so on a card that sits in a layout — the shop's bundle, Volts and hourly shelves, every inventory
+	-- grid — the rise was a silent no-op. There the CONTENT rises instead: a UIPadding shifts every child
+	-- of the card by the same offset while the card's own layout box stays exactly where the layout put
+	-- it. Top and bottom move together, so the content area keeps its height and the art travels rather
+	-- than stretching; an authored padding is offset FROM, never overwritten.
 	local lift = opts.lift
-	local liftHome = if lift then motion.Position else nil
+	local layoutOwned = lift ~= nil and motion.Parent ~= nil
+		and motion.Parent:FindFirstChildWhichIsA("UIGridStyleLayout") ~= nil
+	local liftPad: UIPadding? = nil
+	if layoutOwned then
+		liftPad = motion:FindFirstChildOfClass("UIPadding") or Instance.new("UIPadding")
+		;(liftPad :: UIPadding).Parent = motion
+	end
+	local padHome = if liftPad then { top = liftPad.PaddingTop, bottom = liftPad.PaddingBottom } else nil
+	local liftHome = if lift and not liftPad then motion.Position else nil
+	-- The INPUT SURFACE must not ride the rise. It is a child of the card like everything else, so the
+	-- padding would carry it up — and a hit box that slides out from under a pointer resting near the
+	-- card's bottom edge un-hovers, falls, re-hovers, forever. Counter-shifted by the same offset on the
+	-- same spring: the art travels, the target stays where the pointer found it.
+	local hitHome = if liftPad and button ~= motion and button:IsDescendantOf(motion)
+		then button.Position
+		else nil
+
 	local function springLift(up: boolean)
-		if not (lift and liftHome) then return end
+		if not lift then
+			return
+		end
+		if liftPad and padHome then
+			local px = if up then lift else 0
+			local rise = UDim.new(0, px)
+			local top, bottom = padHome.top - rise, padHome.bottom + rise
+			local hit = if hitHome then (hitHome :: UDim2) + UDim2.fromOffset(0, px) else nil
+			if reduced then
+				Tweener:Stop(liftPad, "PaddingTop")
+				Tweener:Stop(liftPad, "PaddingBottom")
+				liftPad.PaddingTop, liftPad.PaddingBottom = top, bottom
+				if hit then
+					Tweener:Stop(button, "Position")
+					button.Position = hit
+				end
+			else
+				Tweener:TweenBounce(liftPad, { PaddingTop = top, PaddingBottom = bottom }, SNAP[1], SNAP[2])
+				if hit then
+					Tweener:TweenBounce(button, { Position = hit }, SNAP[1], SNAP[2])
+				end
+			end
+			return
+		end
+		if not liftHome then
+			return
+		end
 		local target = if up then (liftHome :: UDim2) - UDim2.fromOffset(0, lift) else liftHome :: UDim2
 		if reduced then
 			Tweener:Stop(motion, "Position")

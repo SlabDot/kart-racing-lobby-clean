@@ -73,12 +73,12 @@ ShopConfig.Tabs = {
 }
 
 -- Five packs, in the order the authored cards read them (Shop.Main.Volts, three on Top then two on
--- Bottom). A pack only reaches the shelf once a developer product of the SAME name exists on the
--- dashboard: Storefront lists by name, so a typo here is an invisible card rather than a broken one.
+-- Bottom). A pack only reaches the shelf once its product exists on the dashboard -- by `id` where
+-- one is pinned, by `product` name otherwise -- so a typo is an invisible card, not a broken one.
 ShopConfig.Products = {
-	-- `product` is the DASHBOARD name (VoltPack1..5) and `title` is what the card says; renaming a pack
-	-- is a `title` edit alone, because Storefront looks its price up BY PRODUCT NAME and a card whose
-	-- product no longer exists is a card with no price at all.
+	-- `product` is our KEY for the row (handlers, gifting, the client's buy request) and `id` is the
+	-- dashboard product. The dashboard name is free-form and need not match `product`, which is why a
+	-- pinned `id` is what gets prompted and priced; `title` is only what the card says.
 	--
 	-- The titles are a SIZE LADDER (Small..Ultra) rather than the amount they pay: the card draws the
 	-- figure in its own Amount slot, so a title repeating it said the same number twice and left the
@@ -227,6 +227,17 @@ ShopConfig.Gamepasses = {
 		grant = { modelSkins = { "Kart5_VIP" }, paints = { "VIP" } },
 	},
 } :: { Gamepass }
+
+-- The pinned dashboard id for a row, where it has one. `product` is our key, but the dashboard NAME
+-- is free-form and is not required to match it, so prompting by name alone finds nothing.
+function ShopConfig.productId(product: string): number?
+	for _, row in ShopConfig.Products do
+		if row.product == product then
+			return row.id
+		end
+	end
+	return nil
+end
 
 -- The name a gift of `product` is sold under. Gifting prompts a SECOND product at the same price so
 -- the receipt can name a recipient, and both halves must agree on the string.

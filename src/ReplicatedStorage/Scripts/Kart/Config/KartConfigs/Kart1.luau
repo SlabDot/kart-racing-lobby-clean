@@ -12,15 +12,11 @@ local base = require(script.Parent.Default)
 local cfg = table.clone(base)
 cfg.Id = "Kart1"
 cfg.Name = "Toy Car"
-cfg.Description = "Pocket-sized and nippy. Small enough to slip through a pile-up."
+cfg.Description = "A fun toy car with a simple, colorful design made for racing."
 cfg.Icon = "🚗"
--- Rendered tile art. `Icon` stays as the emoji fallback for anywhere the image can't load; the UI
--- prefers this (GarageRefresh.kartTileImage), which is what stops a kart borrowing a SKIN's icon.
 cfg.Image = "rbxassetid://103934466971197"
 cfg.Rarity = "Rare"
 
--- Voice: off-road ATV / dirt bike. Names resolve from the SoundLibrary; each falls
--- back to the shared engine (see AbilityAssetManager/SoundManifest) until authored.
 cfg.Sounds = {
 	EngineIdle = "Kart1 EngineIdle", -- low-RPM 2-cylinder / ATV idle
 	EngineDrive = "Kart1 EngineDrive", -- aggressive off-road, dirt-bike influence

@@ -4,6 +4,10 @@
 	ability's name, fires it on click/tap (AbilityActivateRequest, same path AbilityHUD's cards used),
 	and dims under a cooldown veil until the slot is ready again. The keyboard cast path and the world
 	VFX still live in AbilityClient / AbilityHUD; this is only the on-screen loadout + touch fire target.
+
+	The same row is authored TWICE: once bottom-centre, and once inside the touch pad beside the drift
+	button, for the Stick Only layout that frees the pedal slots. InGameHud picks (setLayout); the rest
+	of this file only ever talks to the live one.
 ]]
 
 local Players = game:GetService("Players")
@@ -94,7 +98,13 @@ type Slot = {
 	held: boolean, -- a tutorial lock rather than a recharge: veiled, but with no countdown to show
 }
 
-local slots: { Slot } = {}
+-- TWO authored racks, one live. `bar` is the bottom-centre row; `pad` is the cards drawn INTO the touch
+-- pad beside the drift button, which only fit once the pedals are gone (Stick Only). Everything below
+-- reads `slots`, so the paint / cast / cooldown paths never learn there is more than one — see setLayout.
+local barSlots: { Slot } = {}
+local padSlots: { Slot } = {}
+local slots: { Slot } = barSlots
+local padLayout = false
 local activeCount = 0
 -- Set by mount() from the HUD ctx so the keybind hints honour the same touch detection (+ MobileHudForce).
 local isTouchFn: (() -> boolean)? = nil
@@ -280,8 +290,10 @@ local function castCue(accepted: boolean)
 	end
 end
 
-local function fireSlot(i: number)
-	local slot = slots[i]
+-- Takes its own rack rather than reading the live one: the card that was pressed knows which rack it
+-- belongs to, and a press can only reach a visible card anyway.
+local function fireSlot(rack: { Slot }, i: number)
+	local slot = rack[i]
 	if not slot or mirrorUserId then return end -- someone else's rack: the card is a readout, not a button
 	if InputGather.uiLocked then return end -- a loadout picker is up; nothing is chosen to cast yet
 	local id = equippedFor(i)
@@ -661,33 +673,25 @@ local function findVeil(frame: Frame): (Frame?, TextLabel?)
 	return veil, veil:FindFirstChildWhichIsA("TextLabel", true)
 end
 
-function AbilitySlots.mount(ctx: any)
-	local show = ctx.find("AbilityBar")
-	if not show then
-		warn("[InGameHud.AbilitySlots] AbilityBar missing; ability row disabled")
-		return
-	end
-	isTouchFn = ctx.isTouch -- set before the first render so the touch gate is right from frame one
-	local hudScreen = show:FindFirstAncestorWhichIsA("ScreenGui")
-	-- THE CONTROLS OUTRANK THE DECORATION. A victim overlay (slime, smoke) is a full-screen sheet, and
-	-- at its old DisplayOrder it buried this row — including the one card that would have cleared the
-	-- thing off your face. Raised, never lowered, so an authored order already above this is left
-	-- alone; and only just above VfxKit's, so the race HUD stays well under the modals (40+), the
-	-- match backdrop (39) and the results screen (60), which are all still meant to cover it.
-	if hudScreen and hudScreen.DisplayOrder < HUD_MIN_ORDER then
-		hudScreen.DisplayOrder = HUD_MIN_ORDER
-	end
+-- The pad's rack, in slot order. Found by NAME under the pad rather than by path: the designer groups
+-- the second and third cards under a layout frame of their own, which is theirs to move.
+local PAD_CARDS = { "FirstAbility", "SecondAbility", "ThirdAbility" }
 
-	local frames: { Frame } = {}
-	for _, child in show:GetChildren() do
-		if child:IsA("Frame") and child.Name == "Ability" then
-			table.insert(frames, child)
+local function padFrames(pad: Instance?): { Frame }
+	local out: { Frame } = {}
+	for _, name in PAD_CARDS do
+		local f = pad and pad:FindFirstChild(name, true)
+		if not (f and f:IsA("Frame")) then
+			break -- a rack with a hole in it would put slot 3's ability on slot 2's card
 		end
+		table.insert(out, f)
 	end
-	-- Never present more cards than the loadout supports, even if the design ships extras.
-	local maxSlots = math.min(#frames, SlotConfig.MAX_SLOTS)
+	return out
+end
 
-	for i = 1, maxSlots do
+local function buildRack(frames: { Frame }, rack: { Slot })
+	-- Never present more cards than the loadout supports, even if the design ships extras.
+	for i = 1, math.min(#frames, SlotConfig.MAX_SLOTS) do
 		local frame = frames[i]
 		local body = frame:FindFirstChild("Main") :: Frame
 		local label = frame:FindFirstChild("Ability") :: TextLabel
@@ -730,11 +734,17 @@ function AbilitySlots.mount(ctx: any)
 		hit.Parent = frame
 		local idx = i
 		hit.Activated:Connect(function()
-			fireSlot(idx)
+			fireSlot(rack, idx)
 		end)
-		-- Scale the card's ART (not the card) so the AbilityBar's UIListLayout doesn't reflow on every
-		-- press. Ability cards have no named shine layer → PressFx animates scale only.
-		local fx = PressFx.attach(body, { pressScale = 0.9 })
+		-- Scale the card's ART (not the card) so the row's UIListLayout doesn't reflow on every press —
+		-- all three sibling layers together, for the same reason punchCard moves all three. The rim is
+		-- the card's own stroke (AbilityCard paints the rarity gradient onto it), which is not one of the
+		-- shine names PressFx knows, so it is handed over: the press only touches its thickness.
+		local fx = PressFx.attach(body, {
+			pressScale = 0.9,
+			with = if outer then { outer, label } else { label },
+			shine = body:FindFirstChildOfClass("UIStroke"),
+		})
 		hit.InputBegan:Connect(function(io)
 			if io.UserInputType == Enum.UserInputType.Touch or io.UserInputType == Enum.UserInputType.MouseButton1 then
 				fx.down()
@@ -746,7 +756,7 @@ function AbilitySlots.mount(ctx: any)
 			end
 		end)
 
-		slots[i] = {
+		rack[i] = {
 			frame = frame,
 			body = body,
 			outer = outer,
@@ -763,6 +773,60 @@ function AbilitySlots.mount(ctx: any)
 			cdEndsAt = 0,
 			held = false,
 		}
+	end
+end
+
+-- Move the loadout onto the touch pad's cards (or back to the bottom-centre bar). Only WHICH rack is
+-- live changes: the cooldowns are re-read off the kart the next frame either way, so nothing is carried
+-- across. Refused unless the pad can show every card the bar could — a short pad rack would leave a
+-- slot the player owns with nothing to press.
+local warnedShortPad = false
+
+function AbilitySlots.setLayout(pad: boolean)
+	local want = pad and #padSlots > 0 and #padSlots >= #barSlots
+	if pad and not want and not warnedShortPad then
+		warnedShortPad = true
+		warn("[InGameHud.AbilitySlots] the touch pad authors fewer ability cards than the bar; keeping the bar")
+	end
+	if want == padLayout then
+		return
+	end
+	padLayout = want
+	for _, slot in (if want then barSlots else padSlots) do
+		slot.frame.Visible = false
+	end
+	slots = if want then padSlots else barSlots
+	AbilitySlots.reset()
+	applyActive()
+end
+
+function AbilitySlots.mount(ctx: any)
+	local bar = ctx.find("AbilityBar")
+	if not bar then
+		warn("[InGameHud.AbilitySlots] AbilityBar missing; ability row disabled")
+		return
+	end
+	isTouchFn = ctx.isTouch -- set before the first render so the touch gate is right from frame one
+	local hudScreen = bar:FindFirstAncestorWhichIsA("ScreenGui")
+	-- THE CONTROLS OUTRANK THE DECORATION. A victim overlay (slime, smoke) is a full-screen sheet, and
+	-- at its old DisplayOrder it buried this row — including the one card that would have cleared the
+	-- thing off your face. Raised, never lowered, so an authored order already above this is left
+	-- alone; and only just above VfxKit's, so the race HUD stays well under the modals (40+), the
+	-- match backdrop (39) and the results screen (60), which are all still meant to cover it.
+	if hudScreen and hudScreen.DisplayOrder < HUD_MIN_ORDER then
+		hudScreen.DisplayOrder = HUD_MIN_ORDER
+	end
+
+	local barFrames: { Frame } = {}
+	for _, child in bar:GetChildren() do
+		if child:IsA("Frame") and child.Name == "Ability" then
+			table.insert(barFrames, child)
+		end
+	end
+	buildRack(barFrames, barSlots)
+	buildRack(padFrames(ctx.find("MobileControls")), padSlots)
+	for _, slot in padSlots do
+		slot.frame.Visible = false -- the pad ships them visible so they can be authored; the bar leads
 	end
 
 	-- Hide/relabel the key badges when the device flips (touch<->pc, keyboard<->gamepad) or a rebind lands.

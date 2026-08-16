@@ -31,7 +31,6 @@ local Blur = require(script.Parent:WaitForChild("Blur"))
 local UI = require(script.Parent:WaitForChild("UI"))
 local UiSound = require(script.Parent:WaitForChild("UiSound"))
 local PadHint = require(script.Parent:WaitForChild("PadHint"))
-local InputMode = require(script.Parent:WaitForChild("InputMode"))
 
 -- MODAL PRESENTATION -- the shared "this panel is the whole screen now" treatment: blur the world
 -- behind it and drop the lobby chrome (UI.Huds' "lobby" policy hides on any active context, and
@@ -541,13 +540,41 @@ end
 -- `silent` suppresses the cue for closes the player didn't ask for: a peer being swapped out from
 -- under the panel they DID open (the incoming open cue is the swap), and teardowns driven by
 -- something else entirely (leaving the lobby, unregistering an admin menu).
-local function setOpen(id: string, open: boolean, silent: boolean?)
+-- A VETO ON CLOSING, for a step the player must not be able to walk out of (onboarding's guided
+-- purchase). Keyed by menu id; return false to refuse.
+--
+-- It lives HERE rather than in the panel because there are four ways out of one -- the authored X, the
+-- close key, the gamepad's B, and a controller calling close() -- and they all come through setOpen.
+-- Guarding the button alone leaves the other three open, which on a pad is the only way out a console
+-- player has.
+--
+-- `force` is what the GAME uses to take a screen down (closeAll on a zone change, a race starting) and
+-- it always wins: a guard left up by a controller that died would otherwise strand a panel over the
+-- lobby for the rest of the session.
+local closeGuards: { [string]: (() -> boolean)? } = {}
+
+-- ...and the mirror of it: one veto over OPENING anything, for a state that owns the whole screen
+-- (onboarding walking the player through the lobby). Global rather than per-menu because the point is
+-- everything it was NOT told about -- a per-menu list would silently let through every panel added
+-- after it was written. Return false to refuse.
+local openGuard: ((id: string) -> boolean)? = nil
+
+local function setOpen(id: string, open: boolean, silent: boolean?, force: boolean?)
 	local entry = entries[id]
 	if not entry then
 		warn(string.format("[MenuManager] open/close of unknown menu %q", id))
 		return
 	end
 	if entry.open == open then
+		return
+	end
+	if not open and not force then
+		local guard = closeGuards[id]
+		if guard and guard() == false then
+			return
+		end
+	end
+	if open and openGuard and openGuard(id) == false then
 		return
 	end
 	-- Nothing may open under the join loading screen. It sinks input, but a menu can also be opened by
@@ -772,148 +799,32 @@ end
 -- Top of the stack down, so a layered child is dismissed before the panel it was sitting on rather
 -- than being swept along by it: the peer pass inside setOpen is exclusivity, not teardown order, and
 -- what it takes with it depends on which key `entries` happened to hand out first.
+-- The game taking the screen down, so it goes past any close guard (see closeGuards).
 function MenuManager.closeAll()
 	local stack = table.clone(openStack)
 	for i = #stack, 1, -1 do
-		setOpen(stack[i], false, true)
+		setOpen(stack[i], false, true, true)
 	end
+end
+
+-- Refuse closes of `id` while `fn` returns false; nil clears it. Always pair the set with the clear
+-- off the same state, and never leave one behind a timeout.
+function MenuManager.setCloseGuard(id: string, fn: (() -> boolean)?)
+	closeGuards[id] = fn
+end
+
+-- Refuse every menu `fn` returns false for; nil clears it. One at a time: a second caller would be a
+-- second thing that can strand the lobby with no menus, and there is only one state in the game that
+-- owns the screen this way.
+function MenuManager.setOpenGuard(fn: ((id: string) -> boolean)?)
+	openGuard = fn
 end
 function MenuManager.closeGroup(group: string)
 	for id, entry in entries do
 		if entry.def.group == group then
-			setOpen(id, false, true)
+			setOpen(id, false, true, true)
 		end
 	end
-end
-
--- "AbilityLoadout" -> "Ability Loadout"
-local function prettify(id: string): string
-	return (id:gsub("(%l)(%u)", "%1 %2"))
-end
-
--- Drives the launcher list, rebuilt on open so admin-gated menus appear only while registered.
-function MenuManager.listMenus(): { { id: string, label: string, key: Enum.KeyCode? } }
-	local out = {}
-	for id, entry in entries do
-		table.insert(out, { id = id, label = entry.def.label or prettify(id), key = entry.def.key })
-	end
-	table.sort(out, function(a, b)
-		return a.label < b.label
-	end)
-	return out
-end
-
-local launcherGui: ScreenGui? = nil
-
--- One "☰" button (top-left) opening a tap-list of every menu; the only way to reach menus on touch.
--- OFF on a controller: a pad reaches every one of these through the D-pad shortcuts and the virtual
--- cursor, so the hamburger is just a code-drawn box sitting in the corner of a console screen. Call once.
-function MenuManager.attachLauncher()
-	if launcherGui then
-		return
-	end
-	local pg = playerGui()
-	if not pg then
-		return
-	end
-	local gui = Instance.new("ScreenGui")
-	gui.Name = "MenuLauncher"
-	gui.ResetOnSpawn = false
-	gui.IgnoreGuiInset = true
-	gui.DisplayOrder = 45
-	gui.Parent = pg
-	launcherGui = gui
-
-	local btn = Instance.new("TextButton")
-	btn.Name = "LauncherBtn"
-	btn.AnchorPoint = Vector2.new(0, 0)
-	btn.Position = UDim2.new(0, 16, 0, 16)
-	btn.Size = UDim2.fromOffset(46, 46)
-	btn.BackgroundColor3 = Color3.fromRGB(24, 25, 34)
-	btn.BackgroundTransparency = 0.15
-	btn.Text = "\u{2630}" -- hamburger
-	btn.TextSize = 24
-	btn.Font = Enum.Font.GothamBold
-	btn.TextColor3 = Color3.fromRGB(220, 225, 235)
-	btn.AutoButtonColor = true
-	btn.Parent = gui
-	local bc = Instance.new("UICorner")
-	bc.CornerRadius = UDim.new(0, 12)
-	bc.Parent = btn
-
-	local list = Instance.new("Frame")
-	list.Name = "List"
-	list.AnchorPoint = Vector2.new(0, 0)
-	list.Position = UDim2.new(0, 16, 0, 70)
-	list.Size = UDim2.new(0, 210, 0, 0)
-	list.AutomaticSize = Enum.AutomaticSize.Y
-	list.BackgroundColor3 = Color3.fromRGB(15, 16, 22)
-	list.BackgroundTransparency = 0.1
-	list.BorderSizePixel = 0
-	list.Visible = false
-	list.Parent = gui
-	local lc = Instance.new("UICorner")
-	lc.CornerRadius = UDim.new(0, 10)
-	lc.Parent = list
-	local ll = Instance.new("UIListLayout")
-	ll.Padding = UDim.new(0, 4)
-	ll.SortOrder = Enum.SortOrder.LayoutOrder
-	ll.Parent = list
-	local lpad = Instance.new("UIPadding")
-	lpad.PaddingTop = UDim.new(0, 6)
-	lpad.PaddingBottom = UDim.new(0, 6)
-	lpad.PaddingLeft = UDim.new(0, 6)
-	lpad.PaddingRight = UDim.new(0, 6)
-	lpad.Parent = list
-
-	local function rebuild()
-		for _, ch in list:GetChildren() do
-			if ch:IsA("TextButton") then
-				ch:Destroy()
-			end
-		end
-		for i, m in MenuManager.listMenus() do
-			local row = Instance.new("TextButton")
-			row.Size = UDim2.new(1, 0, 0, 30)
-			row.BackgroundColor3 = Color3.fromRGB(35, 38, 50)
-			row.BorderSizePixel = 0
-			row.AutoButtonColor = true
-			row.Font = Enum.Font.GothamMedium
-			row.TextSize = 13
-			row.TextColor3 = Color3.fromRGB(225, 230, 240)
-			row.TextXAlignment = Enum.TextXAlignment.Left
-			row.LayoutOrder = i
-			local hint = if m.key then "  (" .. m.key.Name .. ")" else ""
-			row.Text = "  " .. m.label .. hint
-			row.Parent = list
-			local rc = Instance.new("UICorner")
-			rc.CornerRadius = UDim.new(0, 6)
-			rc.Parent = row
-			row.Activated:Connect(function()
-				list.Visible = false
-				MenuManager.toggle(m.id)
-			end)
-		end
-	end
-
-	btn.Activated:Connect(function()
-		if list.Visible then
-			list.Visible = false
-		else
-			rebuild()
-			list.Visible = true
-		end
-	end)
-
-	local function applyDevice()
-		local on = not InputMode.isGamepad()
-		gui.Enabled = on
-		if not on then
-			list.Visible = false -- a list left open would come back with the launcher on the next swap
-		end
-	end
-	applyDevice()
-	InputMode.changed(applyDevice)
 end
 
 -- "This node belongs to a menu that is OPEN" — the registry's half of the invariant above. UI asks it

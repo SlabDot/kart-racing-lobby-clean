@@ -70,6 +70,11 @@ AnalyticsConfig.Funnels = {
 	LobbyGuide = {
 		kind = "recurring",
 		steps = {
+			-- The race is over and they are standing in a lobby with a profile that finished it. This is
+			-- the JOIN between the two funnels: Tutorial ends at Finished on the match server, this
+			-- picks them up on the hub, and a drop between them is a player the race lost on the way
+			-- home (a failed return teleport) rather than one who ignored the arrow.
+			"Returned",
 			"Merchant", -- the arrow to Armin's shelf went up
 			"Bought", -- they bought Mini Mode: they now own something they chose
 			"Queue", -- the arrow to the queue pads went up

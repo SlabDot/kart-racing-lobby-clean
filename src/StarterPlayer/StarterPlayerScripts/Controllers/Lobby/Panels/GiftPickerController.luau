@@ -336,7 +336,9 @@ function GiftPickerController:Start()
 			end
 		elseif action == "gifted" and type(extra) == "table" then
 			local item = ItemConfig.get(extra.itemId)
-			Notice.ok("You got a gift", `{extra.from} sent you {if item then item.name else "an item"}`, { icon = item and item.image or IconConfig.GIFT })
+			-- `ambient`: somebody ELSE's action, landing on a clock this player is not watching. It waits
+			-- in the backpack either way, so a race is not the moment to interrupt for it.
+			Notice.ok("You got a gift", `{extra.from} sent you {if item then item.name else "an item"}`, { icon = item and item.image or IconConfig.GIFT, ambient = true })
 			UiSound.play(UiSound.OPEN, 0.5)
 		end
 	end)
@@ -353,7 +355,7 @@ function GiftPickerController:Start()
 		end)
 	end)
 	Monetization.OnGiftReceived:Connect(function(gifterName, _itemType, itemName)
-		Notice.ok("You got a gift", `{gifterName} sent you {itemName}`, { icon = IconConfig.GIFT })
+		Notice.ok("You got a gift", `{gifterName} sent you {itemName}`, { icon = IconConfig.GIFT, ambient = true })
 		UiSound.play(UiSound.OPEN, 0.5)
 	end)
 	-- Only ever "Purchase cancelled" — the player closed the Robux dialog. RED: the gift did not happen,

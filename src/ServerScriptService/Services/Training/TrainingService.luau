@@ -269,6 +269,15 @@ local function enterTraining(player: Player)
 	if MatchLayer.isMatch(matchId) then
 		return
 	end
+	-- NOR OUT OF ONBOARDING. The pad is a walk-into trigger, so a first-timer following an arrow past
+	-- it lands in the training area with the beat they were part-way through still owed -- and
+	-- training is a different world with its own HUD, which is the last place to learn what the lobby
+	-- is for.
+	local Guide = Import("LobbyGuideService")
+	if Guide.holding(player) then
+		Guide.refuse(player, "training")
+		return
+	end
 	-- Nor out of the showroom. The pad is a walk-into trigger and the garage leaves the character
 	-- standing in the lobby world, so a shove or a stray physics nudge can roll it across the pad —
 	-- and because Training outranks Garage without clearing InGarage (Zones.allowsGarage), the player

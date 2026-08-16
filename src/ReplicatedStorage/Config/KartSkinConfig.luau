@@ -109,7 +109,7 @@ local SKINS: { [string]: { KartSkin } } = {
 		{
 			Id = "Kart2_Voltquad",
 			Name = "Voltquad",
-			Description = "A storm charged quad. Blue arcs off every wheel.",
+			Description = "An electric quad with lightning running through every wheel.",
 			Icon = "rbxassetid://108263167417149",
 			Rarity = "Epic",
 			Price = 0,
@@ -146,7 +146,7 @@ local SKINS: { [string]: { KartSkin } } = {
 		{
 			Id = "Kart5_HotShot",
 			Name = "Hotshot",
-			Description = "Wrapped in flames and loud about it. Sounds meaner than the stock Octane.",
+			Description = "A fully upgraded Octane with a bold flame design and a louder, meaner engine sound",
 			Icon = "rbxassetid://108330694027097",
 			Rarity = "Legendary",
 			Price = 0,
@@ -162,7 +162,7 @@ local SKINS: { [string]: { KartSkin } } = {
 		{
 			Id = "Kart5_Slime",
 			Name = "Slime",
-			Description = "Dripping with the stuff. Somehow still road legal.",
+			Description = "A kart taken over by slime, covering almost every inch from front to back.",
 			Icon = "rbxassetid://83045606152888",
 			Rarity = "Epic",
 			Price = 0,
@@ -178,7 +178,7 @@ local SKINS: { [string]: { KartSkin } } = {
 		{
 			Id = "Kart5_VIP",
 			Name = "VIP",
-			Description = "Gold trim, neon underglow. Comes with the VIP pass.",
+			Description = "A VIP ride with a full gold finish, custom interior, and details that make it stand out on the track.",
 			Icon = "rbxassetid://78011833442354",
 			Rarity = "Legendary",
 			Price = 0,
@@ -195,7 +195,7 @@ local SKINS: { [string]: { KartSkin } } = {
 	},
 	Kart6 = {
 		{ Id = "Kart6_Hypercar", Name = "Hypercar", Icon = "rbxassetid://78176430613994", Rarity = "Legendary", Price = 0, Model = "Kart6_Hypercar", Source = "Crate",
-			Description = "Supercar bodywork on a kart chassis. Absurd, and worth it." },
+			Description = "A super fast hypercar with a low body, sharp design, and a powerful look." },
 		{ Id = "Kart6_ArminSupercar", Name = "Armin's Supercar", Icon = "rbxassetid://131177199405283", Rarity = "Admin", Price = 0, Model = "Kart6_ArminSupercar", Source = "Crate",
 			Description = "Don't hit Armin's kart... it has a temper. Only obtainable by defeating Armin in a race.",
 			Owners = { 4859807019 }, -- Armin
@@ -213,7 +213,7 @@ local SKINS: { [string]: { KartSkin } } = {
 		{
 			Id = "Kart7_RoadHog",
 			Name = "Road Hog",
-			Description = "All bonnet and bad manners. Takes up more lane than it should.",
+			Description = "A big, powerful truck with a bold design, built to take over the track.",
 			Icon = "rbxassetid://83114000488906",
 			Rarity = "Rare",
 			Price = 0,

@@ -35,6 +35,7 @@ local flushing = false
 -- Every path that can change the answer goes through fire() or markSeen(), so invalidating in those two
 -- places is complete. Nothing here is time-based: a stale cache would be a dot that lies.
 local cache: { [string]: boolean }? = nil
+local lastWaitTrace: string? = nil
 
 local function fire()
 	cache = nil
@@ -105,10 +106,17 @@ function GarageNew.unseen(): { [string]: boolean }
 	-- NOT cached: the profile arriving does not go through fire() until OnReady runs, and caching the
 	-- empty answer before that would freeze every dot off for the session.
 	if not Data:IsReady() or Data:Get(CosmeticNew.SEEDED_KEY) ~= true then
-		Log.printf("[NewDots] unseen=0 — BLOCKED: ready=%s seeded=%s (nothing can ever dot until both are true)",
+		-- Asked once per tile per surface while the profile is still landing, so only the STATE is worth
+		-- a line — printing the ask buried the boot log in hundreds of identical copies.
+		local trace = string.format("[NewDots] unseen=0 — waiting: ready=%s seeded=%s",
 			tostring(Data:IsReady()), tostring(Data:Get(CosmeticNew.SEEDED_KEY)))
+		if trace ~= lastWaitTrace then
+			lastWaitTrace = trace
+			Log.print(trace)
+		end
 		return out
 	end
+	lastWaitTrace = nil
 	local seen = seenSet()
 	local nOwned, nSeen, nUnseen = 0, 0, 0
 	local sample: { string } = {}

@@ -6,8 +6,9 @@
 	fly-to-wallet cue fires once per event instead of on one lump at the finish.
 
 	Ability hits ride ActionFeed.onHit (the same per-victim signal the stat sheet uses), which only
-	names real players — so nothing is paid for farming a training dummy or a bot. They are capped per
-	race for the same reason; counters clear when the racer's match starts.
+	names real players — so nothing is paid for farming a training dummy or a bot. Both ends must also
+	be on the SAME match layer as each other, which is what keeps training and the lobby unpaid. They
+	are capped per race; counters clear when the racer's match starts.
 ]]
 
 local Players = game:GetService("Players")
@@ -16,6 +17,8 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local AnalyticsConfig = require(ReplicatedStorage.Config.AnalyticsConfig)
 local Rewards = require(ReplicatedStorage.Config.Rewards)
 local ActionFeed = require(ReplicatedStorage.Scripts.ActionFeed)
+local MatchLayer = require(ReplicatedStorage.Scripts.MatchLayer)
+local Karts = require(ReplicatedStorage.Scripts.Abilities.Util.Karts)
 local Import = require(script:FindFirstAncestor("Services").Import)
 
 local RaceVolts = {}
@@ -24,6 +27,14 @@ local hitsPaid: { [number]: number } = {}
 -- Which mode each racer is in, so a hit reported through ActionFeed (which knows only two user ids)
 -- is paid at that match's rate. Cleared with the hit counter at the start of every race.
 local modeOf: { [number]: string } = {}
+
+-- The match layer this racer is on RIGHT NOW, or nil if they are not in one. Training and the lobby
+-- are layers too, and `modeOf` outlives the race that set it, so neither is enough on its own to say
+-- a hit happened in a match.
+local function matchLayerOf(userId: number): string?
+	local layer = Karts.layer(Karts.findByOwner(userId))
+	return if MatchLayer.isMatch(layer) then layer else nil
+end
 
 local function rates(userId: number): { [string]: number }
 	return Rewards.forMode(modeOf[userId])
@@ -63,6 +74,10 @@ function RaceVolts:Start()
 	ActionFeed.onHit(function(casterId: number, victimId: number)
 		local caster = Players:GetPlayerByUserId(casterId)
 		if not caster or Players:GetPlayerByUserId(victimId) == nil then
+			return
+		end
+		local layer = matchLayerOf(casterId)
+		if not layer or matchLayerOf(victimId) ~= layer then
 			return
 		end
 		local paid = hitsPaid[casterId] or 0

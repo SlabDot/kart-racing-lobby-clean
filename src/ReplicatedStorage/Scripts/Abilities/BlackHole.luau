@@ -178,7 +178,7 @@ return Runtime.compile({
 	Name = "Black Hole",
 	Icon = "🕳️",
 	Image = "rbxassetid://121319091771472",
-	Description = "Drops a singularity that sucks racers in, then flings them.",
+	Description = "Creates a black hole that pulls in nearby racers before launching them away",
 	Cooldown = 34.0,
 	Shape = "self",
 

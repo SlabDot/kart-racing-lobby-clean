@@ -33,6 +33,7 @@ local QuestService = Import("QuestService")
 -- Sibling of the monetization modules rather than a service: a crate drop and a product purchase
 -- hand over the same shape, so they run through the same executor.
 local Grants = require(script.Parent.MonetizationService.Grants)
+local Catalog = require(script.Parent.MonetizationService.Catalog)
 
 local InventoryService = {}
 
@@ -174,9 +175,31 @@ function InventoryService:GiftItem(sender: Player, target: Player, itemId: strin
 end
 
 local function skinWearable(player: Player, skinId: string): boolean
-	local KartShop = Import("KartShopService")
 	local _, kartId = KartSkinConfig.findSkin(skinId)
-	return kartId ~= nil and KartShop.ownsKart(player, kartId) and not KartShop.ownsModelSkin(player, skinId)
+	return kartId ~= nil and Import("KartShopService").ownsKart(player, kartId)
+end
+
+-- A drop with nothing left to give. Costs it `CrateConfig.OwnedWeight` of its pull rather than taking
+-- it off the table -- owning things tilts the wheel toward what you don't have without ever making a
+-- duplicate impossible.
+--
+-- A drop holding a SPRAY is never counted, whoever owns what: a spray out of a wheel unlocks on one
+-- kart (see the `perKartPaints` grant below), so owning it says nothing about whether this pull can
+-- still land somewhere new.
+local function ownsDrop(player: Player, drop: CrateConfig.Drop): boolean
+	if (drop :: any).paints then
+		return false
+	end
+	local held = false
+	for _, kind in CatalogKinds.List do
+		for _, id in ((drop :: any)[CatalogKinds.Kinds[kind].grantField] or {}) do
+			if not Catalog.owns(player, kind, id) then
+				return false
+			end
+			held = true
+		end
+	end
+	return held
 end
 
 -- Point a kart-skin drop at a kart in the GARAGE. What the table decides is the rarity of the pull;
@@ -184,10 +207,10 @@ end
 -- spray's kart is (KartShopService.rollSprayKart). Without it the commonest outcome of the skin tail
 -- is a look for a kart they don't own -- rare, and invisible.
 --
--- Only redirects onto skins the crate ALREADY rolls, and only when there is somewhere to redirect to:
--- own every skin your karts can wear and the original stands, so a locked-kart skin and a duplicate
--- both stay possible at their printed odds.
-local function redirectModelSkin(player: Player, drops, drop: CrateConfig.Drop): CrateConfig.Drop
+-- WEARABILITY ONLY. Whether the skin is already owned is not this function's business: a duplicate is
+-- a pull you can still have (it pays the refund), while a look for a kart you don't own is a pull you
+-- cannot see. Own no kart the tail covers and the original stands rather than being forced somewhere.
+local function redirectModelSkin(player: Player, drops, drop: CrateConfig.Drop, owns): CrateConfig.Drop
 	local ids = (drop :: any).modelSkins
 	if not ids or #ids ~= 1 or skinWearable(player, ids[1]) then
 		return drop
@@ -195,15 +218,18 @@ local function redirectModelSkin(player: Player, drops, drop: CrateConfig.Drop):
 	return CrateConfig.rollWhere(drops, function(candidate)
 		local other = (candidate :: any).modelSkins
 		return other ~= nil and #other == 1 and skinWearable(player, other[1])
-	end) or drop
+	end, nil, owns) or drop
 end
 
 -- Roll ONE drop off an already-paid-for crate and hand it over. The drop is a GRANT, so a crate can
 -- pay out anything a shop product can and this needs no per-reward branch. Returns nil only when the
 -- crate is misconfigured (every weight <= 0), which is the caller's cue to give that crate back.
 local function rollOne(self, player: Player, crateId: string, drops): { [string]: any }?
-	local drop = CrateConfig.roll(drops)
-	drop = drop and redirectModelSkin(player, drops, drop)
+	local owns = function(candidate: CrateConfig.Drop): boolean
+		return ownsDrop(player, candidate)
+	end
+	local drop = CrateConfig.roll(drops, nil, owns)
+	drop = drop and redirectModelSkin(player, drops, drop, owns)
 	if not drop then
 		return nil
 	end

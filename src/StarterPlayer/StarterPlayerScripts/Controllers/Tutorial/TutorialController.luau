@@ -61,7 +61,25 @@ local function pointAtTouchControl(action: any, seconds: number): boolean
 		return false
 	end
 	local ok, TouchControls = pcall(Import, "TouchControls")
-	local control = if ok and type(TouchControls) == "table" then TouchControls.controlFor(action) else nil
+	if not (ok and type(TouchControls) == "table") then
+		return false
+	end
+	-- THE STICK IS NOT TAPPED. Where the joystick has taken this action (the pedals in Stick Only, the
+	-- steering in every mode but arrows), a click cursor parked on the knob teaches the wrong gesture
+	-- and says nothing about which way — so the stick mimes the push itself instead.
+	local demo = TouchControls.demo(action, seconds)
+	if demo then
+		if touchPointStop then
+			touchPointStop()
+		end
+		-- No expiry timer here: the demo owns its own window (it keeps looping across a first touch and
+		-- release, which is the point of it), and a cue-length timer would cut that short. The retire
+		-- paths still take it down early, and stopping twice is a no-op.
+		touchPointStop = demo
+		Log.printf("[Tutorial/client] touch cue | action=%s -> stick demo", action)
+		return true
+	end
+	local control = TouchControls.controlFor(action)
 	if not control then
 		return false
 	end
@@ -91,6 +109,49 @@ local function pointAtTouchControl(action: any, seconds: number): boolean
 	end)
 	Log.printf("[Tutorial/client] touch cue | action=%s -> %s", action, control.Name)
 	return true
+end
+
+-- ...AND THE WORDS, which a phone can show even though a key cap would be a lie there. The Pointer
+-- above says WHERE to press; this says what pressing it does, and it is the same sentence a keyboard
+-- reads beside its cap. An ability has no pedal to point at (the pulsing card is the button), so on
+-- that cue this is the whole prompt.
+--
+-- The verb has to match the control the player actually has. In Stick Only there IS no gas button —
+-- the joystick's Y axis is the pedal — so "TAP to move forward" points at a button that is not on the
+-- screen, and steering is the stick's in every mode but arrows.
+local STICK_LEAD: { [string]: string } = {
+	throttle = "PUSH THE STICK UP ",
+	brake = "PULL THE STICK DOWN ",
+	steerLeft = "TILT THE STICK ",
+	steerRight = "TILT THE STICK ",
+}
+
+local function touchLead(action: any): string
+	local ok, TouchControls = pcall(Import, "TouchControls")
+	local input = if ok and type(TouchControls) == "table" and type(action) == "string"
+		then TouchControls.inputFor(action)
+		else nil
+	if input == "stick" then
+		return STICK_LEAD[action] or "USE THE STICK "
+	end
+	return "TAP "
+end
+
+local function showTouchWords(action: any, text: any, seconds: number): boolean
+	if not InputMode.isTouchDevice() or type(text) ~= "string" or #text == 0 then
+		return false
+	end
+	-- A cue's words read ON from the cap ("to move forward"), so alone they are a fragment. The lead-in
+	-- is the touch verb; a line already written as a sentence keeps its own opening.
+	local lead = if text:sub(1, 1):match("%l") then touchLead(action) else ""
+	local words = lead .. text
+	-- The AUTHORED panel first, the same one a keyboard reads its cue off. KeyHint.words builds its own
+	-- plate in code, which on a phone is a second, different-looking cue for the same sentence.
+	if CueCard.words(words, seconds) then
+		KeyHint.hide()
+		return true
+	end
+	return KeyHint.words(words, seconds)
 end
 
 local function clearTouchPoint()
@@ -214,7 +275,12 @@ local function drawKey(action: string, seconds: number, text: string?, tap: bool
 	-- player actually taps is on screen, so point at that. Both fallbacks above would otherwise draw
 	-- Keybinds' "⊙" — a marker meaning "this action has a touch control somewhere", which as an
 	-- instruction to a first-timer is a dot with no address.
-	return pointAtTouchControl(action, seconds)
+	--
+	-- Both halves, and either alone is still a cue: the words carry an ability (no pedal to point at),
+	-- and the pointer carries a lesson whose row ships no text.
+	local pointed = pointAtTouchControl(action, seconds)
+	local worded = showTouchWords(action, text, seconds)
+	return pointed or worded
 end
 
 function drawCue(payload: any)
@@ -228,6 +294,13 @@ function drawCue(payload: any)
 		AbilityHUD.highlight(slot)
 		liveCue = nil
 		CueCard.hide()
+		if not slot then
+			-- A CLEAR has to reach all three channels, not just the authored panel: a pad drew its cap
+			-- through KeyHint and a phone has a Pointer sat on the card, and both would otherwise sit
+			-- there until their own timers ran out — which is the same stale prompt on two devices.
+			KeyHint.hide()
+			clearTouchPoint()
+		end
 		if slot then
 			UiSound.play(UiSound.TICK, CUE_VOLUME, CUE_PITCH)
 			-- ...AND THE BUTTON, on a device that has one. The card pulse says WHICH ability; it cannot
@@ -255,6 +328,7 @@ function drawCue(payload: any)
 		elseif pointAtTouchControl((payload.actions or {})[1], duration) then
 			-- A phone cannot draw two keys held together, but the FIRST one is the one that matters:
 			-- every combo here is "hold this, then that", and the pedal is where the hold starts.
+			showTouchWords((payload.actions or {})[1], payload.text, duration)
 			UiSound.play(UiSound.TICK, CUE_VOLUME, CUE_PITCH)
 		else
 			-- Not table.concat: an entry may be a nested "any one of these" group, and concat throws
@@ -287,7 +361,7 @@ local function onPayload(payload: any)
 		-- the snap-back the player earned by pressing the key.
 		local seconds = tonumber(payload.seconds) or 0
 		if seconds > 0 then
-			SlowMo.start(seconds)
+			SlowMo.start(seconds, if typeof(payload.focus) == "Vector3" then payload.focus else nil)
 		else
 			SlowMo.stop()
 		end

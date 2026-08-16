@@ -404,8 +404,8 @@ function GarageActions.onAction()
 	-- the SKIN and its price whether or not the kart is owned, so standing the branch down meant a
 	-- button reading "🔒 PAINT ⚡800" spent 12,000 on a kart instead. The server sells skins on their
 	-- own now, so the press does what the button says and the kart is bought from its own tab.
-	-- Scoped to the kart on screen: a paint won for ONE kart still reads locked on the others, and this
-	-- is the button that unlocks it for all of them.
+	-- Scoped to the kart on screen, buy included: a paint is held per kart everywhere else it comes from
+	-- (crate, quest, hourly card), so this button unlocks it HERE and reads locked on the next kart.
 	local paintKart = S.currentKart()
 	if S.subMode == "paint" and S.selectedSkin ~= "Default"
 		and not Data.ownsSkin(S.selectedSkin, paintKart and paintKart.Id) then
@@ -419,8 +419,10 @@ function GarageActions.onAction()
 			GarageActions.toBundles()
 		elseif not offer then
 			GarageActions.spraysToWheels()
+		elseif not paintKart then
+			refused("Paint buy", "no kart focused to unlock it on")
 		elseif Data.coins() >= offer.volts then
-			Network:FireServer("KartSkinBuyRequest", S.selectedSkin)
+			Network:FireServer("KartSkinBuyRequest", paintKart.Id, S.selectedSkin)
 			-- Rattle only: the hiss belongs to the cans that fly in when the grant lands (GarageSpray).
 			GarageAudio.canShake()
 		else

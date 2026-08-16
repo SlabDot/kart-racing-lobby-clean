@@ -25,8 +25,10 @@ local function onChallenged(payload: any)
 		text = `{payload.fromName or "A player"} challenged you to a 1v1`,
 		ttl = CHALLENGE_TTL,
 		accept = "Fight",
-		respond = function(accept)
-			Network:FireServer("DuelChallengeResponse", { fromUserId = fromUserId, accept = accept })
+		-- `pressed` rides along so the challenger only hears "declined" for an answer somebody gave. A
+		-- prompt that ran out its TTL still reports back, to clear the pending invite, but silently.
+		respond = function(accept, pressed)
+			Network:FireServer("DuelChallengeResponse", { fromUserId = fromUserId, accept = accept, pressed = pressed })
 		end,
 	})
 end

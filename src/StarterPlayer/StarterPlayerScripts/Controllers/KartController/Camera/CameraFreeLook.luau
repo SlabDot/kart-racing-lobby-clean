@@ -45,7 +45,7 @@ local DEFAULT_YAW = 0
 local DEFAULT_PITCH = 0
 
 export type Handle = {
-	step: (dt: number) -> (),
+	step: (dt: number, returnSpeed: number?) -> (),
 	applyOffset: (cameraPos: Vector3, focusPos: Vector3, rightDir: Vector3) -> Vector3,
 	blend: () -> number,
 	detach: () -> (),
@@ -177,7 +177,9 @@ function CameraFreeLook.attach(): Handle
 
 	local handle = {} :: Handle
 
-	function handle.step(dt: number)
+	-- returnSpeed is the player's Settings > Video camera speed: it only divides the RECENTRE tau, never
+	-- the drag response, so a fast setting snaps back behind the kart without making the drag itself jumpy.
+	function handle.step(dt: number, returnSpeed: number?)
 		-- Integrated per frame, not per event: a held stick sends no further InputChanged once it stops
 		-- moving, so orbiting on the event alone would nudge once and stop dead.
 		if padLook ~= Vector2.zero then
@@ -185,7 +187,9 @@ function CameraFreeLook.attach(): Handle
 			-- while a mouse drag upward is a NEGATIVE delta, hence the flip on Y only.
 			orbit(Vector3.new(padLook.X, -padLook.Y, 0), TUNE.PAD_SENSITIVITY * dt)
 		end
-		local tau = if isLookHeld then TUNE.RESPONSE_TAU else TUNE.RETURN_TAU
+		local tau = if isLookHeld
+			then TUNE.RESPONSE_TAU
+			else TUNE.RETURN_TAU / math.max(returnSpeed or 1, 0.1)
 		local a = alpha(dt, tau)
 
 		currentYaw = normalizeAngle(currentYaw + MathUtil.shortestArcDelta(targetYaw, currentYaw) * a)

@@ -14,7 +14,7 @@
 	matchmaking hold being the reason it exists. `cover()` is the same hold but yields until the screen
 	is solid and hands back its release, for a cut the caller makes itself (the garage).
 
-	Art is authored at StarterGui.ZoneCoverV2.
+	Art is authored at StarterGui.ZoneCover.
 ]]
 
 local Players = game:GetService("Players")
@@ -137,7 +137,7 @@ local function bind(): boolean
 	if gui then
 		return true
 	end
-	local found = UI.get("ZoneCoverV2") or player:WaitForChild("PlayerGui"):FindFirstChild("ZoneCoverV2")
+	local found = UI.get("ZoneCover") or player:WaitForChild("PlayerGui"):FindFirstChild("ZoneCover")
 	if not (found and found:IsA("ScreenGui")) then
 		return false
 	end
@@ -145,7 +145,7 @@ local function bind(): boolean
 	local backdrop = background and background:FindFirstChild("Background")
 	local grad = backdrop and backdrop:FindFirstChildOfClass("UIGradient")
 	if not grad then
-		warn("[TransitionCover] ZoneCoverV2.Background.Background has no UIGradient; the wipe is disabled")
+		warn("[TransitionCover] ZoneCover.Background.Background has no UIGradient; the wipe is disabled")
 		return false
 	end
 	gui = found :: ScreenGui

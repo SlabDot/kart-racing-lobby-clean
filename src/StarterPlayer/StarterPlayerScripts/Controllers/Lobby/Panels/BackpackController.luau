@@ -1,7 +1,7 @@
 --@title: BackpackController
 --[[@description: Drives the authored StarterGui.LobbyUI.BackpackPanel: a grid of item slots filled
-	from the replicated Inventory — filled slots wear their tier, show the icon, the name and xCount and
-	act on click (open crate / use consumable / sell), the rest render as empty. The header search box
+	from the replicated Inventory — ONE tile per item you own, wearing its tier, the icon, the name and
+	xCount, acting on click (open crate / use consumable / sell). The header search box
 	filters by item name. Registered with MenuManager as "Backpack" in the "panel" group (hotbar, the X
 	key, or a sibling panel opening all drive it). Reads via DataController and talks to ShopService/
 	InventoryService over the existing remotes. Layout lives in Studio; this fills + wires it.
@@ -22,15 +22,13 @@ local DataController = require(Controllers.DataController)
 local ItemDetailController = require(script.Parent.ItemDetailController)
 local SharedUI = Controllers:WaitForChild("Shared")
 local UIAnim = require(SharedUI:WaitForChild("UIAnim"))
-local HudScale = require(SharedUI:WaitForChild("HudScale"))
 local UI = require(SharedUI:WaitForChild("UI"))
 local MenuManager = require(SharedUI:WaitForChild("MenuManager"))
 local Notice = require(SharedUI:WaitForChild("Notice"))
+local RarityPaint = require(SharedUI:WaitForChild("RarityPaint"))
 local ShadowText = require(SharedUI:WaitForChild("ShadowText"))
 
 local BackpackController = {}
-
-local MIN_SLOTS = 28 -- the authored grid is 7 wide; 4 full rows
 
 -- HOVER MOVES THE ICON, NOT THE TILE. The grid cells all but touch (0.127 wide against 0.018 of
 -- padding) and every slot is ZIndex 1, so a tile that grows is drawn over by the neighbour after it --
@@ -66,42 +64,20 @@ local function pathTo(root: Instance?, ...): any
 	return node
 end
 
--- The tile carries TWO strokes: a black outline and, over it, the white one holding the gradient the
--- tier goes on. FindFirstChildWhichIsA answers with the black one, which is not the tier's.
-local function rimStroke(tile: Frame): UIStroke?
-	local plain: UIStroke? = nil
+-- The tile body's own gradient, authored NAMED for a tier (the sheet ships one sample tile per tier,
+-- so the clone carries whichever name that tile had). It is the tier's, whatever it says.
+local function tierGradient(tile: Frame): UIGradient?
 	for _, child in tile:GetChildren() do
-		if child:IsA("UIStroke") then
-			if child:FindFirstChildOfClass("UIGradient") then
-				return child
-			end
-			plain = plain or child
+		if child:IsA("UIGradient") and ItemConfig.Rarities[child.Name] then
+			return child
 		end
 	end
-	return plain
-end
-
-local EMPTY_FADE = 0.4 -- what an empty tile's rim loses; the art ships one state only
-
-local function emptySlot(tile: Frame)
-	local rim = rimStroke(tile)
-	if rim then
-		rim.Transparency = math.min(1, rim.Transparency + EMPTY_FADE)
-	end
-	local icon = tile:FindFirstChild("ItemIcon") :: ImageLabel?
-	if icon then
-		icon.Image = ""
-		icon.ImageTransparency = 1
-	end
-	for _, name in { "Title", "Amount", "Shine" } do
-		local part = tile:FindFirstChild(name)
-		if part and part:IsA("GuiObject") then
-			part.Visible = false
-		end
-	end
+	return nil
 end
 
 local function fillSlot(tile: Frame, itemId: string, item, qty: number)
+	RarityPaint.ramp(tierGradient(tile), item.rarity, { keepAngle = true })
+
 	-- Real art where the item has some, the emoji where it doesn't -- so the authored ImageLabel is
 	-- either the picture itself or the frame the glyph sits in, never both.
 	local icon = tile:FindFirstChild("ItemIcon") :: ImageLabel?
@@ -184,18 +160,12 @@ local function paint()
 		end
 	end
 
-	local list = entries()
-	for i = 1, math.max(MIN_SLOTS, #list) do
+	for i, e in entries() do
 		local tile = (slotTemplate :: Frame):Clone()
 		tile.Name = "Slot"
 		tile.LayoutOrder = i
 		tile.Visible = true
-		local e = list[i]
-		if e then
-			fillSlot(tile, e.id, e.item, e.qty)
-		else
-			emptySlot(tile)
-		end
+		fillSlot(tile, e.id, e.item, e.qty)
 		tile.Parent = grid
 	end
 end
@@ -296,8 +266,6 @@ function BackpackController:Init()
 			child:Destroy() -- the art ships several sample tiles, not one
 		end
 	end
-	HudScale.attach(holder :: Frame)
-
 	local title = pathTo(holder, "Header", "Title")
 	local label = if title then title:FindFirstChildWhichIsA("TextLabel", true) else nil
 	titleHome = if label then label.Text elseif title and title:IsA("TextLabel") then title.Text else nil

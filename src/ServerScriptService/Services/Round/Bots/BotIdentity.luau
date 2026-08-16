@@ -5,9 +5,12 @@
 	name can't have: an avatar headshot on the scoreboard / win screen (rbxthumb needs a real id) and a
 	driver in the kart wearing that account's actual outfit.
 
-	Two sources, in order:
+	Three sources. take() hands them out in THIS order regardless of which filled first:
+	  • RANDOM accounts, resolved from sampled userIds. Most ids miss; the rest are discarded.
 	  • FRIENDS of the players in this server (BotConfig.UseFriends). Names you recognise on the grid.
-	  • RANDOM accounts, resolved from sampled userIds. Most ids resolve; the rest are discarded.
+	  • STAFF (Config/RoleConfig.Staff), the last resort — six ids that always resolve, fetched only
+	    once a refill pass has ended short (BotConfig.IdentityStaffFloor). There are only six, so a
+	    generated name is still what a grid falls back to past that.
 
 	Alongside them, a small OWNER pool (BotConfig.Owners): the three dev accounts, each carrying the
 	kart + admin skin that belongs to it. takeOwner() is what BotPersona rolls its 1% cameo out of.
@@ -31,13 +34,17 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local UserService = game:GetService("UserService")
 
 local BotConfig = require(ReplicatedStorage.Config.BotConfig)
+local RoleConfig = require(ReplicatedStorage.Config.RoleConfig)
 
 local BotIdentity = {}
+
+export type Source = "random" | "friend" | "staff" | "owner"
 
 export type Identity = {
 	userId: number,
 	user: string,
 	display: string,
+	source: Source,
 	look: { skinTone: Color3?, shirt: string?, pants: string? }?,
 	-- That account's real avatar, jointed and ready to seat. nil = the fetch or the build failed, and
 	-- the driver falls back to an Assets.Rigs template. Parent = nil until a bot clones it.
@@ -53,6 +60,7 @@ export type Owner = {
 }
 
 local pool: { Identity } = {}
+local staffPool: { Identity } = {} -- the last resort, filled only when a refill pass ends short
 local ownerPool: { Owner } = {} -- prefetched cameos, at most one per BotConfig.Owners row
 local used: { [number]: boolean } = {} -- ids currently on a kart, so one server never doubles a face
 local refilling = false
@@ -118,18 +126,31 @@ local function alreadyHave(userId: number): boolean
 			return true
 		end
 	end
+	for _, id in staffPool do
+		if id.userId == userId then
+			return true
+		end
+	end
+	-- An owner waiting on its 1% cameo is spoken for: handing the same account out as an ordinary
+	-- name now means the cameo, when it fires, is a second kart wearing that face.
+	for _, o in ownerPool do
+		if o.userId == userId then
+			return true
+		end
+	end
 	return false
 end
 
-local function addIdentity(userId: number, user: string, display: string?)
+local function addIdentity(userId: number, user: string, display: string?, source: Source)
 	if alreadyHave(userId) or #user == 0 then
 		return
 	end
 	local look, rig = appearanceOf(userId)
-	table.insert(pool, {
+	table.insert(if source == "staff" then staffPool else pool, {
 		userId = userId,
 		user = user,
 		display = if display and #display > 0 then display else user,
+		source = source,
 		look = look,
 		rig = rig,
 	})
@@ -172,7 +193,14 @@ local function scanOwners()
 					userId = row.userId,
 					kartId = row.kartId,
 					skin = row.skin,
-					identity = { userId = row.userId, user = user, display = display, look = look, rig = rig },
+					identity = {
+						userId = row.userId,
+						user = user,
+						display = display,
+						source = "owner",
+						look = look,
+						rig = rig,
+					},
 				})
 			end
 		end
@@ -203,7 +231,7 @@ local function scanFriends(player: Player)
 			return
 		end
 		if typeof(f.Id) == "number" and typeof(f.Username) == "string" then
-			addIdentity(f.Id, f.Username, f.DisplayName)
+			addIdentity(f.Id, f.Username, f.DisplayName, "friend")
 		end
 	end
 end
@@ -219,9 +247,26 @@ local function scanRandom()
 		end)
 		-- A miss is the common case (a free id, a deleted account) and costs nothing but the call.
 		if ok and typeof(name) == "string" then
-			addIdentity(id, name, nil)
+			addIdentity(id, name, nil, "random")
 		end
 		task.wait(BotConfig.IdentityFetchGap)
+	end
+end
+
+-- The staff accounts, fetched only once the pass above has ended short. Known-good ids, so unlike the
+-- random sample this either fills or the web is down entirely.
+local function scanStaff()
+	for userId in RoleConfig.Staff do
+		if #pool + #staffPool >= BotConfig.IdentityStaffFloor then
+			return
+		end
+		if not alreadyHave(userId) then
+			local user, display = nameOf(userId)
+			if user then
+				addIdentity(userId, user, display, "staff")
+			end
+			task.wait(BotConfig.IdentityFetchGap)
+		end
 	end
 end
 
@@ -251,6 +296,9 @@ function BotIdentity.refill()
 			if BotConfig.UseRandomAccounts then
 				scanRandom()
 			end
+			if #pool < BotConfig.IdentityStaffFloor then
+				scanStaff()
+			end
 		end)
 		if not okAll then
 			warn("[BotIdentity] refill failed: " .. tostring(err))
@@ -259,10 +307,19 @@ function BotIdentity.refill()
 	end)
 end
 
--- One identity, or nil if the pool is dry. NEVER yields — a bot spawns on the frame the grid is
+local function takeFrom(source: Source): Identity?
+	for i = #pool, 1, -1 do
+		if pool[i].source == source then
+			return table.remove(pool, i)
+		end
+	end
+	return nil
+end
+
+-- One identity, or nil if every pool is dry. NEVER yields — a bot spawns on the frame the grid is
 -- built, and a web call there would hitch the match start.
 function BotIdentity.take(): Identity?
-	local id = table.remove(pool)
+	local id = takeFrom("random") or takeFrom("friend") or table.remove(staffPool)
 	if id then
 		used[id.userId] = true
 	end
@@ -298,7 +355,7 @@ function BotIdentity.release(identity: Identity?)
 end
 
 function BotIdentity.poolSize(): number
-	return #pool
+	return #pool + #staffPool
 end
 
 return BotIdentity

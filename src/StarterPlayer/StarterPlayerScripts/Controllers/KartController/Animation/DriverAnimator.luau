@@ -565,36 +565,16 @@ function DriverAnimator.attach(
 	local kartSeat = kartModel:FindFirstChildOfClass("Seat")
 	local trackedSeatWeld: Weld? = nil
 	local seatWeldBaseC0: CFrame? = nil
-	-- Extra seat drop while a throw overlay plays, eased so a kart that needs a big correction
-	-- doesn't snap. See DriverActionConfig.ThrowSeatDrop for why this is per-throw and not baked
-	-- into the kart's SeatAnchor.
-	local throwDrop = Vector3.zero
-	local THROW_DROP_RATE = 9 -- ~0.15s to settle
-	trove:Add(RunService.RenderStepped:Connect(function(dt)
+	trove:Add(RunService.RenderStepped:Connect(function()
 		if not alive or not enabled or not loaded then return end
 		local char = player.Character
 		local charScale = if char then char:GetScale() else 1
 
-		-- holdOverlays counts too: with an arm-only hold clip the full clip does not play until
-		-- release, so checking `overlays` alone would drop the seat offset for the whole windup.
-		local throwing = false
-		for _, set in { overlays, holdOverlays } do
-			for _, t in set do
-				if t.IsPlaying then
-					throwing = true
-					break
-				end
-			end
-			if throwing then break end
-		end
-		local target = if throwing then DriverActionConfig.throwOffsetFor(kartModel) else Vector3.zero
-		throwDrop += (target - throwDrop) * math.min(dt * THROW_DROP_RATE, 1)
-
 		-- The pack's SeatFix/SeatRot is NOT applied here: DriverMount bakes it into the weld C0 on
 		-- the server so every client sees the same rider. A client-side write moves the driver on
 		-- one screen only, which left everyone else watching a skater stood in the ground. What is
-		-- left here is the two things that are genuinely per-frame and per-client: the driver scale
-		-- correction, and the throw drop.
+		-- left here is the one thing that is genuinely per-frame and per-client: the driver scale
+		-- correction.
 		if not kartSeat then kartSeat = kartModel:FindFirstChildOfClass("Seat") end
 		local seat = kartSeat
 		local weld = seat and seat:FindFirstChild(KART_SEAT_WELD)
@@ -604,9 +584,7 @@ function DriverAnimator.attach(
 				seatWeldBaseC0 = weld.C0 -- authored offset + seat fix, captured once at full scale
 			end
 			local base = seatWeldBaseC0 :: CFrame
-			local seated = CFrame.new(base.Position * charScale)
-				* base.Rotation
-				* CFrame.new(throwDrop * charScale)
+			local seated = CFrame.new(base.Position * charScale) * base.Rotation
 			-- Turret karts turn the rider with the gun; riderC0 is a no-op on every other kart. This
 			-- must stay the ONLY writer of this weld's C0 on our own kart, or the base capture above
 			-- picks up an already-rotated offset and the driver winds up.

@@ -78,6 +78,11 @@ BotConfig.IdentityPoolSize = 12
 -- refill can make, not how many it needs to succeed.
 BotConfig.IdentityRandomTries = 24
 BotConfig.IdentityFetchGap = 0.15 -- seconds between id lookups, so a refill can't trip the throttle
+-- Last resort: when a refill pass ends with fewer than this many identities, the STAFF accounts
+-- (Config/RoleConfig.Staff) are fetched to fill the gap. Six known-good ids that always resolve, so a
+-- server where the web is rate-limited or the random sample came up dry still races real names and
+-- real headshots instead of generated handles. 0 turns it off.
+BotConfig.IdentityStaffFloor = 4
 
 -- OWNER CAMEOS. Rarely, a bot is one of the three owners: their real account (name, display name and
 -- their own avatar as the driver) on the kart + admin skin that belongs to them. This is the one place

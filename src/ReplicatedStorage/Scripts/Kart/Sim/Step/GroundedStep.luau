@@ -406,13 +406,17 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 		-- steer modulates magnitude via DriftSteer{Inward,Neutral,Outward}Mul to
 		-- tighten/widen/straighten the arc without flipping the drift direction.
 		local mag = Steering.yawRateMagAt(state.velocity, stats) * stats.DriftYawMultiplier
-		local blend
-		if math.abs(input.steer) < 0.1 then
-			blend = stats.DriftSteerNeutralMul
-		elseif input.steer * state.driftDir > 0 then
-			blend = stats.DriftSteerInwardMul
-		else
-			blend = stats.DriftSteerOutwardMul
+		-- Blend scales with steer MAGNITUDE, not just its sign: an analog stick (touch
+		-- joystick, gamepad) held part-way has to land between neutral and full lock or
+		-- a 10% tilt rotates as hard as a keyboard's ±1 and the slide is uncontrollable
+		-- on a phone. Digital steer is already ±1, so desktop feel is unchanged.
+		local amount = math.min(math.abs(input.steer), 1)
+		local blend = stats.DriftSteerNeutralMul
+		if amount >= 0.1 then
+			local target = if input.steer * state.driftDir > 0
+				then stats.DriftSteerInwardMul
+				else stats.DriftSteerOutwardMul
+			blend = blend + (target - blend) * amount
 		end
 		yawRate = state.driftDir * mag * blend
 	end

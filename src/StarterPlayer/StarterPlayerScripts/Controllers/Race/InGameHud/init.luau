@@ -644,10 +644,20 @@ function InGameHud:Init()
 		end
 	end
 
+	-- THE RACK ON THE PAD. In Stick Only the joystick takes the pedals, which frees the two button slots
+	-- the designer drew the ability cards into — so there the loadout lives beside the drift button,
+	-- under the thumb that is already there, and the bottom-centre bar stands down. Never while
+	-- spectating: the pad is down (no kart), and the mirrored rack belongs on the bar.
+	local function padRack(driving: boolean, watching: boolean): boolean
+		return driving and not watching and isTouchLayout() and TouchControls.steerMode() == "stick"
+	end
+
 	local function applyVisibility()
 		local driving = hudActive()
 		local watchedId = MatchLayer.spectatedOwner(player)
 		local watching = watchedId ~= nil
+		local onPad = padRack(driving, watching)
+		AbilitySlots.setLayout(onPad)
 		-- Point the row at their rack BEFORE the section is dealt in: the entrance repaints from whatever
 		-- the driver currently reads, so a late swap deals our own cards and corrects a frame later.
 		AbilitySlots.setMirror(watchedId)
@@ -655,8 +665,10 @@ function InGameHud:Init()
 		local raceOnly = watching or (hasKart() and raceActive and not PlayerState.isTraining())
 		for _, f in displayFrames do
 			-- Lap/timer + leaderboard: real race only, or the race we're watching. Everything else (the
-			-- ability bar): the driving HUD, plus the mirrored rack while spectating.
-			setSection(f, if MATCH_ONLY_SECTIONS[f.Name] then raceOnly else (driving or watching))
+			-- ability bar): the driving HUD, plus the mirrored rack while spectating — unless the cards
+			-- have moved onto the touch pad, where the bar would be the same loadout drawn twice.
+			local want = if MATCH_ONLY_SECTIONS[f.Name] then raceOnly else (driving or watching)
+			setSection(f, want and not (onPad and f.Name == "AbilityBar"))
 		end
 		if keybindFrame then
 			setSection(keybindFrame, driving and not isTouchLayout() and hintsWanted())
@@ -675,6 +687,10 @@ function InGameHud:Init()
 	-- Entering spectate, cycling to another racer, and the match ending under us all land as these two
 	-- attributes (the server owns both), so they are the whole spectate half of the composite.
 	player:GetAttributeChangedSignal(HINTS_PREF):Connect(refreshAll)
+	-- Settings > Controls (and the bare dev override TouchControls honours): the steer layout decides
+	-- which rack the ability cards live on, so it is an input to this composite as well as to the pad.
+	player:GetAttributeChangedSignal(TouchControls.SETTING_ATTR):Connect(refreshAll)
+	player:GetAttributeChangedSignal("SteerMode"):Connect(refreshAll)
 	player:GetAttributeChangedSignal(MatchLayer.VIEW_ATTR):Connect(refreshAll)
 	player:GetAttributeChangedSignal(MatchLayer.VIEW_KART_ATTR):Connect(refreshAll)
 	-- A context flip is an input to hudActive too, and the end screen's restore pass can put a section

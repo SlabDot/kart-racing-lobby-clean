@@ -162,6 +162,13 @@ local function queueBlock(player: Player): string?
 	if player:GetAttribute("InTraining") == true then
 		return "training"
 	end
+	-- ONBOARDING OWNS THEM UNTIL THE LAST BEAT. Lazy Import, like the ones below: this is a service
+	-- that loads well after us. holdingRace, not holding -- the guide's final beat is standing on a
+	-- queue pad, so the gate has to be open by the time it points at one, or it would refuse the very
+	-- thing it is asking for.
+	if Import("LobbyGuideService").holdingRace(player) then
+		return "tutorial"
+	end
 	local matchId = player:GetAttribute("MatchId")
 	if MatchLayer.isMatch(matchId) then
 		return "match"

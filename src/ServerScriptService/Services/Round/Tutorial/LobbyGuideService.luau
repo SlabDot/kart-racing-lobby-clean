@@ -20,6 +20,7 @@ local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Zones = require(ReplicatedStorage.Scripts.Zones)
+local Network = require(ReplicatedStorage.Scripts.Network)
 local Log = require(ReplicatedStorage.Scripts.Log)
 local LobbyGuideConfig = require(ReplicatedStorage.Config.LobbyGuideConfig)
 local Import = require(script:FindFirstAncestor("Services").Import)
@@ -33,6 +34,9 @@ local PROFILE_KEY = "Tutorial"
 local PROFILE_FIELD = "Guide"
 local DONE = "done"
 local POLL = 1
+-- Told to the client so it can say WHY the server refused something (the training pad and the queue
+-- pads are walk-into triggers: nothing on those paths is client-side to notice).
+local BLOCK_REMOTE = "LobbyGuideBlocked"
 local PROFILE_WAIT = 20
 
 -- Funnel step per beat, and the step its purchase/arrival reports. See AnalyticsConfig.LobbyGuide for
@@ -182,10 +186,20 @@ function LobbyGuideService.start(player: Player, force: boolean?)
 
 		local guide: Guide = { player = player, step = nil, toppedUp = false, fired = {}, stop = false }
 		guides[player] = guide
+		-- MARKED DONE AT THE START, not at the end -- the same rule the first race itself follows
+		-- (DataTemplate.Tutorial.Done). A player who leaves mid-guide, or whose session breaks under
+		-- it, must never come back to a lobby that holds their menus shut on the next join: the hold
+		-- is keyed off the LIVE guide, and this makes sure there is never a second one. What they
+		-- actually completed is the funnel's business, not this flag's.
+		setProfile(player, PROFILE_FIELD, DONE)
 		-- Opened up front rather than left to step 1. A player who already owns Mini Mode starts on the
 		-- QUEUE beat, whose first report is step 3 -- and a recurring step above 1 with no open session
 		-- is dropped on the floor, so those runs would have logged nothing.
 		Analytics.beginSession(player, FUNNEL_NAME)
+		-- Step 1 is the RETURN itself, reported the moment a finished profile is seen lobby-side. It is
+		-- what makes "the race lost them on the way home" visible: Tutorial's last step is recorded on
+		-- the match server, and everything after it happens over here.
+		fire(guide, "Returned")
 		while not guide.stop and player.Parent do
 			tick(guide)
 			task.wait(POLL)
@@ -207,12 +221,40 @@ function LobbyGuideService.reset(player: Player)
 	setProfile(player, PROFILE_FIELD, "")
 end
 
+-- Is this player mid-guide RIGHT NOW? Session-live on purpose: the profile flag is set the moment the
+-- guide starts (so it can never run twice), which makes it useless as a "still owes it" test. Anything
+-- that wants to hold the lobby shut asks this instead, and it dies with the session that raised it.
+function LobbyGuideService.holding(player: Player): boolean
+	if not (LobbyGuideConfig.Enabled and LobbyGuideConfig.HoldLobby) then
+		return false
+	end
+	local guide = guides[player]
+	return guide ~= nil and not guide.stop
+end
+
+-- ...and the narrower one, for the things the LAST beat is trying to get them to do. Racing is held
+-- shut while they are being sent to the shelf and opens on the queue beat, because that beat IS
+-- "go and race" -- a gate that stayed shut there would refuse the thing it is pointing at.
+function LobbyGuideService.holdingRace(player: Player): boolean
+	local guide = guides[player]
+	return LobbyGuideService.holding(player) and (guide == nil or guide.step ~= "queue")
+end
+
+-- Say why something was refused. The client owns the wording (LobbyGuideConfig.HoldTitle); this only
+-- names what was blocked, so a second caller cannot invent a second sentence for the same rule.
+function LobbyGuideService.refuse(player: Player, what: string)
+	Network:FireClient(BLOCK_REMOTE, player, what)
+	Log.printf("[LobbyGuide] refused %s for %s: still walking the beats", what, player.Name)
+end
+
 function LobbyGuideService.stateOf(player: Player): (string?, boolean)
 	local guide = guides[player]
 	return (guide and guide.step), profile(player, PROFILE_FIELD) == DONE
 end
 
-function LobbyGuideService:Init() end
+function LobbyGuideService:Init()
+	Network.getRemoteEvent(BLOCK_REMOTE)
+end
 
 function LobbyGuideService:Start()
 	if not LobbyGuideConfig.Enabled then

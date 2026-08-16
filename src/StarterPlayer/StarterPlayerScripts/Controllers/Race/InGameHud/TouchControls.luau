@@ -29,10 +29,13 @@ local player = Players.LocalPlayer
 local SETTING_ATTR = "Setting_SteerMode"
 local MODES = { joystick = true, stick = true, arrows = true }
 
-local function steerMode(): string
+-- Public: the coordinator reads it too, because "stick" is also what moves the ability rack onto the pad.
+function TouchControls.steerMode(): string
 	local m = player:GetAttribute("SteerMode") or player:GetAttribute(SETTING_ATTR)
 	return if typeof(m) == "string" and MODES[m] then m else "joystick"
 end
+
+TouchControls.SETTING_ATTR = SETTING_ATTR
 
 local held = { left = false, right = false }
 
@@ -162,7 +165,17 @@ local TOUCH_CONTROL: { [string]: { frame: string, child: string } } = {
 	steerRight = { frame = "MobileSteer", child = "Right" },
 }
 
-function TouchControls.controlFor(action: string): GuiObject?
+-- Has the joystick swallowed this action in the CURRENT steer mode? Stick Only puts the pedals on its
+-- Y axis, and every mode but arrows steers with it, so those actions have no button on the pad.
+local function stickDrives(action: string): boolean
+	local mode = TouchControls.steerMode()
+	if action == "throttle" or action == "brake" then
+		return mode == "stick"
+	end
+	return (action == "steerLeft" or action == "steerRight") and mode ~= "arrows"
+end
+
+local function buttonFor(action: string): GuiObject?
 	local entry = TOUCH_CONTROL[action]
 	if not entry then
 		return nil
@@ -175,6 +188,35 @@ function TouchControls.controlFor(action: string): GuiObject?
 	end
 	local f = parent:FindFirstChild(entry.child)
 	return if f and f:IsA("GuiObject") and f.Visible then f else nil
+end
+
+-- WHICH touch input the player presses for this action right now: "button" or "stick", nil when the
+-- device offers neither. A cue that says "tap" for a gas pedal living on the stick's Y axis names a
+-- button that is not on the screen, so the caller words itself off this.
+function TouchControls.inputFor(action: string): string?
+	if stickDrives(action) then
+		return if Joystick.control() then "stick" else nil
+	end
+	return if buttonFor(action) then "button" else nil
+end
+
+function TouchControls.controlFor(action: string): GuiObject?
+	if stickDrives(action) then
+		return Joystick.control()
+	end
+	return buttonFor(action)
+end
+
+-- A stick action DEMONSTRATED instead of pointed at: the knob rides out the way the thumb should go.
+-- Returns a stop function, nil when this action is a button (point at that) or is not on screen.
+local STICK_DIRECTION = { throttle = "up", brake = "down", steerLeft = "left", steerRight = "right" }
+
+function TouchControls.demo(action: string, seconds: number?): (() -> ())?
+	if not stickDrives(action) then
+		return nil
+	end
+	local dir = STICK_DIRECTION[action]
+	return if dir then Joystick.demo(dir, seconds) else nil
 end
 
 function TouchControls.mount(ctx: any)
@@ -290,13 +332,16 @@ function TouchControls.mount(ctx: any)
 		-- isHudActive = holds a kart AND is actually driving (training or a live race) — so the pad drops
 		-- at PostRace even though the kart lingers for the podium (matches the ability bar + end screen).
 		local show = ctx.isTouch() and ctx.isHudActive()
-		local mode = steerMode()
+		local mode = TouchControls.steerMode()
 		local pedalsOnStick = mode == "stick"
 		setPad(buttonsFrame, show)
 		setPad(arrowsFrame, show and mode == "arrows")
-		-- Drift stays on the pad in every mode; the stick only ever takes the pedals.
+		-- Drift stays on the pad in every mode; the stick only ever takes the pedals. Asserted rather than
+		-- left to the art: the pad is authored with Drift (and Brake) switched OFF so the other layouts can
+		-- be drawn, and nothing here ever turned it back on — the drift button was invisible on every phone.
 		if gas then gas.Visible = not pedalsOnStick end
 		if brake then brake.Visible = not pedalsOnStick end
+		if drift then drift.Visible = true end
 		placeDrift(pedalsOnStick)
 		-- Only on a real mode change: refresh() re-runs on every kart / zone / phase poke, and clearing
 		-- here unconditionally would drop the throttle of a thumb resting still on the stick (no

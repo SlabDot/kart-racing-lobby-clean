@@ -473,21 +473,20 @@ local function bindPacks(voltsSection: GuiObject)
 			setText(card, "Amount", "+" .. Money.comma(volts))
 		end
 
-		local buy = card:FindFirstChild("Buy")
-		if not (buy and buy:IsA("GuiButton")) then
-			warn(`[ExclusiveShop] pack card {card.Name} has no Buy button; it cannot be purchased`)
-			continue
-		end
-		buy.Active = true
 		table.insert(packCards, { card = card, product = pack.product })
 
-		-- `card` as the motion target so the WHOLE card lifts on hover, not the little buy chip.
+		-- The whole card takes the press, not the chip inside it: the tile IS the product, and a card
+		-- that lifts under the pointer but only buys from one corner reads as broken. `card` is also the
+		-- motion target, so the lift is the whole thing rather than the little buy chip.
+		local buy = card:FindFirstChild("Buy")
 		local glow = card:FindFirstChild("Glow")
 		local opts = table.clone(CARD_MOTION) :: any
 		opts.target = card
+		opts.card = if buy and buy:IsA("GuiObject") then buy else nil
 		opts.lights = if glow and glow:IsA("GuiObject") then { glow } else nil
-		UIAnim.bindButton(buy, opts)
-		buy.Activated:Connect(function()
+		local hit = UIAnim.cardHit(card)
+		UIAnim.bindButton(hit, opts)
+		hit.Activated:Connect(function()
 			UIAnim.punch(card, 1.08)
 			-- TICK pitched up, which is how this codebase spells "click" — there is no CLICK cue.
 			UiSound.play(UiSound.TICK, 0.45, 1.6)

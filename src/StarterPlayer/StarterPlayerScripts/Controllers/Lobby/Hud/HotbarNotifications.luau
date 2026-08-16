@@ -36,6 +36,48 @@ local RESTOCK_TOAST: { [string]: { title: string, body: string, icon: string } }
 	Shop = { title = "Shop restocked", body = "New abilities in stock", icon = IconConfig.ABILITY },
 }
 
+-- BOTH SHELVES AT ONCE IS THE NORMAL CASE, not an edge one: they rotate on the same hourly boundary,
+-- so the two broadcasts land within a frame or two of each other and the player got two cards and two
+-- identical thumps. One piece of news, one card. The window only has to outlast the gap between the
+-- two packets — long enough to catch the pair, short enough that the notice still reads as a reaction
+-- to the clock the player just watched run out.
+local RESTOCK_MERGE_WINDOW = 0.4
+local MERGED_RESTOCK = { title = "Shelves restocked", body = "New karts and abilities in stock", icon = IconConfig.SHOP }
+
+local restockPending: { [string]: boolean } = {}
+local restockFlushQueued = false
+
+local function flushRestockToast()
+	restockFlushQueued = false
+	local tabs = {}
+	for tab in restockPending do
+		table.insert(tabs, tab)
+	end
+	table.clear(restockPending)
+	if #tabs == 0 then
+		return
+	end
+	local text = if #tabs > 1 then MERGED_RESTOCK else RESTOCK_TOAST[tabs[1]]
+	if not text then
+		return
+	end
+	-- Re-read at FLUSH time rather than at queue time: the toggle is a live attribute and the player
+	-- may have turned it off in the window.
+	if Players.LocalPlayer:GetAttribute("Setting_StockNotifications") == false then
+		return
+	end
+	-- `ambient`: background news, so Notice drops it outright in a match or while spectating.
+	Notice.ok(text.title, text.body, { icon = text.icon, ambient = true })
+end
+
+local function queueRestockToast(tab: string)
+	restockPending[tab] = true
+	if not restockFlushQueued then
+		restockFlushQueued = true
+		task.delay(RESTOCK_MERGE_WINDOW, flushRestockToast)
+	end
+end
+
 type Badge = { frame: GuiObject, amount: TextLabel?, shown: number }
 
 local badges: { [string]: Badge } = {}
@@ -136,6 +178,8 @@ end
 -- The whole sticky set is re-derived rather than diffed. It is small (owned minus seen), and the two
 -- things that move it — a grant arriving and a tile being clicked — both change it by an unknown
 -- amount, so recomputing is both simpler and the only version that cannot drift.
+local lastBadgeTrace: string? = nil
+
 local function scanUnseen()
 	local set: { [string]: boolean } = {}
 	local n = 0
@@ -148,7 +192,13 @@ local function scanUnseen()
 	for _ in pending[STICKY_TAB] or {} do
 		session += 1
 	end
-	Log.printf("[NewDots] hotbar %s badge: sticky=%d session=%d total=%d", STICKY_TAB, n, session, n + session)
+	-- Runs on every GarageNew change, and most of those move nothing here.
+	local trace = string.format("[NewDots] hotbar %s badge: sticky=%d session=%d total=%d",
+		STICKY_TAB, n, session, n + session)
+	if trace ~= lastBadgeTrace then
+		lastBadgeTrace = trace
+		Log.print(trace)
+	end
 	render(STICKY_TAB)
 end
 
@@ -211,12 +261,9 @@ local function onShelf(tab: string, idField: string, ownedKey: string, payload: 
 		-- either order, and the stale one reads as a rotation that never happened. A badge counted twice
 		-- is invisible (it is a set); a toast fired twice is not.
 		local cycle = tonumber(payload.cycle)
-		local text = RESTOCK_TOAST[tab]
-		if text and cycle and cycle > (toastedCycle[tab] or 0) then
+		if RESTOCK_TOAST[tab] and cycle and cycle > (toastedCycle[tab] or 0) then
 			toastedCycle[tab] = cycle
-			if Players.LocalPlayer:GetAttribute("Setting_StockNotifications") ~= false then
-				Notice.ok(text.title, text.body, { icon = text.icon })
-			end
+			queueRestockToast(tab)
 		end
 	end
 	scanAfford(tab, idField, ownedKey)

@@ -801,7 +801,7 @@ return {
 	Image = "rbxassetid://132361134055236",
 	-- No longer advertises the drift-cast: that's the admin-only mothership now, and a shop blurb
 	-- promising a combo the buyer can never trigger is a support ticket waiting to happen.
-	Description = "A saucer locks onto the nearest racer and beams them up helpless.",
+	Description = "A UFO locks onto the nearest racer, pulling them into the air for 3 seconds..",
 	Cooldown = CONFIG.Cooldown,
 	Config = CONFIG,
 

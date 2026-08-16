@@ -35,6 +35,7 @@ local RaceVolts = Import("RaceVolts")
 local ItemStats = Import("ItemStatsService")
 local KartWager = Import("KartWager")
 local QuestService = Import("QuestService")
+local BadgeService = Import("BadgeService")
 local KartService = require(Services.KartService.Main)
 local DataService = Import("DataService")
 local LobbySpawnService = Import("LobbySpawnService")
@@ -1016,9 +1017,10 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 					entry.kartVolts = kl.volts
 				end
 			end
-			-- Last in the loop body: the garage stat sheet's "Volts earned" row sums entry.coins,
+			-- Last of the stat writers: the garage stat sheet's "Volts earned" row sums entry.coins,
 			-- levelVolts and kartVolts, and all three are only stamped by this point.
 			ItemStats.recordRace(p, kartId, DataService:Get(p, "EquippedAbilities"), entry)
+			BadgeService.matchFinished(p, players)
 		end
 	end
 
@@ -1359,10 +1361,20 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			end
 
 			phase(Enums.Phase.Countdown, RoundConfig.CountdownTime, { mapName = winner })
+			local waved = false
 			for i = RoundConfig.CountdownTime, 1, -1 do
 				send("Countdown", i)
-				if not holdPhase(1) then
+				-- The flag's swing has to START inside the "1" beat, or the drop reads a beat after GO.
+				local lead = if i == 1 and marshal then math.clamp(FlagMarshal.GO_LEAD, 0, 0.9) else 0
+				if not holdPhase(1 - lead) then
 					break
+				end
+				if lead > 0 then
+					marshal.go()
+					waved = true
+					if not holdPhase(lead) then
+						break
+					end
 				end
 			end
 			-- Last gate before the karts are released. Past this line the race has happened as far as
@@ -1387,8 +1399,8 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			end
 
 			send("Countdown", 0) -- "GO!" on the beat right after "1"
-			if marshal then
-				marshal.go() -- flag drops on the same beat
+			if marshal and not waved then
+				marshal.go() -- countdown was cut short (dev skip / abort path) — wave now
 			end
 			lockMyKarts(false)
 			-- Seed the start-line ability cooldown the instant the lights go (lazy require: AbilityService

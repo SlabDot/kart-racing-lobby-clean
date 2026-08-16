@@ -8,7 +8,7 @@ return Runtime.compile({
 	Name = "Rocket Launcher",
 	Icon = "🚀",
 	Image = "rbxassetid://133879001858101",
-	Description = "Mounts a launcher: 2 homing rockets that shove racers off pace.",
+	Description = "Fire 2 rockets that lock onto nearby racers and send them flying",
 	Cooldown = RocketLauncher.CONFIG.Cooldown,
 	-- The 25s runs from the moment the gunner is gone, not from the press.
 	ActiveSeconds = RocketLauncher.activeSeconds(),
@@ -16,11 +16,7 @@ return Runtime.compile({
 	Config = RocketLauncher.CONFIG,
 
 	OnActivated = RocketLauncher.onActivated,
-
-	-- Selecting the ability sits the animated gunner (KartRPG) on the kart holding the launcher, in its
-	-- Spawn/idle pose before anything fires. Same rig, mount and clips the cast uses, so what you browse
-	-- is what you get. No `life`: the garage owns it and clears it on the next selection. Falls back to
-	-- the procedural gunner where the authored rig isn't present.
+	
 	ShowPiece = {
 		build = function(kart: Model, kit: any): Instance?
 			local C = RocketLauncher.CONFIG

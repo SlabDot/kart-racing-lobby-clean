@@ -16,12 +16,12 @@
 	on the real ability card, at the moment the thing becomes true. `action` names a KEYBIND, never a
 	key: the client resolves it per device, and per device it draws a DIFFERENT KIND of prompt — the
 	authored key cap on a keyboard, the pad's own button artwork on a controller, and on touch a click
-	icon sat on the on-screen button itself, since a phone has no key to draw. One row here, three
-	devices, no branching. See docs/tutorial-design.md.
+	icon sat on the on-screen button itself (a phone has no key to draw, though it keeps the words).
+	One row here, three devices, no branching. See docs/tutorial-design.md.
 
 	A cue with a `slot` pulses the card AND presses its key (ShowSlotKeyCue): the pulse says which
 	ability, the cap says which button, and a first-timer reads the card art long before the badge on
-	the corner of it. Those carry no words — the card IS the noun.
+	the corner of it. Their words name the ability, since a phone has only those and the pulse.
 
 	A beat that cannot be taught by pointing at the thing the player presses is not a cue; it is an
 	announcement, and this game does not have those. ]]
@@ -41,7 +41,8 @@ export type Cue = {
 	action: string?,
 	-- The words BESIDE the key, reading on from it: "[Q] to move forward". Keep it to a few words — it
 	-- is read at speed, in peripheral vision. Never names the key (the cap does that, per device).
-	-- Drawn only where a key is; a combo has no room.
+	-- On touch there is no cap and these stand alone, so a lower-case opening gets "TAP " in front of
+	-- it; write anything that should NOT read that way as its own sentence.
 	text: string?,
 	-- ...or several, held TOGETHER (the rocket start is the handbrake + the gas). Wins over `action`.
 	-- An ENTRY may itself be a list, meaning "any one of these": drift is Shift + (A **or** D), and
@@ -137,11 +138,10 @@ TutorialConfig.TrailingPlace = 3
 -- Ordered so each lesson has a moment where it is obviously the right answer, and each of the last two
 -- has a staged threat that MAKES that moment rather than waiting for one:
 --   1. NitroBoost  a straight, right after the start. Safe, instant payoff, "abilities make me fast".
---   2. Jump        the partner drops its BEWARE wall across the road ahead. The wall is the reason to
---                  press it, so the ability lands as an ANSWER instead of a button.
---   3. Shield      an opponent fires a rocket at the player (BotDriver casts through
---                  AbilityService.forceActivate with a forcedVictimId), and the bubble's immunity
---                  gate is what makes it bounce.
+--   2. Jump        the partner drops its BEWARE wall across the road ahead.
+--   3. Shield      an opponent fires a rocket at them.
+-- The last two STAGE their moment rather than waiting for one, through
+-- AbilityService.forceActivate; each is a card that would otherwise light up with no reason behind it.
 --
 -- `hold` is how long the untaught ones stay unavailable; it is re-applied while a lesson is live, so
 -- it never expires out from under the sequence.
@@ -150,7 +150,8 @@ TutorialConfig.LessonHold = 30
 -- Whether an ability lesson also draws the KEY, next to the card it pulses. The card carries a badge
 -- already, but a first-timer meeting the bar for the first time at 130 studs/s reads the picture, not
 -- the small print on it — so the cue presses the key itself (KeyHint) while the pulse says which card.
--- Costs nothing on touch: KeyHint refuses there, and the card is the button you tap anyway.
+-- On touch there is no cap (the card is the button you tap anyway); what the flag draws there is the
+-- lesson's words on their own, beside the pulse.
 -- False goes back to the pulse alone.
 TutorialConfig.ShowSlotKeyCue = true
 --
@@ -163,71 +164,96 @@ TutorialConfig.ShowSlotKeyCue = true
 -- answering; there is no per-lesson trigger to write. (There used to be `trigger` and `objective`
 -- fields here reading like they did something -- nothing had ever read either.)
 --
--- TIME SLOWS FOR THE TWO STAGED BEATS. A wall arrives 40-odd studs ahead at 130 studs/s and a rocket
--- closes in about a second: neither is enough time to find a key nobody has ever pressed. `slowMo`
--- caps the player's kart for a moment (Effects.speedCap, applied by the sim both ends) while the
--- client drops the pitch of the SFX bus, cools the grade and pulls the lens in — a slower kart READS
--- as slower time once the sound goes with it.
+-- TIME SLOWS FOR A STAGED BEAT. A threat that arrives at 130 studs/s is not time enough to find a key
+-- nobody has ever pressed, so `slowMo` caps the player for a moment (Effects.speedCap, applied by the
+-- sim both ends) while the client drops the pitch of the SFX bus, cools the grade and pulls the lens
+-- in. It snaps back the instant they press the taught ability, which is both the payoff and a
+-- requirement -- the cap applies airborne too, so a hop taken inside it lands short.
 --
--- The sim's own timebase is the one thing that may not be touched: the pose stream slews inside a
--- +-5% warp band, so scaling dt to fake bullet time would desync the kart from the server.
---
--- It SNAPS BACK the instant they press the taught ability (AbilityService.onCast), which is both the
--- payoff of the beat and a requirement — Jump launches at 85 studs/s and a 0.35 cap holds the kart
--- near 48, so a jump taken inside the slow lands short of the wall it was meant to clear.
-TutorialConfig.SlowMoDefault = { factor = 0.35, seconds = 2.5 }
-
+-- See docs/tutorial.md for why each number is where it is; every one of them was a way to fail.
 TutorialConfig.Lessons = {
 	{ ability = "NitroBoost", text = "Use your NITRO ability!" },
-	-- THE WALL. The PARTNER drops it: BEWARE spawns its slab 14 studs BEHIND the caster and the
-	-- governor parks the ally just ahead of the player (BotConfig allyGap), so "behind the bot in
-	-- front" is "across the road in front of you". Bot [1] of the beginners roster already carries the
-	-- ability, so nothing here is a bot doing something it does not own.
+
+	-- THE WALL. BEWARE drops its slab 14 studs BEHIND the caster, so a bot in front puts one across
+	-- the player's road, and bot [1] of the beginners roster already carries it. No bot may cast it on
+	-- its own (BotBannedAbilities): those copies arrive at any range, through none of this.
 	--
-	-- stageMinRange is the one number that matters: a wall that rises 20 studs ahead cannot be jumped,
-	-- only crashed into. Below the floor the stage is skipped and retried on stageRepeat rather than
-	-- dropped, so a partner sitting too close just means the beat waits a beat.
+	-- THE WALL IS PLACED, not waited for. BEWARE drops its slab off the CASTER's rear, so a partner
+	-- casting it puts the wall wherever the partner happens to be -- and that is not ours to choose:
+	-- BotGovernor holds the ally at allyGap (~58 studs) and pulls it straight back when anything
+	-- pushes it out. Every version that tried to move the bot into a useful spot lost that fight, and
+	-- the beat simply never happened. dropAhead names the distance instead; a bot still casts it, so
+	-- the feed, the art and the sound are all real.
 	--
-	-- stageAtPlayer = false because a wall has no victim — it is dropped, not aimed. Naming one would
-	-- also skip the caster's ram window, which is an owner-centric thing this cast still is.
+	-- THE THREE DISTANCES ARE THE JUMP ARC, and this is the part that was wrong for a long time. The
+	-- hop covers ~103 studs, but it is only ABOVE a 14-stud slab between 30 and 73 studs from where
+	-- they press -- it is a window, not a range. Cued at 96 studs (an earlier tuning) the kart reaches
+	-- the wall 4 studs off the ground, on the way back down, and drives straight into it.
+	--   100  where the slab is put, measured from the player
+	--   70   the key appears: the top of the window, so pressing on the cue clears with room
+	--   35   the bottom of it: the last moment a hop still gets over, so the rescue goes here
+	-- Which makes the press window 1.3s at the slowed pace. Time drops on the cast, so all of it is
+	-- spent watching the wall rather than arriving at it.
 	{ ability = "Jump", text = "Use your JUMP ability!",
-		stageFrom = "T1", stageAbility = "BEWARE", stageAhead = true,
-		stageRange = 170, stageMinRange = 55, stageAtPlayer = false, stageRepeat = 7,
-		cueOnStage = true, slowMo = { factor = 0.35, seconds = 2.5 } },
+		stageFrom = "T1", stageAbility = "BEWARE", stageAtPlayer = false,
+		dropAhead = 100, stageNeedsSight = true, stageRepeat = 8, stageSettle = 0.5,
+		cueAtDistance = 70, autoAnswerAtDistance = 35, autoAnswerAfter = 4,
+		-- Deep, because the reaction time is bought entirely here now rather than with distance: 28
+		-- studs/s against 138. The ceiling on it is BEWARE's own 5s life -- the slab has to still be
+		-- standing when they get to it, which at this pace takes 3.6s of the 4.6 available.
+		slowMo = { factor = 0.2, seconds = 6 } },
+
 	{ ability = "Shield", text = "Use your SHIELD ability!",
-		-- The opponent that gets told to fire, and what at. nil = no staging.
-		--
-		-- THE ROCKET. It is the one threat in the game that ANNOUNCES itself: RocketLauncher floats a
-		-- "!!" marker over an inbound missile on the targeted player's own client, so the beat has a
-		-- thing to point at before it lands rather than only after. What makes the bubble's job
-		-- visible is the immunity gate — every Effects.* the missile ends in refuses on an immune
-		-- kart, so a shielded player watches it detonate and keeps driving.
-		--
-		-- This used to be the magnet, chosen because a hit is over before the shield can matter while
-		-- a speed cap is a STATE you can escape late. With the slow-mo below there is time to answer
-		-- the hit itself, and "something was fired at me and I stopped it" is the lesson a first race
-		-- should leave behind. The magnet is still what the reactive hints below coach, so it is not
-		-- lost — it just isn't the scripted beat.
-		--
-		-- stageAhead = false because the beginners profile parks opponents just BEHIND the player
-		-- (BotConfig enemyGap), so demanding one in front is waiting for the place they are told not
-		-- to be. A rocket from behind normally arrives with no warning, which is exactly what the
-		-- marker and the slow-mo answer. stageRange is inside the launcher's own 190-stud fire range.
-		--
-		-- stageRepeat: another one comes every 6s until they answer, so a player who pressed a moment
-		-- late gets a second chance instead of a lesson that ticked as taught having taught nothing.
-		stageFrom = "T2", stageAbility = "Rocket", stageAhead = false, stageRange = 180,
-		stageRepeat = 6,
-		-- CUE ON THE LAUNCH, not on the lesson opening and not on the hit. Until the rocket is in the
-		-- air this lesson stays silent and Shield stays LOCKED; the cue and the missile arrive
-		-- together, which is the only moment "press this" means anything. Cueing on the HIT would be
-		-- too late by definition, and cueing on open taught them to raise a bubble against nothing.
-		-- If nobody is ever in range, StageTimeout cues it anyway rather than hold the sequence.
-		cueOnStage = true, slowMo = { factor = 0.45, seconds = 2.5 } },
-} :: { { ability: string, text: string?, stageFrom: string?, stageAbility: string?,
-	stageAhead: boolean?, stageRange: number?, stageMinRange: number?, stageAtPlayer: boolean?,
-	stageRepeat: number?, cueOnEffect: string?, cueOnStage: boolean?,
-	slowMo: { factor: number, seconds: number }? } }
+		stageFrom = "T2", stageAbility = "Rocket",
+		stageRange = 170, stageMinRange = 60, stageCone = 0.85, stageNeedsSight = true,
+		stageAheadOptional = true, stageLeadBoost = 45, stageRepeat = 7,
+		slowMo = { factor = 0.3, seconds = 5 } },
+} :: { {
+	ability: string, text: string?,
+	-- WHO casts, WHAT, and at whom. stageAtPlayer = false for a threat that is DROPPED rather than
+	-- aimed: naming a victim tells forceActivate the owner is not the target, which skips the caster's
+	-- own ram window and its driver-side Apply.
+	stageFrom: string?, stageAbility: string?, stageAtPlayer: boolean?,
+	-- WHERE it may be cast from, as a band of studs from the player, plus the two tests that make
+	-- "ahead" mean "they can see it": stageCone is the cosine of the half-angle off the player's nose
+	-- (a positive dot alone accepts a caster 89 degrees to the side, which drops threats around bends)
+	-- and stageNeedsSight rays the spot for scenery in the way. stageAheadOptional drops both after
+	-- StageSetupSeconds for a threat that still works from behind.
+	-- dropAhead PLACES it that many studs down the player's own heading instead, which is the only way
+	-- to choose the distance for a threat that lands where its caster is standing. The band, the cone
+	-- and the boost below are then unused: there is nowhere for the caster to need to be.
+	dropAhead: number?,
+	stageRange: number?, stageMinRange: number?, stageCone: number?, stageNeedsSight: boolean?,
+	stageAheadOptional: boolean?,
+	-- HOW it is got into position: studs/s of boost fed to the caster each poll until it reaches the
+	-- band. The caster is moved, never the player -- capping them to open a gap leaves a first-timer
+	-- crawling at nothing, and it overshoots.
+	stageLeadBoost: number?, stageRepeat: number?,
+	-- WHEN the player is told, measured from where the threat landed rather than timed from the cast;
+	-- unset means the launch itself is the moment. stageSettle holds the cue back until the threat has
+	-- finished arriving, and autoAnswerAtDistance casts the ability for a player who never pressed.
+	stageSettle: number?, cueAtDistance: number?,
+	-- Two rescues, whichever comes first: closing on the threat, or the clock running out on a player
+	-- who is not closing on anything at all.
+	autoAnswerAtDistance: number?, autoAnswerAfter: number?,
+	slowMo: { factor: number, seconds: number }?,
+} }
+
+-- How long a beat may spend nudging its caster into the band before it settles for a worse shot (see
+-- stageAheadOptional). Short, because nothing is on screen while it does.
+TutorialConfig.StageSetupSeconds = 4
+
+-- How often the approach to a dropped threat is measured once it is in the world. Much faster than
+-- PollInterval on purpose: this is the one gate where a 0.5s sample is 69 studs of error, and the
+-- error lands on the side that puts the wall in the player's face.
+TutorialConfig.StageWatchInterval = 0.08
+
+-- What a lesson's stageCone is multiplied by once StageSetupSeconds have passed without a shot. It
+-- widens rather than switches off: the point of the cone is that the player saw the threat coming, and
+-- on a twisty map a 20-degree window dead ahead can stay empty for the whole beat. stageNeedsSight
+-- carries the same promise and never relaxes, so the worst this can do is put the threat off to one
+-- side of a road they can still see down.
+TutorialConfig.StageConeRelax = 0.65
 
 -- ABILITIES THE FIELD MAY NOT USE YET, and the rule that decides when.
 --
@@ -243,6 +269,18 @@ TutorialConfig.Lessons = {
 --      shield's real cooldown, so the loop becomes: shield comes up -> a bot attacks -> they answer
 --      it -> shield goes down -> the field leaves them alone until it returns.
 TutorialConfig.WithheldBotAbilities = { "Magnetizer", "SlimeThrow" }
+
+-- ...AND THE SET NO BOT MAY EVER CAST IN A FIRST RACE, released by nothing.
+--
+-- BEWARE is here because a wall is the only thing on this grid that BLOCKS rather than hits, and the
+-- jump lesson is a MEASURED DISTANCE to one: dropped by the lesson it lands 140-200 studs out, time
+-- slows at 130 and the key appears at 100. A bot casting it on its own cadence arrives through none
+-- of that — its slab rises 14 studs off its own rear bumper, which for a partner sitting ~58 studs up
+-- the road is a wall in the player's face at 130 studs/s, with no cue and nothing to do about it.
+--
+-- Held off the bots' own cast loop only. The lesson's cast goes through AbilityService.forceActivate,
+-- which is a different path and still lands.
+TutorialConfig.BotBannedAbilities = { "BEWARE" }
 TutorialConfig.WithholdUntilLesson = 3
 -- The ability the tutorial treats as THE answer: what gate 2 waits for, and what every Reaction below
 -- points at. One name, so the two can never disagree about what the player is being taught.
@@ -305,12 +343,13 @@ TutorialConfig.LessonGap = 5
 -- the race clock, not chosen for feel alone: three lessons at (LessonTimeout + LessonGap), after
 -- FirstLessonDelay, must finish inside MatchModes `beginners`.duration or the last one never opens —
 -- and an unopened lesson leaves its two held abilities locked for the rest of the race.
---   6 + 3 x (20 + 5) = 81s, inside a 90s race with a tail left to just drive.
--- Was unset, which fell back to LessonHold (30) and needed a 111s race to be safe.
-TutorialConfig.LessonTimeout = 20
--- The staged rocket only fires from a bot that is IN FRONT of the player and no further than this,
--- because a rocket launched from behind is a hit with no warning — the player never sees the thing
--- they are being taught to block. Studs.
+-- The STAGING WAIT counts as well, which this used to ignore: a staged lesson can spend a whole
+-- StageTimeout looking for a shot before the answer clock starts. Honest worst case is
+--   6 + 3 x (12 + 5) + 2 x 12 = 81s, inside a 90s race with a tail left to just drive.
+-- 12 rather than 20 because the beat no longer needs a long window: the threat repeats every few
+-- seconds and answers itself for them (autoAnswerAfter) if they never press.
+TutorialConfig.LessonTimeout = 12
+-- Fallback ceiling for a lesson that names no stageRange of its own. Studs.
 TutorialConfig.StageRange = 220
 -- How long after GO the first lesson opens — enough that they are moving and off the grid.
 TutorialConfig.FirstLessonDelay = 6

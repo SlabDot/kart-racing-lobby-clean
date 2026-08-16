@@ -110,7 +110,7 @@ return Runtime.compile({
 	Name = "Nitro",
 	Icon = "🚀",
 	Image = "rbxassetid://117480413760370",
-	Description = "A long surge of speed, flames building red to blue.",
+	Description = "Activates a nitro boost that greatly increases your speed for a few seconds, helping you catch up or pull ahead.",
 	Cooldown = 23.0,
 	-- The ram only comes with the drift combo, so the server grants it only when its own copy of the
 	-- kart's drift state agrees -- matching the `state.drift` branch in the apply step below.

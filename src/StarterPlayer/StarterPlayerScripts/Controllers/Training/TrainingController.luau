@@ -2,7 +2,11 @@
 --[[@description: Client-side training HUD. While the player is in the Training zone, shows the
 	key-hint bar ([M] Kart / [T] Ability / [L] Leave — rewritten per device, so a pad reads
 	[D←] / [D↑] / [○]); pressing L fires TrainingLeave and M opens the garage. The on-screen
-	exit button is the lobby toggle (TrainingButtonController), not this bar. ]]
+	exit button is the lobby toggle (TrainingButtonController), not this bar.
+
+	ON TOUCH the same bar is the CONTROL rather than the hint: the key caps go (they name keys the
+	device hasn't got) and each word becomes the button that does the thing — the only way in to the
+	garage and the ability picker on a phone, both of which were keyboard-only. Training only. ]]
 
 local Players = game:GetService("Players")
 local UserInputService = game:GetService("UserInputService")
@@ -17,6 +21,7 @@ local MenuManager = require(script.Parent.Parent:WaitForChild("Shared"):WaitForC
 local UI = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("UI"))
 local InputMode = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("InputMode"))
 local Keybinds = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("Keybinds"))
+local UIAnim = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("UIAnim"))
 local PlayerState = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("PlayerState"))
 
 local TrainingController = {}
@@ -24,7 +29,21 @@ local TrainingController = {}
 local player = Players.LocalPlayer
 local inTraining = false
 local gui: GuiObject? = nil -- SharedUI.TrainingHud frame
-local hint: TextLabel? = nil
+-- The bar is authored as three PAIRS in one list: a key cap ("[M]") and the word it belongs to
+-- ("Garage"). The cap is ours to rewrite per device; the word is the designer's, and on touch it is
+-- also the button. `legacyHint` is the older one-label bar, whose whole string is written at once.
+type Row = { cap: TextLabel?, word: TextLabel }
+local rows: { Row } = {}
+local legacyHint: TextLabel? = nil
+local taps: { TextButton } = {}
+local strip: GuiObject? = nil -- the row the labels are laid out in; grown on touch
+local stripHome: UDim2? = nil
+
+-- The DEVICE, not the live input mode: a phone player who brushes a key flips the mode to keyboard,
+-- and the bar would put back three key caps they can't press. Same test the race HUD's layout uses.
+local function isTouchLayout(): boolean
+	return InputMode.isTouch() or InputMode.isTouchDevice()
+end
 
 local LEAVE_KEY = Enum.KeyCode.L
 -- NOT PadHint.BACK any more. You are sitting in a drivable kart the whole time you are in here, and L1
@@ -46,16 +65,52 @@ local function hintEntries(): { { key: Enum.KeyCode, pad: Enum.KeyCode, label: s
 	}
 end
 
-local function paintHint()
-	if not hint then
+local function keyCap(e: { key: Enum.KeyCode, pad: Enum.KeyCode, label: string }): string
+	return `[{Keybinds.buttonLabel(if InputMode.isGamepad() then e.pad else e.key)}]`
+end
+
+-- A hint is read at a glance; a control has to be hit with a thumb. The authored strip is 16% of the
+-- width (~17px tall on a phone), which is right for three key caps and far too small for three
+-- buttons — so on touch the whole row grows, BOTH axes by the same factor: its aspect constraint is
+-- FitWithinMaxSize, so widening alone would just be clamped back by the authored height.
+local TOUCH_GROW = 2.1
+
+local function applyStripSize()
+	local home = stripHome
+	if not (strip and home) then
 		return
 	end
-	local pad = InputMode.isGamepad()
-	local parts: { string } = {}
-	for _, e in hintEntries() do
-		table.insert(parts, `[{Keybinds.buttonLabel(if pad then e.pad else e.key)}] {e.label}`)
+	local grow = if isTouchLayout() then TOUCH_GROW else 1
+	strip.Size = UDim2.new(home.X.Scale * grow, home.X.Offset * grow,
+		home.Y.Scale * grow, home.Y.Offset * grow)
+end
+
+local function paintHint()
+	local entries = hintEntries()
+	if legacyHint then
+		local parts: { string } = {}
+		for _, e in entries do
+			table.insert(parts, `{keyCap(e)} {e.label}`)
+		end
+		legacyHint.Text = table.concat(parts, "   ")
+		return
 	end
-	hint.Text = table.concat(parts, "   ")
+	local touch = isTouchLayout()
+	for i, row in rows do
+		if row.cap then
+			-- A cap is a promise about the hardware, so on touch it goes entirely rather than being
+			-- blanked: the list closes up and the three words space themselves as the row.
+			row.cap.Visible = not touch
+			local e = entries[i]
+			if e then
+				row.cap.Text = keyCap(e)
+			end
+		end
+	end
+	for _, btn in taps do
+		btn.Visible = touch
+	end
+	applyStripSize()
 end
 
 -- Lobby chrome (hotbar/tasks/etc.) is hidden centrally by the UI module, keyed off the
@@ -63,9 +118,9 @@ end
 
 local function applyHud()
 	if gui then
-		-- Nothing on this bar is pressable on a phone (the exit button and the picker's own close own
-		-- that), so naming three keys there is just three keys the player does not have.
-		gui.Visible = inTraining and not InputMode.isTouch()
+		-- Up on touch too now: the words ARE the buttons there (see bindTaps), and they are the only
+		-- route to the garage and the ability picker on a phone.
+		gui.Visible = inTraining
 	end
 end
 
@@ -82,6 +137,79 @@ local function requestLeave()
 	Network:FireServer("TrainingLeave")
 end
 
+-- What each row DOES, in the bar's own order — the same three things the keys do, called through the
+-- modules that own them so the touch route and the key route cannot drift apart.
+local function rowActions(): { () -> () }
+	return {
+		function() MenuManager.open("Garage") end,
+		AbilitySwitchPanel.toggle,
+		requestLeave,
+	}
+end
+
+-- Pair the labels up: caps are the ones the designer wrote in brackets, and each is followed by the
+-- word it belongs to. Ordered by the list's own LayoutOrder rather than child order, which is
+-- authoring order and had the three caps arriving before any of the words.
+local function resolveRows()
+	local labels: { TextLabel } = {}
+	for _, d in (gui :: Instance):GetDescendants() do
+		if d:IsA("TextLabel") then
+			table.insert(labels, d)
+		end
+	end
+	table.sort(labels, function(a, b)
+		return a.LayoutOrder < b.LayoutOrder
+	end)
+	local pending: TextLabel? = nil
+	for _, label in labels do
+		if string.sub(label.Text, 1, 1) == "[" then
+			pending = label
+		else
+			table.insert(rows, { cap = pending, word = label })
+			pending = nil
+		end
+	end
+	-- Nothing paired up: this is the one-label bar, which holds the whole string instead.
+	if #rows == 0 then
+		legacyHint = labels[1]
+	end
+	local host = labels[1] and labels[1].Parent
+	if host and host:IsA("GuiObject") then
+		strip = host
+		stripHome = host.Size
+	end
+end
+
+-- The invisible target, a little past the word it sits on — modest, because the row itself is what
+-- got bigger (TOUCH_GROW); an oversized sheet up here would swallow drags meant for the camera. It
+-- grows DOWNWARD only: the strip is pinned to the top edge, so height added above it lands off-screen
+-- (or under the platform's own top bar, which eats the tap) rather than under the finger.
+local TAP_W, TAP_H = 1.2, 1.9
+
+local function bindTaps()
+	local actions = rowActions()
+	for i, row in rows do
+		local action = actions[i]
+		if not action then
+			continue
+		end
+		local btn = Instance.new("TextButton")
+		btn.Name = "TouchHit"
+		btn.AnchorPoint = Vector2.new(0.5, 0)
+		btn.Position = UDim2.fromScale(0.5, 0)
+		btn.Size = UDim2.fromScale(TAP_W, TAP_H)
+		btn.BackgroundTransparency = 1
+		btn.Text = ""
+		btn.ZIndex = row.word.ZIndex + 5
+		btn.Visible = false -- paintHint owns this: shown on touch, gone on a keyboard
+		btn.Parent = row.word
+		-- The word itself takes the press, so the thing that moves is the thing you hit.
+		UIAnim.bindButton(btn, { target = row.word, press = 0.9 })
+		btn.Activated:Connect(action)
+		table.insert(taps, btn)
+	end
+end
+
 local function setInTraining(state: boolean)
 	inTraining = state
 	applyHud()
@@ -95,16 +223,16 @@ function TrainingController:Init()
 		MenuManager.open("Garage")
 	end)
 
-	-- Authored as a frame inside the SharedUI container (SharedUI.TrainingHud > Hint); resolved by name at
-	-- any depth, and toggled via Visible off the zone (see Start).
+	-- Authored as a frame inside the SharedUI container (SharedUI.TrainingHud, whose labels are all named
+	-- Hint); resolved by name at any depth, and toggled via Visible off the zone (see Start).
 	player:WaitForChild("PlayerGui")
 	gui = UI.wait("TrainingHud", 10) :: GuiObject?
 	if not gui then
 		warn("[TrainingController] TrainingHud missing in SharedUI — training hint disabled")
 		return
 	end
-	local label = gui:FindFirstChild("Hint")
-	hint = if label and label:IsA("TextLabel") then label else nil
+	resolveRows()
+	bindTaps()
 	paintHint()
 	applyHud()
 	-- Picking up a pad (or a phone) mid-session rewrites the bar under you.

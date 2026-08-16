@@ -107,6 +107,13 @@ local function buildPlate(kart: Model, body: BasePart): Plate?
 	
 	gui.Name = "TeammateMarker"
 	gui.Adornee = body
+	-- Out of the hit test entirely — Active alone only covers the root. See NameTagController.
+	gui.Active = false
+	for _, d in gui:GetDescendants() do
+		if d:IsA("GuiObject") then
+			d.Interactable = false
+		end
+	end
 	gui.StudsOffsetWorldSpace = Vector3.new(0, STUDS_OFFSET_Y, 0)
 	gui.ResetOnSpawn = false
 	label.Text = ownerNameFor(kart)

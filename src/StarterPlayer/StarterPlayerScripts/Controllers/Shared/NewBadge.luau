@@ -39,6 +39,7 @@ local MAX_SHOWN = 9
 
 local template: GuiObject? = nil
 local searched = false
+local warnedNoArt = false
 
 -- The hotbar buttons all carry the same badge; whichever resolves first is the art.
 local function findTemplate(): GuiObject?
@@ -81,10 +82,10 @@ end
 -- badge scaled to its height), clamped to a sane pixel range, and centred on the host's top-right
 -- corner so it half-overhangs the way the authored one does. The hotbar's own badge is never touched —
 -- this only ever runs on a copy.
-local function pinToCorner(badge: GuiObject, host: GuiObject)
+local function pinToCorner(badge: GuiObject, host: GuiObject, y: number)
 	badge.Size = UDim2.fromScale(SIZE, SIZE)
 	badge.AnchorPoint = Vector2.new(0.5, 0.5)
-	badge.Position = UDim2.fromScale(1, 0)
+	badge.Position = UDim2.fromScale(1, y)
 
 	local ratio = Instance.new("UIAspectRatioConstraint")
 	ratio.AspectRatio = 1
@@ -110,26 +111,38 @@ end
 
 -- Returns a setter taking the unread COUNT, or nil when there is no art to mount (never a stub: a
 -- caller that gets nil can say so once rather than silently doing nothing forever).
-function NewBadge.mount(host: GuiObject?): ((number) -> ())?
+--
+-- `y` is where on the host's RIGHT edge the badge centres, 0 being the top corner. A rail slot passes a
+-- lower value: on a tall tile the corner badge floats off in empty space above the art, while a hotbar-
+-- sized button has no room to drop it at all.
+function NewBadge.mount(host: GuiObject?, y: number?): ((number) -> ())?
 	if not host then
 		return nil
 	end
+	local pinY = y or 0
 	local badge = host:FindFirstChild(MOUNT_NAME) :: GuiObject?
 	local amount: TextLabel? = nil
+	if badge then
+		badge.Position = UDim2.fromScale(1, pinY) -- a re-mount may ask for a different drop
+	end
 	if not badge then
 		local art = findTemplate()
 		if not art then
-			Log.printf("[NewDots] mount %s FAILED — no badge art yet", host:GetFullName())
+			-- Every host asks on every refresh, so the miss is said once: it is one condition (no art
+			-- yet), not one problem per caller.
+			if not warnedNoArt then
+				warnedNoArt = true
+				Log.printf("[NewDots] mount FAILED — no badge art yet (first miss: %s)", host:GetFullName())
+			end
 			return nil
 		end
 		badge = art:Clone()
 		badge.Name = MOUNT_NAME
 		badge.Visible = false
 		badge.Active = false -- never sink a click: it sits over the button it is marking
-		pinToCorner(badge, host)
+		pinToCorner(badge, host, pinY)
 		raise(badge)
 		badge.Parent = host
-		Log.printf("[NewDots] mounted on %s", host:GetFullName())
 	end
 	local found = badge:FindFirstChild("Amount")
 	amount = if found and found:IsA("TextLabel") then found else nil

@@ -47,6 +47,9 @@ local IconConfig = require(ReplicatedStorage.Config.IconConfig)
 local HudScale = require(script.Parent:WaitForChild("HudScale"))
 local UIAnim = require(script.Parent:WaitForChild("UIAnim"))
 local UiSound = require(script.Parent:WaitForChild("UiSound"))
+-- Zone only, and it requires nothing back (just Scripts/Zones), so this cannot cycle through the
+-- forty-odd modules that require Notice.
+local PlayerState = require(script.Parent:WaitForChild("PlayerState"))
 
 local Notice = {}
 
@@ -71,6 +74,21 @@ local function raise(gui: Instance?)
 	end
 end
 
+-- A notice canvas is full-bleed, always Visible and transparent — it exists to position cards, not to
+-- be touched. Left hit-testable it covers the ENTIRE screen at DisplayOrder 150, which put a dead
+-- sheet over every world panel in the game: the leaderboard board's rows stopped taking presses from
+-- any angle, because the press never reached the world at all.
+--
+-- Interactable (not Active) is the switch: Active only stops THIS frame sinking a press, while
+-- Interactable takes the frame and its whole subtree out of the hit test. Safe on these two because
+-- nothing inside a toast or a banner is pressable — the only buttons in this ScreenGui are under
+-- PartyInvitation, which is a sibling and keeps its own.
+local function passThrough(node: Instance?)
+	if node and node:IsA("GuiObject") then
+		node.Interactable = false
+	end
+end
+
 -- Resolve the authored GUI once. Returns true if usable.
 local function resolve(): boolean
 	if bound then
@@ -85,6 +103,7 @@ local function resolve(): boolean
 	if not root then
 		return false
 	end
+	passThrough(root)
 	banner = root:FindFirstChild("Banner") :: Frame?
 	heading = banner and banner:FindFirstChild("Heading") :: TextLabel?
 	body = banner and banner:FindFirstChild("Body") :: TextLabel?
@@ -136,6 +155,13 @@ export type ToastOpts = {
 	-- something in particular -- the tick is for "the thing you just ran worked", and a tick on every
 	-- card makes it mean nothing. IconConfig holds the shared marks.
 	icon: string?,
+	-- BACKGROUND NEWS, not an answer. A shelf rotated, a quest finished, a gift arrived — things that
+	-- happen TO the player rather than because of something they just pressed. Ambient toasts are
+	-- dropped outside the lobby side and training (see `ambientWanted`): mid-race the player is driving,
+	-- and a card about the shop is noise on top of the one screen they cannot look away from.
+	-- Everything unflagged is an ANSWER ("Can't cast", "On cooldown", "LAP 3!") and always shows —
+	-- a refusal with no reason is worse in a race than anywhere else.
+	ambient: boolean?,
 }
 
 -- What a card wears when the caller had nothing better. The tick still says "done" for a plain
@@ -147,6 +173,18 @@ local DEFAULT_ICON = { good = IconConfig.CHECK, bad = IconConfig.LOCK }
 local TOAST_TIME = 3
 local MAX_TOASTS = 4 -- past this the oldest is retired early; a burst must not paper the screen
 local TOAST_IN, TOAST_OUT = 0.18, 0.22
+
+-- THE CUE, and why it is quieter than a UI click. A toast is not a button press: it arrives while the
+-- player is reading or driving something else, so it only has to be noticed, not acknowledged. 0.5 (the
+-- UiSound default) was pitched for a deliberate press.
+local TOAST_VOLUME = 0.32
+
+-- ONE SOUND PER BURST. Toasts are announced by independent systems that share a clock — the hourly
+-- shelves all rotate on the same boundary, a purchase pays out several rewards — so "two cards" is a
+-- normal frame and "two identical thumps a frame apart" is what made it read as a glitch. The cards
+-- still stack (that is the news); only the second cue inside this window is dropped.
+local SOUND_GAP = 0.6
+local lastSoundAt, lastSoundKind = 0, "good"
 
 local toastHolder: Frame? = nil
 local templates: { [string]: Frame } = {}
@@ -200,6 +238,7 @@ local function resolveToasts(): Frame?
 	if not (holder and holder:IsA("Frame") and tpl) then
 		return nil
 	end
+	passThrough(holder)
 	for kind, name in { good = "GreenNoti", bad = "RedNoti" } do
 		local t = tpl:FindFirstChild(name)
 		if t and t:IsA("Frame") then
@@ -242,13 +281,26 @@ local function retire(card: Frame)
 	end)
 end
 
+-- Where background news is welcome: the places the player is standing around and CAN act on it —
+-- the lobby side (Lobby / Queue / Garage) plus Training, where they are driving but nothing is at
+-- stake. Match and Spectate are the two zones where the screen belongs to the race.
+-- Deliberately a zone test and not "is a kart under me": the garage is reachable from training with
+-- the kart still held, and a restock notice is exactly what belongs on screen there.
+local function ambientWanted(): boolean
+	return PlayerState.isLobby() or PlayerState.isTraining()
+end
+
 -- One toast. Returns nothing: a caller that needs to take it back wants a different widget.
 function Notice.toast(title: string, opts: ToastOpts?)
+	local o = opts or {}
+	-- Before resolveToasts, so a suppressed notice costs nothing and never touches the stack.
+	if o.ambient and not ambientWanted() then
+		return
+	end
 	local holder = resolveToasts()
 	if not holder then
 		return
 	end
-	local o = opts or {}
 	local kind = o.kind or "good"
 	local template = templates[kind] or templates.good or templates.bad
 	if not template then
@@ -257,8 +309,18 @@ function Notice.toast(title: string, opts: ToastOpts?)
 	syncToastTop() -- no-op unless the topbar or the message row above changed since the last one
 	-- Sounded here rather than in ok/fail, so every route to a toast is covered by one call and a
 	-- toast that could not render stays silent. Layered: a toast almost always lands on the click that
-	-- caused it, and the throttle would otherwise read it as that click repeating.
-	UiSound.play(if kind == "bad" then "Notif Bad" else "Notif Good", nil, nil, true)
+	-- caused it, and UiSound's own throttle would read it as that click repeating — which is why the
+	-- burst gate below has to be Notice's own rather than something UiSound could have answered.
+	--
+	-- A RED TOAST INTERRUPTS. Inside the window the second cue is normally dropped, but a refusal
+	-- landing under a confirmation is the one pairing where the second card is the important one
+	-- ("Purchase Complete" then "Not enough Volts" for the next click), so bad beats good once.
+	local now = os.clock()
+	local interrupts = kind == "bad" and lastSoundKind ~= "bad"
+	if now - lastSoundAt >= SOUND_GAP or interrupts then
+		lastSoundAt, lastSoundKind = now, kind
+		UiSound.play(if kind == "bad" then "Notif Bad" else "Notif Good", TOAST_VOLUME, nil, true)
+	end
 
 	-- Retire from the FRONT: the oldest card is the one the player has already read.
 	while #liveToasts >= MAX_TOASTS do
@@ -477,5 +539,19 @@ function Notice.setWarning(on: boolean, text: string?, color: Color3?)
 		end
 	end
 end
+
+-- Eagerly, not just from the lazy resolvers above: the canvases cover the screen from the moment the
+-- GUI exists, so waiting for the first toast leaves world panels dead for the whole session on a
+-- client that never gets one.
+task.spawn(function()
+	local lp = Players.LocalPlayer
+	local pg = lp and lp:WaitForChild("PlayerGui", 10)
+	local gui = pg and pg:WaitForChild("Notice", 10)
+	if not gui then
+		return
+	end
+	passThrough(gui:FindFirstChild("Root"))
+	passThrough(gui:FindFirstChild("Toasts"))
+end)
 
 return Notice

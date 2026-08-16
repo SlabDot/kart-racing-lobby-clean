@@ -98,6 +98,19 @@ local function buttonIn(frame: Instance?, name: string): GuiButton?
 	return pathTo(node, "Main") :: GuiButton?
 end
 
+-- Rematch is the half of the bar a race can withdraw (the tutorial has nothing to play again). Hidden,
+-- not disabled: the list layout centres what is left, so Leave lands under the card on its own. Every
+-- shape is touched, and it is re-asserted on each Scoreboard — one tutorial must not cost the button
+-- for the rest of the session.
+local function setRematchShown(shown: boolean)
+	for _, frame in { postScreen, rematchFrame, unavailableFrame } do
+		local node = frame and frame:FindFirstChild("Rematch")
+		if node and node:IsA("GuiObject") then
+			node.Visible = shown
+		end
+	end
+end
+
 -- The bar that is actually on screen: the flat Actions section, or the variant frame chosen per match.
 local function liveBar(): Instance?
 	if flatBar then
@@ -250,23 +263,27 @@ local function isSpectating(): boolean
 	return attr(MatchLayer.VIEW_ATTR) ~= "" and attr(MatchLayer.KART_ATTR) == ""
 end
 
+-- Every way the bar can decline to appear, said out loud. It is the one part of the end screen with
+-- no visual failure mode — a bar that never shows and a bar that was never asked for look identical.
+local function skip(why: string)
+	warn(`[RematchBar] no Rematch/Leave this race: {why}`)
+end
+
 local function onScoreboard(results: any)
 	if type(results) ~= "table" or not postScreen then
+		skip(if postScreen then "malformed Scoreboard payload" else "WinPanel.Actions missing")
 		return
 	end
 	-- Spectators get the end screen but not the bar: there is nothing to rematch, and Match.teardown
 	-- drops them to the lobby (clearing ViewMatchId) rather than waiting on a Leave press.
 	if isSpectating() then
+		skip("spectating (ViewMatchId set, MatchId empty)")
 		return
 	end
-	-- Neither does a first race. A tutorial is a scripted one-off: there is nothing to replay (the
-	-- beginners mode is not a queueable match) and nothing to leave TO — the server takes them home on
-	-- its own the moment the race is over. Offering the buttons would be offering two dead ends, and
-	-- the second one would be the first button a brand-new player ever pressed. They still get the
-	-- banner and the stat cards; only the way off is left out, because it is automatic.
-	if player:GetAttribute("InTutorial") == true then
-		return
-	end
+	-- A first race ends on ONE button. The tutorial is a scripted one-off — the beginners mode is not a
+	-- queueable match, so Rematch has nothing to play again — and Leave is the way back to the lobby the
+	-- new player is being sent to anyway.
+	local inTutorial = player:GetAttribute("InTutorial") == true
 	-- Also raised on the PostRace phase packet; doing it here too means the chrome blanks even when the
 	-- screen is driven by a bare Scoreboard (the /testwin dev command). Idempotent either way.
 	UI.setContext("results", true, "RematchBar")
@@ -275,6 +292,7 @@ local function onScoreboard(results: any)
 
 	fillStats()
 	refreshRematchLabel()
+	setRematchShown(not inTutorial)
 
 	if flatBar then
 		postScreen.Visible = false
@@ -282,11 +300,19 @@ local function onScoreboard(results: any)
 		local token = exitToken
 		task.delay(WinStatsController.revealTime(results), function()
 			if token ~= exitToken or not postScreen then
+				skip("the end screen left before the bar's entrance")
 				return
 			end
 			postScreen.Visible = true
 			UIAnim.slideIn(postScreen, Vector2.new(0, STACK_RISE))
 			UiSound.play(UiSound.OPEN, 0.4)
+			-- Shown, but is it on screen? Anything that blanks WinPanel.Actions after this point (an
+			-- exclusive context that doesn't whitelist it, a stray sweep) is invisible from here otherwise.
+			task.delay(0.5, function()
+				if postScreen and not postScreen.Visible then
+					skip("something hid WinPanel.Actions right after its entrance")
+				end
+			end)
 		end)
 		return
 	end
@@ -296,6 +322,9 @@ local function onScoreboard(results: any)
 	-- never receives — so it was nil for nearly everyone, and every mode got the fallback variant.
 	local canRematch = session.active
 	local stack = if canRematch then rematchFrame else unavailableFrame
+	if not stack then
+		skip(`the {if canRematch then "RematchAndLeave" else "UnavailableAndLeave"} variant is not authored`)
+	end
 
 	-- Hidden, not merely faded: a transparent button still takes clicks, and the first thing this
 	-- screen must not do is fire a rematch someone poked blind while the result was still being dealt.

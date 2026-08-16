@@ -53,6 +53,15 @@ local endsAt: number? = nil
 local activeSlot = 1
 local URGENT_AT = 5 -- seconds left when the clock turns red and starts ticking
 local LOCKIN_HOLD = 1.4 -- beat between the last pick and telling the server we're ready
+-- ...but not in a FIRST race. That beat is there to let a player admire a loadout they chose between
+-- alternatives; the tutorial pins exactly three abilities into three slots, so there was no choice to
+-- sit with -- and a first-timer sitting on a dead screen waiting for something to happen is the worst
+-- possible answer to "what do I do now". Selection ends the moment the server sees this, so it is
+-- what makes the countdown start straight after the last pick.
+local TUTORIAL_LOCKIN_HOLD = 0.2
+-- Between a pick and the tab stepping to the next slot. Long enough that the pick is seen landing on
+-- the slot it was made in, short enough not to read as lag: ~4 frames.
+local ADVANCE_BEAT = 0.07
 local LOCKIN_DIM = 0.22 -- and the shorter one before the grid greys out, so the pick's punch finishes
 local VOTE_HANDOFF_WAIT = 3 -- ceiling on waiting for the map vote to clear before we draw over it
 local lockedIn = false -- the whole loadout is set; stops the lock-in celebration repeating
@@ -237,13 +246,18 @@ local function onPick(id: string)
 	-- a hint left up there would pulse forever on a slot that is already filled.
 	GridSelector.highlight(nil)
 	refreshTabIcons() -- reflect the pick in the upper tab bar
-	-- Sequential flow: after picking, step to the next ability tab (Q -> E -> R) so the
-	-- player fills the loadout in order. Stops on the last tab; a brief beat lets the pick
-	-- register first, and we only advance if they haven't switched tabs meanwhile.
-	-- The pick blip belongs to GridSelector now (it owns the tile that was clicked).
+	-- Sequential flow: after picking, step to the next ability tab (Q -> E -> R) so the player fills
+	-- the loadout in order. Stops on the last tab, and only advances if they haven't switched tabs
+	-- meanwhile. The pick blip belongs to GridSelector now (it owns the tile that was clicked).
+	--
+	-- ADVANCE_BEAT is the whole "why does this feel laggy": everything else about a pick lands on the
+	-- click frame (the blip, the tile punch, the glow, the tab icon), so this delay IS the click's
+	-- visible result and 0.18s of it reads as the UI thinking about it. Not zero, though -- the next
+	-- slot's grid arrives under a cursor that has just clicked, and a double-click would spend two
+	-- slots in one gesture.
 	local fromTab = activeSlot
 	if fromTab < slotCount() then
-		task.delay(0.18, function()
+		task.delay(ADVANCE_BEAT, function()
 			if isOpen and activeSlot == fromTab then
 				selectTab(fromTab + 1)
 			end
@@ -272,7 +286,10 @@ local function onPick(id: string)
 			-- is spent admiring a loadout you can already move with.
 			InputGather.uiLocked = false
 			UiSound.play(UiSound.REWARD, 0.55)
-			task.delay(LOCKIN_HOLD, function()
+			local hold = if Players.LocalPlayer:GetAttribute("InTutorial") == true
+				then TUTORIAL_LOCKIN_HOLD
+				else LOCKIN_HOLD
+			task.delay(hold, function()
 				if not isOpen then return end
 				fireEquip("SelectionReady")
 				close()

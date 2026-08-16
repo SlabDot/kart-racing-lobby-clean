@@ -24,6 +24,7 @@ local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 -- By path, not Import(): the Step type below is read off this module, and Import() hands back `any`.
 local LobbyGuideConfig = require(game:GetService("ReplicatedStorage").Config:WaitForChild("LobbyGuideConfig"))
 local Notice = Import("Notice")
+local Network = Import("Scripts/Network")
 local IconConfig = Import("Config/IconConfig")
 local Pointer = Import("Pointer")
 local MenuManager = Import("MenuManager")
@@ -51,6 +52,12 @@ local stopAttention: (() -> ())? = nil
 -- step the moment they own it, and the player is still standing in front of the open wall.
 local shopItem: string? = nil
 local closingAt: number? = nil
+-- THE HOLD. `lockedAt` is when it started (LobbyGuideConfig.LockSeconds is measured off it) and
+-- `lockSpent` is set when that ran out, so a beat that has already been let go is never re-locked.
+-- `frozen` remembers the humanoid's real speeds so the thaw restores THEM rather than zeroes.
+local lockedAt: number? = nil
+local lockSpent = false
+local frozen: { hum: Humanoid, walk: number, jumpPower: number, jumpHeight: number }? = nil
 local beam: Beam? = nil
 local originAttachment: Attachment? = nil
 local targetAttachment: Attachment? = nil
@@ -103,6 +110,115 @@ local function armAutoClose(item: string)
 	end)
 end
 
+-- ONE THING AT A TIME. While a beat is live every other panel is refused: the garage, the backpack,
+-- the settings and the rest are all screens the arrow is not on, and a first-timer who opens one has
+-- no way back to the beat except the arrow they just walked away from.
+--
+-- The refusal SAYS SO. A button that does nothing reads as broken, which is a worse first minute than
+-- a button that tells you why.
+local lastRefusalAt = 0
+local function refused(what: string?)
+	-- Throttled: a player mashing the hotbar would otherwise stack a column of identical toasts.
+	if os.clock() - lastRefusalAt < 2 then
+		return
+	end
+	lastRefusalAt = os.clock()
+	Notice.fail(LobbyGuideConfig.HoldTitle, LobbyGuideConfig.HoldBody, { icon = IconConfig.FLAG })
+	Log.printf("[LobbyGuide] refused %s: a beat is still live", tostring(what))
+end
+
+local function holdMenus(on: boolean)
+	if not LobbyGuideConfig.HoldLobby then
+		return
+	end
+	if not on then
+		MenuManager.setOpenGuard(nil)
+		return
+	end
+	MenuManager.setOpenGuard(function(id: string): boolean
+		if LobbyGuideConfig.AllowedMenus[id] then
+			return true
+		end
+		refused(id)
+		return false
+	end)
+end
+
+local function humanoid(): Humanoid?
+	local character = player.Character
+	return character and character:FindFirstChildOfClass("Humanoid")
+end
+
+-- Pin the character where it stands. Both jump properties, because which one the humanoid obeys is a
+-- Workspace setting; writing the inactive one is free and means this does not break if it changes.
+local function freeze()
+	if frozen then
+		return
+	end
+	local hum = humanoid()
+	-- Never capture a zero as "their real speed": something else already owns this humanoid (a kart
+	-- mount, another panel), and restoring our capture later would write its freeze back over them.
+	if not hum or hum.WalkSpeed <= 0 then
+		return
+	end
+	frozen = { hum = hum, walk = hum.WalkSpeed, jumpPower = hum.JumpPower, jumpHeight = hum.JumpHeight }
+	hum.WalkSpeed, hum.JumpPower, hum.JumpHeight = 0, 0, 0
+end
+
+local function thaw()
+	local held = frozen
+	frozen = nil
+	-- Only if it is still the character we pinned: a respawn we missed already handed the player a
+	-- humanoid with its own speeds, and writing ours onto it would be the restore doing the damage.
+	if held and held.hum.Parent then
+		held.hum.WalkSpeed, held.hum.JumpPower, held.hum.JumpHeight =
+			held.walk, held.jumpPower, held.jumpHeight
+	end
+end
+
+-- ONE PURCHASE, ONE BEAT. While the guided shelf is open and unbought there is nowhere else to be:
+-- the panel refuses every close (MenuManager's guard covers the X, the close key and the pad's B at
+-- once) and the character is pinned so they cannot simply walk out from under it.
+--
+-- Never a hold without an end: LockSeconds releases everything and marks the hold spent, because at
+-- that point whatever is wrong is worse than the player being free.
+local function setLock(on: boolean)
+	if not LobbyGuideConfig.LockUntilBought or lockSpent then
+		on = false
+	end
+	if on == (lockedAt ~= nil) then
+		return
+	end
+	if on then
+		lockedAt = os.clock()
+		MenuManager.setCloseGuard("StockShop", function()
+			return false
+		end)
+		freeze()
+		Log.printf("[LobbyGuide] holding the purchase: panel locked and player pinned")
+	else
+		lockedAt = nil
+		MenuManager.setCloseGuard("StockShop", nil)
+		thaw()
+	end
+end
+
+-- Called from the same 1s sweep that re-aims the beam, so the hold cannot outlive its ceiling even if
+-- nothing else about the beat changes.
+local function expireLock()
+	if not lockedAt or lockSpent then
+		return
+	end
+	if os.clock() - lockedAt < LobbyGuideConfig.LockSeconds then
+		return
+	end
+	lockSpent = true
+	setLock(false)
+	Log.printf("[LobbyGuide] purchase hold timed out after %ds; letting the player go",
+		LobbyGuideConfig.LockSeconds)
+	Notice.ok("Take your time", "Come back to the shop whenever", { icon = IconConfig.SHOP })
+end
+
 -- THE BEAM ENDS AT THE SHELF; the click icon carries it the rest of the way. Once the wall is open the
 -- player is looking at twenty cards, and "the one you were sent here for" is not something a beam
 -- outside the UI can say.
@@ -125,6 +241,9 @@ local function updateShopPointer()
 
 	local node: GuiObject? = nil
 	local item = shopItem
+	-- The hold is exactly "the guided shelf is open and the thing is not bought yet". Both halves are
+	-- already computed here, so it can never disagree with what the icon is pointing at.
+	setLock(open and item ~= nil and not GarageData.owns("Abilities", item))
 	if open and item then
 		if GarageData.owns("Abilities", item) then
 			-- BOUGHT, and the beat is already over server-side. Pointing at the card again would read as
@@ -242,6 +361,7 @@ local function ensureLoop()
 			-- Here as well as off MenuManager: the wall rebuilds its cards on a shelf rotation, so the
 			-- node the icon is parked on can be destroyed under it while the panel stays open.
 			updateShopPointer()
+			expireLock()
 			task.wait(RECHECK)
 		end
 		looping = false
@@ -255,9 +375,13 @@ local function refresh()
 	local stepId = player:GetAttribute(LobbyGuideConfig.ATTR)
 	if typeof(stepId) ~= "string" or stepId == "" then
 		liveStep = nil
+		-- Dropped with the beat, which the server also clears whenever the player is not lobby-side --
+		-- so a race or the garage lifts this on its own rather than needing to know about it.
+		holdMenus(false)
 		updateShopPointer()
 		return
 	end
+	holdMenus(true)
 	local step = LobbyGuideConfig.stepById(stepId)
 	if not step then
 		Log.printf("[LobbyGuide] unknown step %q", stepId)
@@ -267,7 +391,7 @@ local function refresh()
 		liveStep = stepId
 		liveTarget = nil
 		clearVisuals()
-		Notice.ok("Follow the arrows", step.label, { icon = if step.shopItem then IconConfig.SHOP else IconConfig.FLAG })
+		Notice.ok("Follow the arrows", step.label, { icon = if step.shopItem then IconConfig.SHOP else IconConfig.FLAG, ambient = true })
 	end
 	ensureLoop()
 end
@@ -276,6 +400,12 @@ function LobbyGuideController:Init() end
 
 function LobbyGuideController:Start()
 	player:GetAttributeChangedSignal(LobbyGuideConfig.ATTR):Connect(refresh)
+	-- The server refuses things this side never sees: the training pad and the queue pads are
+	-- walk-into triggers, so the only thing the player would otherwise notice is a pad that did
+	-- nothing.
+	task.spawn(function()
+		Network.OnClientEvent("LobbyGuideBlocked"):Connect(refused)
+	end)
 	-- Immediate, where the loop below is only the safety net: the icon has to be on the card by the
 	-- time the open animation settles, not up to a second later.
 	MenuManager.observe(function()
@@ -287,6 +417,12 @@ function LobbyGuideController:Start()
 	end)
 	player.CharacterAdded:Connect(function()
 		task.wait(0.5)
+		-- The humanoid we pinned is gone, so the capture describes nothing. Dropped rather than
+		-- restored: writing old speeds onto a fresh character is how a freeze outlives its panel.
+		frozen = nil
+		if lockedAt then
+			freeze()
+		end
 		liveTarget = nil
 		clearVisuals()
 		refresh()

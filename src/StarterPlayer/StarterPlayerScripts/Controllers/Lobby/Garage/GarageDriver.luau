@@ -13,7 +13,6 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Workspace = game:GetService("Workspace")
 
 local DriverSeat = require(ReplicatedStorage.Scripts.Kart.Util.DriverSeat)
-local DriverActionConfig = require(ReplicatedStorage.Config.DriverActionConfig)
 local Cfg = require(script.Parent:WaitForChild("KartShowcaseConfig"))
 local Log = require(ReplicatedStorage.Scripts.Log)
 
@@ -554,37 +553,6 @@ function GarageDriver.detach()
 	end
 end
 
--- The podium's half of DriverActionConfig.ThrowSeatDrop, so a previewed throw sits exactly where the
--- raced one does. "Is a throw playing" is read off the rig itself — any track at the overlay priority
--- PreviewKit uses — rather than wiring GarageDriver to PreviewKit's internals. The kart id comes from
--- the seat's own kart model, whose name may be a skin's (throwSeatDropFor resolves that to its base).
-local THROW_DROP_RATE = 9
-local throwDrop = Vector3.zero
-local throwDropAt = os.clock()
-local function throwDropNow(model: Model, seat: Instance): Vector3
-	local dt = math.min(os.clock() - throwDropAt, 0.1)
-	throwDropAt = os.clock()
-
-	local hum = model:FindFirstChildOfClass("Humanoid")
-	local animator = hum and hum:FindFirstChildOfClass("Animator")
-	local throwing = false
-	if animator then
-		for _, t in animator:GetPlayingAnimationTracks() do
-			if t.Priority == Enum.AnimationPriority.Action4 then
-				throwing = true
-				break
-			end
-		end
-	end
-
-	local target = Vector3.zero
-	if throwing then
-		target = DriverActionConfig.throwOffsetFor(seat:FindFirstAncestorOfClass("Model"))
-	end
-	throwDrop += (target - throwDrop) * math.min(dt * THROW_DROP_RATE, 1)
-	return throwDrop
-end
-
 -- Re-pin the driver to its seat. Called from GarageShowroom.step AFTER positionKart, so the rig lands
 -- on the kart's final pose for the frame and the spin shows no lag.
 function GarageDriver.step()
@@ -601,7 +569,7 @@ function GarageDriver.step()
 		-- moved it onto the weld: an AnimationConstraint rig (what avatars are now) discards a
 		-- Transform written to its root, so the podium showed the pose unmoved at any SeatFix.
 		hrp.CFrame = pose
-			* CFrame.new((mountOffset() + seatFix() + throwDropNow(model, sp)) * scale)
+			* CFrame.new((mountOffset() + seatFix()) * scale)
 			* seatRot()
 	end
 	-- Same root-motion lock the race runs. Written every frame AFTER the animator's own write, which

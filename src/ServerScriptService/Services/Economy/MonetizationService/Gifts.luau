@@ -16,6 +16,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local PolicyConfig = require(ReplicatedStorage.Config.PolicyConfig)
 local CatalogKinds = require(ReplicatedStorage.Config.CatalogKinds)
+local ShopConfig = require(ReplicatedStorage.Config.ShopConfig)
 local GiftInbox = require(script.Parent.GiftInbox)
 local Catalog = require(script.Parent.Catalog)
 
@@ -297,7 +298,7 @@ function Gifts.GiftProduct(gifter: Player, recipient: Player, name: string): num
 		tryFail(gifter, name, reason :: string)
 		return nil
 	end
-	local id = products.GetIdByName(name)
+	local id = ShopConfig.productId(name) or products.GetIdByName(name)
 	if not id then
 		tryFail(gifter, name, "Unknown product")
 		return nil

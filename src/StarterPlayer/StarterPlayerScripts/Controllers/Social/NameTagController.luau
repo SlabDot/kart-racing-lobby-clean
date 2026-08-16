@@ -81,6 +81,21 @@ local function build(player: Player, head: BasePart): Entry?
 	local gui = source:Clone()
 	gui.Name = "NameTag_" .. player.Name
 	gui.Adornee = head
+	-- Owned here, not left to the template: this plate is 10 studs wide and floats in front of the
+	-- world leaderboard / ability stand, and a hit-testable billboard eats the press over its whole
+	-- rectangle — that slice of the panel just goes dead. `Active = false` on the billboard is NOT
+	-- enough: it only stops the ROOT taking input, and every label inside is still hit-tested on its
+	-- own. Interactable is the switch that takes a subtree out of the test entirely.
+	gui.Active = false
+	for _, d in gui:GetDescendants() do
+		if d:IsA("GuiObject") then
+			d.Interactable = false
+		end
+	end
+	-- Drawn over the world rather than occluded by it: in a crowded lobby the plate is how you find a
+	-- player, and half a name behind a prop is worse than no name. Safe here in a way it is not on the
+	-- kart plate (TeammateMarker keeps enemies occluded so a plate can't leak their position).
+	gui.AlwaysOnTop = true
 	-- No offset applied at all. The template's Size is SCALE-based (relative to the adornee), so the
 	-- plate shrinks with distance on its own — which is what stops it climbing into the character
 	-- when the camera pulls back.

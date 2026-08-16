@@ -59,6 +59,11 @@ export type Ctx = {
 
 local GarageTiles = {}
 
+-- How far down the slot's right edge the "new" dot sits, as a fraction of the tile's height. The
+-- buttons keep it on the corner (0); a tile is tall enough that the corner reads as floating beside
+-- the rail rather than on the item.
+local NEW_DOT_Y = 0.22
+
 -- A locked tile keeps its TIER and loses its BRIGHTNESS: the same treatment the icon already gets,
 -- where ImageColor3 MULTIPLIES the artwork by Cfg.TILE_LOCKED_TINT. Applied to the colours the card
 -- art is built from, so the whole tile dims as one piece.
@@ -342,7 +347,7 @@ function GarageTiles.makeTile(order: number, title: string, sub: string, opts: {
 			end
 		end
 	else
-		setNewArt = NewBadge.mount(tile)
+		setNewArt = NewBadge.mount(tile, NEW_DOT_Y)
 	end
 	-- `newCount` widens the question past this tile's own entry: a kart is the DOOR to its skins, so it
 	-- counts anything unread underneath (GarageNewMap). Tiles that are only ever themselves — a spray,

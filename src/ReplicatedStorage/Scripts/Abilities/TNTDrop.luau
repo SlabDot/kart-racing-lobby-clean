@@ -274,7 +274,7 @@ return Runtime.compile({
 	Name = "TNT Drop",
 	Icon = "💣",
 	Image = "rbxassetid://74128411656261",
-	Description = "Hurls a bomb far ahead. It blows on impact and YEETs racers.",
+	Description = "Throws a bomb at the racers ahead, exploding on impact and sending them flying.",
 	Cooldown = 15.0,
 	Shape = "trap",
 

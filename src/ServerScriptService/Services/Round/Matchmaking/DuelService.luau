@@ -10,7 +10,7 @@
 	Remotes:
 		DuelChallengeRequest  (C->S) { targetUserId }
 		DuelChallenged        (S->C) { fromUserId, fromName }
-		DuelChallengeResponse (C->S) { fromUserId, accept }
+		DuelChallengeResponse (C->S) { fromUserId, accept, pressed }
 		DuelChallengeResult   (S->C) { state = "sent"|"declined"|"unavailable"|"failed", name }
 ]]
 
@@ -60,6 +60,12 @@ local function isFree(player: Player?): boolean
 	if MatchmakingService.HasTicket(player.UserId) then
 		return false
 	end
+	-- Mid-onboarding, on EITHER side of the challenge: this gate is asked about the challenger and the
+	-- target, so a stranger cannot pull a first-timer out of the beats they are being walked through
+	-- any more than the first-timer can walk out of them.
+	if Import("LobbyGuideService").holdingRace(player) then
+		return false
+	end
 	-- Standing in a pad queue counts as committed too: Zones.isLobbySide is true for Zone.Queue, so
 	-- without this a duel could be accepted out from under a station that is already counting down.
 	return not LobbyQueueService.IsCommitted(player.UserId)
@@ -101,7 +107,9 @@ local function onResponse(player: Player, payload: any)
 
 	local challenger = Players:GetPlayerByUserId(fromId)
 	if payload.accept ~= true then
-		fire(fromId, "DuelChallengeResult", { state = "declined", name = player.DisplayName })
+		if payload.pressed == true then
+			fire(fromId, "DuelChallengeResult", { state = "declined", name = player.DisplayName })
+		end
 		return
 	end
 	if not (challenger and isFree(challenger) and isFree(player)) then

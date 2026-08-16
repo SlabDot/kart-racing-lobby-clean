@@ -43,6 +43,7 @@ local Network = require(Shared.Network)
 local RateLimit = require(Shared.RateLimit)
 local AnalyticsConfig = require(ReplicatedStorage.Config.AnalyticsConfig)
 local PolicyConfig = require(ReplicatedStorage.Config.PolicyConfig)
+local ShopConfig = require(ReplicatedStorage.Config.ShopConfig)
 
 local PURCHASE_RATE = 2
 local GIFT_RATE = 1
@@ -134,7 +135,10 @@ function MonetizationService:Start()
 			itemKind = "product",
 			itemId = productName,
 		})
-		local ok, reason = Products.Prompt(player, productName)
+		local pinned = ShopConfig.productId(productName)
+		local ok, reason = if pinned
+			then Products.PromptById(player, pinned)
+			else Products.Prompt(player, productName)
 		if not ok then
 			Network:FireClient("ShopPaymentFinished", player, false)
 			warn(`[MonetizationService] {reason}`)

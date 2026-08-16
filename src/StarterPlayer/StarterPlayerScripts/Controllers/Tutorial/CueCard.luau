@@ -50,6 +50,8 @@ local caps: { [string]: Cap } = {}
 local live: Cap? = nil
 local liveAction: string? = nil
 local tapMode = false
+-- The caption standing alone on the authored panel, no cap under it: the touch row. See CueCard.words.
+local wordsOnly = false
 local shownAt, hideAt = 0, 0
 local conn: RBXScriptConnection? = nil
 
@@ -105,6 +107,12 @@ end
 
 local function step()
 	local cap = live
+	if wordsOnly then
+		if hideAt > 0 and os.clock() >= hideAt then
+			CueCard.hide()
+		end
+		return
+	end
 	if not cap then
 		return
 	end
@@ -184,8 +192,49 @@ function CueCard.show(action: string, opts: { text: string?, seconds: number?, t
 	return true
 end
 
+-- THE SAME PANEL, WORDS ONLY. A phone has no key to draw, but the sentence is the same sentence, so it
+-- belongs on the same authored art rather than a second one built in code. Both caps stay hidden: a cap
+-- here would mime a press the device cannot take. Unlike show() it does NOT refuse on touch — touch is
+-- who it exists for, and the caller has already sat a Pointer on the control that says WHERE to press.
+function CueCard.words(text: string, seconds: number?): boolean
+	if type(text) ~= "string" or #text == 0 then
+		return false
+	end
+	if not resolve() then
+		return false
+	end
+	local label = caption
+	if not label then
+		return false
+	end
+	if live then
+		(live :: Cap).root.Visible = false
+	end
+	live, liveAction = nil, nil
+	tapMode = false
+	wordsOnly = true
+	local word = label :: TextLabel
+	local frame = cue :: Frame
+
+	local fresh = not frame.Visible or word.Text ~= text
+	word.Text = text
+	word.Visible = true
+	if fresh then
+		frame.Visible = true
+		shownAt = os.clock()
+		UIAnim.popIn(frame)
+	end
+	hideAt = if seconds and seconds > 0 then os.clock() + seconds else 0
+	if not conn then
+		conn = RunService.RenderStepped:Connect(step)
+	end
+	Log.printf("[CueCard] words %q for %ss", text, tostring(seconds or "inf"))
+	return true
+end
+
 function CueCard.hide()
 	hideAt = 0
+	wordsOnly = false
 	if live then
 		local cap = live :: Cap
 		for _, part in cap.parts do

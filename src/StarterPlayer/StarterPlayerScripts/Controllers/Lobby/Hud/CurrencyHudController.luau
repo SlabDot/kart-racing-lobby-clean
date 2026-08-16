@@ -172,7 +172,9 @@ local function bindPill(target: Frame?)
 		UIAnim.bindButton(plusButton, { target = plus })
 		plusButton.Activated:Connect(function()
 			-- Lazy: the shop requires the garage's read helpers, which pull half the lobby in at Init.
-			Import("ShopController").openTab(PACKS_TAB)
+			-- OpenTo, not ShopController.openTab: the old panel stands down wherever the fullscreen art
+			-- ships, so its tab write went nowhere and the + landed on the shop's default shelf.
+			Import("ExclusiveShopController").OpenTo(PACKS_TAB)
 		end)
 	end
 	if repaint then

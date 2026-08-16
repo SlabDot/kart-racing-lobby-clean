@@ -11,6 +11,7 @@
 local RunService = game:GetService("RunService")
 
 local AdminKit = require(script.Parent.AdminKit)
+local AdminVoltPlaces = require(script.Parent.AdminVoltPlaces)
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local VoltDropConfig = Import("Config/VoltDropConfig")
 
@@ -23,7 +24,17 @@ local PARKED = {
 	Songs = "a music picker",
 }
 
-local EVENT_PLACE = "all" -- lobby + training area + every live map; /voltdrop <place> picks one
+-- WHERE the global drop lands. The typed box wins (it takes anything /voltevent does, a map name or
+-- a "lobby+desert" composite included); with it empty the event follows the Volts tab's Place card,
+-- which is the same selection this page used to hardcode to "all".
+local function eventPlace(typed: TextBox?): (string, string)
+	local key, spec = VoltDropConfig.place(typed and typed.Text or nil)
+	if key and spec then
+		return key, spec.Label
+	end
+	local picked = AdminVoltPlaces.current()
+	return picked.key, picked.label
+end
 
 -- The art labels the Events row "~ Other ~" and the number box "Duration (s)", and neither is true:
 -- that row IS the Volt event, and the box is read in MINUTES. An admin hunting for the global drop
@@ -31,10 +42,32 @@ local EVENT_PLACE = "all" -- lobby + training area + every live map; /voltdrop <
 -- rather than left for whoever next opens the design.
 local ROW_HEADER = { from = "~ Other ~", to = "~ Volt event ~" }
 local DURATION_HINT = "Minutes (15)"
+local PLACE_ROW = "EventPlace"
+local PLACE_HINT = "Place (all, lobby, desert, lobby+desert)"
 
 local function boxIn(parent: Instance?, name: string): TextBox?
 	local holder = parent and parent:FindFirstChild(name)
 	return if holder then holder:FindFirstChildWhichIsA("TextBox") else nil
+end
+
+-- A second copy of an authored row, sitting directly under the one it was cloned from. Its labels
+-- come with it, so they are rewritten -- a row reading "Duration (s)" over a place field is worse
+-- than no row at all.
+local function cloneRow(section: Frame, from: string, name: string, label: string): TextBox?
+	local source = section:FindFirstChild(from)
+	if not (source and source:IsA("GuiObject")) then
+		return nil
+	end
+	local copy = source:Clone()
+	copy.Name = name
+	copy.LayoutOrder = source.LayoutOrder
+	for _, node in copy:GetDescendants() do
+		if node:IsA("TextLabel") then
+			node.Text = label
+		end
+	end
+	copy.Parent = section
+	return copy:FindFirstChildWhichIsA("TextBox")
 end
 
 local function relabel(section: Frame)
@@ -54,6 +87,13 @@ function AdminPageGlobal.build(section: Frame, ctx: AdminKit.Ctx)
 	relabel(section)
 	if durationBox then
 		durationBox.PlaceholderText = DURATION_HINT
+	end
+	-- The design ships one number box for the event and no way to aim it. Rather than leave the place
+	-- to a chat command, the row is cloned into a second field -- same art, same layout slot.
+	local placeBox = boxIn(section, PLACE_ROW) or cloneRow(section, "Duration", PLACE_ROW, "Volt place")
+	if placeBox then
+		placeBox.Text = ""
+		placeBox.PlaceholderText = PLACE_HINT
 	end
 
 	if messageBox and send then
@@ -110,9 +150,14 @@ function AdminPageGlobal.build(section: Frame, ctx: AdminKit.Ctx)
 				return
 			end
 			local left = secondsLeft()
-			title.Text = if left > 0
-				then string.format("Volts ON, %dm left", math.ceil(left / 60))
-				else string.format("Start Volts, %dm", armMinutes())
+			if left > 0 then
+				local where = workspace:GetAttribute(VoltDropConfig.Event.Attr)
+				local _, spec = VoltDropConfig.place(if type(where) == "string" then where else nil)
+				title.Text = string.format("%s ON, %dm left", if spec then spec.Label else "Volts", math.ceil(left / 60))
+				return
+			end
+			local _, label = eventPlace(placeBox)
+			title.Text = string.format("Start %s, %dm", label, armMinutes())
 		end
 		paint()
 		ctx.bind(workspace:GetAttributeChangedSignal(VoltDropConfig.Event.Attr):Connect(paint))
@@ -120,6 +165,10 @@ function AdminPageGlobal.build(section: Frame, ctx: AdminKit.Ctx)
 		if durationBox then
 			ctx.bind(durationBox:GetPropertyChangedSignal("Text"):Connect(paint))
 		end
+		if placeBox then
+			ctx.bind(placeBox:GetPropertyChangedSignal("Text"):Connect(paint))
+		end
+		AdminVoltPlaces.onChange("global", paint)
 		local since = 0
 		ctx.bind(RunService.Heartbeat:Connect(function(dt)
 			since += dt
@@ -137,8 +186,9 @@ function AdminPageGlobal.build(section: Frame, ctx: AdminKit.Ctx)
 				return
 			end
 			local minutes = armMinutes()
-			ctx.send({ action = "volts", op = "event", place = EVENT_PLACE, minutes = minutes },
-				string.format("scatter Volts on EVERY server for %dm", minutes))
+			local key, label = eventPlace(placeBox)
+			ctx.send({ action = "volts", op = "event", place = key, minutes = minutes },
+				string.format("scatter Volts at %s on EVERY server for %dm", label, minutes))
 		end))
 	else
 		warn("[AdminPageGlobal] Global section missing Events; the global Volt drop has no button")

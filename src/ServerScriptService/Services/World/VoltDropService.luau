@@ -223,19 +223,36 @@ local function scatterAround(center: Vector3, count: number, min: number, max: n
 	return placed
 end
 
--- The part a place is scattered around. Authored in Studio and never moved, so the hit is cached
--- until the instance leaves the DataModel (a match server has no lobby anchors at all).
-local anchors: { [string]: BasePart } = {}
-local function anchorOf(key: string, spec: Config.Place): BasePart?
+-- The middle of the parts under an instance. Authored places are named FOLDERS as often as they are
+-- parts (the queue pads, the shops), and a folder has no position of its own.
+local function centerOf(inst: Instance): Vector3?
+	if inst:IsA("BasePart") then
+		return inst.Position
+	end
+	local min, max
+	for _, d in inst:GetDescendants() do
+		if d:IsA("BasePart") then
+			min = if min then min:Min(d.Position) else d.Position
+			max = if max then max:Max(d.Position) else d.Position
+		end
+	end
+	return if min and max then (min + max) * 0.5 else nil
+end
+
+-- The instance a place is scattered around. Authored in Studio and never moved, so the hit is cached
+-- until it leaves the DataModel (a match server has no lobby anchors at all).
+local anchors: { [string]: Instance } = {}
+local function anchorOf(key: string, spec: Config.Place): Vector3?
 	local cached = anchors[key]
 	if cached and cached.Parent then
-		return cached
+		return centerOf(cached)
 	end
 	for _, name in spec.Anchors or {} do
 		local found = workspace:FindFirstChild(name, true)
-		if found and found:IsA("BasePart") then
+		local center = if found then centerOf(found) else nil
+		if found and center then
 			anchors[key] = found
-			return found
+			return center
 		end
 	end
 	return nil
@@ -256,7 +273,7 @@ local function mapRootsFor(mapName: string?): { Instance }
 	return out
 end
 
-type Target = { kind: string, zone: string, root: Instance?, anchor: BasePart?, radius: number? }
+type Target = { kind: string, zone: string, root: Instance?, center: Vector3?, radius: number? }
 
 -- Flatten a place into the things to actually scatter on, here, right now. An empty list means the
 -- place doesn't exist on this server (no such map running, no lobby on a match server) — not an error.
@@ -276,9 +293,9 @@ local function targetsOf(key: string, spec: Config.Place, here: Vector3?): { Tar
 		end
 	end
 	if spec.Anchors then
-		local part = anchorOf(key, spec)
-		if part then
-			table.insert(out, { kind = "ring", zone = key, anchor = part, radius = spec.Radius })
+		local center = anchorOf(key, spec)
+		if center then
+			table.insert(out, { kind = "ring", zone = key, center = center, radius = spec.Radius })
 		end
 	end
 	if spec.Here and here then
@@ -317,7 +334,7 @@ local function scatterTarget(target: Target, count: number, min: number, max: nu
 	if target.kind == "map" and target.root then
 		return scatterOnMap(target.root, count, min, max, source, event)
 	end
-	local center = if target.anchor then target.anchor.Position else here
+	local center = target.center or here
 	if not center then
 		return 0
 	end
@@ -655,7 +672,7 @@ function VoltDropService.startEvent(place: string, minutes: number?, count: numb
 	if not (key and spec) then
 		return nil, `no such place '{place}'`
 	end
-	if spec.Here then
+	if Config.usesHere(spec) then
 		return nil, "'here' is a spot on THIS server; a global drop needs a place every server has"
 	end
 	local mins = math.clamp(minutes or Config.Event.DefaultMinutes, 1, Config.Event.MaxMinutes)

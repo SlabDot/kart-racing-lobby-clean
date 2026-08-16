@@ -47,6 +47,10 @@ local KartService = require(game:GetService("ServerScriptService").Services.Kart
 local TutorialService = {}
 
 local IN_TUTORIAL_ATTR = "InTutorial"
+-- BEWARE.CONFIG.SpawnBehind: how far behind the casting CFrame its slab lands. Mirrored rather than
+-- required because the ability is a client-side module and this only needs the one number; if it
+-- moves there, a placed wall lands that far off and the lesson's distances all shift with it.
+local BEWARE_SPAWN_BEHIND = 14
 -- Dev: pretend this session is the tutorial place (see onPlayer). ServerInit reads the same attribute
 -- to stamp Workspace.RaceServer, so the boot screen takes the arrival path too.
 local SIM_ATTR = "Kart_ForceTutorialPlace"
@@ -83,20 +87,30 @@ type Coach = {
 	staged: boolean, -- has the threat fired AT ALL (latched; the stall timeout reads this)
 	stagedAt: number?, -- when it last fired, for stageRepeat
 	-- Has the ability been handed over and pointed at yet? Always true on the opening frame EXCEPT for
-	-- a cueOnEffect lesson, which waits for its threat to land first. `cuedAt` is what the completion
-	-- timeout measures from, so waiting for the threat is not charged to the player's reaction time.
+	-- a STAGED lesson, which waits for its threat first. `cuedAt` is what the completion timeout
+	-- measures from, so waiting for the threat is not charged to the player's reaction time.
 	cued: boolean,
 	cuedAt: number?,
 	-- When the staged beat's slow-mo runs out on its own. Nil means none is live, which is also what
 	-- stops a cast outside a beat from firing the snap-back.
 	slowUntil: number?,
+	-- Last logged answer to "can the threat fire from where the caster is", so the 2Hz poll prints the
+	-- state CHANGES rather than the same line twice a second.
+	stageLog: string?,
+	-- Bumped to retire an approach watcher: a repeat threat starts a new one, and the lesson ending
+	-- has to stop whichever is still walking.
+	watch: number?,
+	-- Where the last staged threat was dropped, so the cue can wait until the player is actually near
+	-- it. The wall is built CLIENT-side (OnActivated runs on clients only), so the server never has the
+	-- part — but it knows where it put it, and a wall does not move.
+	stageMark: Vector3?,
 	-- Reactive hints (runReactions), which run BETWEEN and AFTER lessons: when the live pointer
 	-- retires, and the earliest the next one may go up.
 	hintUntil: number?,
 	nextHintAt: number?,
-	-- Whether the disruptive abilities are currently held off this layer's bots. Tri-state on purpose:
-	-- nil means "never told BotDriver", so the first poll always sends the real answer.
-	withholding: boolean?,
+	-- The set currently held off this layer's bots, as a joined key. Nil means "never told BotDriver",
+	-- so the first poll always sends the real answer.
+	withholdKey: string?,
 	-- A stopped kart: when it stopped, and whether this stop has already spent its one rescue.
 	effectLog: string?,
 	-- The ability a reaction last pointed at, cleared when they press it. Drives the Shielded funnel
@@ -221,30 +235,39 @@ local function heldIn(kart: Instance, slot: number): boolean
 	return kart:GetAttribute("Cd" .. slot .. "Held") == true
 end
 
--- Point an opponent bot at the player so the shield lesson answers something real. Goes through the
--- same forced-victim path bots already use to aim, so no new bot API is needed — and returns false
--- when there is nobody to fire, which is what arms the timeout.
-local function stageThreat(coach: Coach, lesson: any): boolean
+-- WHICH WAY THE PLAYER IS ACTUALLY GOING, which is not where the nose is pointing. `velDirAngle` is
+-- the world-space motion direction: identical to yaw on a straight, and several degrees off it
+-- through a drift, where the kart is sideways and travelling somewhere its bonnet is not aimed.
+--
+-- Everything this file places or measures "ahead" wants the direction of TRAVEL. A wall put down the
+-- yaw axis mid-drift lands off to the side of the road the player is actually taking, and the cone
+-- test rejects the bot they are actually driving toward.
+--
+-- Falls back to yaw: the pose stream carries velDirAngle (Inbound), but a state that has never been
+-- posed into has neither, and BotContact reads it the same way.
+local function travelYaw(st: any): number
+	local a = st.velDirAngle
+	return if type(a) == "number" and a == a then a else st.yaw
+end
+
+-- WHERE THE CASTER IS, before anything is fired. Split from the cast because the DISTANCE is the
+-- decision: a wall dropped too close cannot be jumped, one dropped too far is jumped short of, and
+-- the beat has a way to fix either (see runLessons). Returns the nearest bot that passes the
+-- direction filter at ANY distance, so the caller can tell "nobody there" from "there, but wrong".
+local function findStageBot(coach: Coach, lesson: any, anySide: boolean?, cone: number?): (Instance?, number)
 	local own = matchKartOf(coach.player)
 	local st = own and KartRegistry.stateByModel(own)
 	if not (own and st) then
-		return false
+		return nil, math.huge
 	end
-	-- Sim forward is (-cos, 0, sin) of yaw; the kart's own RightVector convention doesn't apply to
-	-- server state, and Body is frozen here anyway.
-	local fx, fz = -math.cos(st.yaw), math.sin(st.yaw)
+	-- Sim forward is (-cos, 0, sin) of the motion angle; the kart's own RightVector convention doesn't
+	-- apply to server state, and Body is frozen here anyway.
+	local heading = travelYaw(st)
+	local fx, fz = -math.cos(heading), math.sin(heading)
 	local kf = MatchScene.kartsFolder(own:GetAttribute("MatchId"))
 	if not kf then
-		return false
+		return nil, math.huge
 	end
-	-- Close enough that the caster is part of the moment rather than a slow arriving from nowhere. The
-	-- magnet wants a much tighter figure than a rocket: its own reach is 50 studs, and a field strung
-	-- between two karts a stadium apart is a debuff with no author.
-	local range = tonumber(lesson.stageRange) or TutorialConfig.StageRange
-	-- A FLOOR as well as a ceiling, for a threat the player has to be given room to answer: BEWARE's
-	-- slab rises 14 studs off the caster's rear, so a partner sitting on the player's bumper drops a
-	-- wall they can only crash into. Under the floor nothing is staged and stageRepeat tries again.
-	local minRange = tonumber(lesson.stageMinRange) or 0
 	local best, bestDist = nil, math.huge
 	for _, k in kf:GetChildren() do
 		if k:GetAttribute("SimBot") ~= true then
@@ -258,22 +281,27 @@ local function stageThreat(coach: Coach, lesson: any): boolean
 			continue
 		end
 		local dx, dz = bs.position.X - st.position.X, bs.position.Z - st.position.Z
-		-- In FRONT of the player by default: a ROCKET from behind arrives with no warning. A lesson
-		-- whose threat needs no warning opts out (stageAhead = false) — and has to, because the
-		-- beginners profile parks opponents just BEHIND the player (BotConfig enemyGap), so a
-		-- front-only search is waiting for the one place they are told not to be.
-		if lesson.stageAhead ~= false and dx * fx + dz * fz <= 0 then
-			continue
-		end
 		local dist = math.sqrt(dx * dx + dz * dz)
-		if dist >= minRange and dist <= range and dist < bestDist then
+		-- A CONE the player is actually looking down, not a half-plane: 89 degrees off the nose is
+		-- still "ahead" by a dot product, and a threat there is invisible until the corner opens and
+		-- they are already on it. No cone means any direction at all.
+		local wantCone = cone or lesson.stageCone
+		if wantCone and not anySide and dist > 1e-3 then
+			if (dx * fx + dz * fz) / dist <= wantCone then
+				continue
+			end
+		end
+		if dist < bestDist then
 			best, bestDist = k, dist
 		end
 	end
-	if not best then
-		return false -- nobody in the band yet; runLessons retries until StageTimeout
-	end
-	local oid = best:GetAttribute("OwnerUserId")
+	return best, bestDist
+end
+
+-- Tell `bot` to cast at the player. Goes through the same forced-victim path bots already use to aim,
+-- so no new bot API is needed.
+local function fireStage(coach: Coach, lesson: any, bot: Instance, dist: number): boolean
+	local oid = bot:GetAttribute("OwnerUserId")
 	if typeof(oid) ~= "number" then
 		return false
 	end
@@ -282,12 +310,16 @@ local function stageThreat(coach: Coach, lesson: any): boolean
 	-- caster's ram window and its driver-side Apply — neither of which a wall wants skipped.
 	local ctx = if lesson.stageAtPlayer == false then nil else { forcedVictimId = coach.player.UserId }
 	-- forceActivate REFUSES by RETURNING false (unknown ability, no target), so a successful pcall is
-	-- not a fired rocket: taking it for one would disarm both the retry and the stall timeout below.
+	-- not a fired shot: taking it for one would disarm both the retry and the stall timeout.
 	local ok, fired = pcall(function()
 		return (Import("AbilityService").forceActivate(oid, lesson.stageAbility, ctx))
 	end)
+	if ok and fired == true then
+		local bs = KartRegistry.stateByModel(bot)
+		coach.stageMark = if bs then bs.position else nil
+	end
 	Log.printf("[Tutorial] stage %s from %s (%.0f studs) -> %s",
-		tostring(lesson.stageAbility), tostring(best:GetAttribute("BotLabel")), bestDist,
+		tostring(lesson.stageAbility), tostring(bot:GetAttribute("BotLabel")), dist,
 		if ok and fired == true then "FIRED" else ("refused: " .. tostring(fired)))
 	return ok and fired == true
 end
@@ -303,27 +335,33 @@ local function effectOn(kart: Instance, name: string?): boolean
 	return until_ > workspace:GetServerTimeNow()
 end
 
--- TIME SLOWS, and it is the KART that slows. A wall rises 40-odd studs ahead and a rocket closes in
--- about a second: neither is time enough to find a key that has never been pressed. So the player is
--- capped for a moment (the sim applies Effect_SpeedCap on both ends) while the client drops the pitch
--- of the SFX bus, cools the grade and pulls the lens in — a slower kart reads as slower TIME once the
--- sound goes with it.
+-- TIME SLOWS, and it is the KART that slows: Effect_SpeedCap, which the sim applies on both ends,
+-- plus a client-side dressing (SlowMo) that makes a slower kart read as slower TIME. The render clock
+-- is the one thing this may not touch - it slews inside a +-5% warp band against the server, so
+-- scaling dt to fake bullet time would desync the pose stream.
 --
--- The sim's own timebase is the one thing this may not touch: the render clock slews inside a +-5%
--- warp band against the server, so scaling dt to fake bullet time would desync the pose stream.
-local function beginSlowMo(coach: Coach, kart: Instance, spec: any)
-	local fallback = TutorialConfig.SlowMoDefault or {}
-	local factor = tonumber(spec.factor) or fallback.factor or 0.35
-	local seconds = tonumber(spec.seconds) or fallback.seconds or 2.5
-	Effects.speedCap(kart :: Model, factor, seconds)
-	coach.slowUntil = os.clock() + seconds
-	Network:FireClient("TutorialCue", coach.player, { kind = "slowmo", seconds = seconds })
-	Log.printf("[Tutorial] slow-mo %.2fx for %.1fs", factor, seconds)
+-- `focus` is only sent for a threat that STANDS somewhere: the client outlines the nearest prop to it,
+-- which for a missile would grab whatever happened to be parked near the launch.
+local function beginSlowMo(coach: Coach, kart: Instance, lesson: any)
+	local spec = lesson.slowMo
+	if not spec then
+		return
+	end
+	-- ONE WINDOW PER THREAT. It opens on the cast and the cue arrives inside it, so a cue that
+	-- re-opened it would leave the player crawling for a second helping of the same beat.
+	if coach.slowUntil and coach.slowUntil > os.clock() then
+		return
+	end
+	Effects.speedCap(kart :: Model, spec.factor, spec.seconds)
+	coach.slowUntil = os.clock() + spec.seconds
+	Network:FireClient("TutorialCue", coach.player, { kind = "slowmo", seconds = spec.seconds,
+		focus = if lesson.cueAtDistance then coach.stageMark else nil })
+	Log.printf("[Tutorial] slow-mo %.2fx for %.1fs", spec.factor, spec.seconds)
 end
 
--- ...and it SNAPS BACK the moment they answer, which is the payoff of the beat and also a
--- requirement: Jump launches at 85 studs/s against a cap holding the kart near 48, so a hop taken
--- inside the slow would land short of the wall it was meant to clear.
+-- Snaps back the moment they answer (AbilityService.onCast), which is the payoff and also a
+-- requirement: the cap is applied every tick, airborne included, so a hop taken inside the slow is
+-- pinned to the slow speed and lands short of the wall it was meant to clear.
 local function endSlowMo(coach: Coach)
 	if not coach.slowUntil then
 		return
@@ -336,61 +374,331 @@ local function endSlowMo(coach: Coach)
 	Network:FireClient("TutorialCue", coach.player, { kind = "slowmo", seconds = 0 })
 end
 
--- Hand the ability over and point at it. Split out because a deferred lesson (cueOnEffect /
--- cueOnStage) does this LATER than the frame it opens on, and both routes must do exactly the same
--- thing.
---
--- Not merely unlocked: made READY. At GO primeRaceStart puts every slot on its real cooldown (8-24s),
--- and a lesson that says "press this" while the slot still has 20s to run teaches the player that the
--- cue lies. Dropping the lock alone would leave exactly that.
+-- Hand the ability over and point at it. Not merely unlocked: made READY. At GO primeRaceStart puts
+-- every slot on its real cooldown (8-24s), and a lesson that says "press this" while the slot still
+-- has 20s to run teaches the player that the cue lies.
 local function openLesson(coach: Coach, kart: Instance, lesson: any)
-	local Ability = Import("AbilityService")
-	Ability.readyAbility(coach.player, lesson.ability)
+	Import("AbilityService").readyAbility(coach.player, lesson.ability)
 	say(coach.player, { id = "lesson" .. coach.lesson, trigger = "lesson", action = nil,
 		slot = slotOf(kart, lesson.ability), text = lesson.text, duration = 5 })
 	coach.cued = true
 	coach.cuedAt = os.clock()
-	-- After the cue, never before: the slow is the player's reaction window, so it starts when there is
-	-- something to react to rather than while the threat is still being staged.
-	if lesson.slowMo then
-		beginSlowMo(coach, kart, lesson.slowMo)
+	-- ONLY IF THERE IS SOMETHING THERE. A staged lesson that never found a spot to fire from is cued
+	-- anyway rather than hanging the sequence, and slowing time around an empty road is the loudest
+	-- possible way to say the tutorial is broken.
+	if coach.staged or not lesson.stageAbility then
+		beginSlowMo(coach, kart, lesson)
 	end
 	Log.printf("[Tutorial] lesson %d OPEN | ability=%s slot=%s",
 		coach.lesson, tostring(lesson.ability), tostring(slotOf(kart, lesson.ability)))
 end
 
--- Keep the disruptive half of the roster off the field until the player has been taught the answer to
--- it. Driven off the lesson INDEX rather than a timer, so it tracks where the player actually is: a
--- slow first-timer is not magnetised early just because the clock ran on.
+-- Range is not visibility. This is the other half: nothing solid between the player and where the
+-- threat would land. Karts are excluded (a teammate in the way is not cover) and so is the props
+-- folder, where the last attempt's slab may still be standing.
+local function canSee(coach: Coach, target: Vector3): boolean
+	local own = matchKartOf(coach.player)
+	local st = own and KartRegistry.stateByModel(own)
+	if not (own and st) then
+		return false
+	end
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	local ignore: { Instance } = { own }
+	local layer = own:GetAttribute("MatchId")
+	local kf = MatchScene.kartsFolder(layer)
+	if kf then
+		table.insert(ignore, kf)
+	end
+	local props = MatchScene.subFolder(layer, "Props")
+	if props then
+		table.insert(ignore, props)
+	end
+	params.FilterDescendantsInstances = ignore
+	local from = st.position + Vector3.yAxis * 4
+	local to = target + Vector3.yAxis * 4
+	return workspace:Raycast(from, to - from, params) == nil
+end
+
+-- How far the player still is from where the last threat was dropped. The server never sees the wall
+-- - an ability's OnActivated runs on clients only - but it knows where it put it, and a wall does not
+-- move. The mark is the CASTER's spot; BEWARE's slab sits ~14 studs nearer than that.
+local function distanceToMark(coach: Coach): number?
+	local mark = coach.stageMark
+	if not mark then
+		return nil
+	end
+	local own = matchKartOf(coach.player)
+	local st = own and KartRegistry.stateByModel(own)
+	if not st then
+		return nil
+	end
+	local dx, dz = mark.X - st.position.X, mark.Z - st.position.Z
+	return math.sqrt(dx * dx + dz * dz)
+end
+
+local function reachedStageMark(coach: Coach, lesson: any): boolean
+	local want = tonumber(lesson.cueAtDistance)
+	if not want then
+		return true -- nothing to close on: a missile comes to you
+	end
+	local d = distanceToMark(coach)
+	return d ~= nil and d <= want
+end
+
+-- PLACE THE THREAT, rather than wait for a caster to be standing where it would land.
 --
--- Edge-triggered — BotDriver holds the set, and re-sending it every 0.5s poll would be churn for a
--- value that changes twice a race.
--- Teach the abilities one at a time by HOLDING the other two on cooldown. The bar already draws a
--- cooling slot and a press already refuses with "cooldown", so this needs no new UI and no new remote
--- (AbilityService.holdAbility). Only the OTHER two are ever held, which is what keeps the completion
--- test honest: the taught slot's cooldown can then only come from the player pressing it.
+-- This is what the bot-relative version could never do. BEWARE drops its slab off the CASTER's rear,
+-- so the wall's distance is whatever the partner's happens to be -- and the partner's distance is not
+-- ours to choose: BotGovernor holds it at allyGap (~58 studs) and pulls it straight back whenever
+-- anything pushes it out. Boosting it into a far band was a fight with the pacing system, and the
+-- pacing system wins.
+--
+-- So the tutorial names the spot: `dropAhead` studs down the player's own heading, with the ability
+-- still cast BY a bot so the feed, the art and the sound are all the real thing. Two checks stand in
+-- for the band, the cone and the sight test the old path needed, and neither can be gamed by where a
+-- bot happens to be: there has to be GROUND under the spot, and the player has to be able to SEE it.
+local DROP_PROBE_UP, DROP_PROBE_DOWN = 25, 70
+-- Roughly a kart's ride height, so a placed slab sits at the same height off the road that one
+-- dropped by a kart does.
+local DROP_RIDE_HEIGHT = 3
+
+local function dropPlaced(coach: Coach, lesson: any): boolean
+	local own = matchKartOf(coach.player)
+	local st = own and KartRegistry.stateByModel(own)
+	if not (own and st) then
+		return false
+	end
+	-- DOWN THE ROAD THEY ARE TAKING, not the one they are pointing at. Through a drift those are
+	-- different by enough to put the slab off the side of the track.
+	local heading = travelYaw(st)
+	local forward = Vector3.new(-math.cos(heading), 0, math.sin(heading))
+	local ahead = tonumber(lesson.dropAhead) or 100
+	local slabPos = st.position + forward * ahead
+	-- The origin sits PAST the slab by the ability's own spawn offset, since it drops behind itself.
+	local originPos = st.position + forward * (ahead + BEWARE_SPAWN_BEHIND)
+
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	local ignore: { Instance } = { own }
+	local layer = own:GetAttribute("MatchId")
+	local kf = MatchScene.kartsFolder(layer)
+	if kf then
+		table.insert(ignore, kf)
+	end
+	local props = MatchScene.subFolder(layer, "Props")
+	if props then
+		table.insert(ignore, props)
+	end
+	params.FilterDescendantsInstances = ignore
+	-- GROUND UNDER IT. Without this the slab rises out of a ditch, off the lip of a jump, or out of
+	-- thin air over a gap -- and on a corner the spot is simply off the track.
+	local ground = workspace:Raycast(originPos + Vector3.yAxis * DROP_PROBE_UP,
+		Vector3.yAxis * -(DROP_PROBE_UP + DROP_PROBE_DOWN), params)
+	if not ground then
+		return false
+	end
+	if lesson.stageNeedsSight and not canSee(coach, slabPos) then
+		return false
+	end
+
+	-- WHO IT READS AS. The caster's position no longer matters, but the cast still has to come from
+	-- somebody: the feed names them, the art is their skin, and a wall out of nowhere has no author.
+	local caster = (findStageBot(coach, { stageFrom = lesson.stageFrom }, true))
+		or (findStageBot(coach, {}, true))
+	local oid = caster and caster:GetAttribute("OwnerUserId")
+	if typeof(oid) ~= "number" then
+		return false
+	end
+
+	local at = Vector3.new(originPos.X, ground.Position.Y + DROP_RIDE_HEIGHT, originPos.Z)
+	-- RightVector is "behind" to every ability that reads a caster CFrame, and behind this origin is
+	-- back toward the player -- which is exactly where the slab has to land.
+	local dropCF = CFrame.fromMatrix(at, -forward, Vector3.yAxis)
+	local ok, fired = pcall(function()
+		return (Import("AbilityService").forceActivate(oid, lesson.stageAbility, { act = { dropCF = dropCF } }))
+	end)
+	if ok and fired == true then
+		coach.stageMark = slabPos -- the SLAB itself, so every distance below is to the thing they jump
+	end
+	Log.printf("[Tutorial] placed %s %.0f studs ahead (caster %s) -> %s", tostring(lesson.stageAbility),
+		ahead, tostring(caster and caster:GetAttribute("BotLabel")),
+		if ok and fired == true then "DROPPED" else ("refused: " .. tostring(fired)))
+	return ok and fired == true
+end
+
+-- THE APPROACH, walked far faster than the coach polls. This is the one gate where 2Hz is not good
+-- enough: at 138 studs/s the player covers ~69 studs between ticks, so "within 100" would fire
+-- anywhere from 100 down to 30 - the wall-in-your-face bug arriving through sampling.
+--
+-- Three things happen on the way in, in this order:
+--   stageSettle           the cue may not land before the threat has finished ARRIVING. A BEWARE slab
+--                         spends PopupTime rising out of the ground and the cast has to reach the
+--                         client first, so "press jump" can otherwise be on screen while the road
+--                         ahead is still empty - which teaches the cue to be ignored.
+--   cueAtDistance         the key appears
+--   autoAnswerAtDistance  they never pressed and are about to hit it, so the ability is cast FOR
+--                         them. A first-timer bouncing off the thing they were told to jump learns
+--                         nothing from it; the lesson is not ticked (a forced cast leaves no
+--                         cooldown behind) so it comes round again.
+--
+-- Re-armed by a repeat threat; the token retires the older watcher rather than letting two of them
+-- cue the same lesson.
+local function watchApproach(coach: Coach, lesson: any)
+	coach.watch = (coach.watch or 0) + 1
+	local mine = coach.watch
+	local castAt = os.clock()
+	task.spawn(function()
+		local deadline = castAt + TutorialConfig.StageTimeout + (tonumber(lesson.autoAnswerAfter) or 0)
+		while not coach.stop and coach.watch == mine and os.clock() < deadline do
+			local kart = matchKartOf(coach.player)
+			local d = if kart then distanceToMark(coach) else nil
+			if kart and d then
+				local settled = os.clock() - castAt >= (tonumber(lesson.stageSettle) or 0)
+				if not coach.cued and settled and d <= (tonumber(lesson.cueAtDistance) or 0) then
+					openLesson(coach, kart :: Instance, lesson)
+				end
+				-- TWO WAYS TO BE RESCUED, whichever lands first. Distance is the normal one and fires
+				-- about a second and a half after the cue. The CLOCK covers the case distance never
+				-- can: a player who stopped, spun, or drove off the line closes on nothing, and would
+				-- otherwise sit there with a key on screen until the lesson timed out.
+				local rescueAt = tonumber(lesson.autoAnswerAtDistance)
+				local rescueAfter = tonumber(lesson.autoAnswerAfter)
+				local waited = os.clock() - (coach.cuedAt or os.clock())
+				if coach.cued and ((rescueAt and d <= rescueAt) or (rescueAfter and waited >= rescueAfter)) then
+					-- The cap applies airborne too, so it has to come off BEFORE the hop or the jump is
+					-- pinned to the slow speed and drops straight into the wall.
+					endSlowMo(coach)
+					Log.printf("[Tutorial] lesson %d AUTO-ANSWERED at %.0f studs (never pressed)",
+						coach.lesson, d)
+					-- Separately from taught/stalled: this one is "we did it for them", which is the
+					-- number that says whether the beat is teaching or just carrying people.
+					Analytics.custom(coach.player, "TutorialLessonRescued", coach.lesson)
+					task.wait(TutorialConfig.StageWatchInterval)
+					Import("AbilityService").forceActivate(coach.player.UserId, lesson.ability)
+					return
+				end
+			end
+			task.wait(TutorialConfig.StageWatchInterval)
+		end
+	end)
+end
+
+-- ONE POLL OF A BEAT LOOKING FOR ITS MOMENT. Two ways a threat gets staged:
+--
+--   PLACED (dropAhead)   the tutorial names the spot, a bot casts it. For anything that lands where
+--                        the caster is standing -- a wall -- this is the only way the distance can be
+--                        chosen at all, and the distance IS the lesson.
+--   FROM A CASTER        the old way, still right for anything that travels to the player: a missile
+--                        homes, so where it is fired from only has to be somewhere they can see.
+--
+-- The second one carries the band, the cone and the boost, because for it "where the caster is" is
+-- the whole question. See dropPlaced for why a wall could never be staged that way.
+local function fireFromBot(coach: Coach, lesson: any, openFor: number, due: boolean): boolean
+	local relaxed = openFor >= TutorialConfig.StageSetupSeconds
+	local anySide = lesson.stageAheadOptional == true and relaxed
+	-- The cone WIDENS with the setup window rather than switching off. On a twisty map a 20-degree
+	-- window ahead can stay empty for the whole beat, and the reason the cone exists -- they have to
+	-- have seen it coming -- is carried by stageNeedsSight anyway, which never relaxes.
+	local cone = if relaxed and lesson.stageCone
+		then lesson.stageCone * TutorialConfig.StageConeRelax
+		else nil
+	local bot, dist = findStageBot(coach, lesson, anySide, cone)
+	local floor = tonumber(lesson.stageMinRange) or 0
+	local ceiling = tonumber(lesson.stageRange) or TutorialConfig.StageRange
+
+	local where = if not bot then "none" elseif dist < floor then "close"
+		elseif dist > ceiling then "far" else "band"
+	if where == "band" and lesson.stageNeedsSight and not anySide then
+		local bs = bot and KartRegistry.stateByModel(bot)
+		if not (bs and canSee(coach, bs.position)) then
+			where = "blind" -- in range, behind a hill; the nudge keeps trying
+		end
+	end
+
+	-- Nobody on the right side at all - a player who is winning has the partner BEHIND them. Nothing
+	-- can be staged from there, but a boost fixes it, so find someone to push.
+	local nudge = bot
+	if not nudge and lesson.stageLeadBoost then
+		nudge = (findStageBot(coach, lesson, true, nil))
+		if nudge then
+			where = "behind"
+		end
+	end
+
+	if where ~= coach.stageLog then
+		coach.stageLog = where
+		Log.printf("[Tutorial] lesson %d stage: %s (%.0f studs, band %.0f-%.0f)",
+			coach.lesson, where, if bot then dist else -1, floor, ceiling)
+	end
+
+	if bot and due and where == "band" and fireStage(coach, lesson, bot, dist) then
+		return true
+	end
+	-- A boost helps on every side but one: past the ceiling it is the governor's job to bring them
+	-- back, and pushing harder only drives the beat further out of reach.
+	if nudge and lesson.stageLeadBoost and not coach.staged and where ~= "far" then
+		Effects.boost(nudge :: Model, lesson.stageLeadBoost, TutorialConfig.PollInterval * 1.5)
+	end
+	return false
+end
+
+local function runStage(coach: Coach, kart: Instance, lesson: any, openFor: number)
+	local since = os.clock() - (coach.stagedAt or 0)
+	local due = not coach.staged or (lesson.stageRepeat ~= nil and since >= lesson.stageRepeat)
+
+	local fired = if lesson.dropAhead
+		then (due and dropPlaced(coach, lesson))
+		else fireFromBot(coach, lesson, openFor, due)
+	if not fired then
+		return
+	end
+
+	coach.staged = true
+	coach.stagedAt = os.clock()
+	-- TIME DROPS AS THE THREAT LANDS, not as the cue does. The player then watches the slab rise (or
+	-- the missile leave the tube) at a fraction speed, and the key follows once it is actually there.
+	-- Cueing first taught them to read an instruction about an empty road.
+	beginSlowMo(coach, kart, lesson)
+	if lesson.cueAtDistance then
+		watchApproach(coach, lesson)
+	end
+end
+
+-- EVERY ABILITY THE SEQUENCE HAS NOT HANDED OVER YET IS HELD, from the moment the lights go green.
+--
+-- Held rather than left to its own recharge, which is the difference between a locked card and a
+-- lying one: at GO primeRaceStart puts each slot on its real cooldown, so nitro counted down from 18s
+-- and then snapped to ready the instant its lesson opened. A number that is cut short teaches the
+-- player not to read the numbers. A HOLD draws veiled with no countdown at all (AbilitySlots reads
+-- CdNHeld), which is the honest picture of what is happening: locked, then yours.
+--
+-- A staged lesson keeps its own ability held until the threat is actually there, so the release and
+-- the reason to press arrive together.
+--
+-- Topped up as the hold runs down rather than every poll: each call re-stamps a replicated attribute,
+-- and 4 writes a second is churn every client's ability bar has to answer. holdLeft, not the slot's
+-- cooling time -- an ability the player just cast carries its own long recharge, which used to satisfy
+-- this test and leave the lock un-refreshed until it lapsed, turning a locked card back into a
+-- counting one mid-lesson.
+local function holdUntaught(coach: Coach)
+	local Ability = Import("AbilityService")
+	local lesson = TutorialConfig.Lessons[coach.lesson]
+	local released = if coach.cued and lesson then lesson.ability else nil
+	for _, id in TutorialConfig.AllowedAbilities do
+		if id ~= released and Ability.holdLeft(coach.player, id) < TutorialConfig.LessonHold * 0.5 then
+			Ability.holdAbility(coach.player, id, TutorialConfig.LessonHold)
+		end
+	end
+end
+
 local function runLessons(coach: Coach, kart: Instance)
 	local lesson = TutorialConfig.Lessons[coach.lesson]
 	if not lesson or not coach.raceStarted then
 		return
 	end
 	local Ability = Import("AbilityService")
-	-- A DEFERRED lesson holds its OWN ability too, right up until the threat lands — the point of that
-	-- mode is that the answer becomes available at the moment there is something to answer.
-	local deferred = lesson.cueOnEffect ~= nil or lesson.cueOnStage == true
-	local awaitingCue = deferred and coach.lessonOpenedAt ~= nil and not coach.cued
-	for _, other in TutorialConfig.AllowedAbilities do
-		-- Topped up as the HOLD runs down rather than every poll: each call re-stamps a replicated
-		-- attribute, and 4 writes a second is churn every client's ability bar has to answer.
-		--
-		-- holdLeft, not the slot's cooling time: an ability the player just cast carries its own long
-		-- recharge, which used to satisfy this test and leave the lock un-refreshed until it lapsed —
-		-- and a lapsed lock turns a locked card back into a counting one mid-lesson.
-		if (other ~= lesson.ability or awaitingCue)
-			and Ability.holdLeft(coach.player, other) < TutorialConfig.LessonHold * 0.5 then
-			Ability.holdAbility(coach.player, other, TutorialConfig.LessonHold)
-		end
-	end
+	holdUntaught(coach)
 
 	if not coach.lessonOpenedAt then
 		-- The first lesson waits until they are actually driving; the rest follow the one before.
@@ -402,69 +710,44 @@ local function runLessons(coach: Coach, kart: Instance)
 		end
 		coach.lessonOpenedAt = os.clock()
 		coach.staged = not lesson.stageAbility
-		coach.stagedAt = nil
+		coach.stagedAt, coach.stageMark, coach.stageLog = nil, nil, nil
 		coach.cued = false
-		-- A deferred lesson opens SILENTLY: no cue, and the ability stays locked. It stages its threat
-		-- first and waits — for the effect to land (cueOnEffect) or for the cast to leave the bot
-		-- (cueOnStage) — because "press this" means nothing until there is something to press it
-		-- about, and an answer raised before anything happened answers nothing the player ever saw.
-		if not deferred then
+		-- A staged lesson opens SILENTLY and keeps its ability locked; runStage does the cueing once
+		-- the threat is in the world. "Press this" means nothing until there is something to press it
+		-- about, and an answer raised before that answers nothing the player ever saw.
+		if not lesson.stageAbility then
 			openLesson(coach, kart, lesson)
 		end
 		return -- never test for completion on the frame it opened: the release above reads as ready
 	end
 
-	-- Keep trying to stage until an opponent is actually in range.
-	--
-	-- And with stageRepeat, keep DOING it: the threat re-fires on that cadence for as long as the
-	-- lesson goes unanswered. One cast is a single chance at something that is over in seconds — a
-	-- wall that sinks back underground, a rocket that has already gone past — and a player who
-	-- reached for the key a moment late pressed it against nothing: the lesson ticked as taught,
-	-- having taught nothing. The alternative was lengthening the ability itself, which would retune a
-	-- live ability for every race in the game to fix one lesson.
-	--
-	-- `staged` stays latched once it has fired even once, because the stall timeout below asks "did
-	-- this threat ever happen" — resetting it per repeat would read as never having fired at all.
+	local openFor = os.clock() - coach.lessonOpenedAt
 	if lesson.stageAbility then
-		local since = os.clock() - (coach.stagedAt or 0)
-		local due = not coach.staged or (lesson.stageRepeat ~= nil and since >= lesson.stageRepeat)
-		if due and stageThreat(coach, lesson) then
-			coach.staged = true
-			coach.stagedAt = os.clock()
-			-- A REPEAT is a new threat, so it gets a new window to answer it in. Without this the
-			-- second wall arrives at full speed, which is the one the player is least ready for.
-			if coach.cued and lesson.slowMo then
-				beginSlowMo(coach, kart, lesson.slowMo)
-			end
-		end
+		-- Keeps firing on stageRepeat for as long as the lesson goes unanswered. One cast is one
+		-- chance at something that is over in seconds, and a player who reached for the key a moment
+		-- late pressed it against nothing: the lesson ticked as taught, having taught nothing.
+		runStage(coach, kart, lesson, openFor)
 	end
 
 	local slot = slotOf(kart, lesson.ability)
-	local openFor = os.clock() - coach.lessonOpenedAt
 
 	-- THE DEFERRED CUE. Nothing below runs until the lesson has actually been given: while the
 	-- ability is still held, its slot IS on a cooldown (that is what a hold is), so the completion
 	-- test below would read the hold as a cast and tick the lesson before it was ever taught.
+	--
+	-- watchApproach normally gets here first, at a much finer interval. This is its backstop, and the
+	-- way out when the threat never comes at all.
 	if not coach.cued then
-		if effectOn(kart, lesson.cueOnEffect) then
-			openLesson(coach, kart, lesson)
-		elseif lesson.cueOnStage and coach.staged then
-			-- The threat is in the world NOW — a wall standing across the road, a missile in the air.
-			-- Same poll as the cast above, so the cue and the thing it is about arrive together.
-			openLesson(coach, kart, lesson)
-		elseif openFor > TutorialConfig.StageTimeout then
-			-- The threat never landed — nobody in range the whole time, or an ability that refused.
-			-- Teach it anyway rather than hold the sequence (and the other two abilities) hostage to a
-			-- moment that is not coming.
+		if (coach.staged and reachedStageMark(coach, lesson)) or openFor > TutorialConfig.StageTimeout then
 			openLesson(coach, kart, lesson)
 		end
 		return
 	end
 
 	local used = slot ~= nil and coolingIn(kart, slot)
-	-- Time the player has had SINCE being told, not since the lesson opened: a cueOnEffect lesson
-	-- spends its opening seconds waiting for the threat, and charging that to their reaction time is
-	-- how a lesson times out on a player who did nothing wrong.
+	-- Time the player has had SINCE being told, not since the lesson opened: a staged lesson spends
+	-- its opening seconds arranging the threat, and charging that to their reaction time is how a
+	-- lesson times out on a player who did nothing wrong.
 	local answerFor = os.clock() - (coach.cuedAt or coach.lessonOpenedAt)
 	-- Three ways a lesson can never complete on its own, and every one has to time out rather than
 	-- hang the sequence -- a hung lesson holds the other two abilities for the rest of the race: a
@@ -477,19 +760,27 @@ local function runLessons(coach: Coach, kart: Instance)
 	end
 
 	-- The one line that says whether a lesson TAUGHT anything: `used` means they pressed it, `stalled`
-	-- means it ran out of patience. A run of stalls is why the drift cue never gets its turn.
+	-- means it ran out of patience.
 	Log.printf("[Tutorial] lesson %d END | %s (ability=%s, %.1fs since cue)",
 		coach.lesson, if used then "used" else "STALLED", tostring(lesson.ability), answerFor)
 	if used then
 		coach.taught += 1
 	end
+	-- WHICH LESSON LOSES THEM. A custom event and not a funnel step, because a player can reach the
+	-- flag having answered none of them -- as steps these would read as 100% for everyone who
+	-- finished. The value is the lesson index, so the three are one event to read rather than three
+	-- to line up.
+	Analytics.custom(coach.player, if used then "TutorialLessonTaught" else "TutorialLessonStalled",
+		coach.lesson)
 	-- A stall leaves the slow running with nothing left to answer; a cast has usually ended it already
-	-- (the onCast snap-back) and this is idempotent.
+	-- (the onCast snap-back) and this is idempotent. The watcher token retires any approach still
+	-- walking toward a threat this lesson no longer owns.
 	endSlowMo(coach)
+	coach.watch = (coach.watch or 0) + 1
 	coach.lesson += 1
 	coach.lessonOpenedAt = nil
 	coach.nextLessonAt = os.clock() + TutorialConfig.LessonGap
-	coach.staged, coach.stagedAt = false, nil
+	coach.staged, coach.stagedAt, coach.stageMark, coach.stageLog = false, nil, nil, nil
 	coach.cued, coach.cuedAt = false, nil
 	if TutorialConfig.Lessons[coach.lesson] then
 		return
@@ -521,10 +812,6 @@ end
 -- the pose stream, where "off the road" would be a new query that can disagree with the sim.
 
 local function applyWithheld(coach: Coach, kart: Instance)
-	local ids = TutorialConfig.WithheldBotAbilities
-	if not ids or #ids == 0 then
-		return
-	end
 	local layer = kart:GetAttribute("MatchId")
 	if type(layer) ~= "string" then
 		return
@@ -537,13 +824,31 @@ local function applyWithheld(coach: Coach, kart: Instance)
 	local slot = if type(answer) == "string" then slotOf(kart, answer) else nil
 	local answerReady = slot ~= nil and not coolingIn(kart, slot)
 	local hold = coach.lesson < (TutorialConfig.WithholdUntilLesson or 0) or not answerReady
-	if coach.withholding == hold then
+
+	-- THE BANNED SET IS NEVER RELEASED. A wall is the one thing on this grid that BLOCKS rather than
+	-- hits, and the whole jump lesson is a measured distance to one — so a partner dropping its own
+	-- BEWARE off its rear bumper, 40 studs up the road, is not a hazard the tutorial can coach around.
+	-- It also arrives through none of the staging: no range band, no approach watcher, no slow-mo.
+	-- The lesson's own cast goes through forceActivate, which this gate does not touch.
+	local set: { string } = {}
+	for _, id in TutorialConfig.BotBannedAbilities or {} do
+		table.insert(set, id)
+	end
+	if hold then
+		for _, id in TutorialConfig.WithheldBotAbilities or {} do
+			table.insert(set, id)
+		end
+	end
+	-- Edge-triggered on the SET, not on the gate: with a permanent half, `hold` alone stopped
+	-- describing what the bots are actually holding.
+	local key = table.concat(set, ",")
+	if coach.withholdKey == key then
 		return
 	end
-	coach.withholding = hold
-	Import("BotDriver").withholdAbilities(layer, if hold then ids else nil)
-	Log.printf("[Tutorial] bot abilities %s | %s ready=%s lesson=%d",
-		if hold then "WITHHELD" else "released", tostring(answer), tostring(answerReady), coach.lesson)
+	coach.withholdKey = key
+	Import("BotDriver").withholdAbilities(layer, if #set > 0 then set else nil)
+	Log.printf("[Tutorial] bots may not cast {%s} | %s ready=%s lesson=%d",
+		key, tostring(answer), tostring(answerReady), coach.lesson)
 end
 
 local function runStuck(coach: Coach, kart: Instance, st: any)
@@ -599,6 +904,13 @@ end
 
 -- Drop a reactive pointer. Kept separate because two things retire one — its own hold expiring, and
 -- the lesson runner taking the pointer back — and both have to leave the client in the same state.
+-- Take down whatever is on screen, whoever raised it. There is ONE pointer, so this is also how a
+-- lesson cue comes down -- unlike clearHint, which deliberately refuses to touch a live lesson.
+local function clearCue(coach: Coach)
+	coach.hintUntil = nil
+	Network:FireClient("TutorialCue", coach.player, { kind = "cue", clearHud = true, text = "" })
+end
+
 local function clearHint(coach: Coach)
 	if not coach.hintUntil then
 		return
@@ -763,6 +1075,12 @@ local function poll(coach: Coach)
 		-- the ability picker and left the client to sit on it. Parked is the true "you are on the start
 		-- grid" moment. The client still gates on phase; this just stops lying to it.
 		if parked and not coach.sawParked then
+			-- LOCK THE BAR ON THE GRID, not at GO. primeRaceStart stamps every slot with its real
+			-- recharge the instant the lights change and this coach polls at 2Hz, so locking on the GO
+			-- edge still left the card counting 23s down for up to half a second first. With the hold
+			-- already in place, primeRaceStart publishes the slot as HELD and no number is ever drawn.
+			-- Nothing is castable while parked anyway.
+			holdUntaught(coach)
 			fire(coach, "grid")
 			Analytics.funnel(player, "Tutorial", "Countdown")
 		end
@@ -775,6 +1093,9 @@ local function poll(coach: Coach)
 		if not parked and (coach.sawParked or missedTheGrid) then
 			coach.raceStarted = true
 			coach.raceStartedAt = os.clock()
+			-- Backstop for a coach that attached after the grid (missedTheGrid); the lock is normally
+			-- already in place from the countdown.
+			holdUntaught(coach)
 			fire(coach, "go")
 			Analytics.funnel(player, "Tutorial", "Go")
 		end
@@ -885,6 +1206,7 @@ function TutorialService.complete(player: Player)
 	setProfile(player, "Completed", true)
 	Analytics.funnel(player, "Tutorial", "Finished")
 	Analytics.onboarding(player, "FirstRaceFinish")
+	Import("BadgeService").evaluate(player)
 	-- Hand straight over to the lobby beats. Started here rather than left to the next join because an
 	-- in-lobby tutorial never teleports: the player is already standing in the lobby it guides them
 	-- around, and PlayerAdded fired long before they were Completed.
@@ -1069,6 +1391,17 @@ local function validateConfig()
 		allowed[id] = true
 	end
 
+	-- A staged ability the bots are NOT banned from is one they can also drop on the player by
+	-- themselves, arriving through none of the range/approach work the lesson does.
+	local banned: { [string]: boolean } = {}
+	for _, id in TutorialConfig.BotBannedAbilities or {} do
+		banned[id] = true
+		if not AbilityConfigs.get(id) then
+			warn(string.format("[TutorialService] BotBannedAbilities lists %q, which is not an ability"
+				.. " — nothing is being held back under that name", tostring(id)))
+		end
+	end
+
 	for i, lesson in TutorialConfig.Lessons do
 		if not allowed[lesson.ability] then
 			warn(string.format("[TutorialService] lesson %d teaches %q, which is not in AllowedAbilities"
@@ -1080,14 +1413,31 @@ local function validateConfig()
 		end
 		-- A deferred cue with nothing to defer TO spends its whole StageTimeout silent with the ability
 		-- locked, then opens anyway: a lesson that looks broken for 12s and then works.
-		if (lesson.cueOnStage or lesson.cueOnEffect) and not lesson.stageAbility then
-			warn(string.format("[TutorialService] lesson %d waits for a threat but stages none — it is"
-				.. " silent until StageTimeout and then cues anyway", i))
+		if (lesson.cueAtDistance or lesson.autoAnswerAtDistance) and not lesson.stageAbility then
+			warn(string.format("[TutorialService] lesson %d measures a distance to a threat it never"
+				.. " stages — it is silent until StageTimeout and then cues anyway", i))
 		end
 		if lesson.stageMinRange and lesson.stageRange and lesson.stageMinRange >= lesson.stageRange then
 			warn(string.format("[TutorialService] lesson %d has stageMinRange %.0f at or past stageRange"
 				.. " %.0f — the band is empty, so nothing can ever be staged",
 				i, lesson.stageMinRange, lesson.stageRange))
+		end
+		if lesson.cueAtDistance and lesson.stageAbility and not banned[lesson.stageAbility] then
+			warn(string.format("[TutorialService] lesson %d measures the approach to a staged %s, but the"
+				.. " bots may still cast it themselves — those copies arrive at any range, with no cue",
+				i, tostring(lesson.stageAbility)))
+		end
+		-- THE BEAT MUST PLAY IN ORDER: dropped, then cued, then rescued, each with road left over.
+		if lesson.cueAtDistance and lesson.stageMinRange and lesson.stageMinRange <= lesson.cueAtDistance then
+			warn(string.format("[TutorialService] lesson %d may drop its threat at %.0f studs, at or"
+				.. " inside the %.0f where it cues — the key can land before the threat has arrived",
+				i, lesson.stageMinRange, lesson.cueAtDistance))
+		end
+		if lesson.autoAnswerAtDistance and lesson.cueAtDistance
+			and lesson.autoAnswerAtDistance >= lesson.cueAtDistance then
+			warn(string.format("[TutorialService] lesson %d rescues at %.0f studs but only cues at %.0f —"
+				.. " the ability is cast for them before they are ever asked to press it",
+				i, lesson.autoAnswerAtDistance, lesson.cueAtDistance))
 		end
 	end
 
@@ -1150,8 +1500,18 @@ local function validateConfig()
 	end
 
 	-- The race has to be long enough for the sequence it is running (see docs/tutorial.md).
+	-- The STAGING WAIT counts too, and used to be left out: a staged lesson can spend its whole
+	-- StageTimeout looking for a shot before the answer clock even starts, so the honest worst case is
+	-- that wait plus the answer window plus the gap, per lesson. Left out, this read 81s for a
+	-- sequence that can genuinely take 117 -- and the lesson that never opens leaves its two held
+	-- abilities locked for the rest of the race.
 	local budget = TutorialConfig.FirstLessonDelay
-		+ #TutorialConfig.Lessons * ((TutorialConfig.LessonTimeout or TutorialConfig.LessonHold) + TutorialConfig.LessonGap)
+	for _, lesson in TutorialConfig.Lessons do
+		budget += (TutorialConfig.LessonTimeout or TutorialConfig.LessonHold) + TutorialConfig.LessonGap
+		if lesson.stageAbility then
+			budget += TutorialConfig.StageTimeout
+		end
+	end
 	local mode = MatchModes.byId(TutorialConfig.ModeId)
 	local duration = mode and mode.duration
 	if type(duration) == "number" and budget > duration then
@@ -1169,14 +1529,24 @@ function TutorialService:Start()
 	-- reach it — so this is the player answering the beat, and time comes back on the keystroke rather
 	-- than half a poll later. Gated on the LIVE lesson's ability so nothing else can end the window;
 	-- during a lesson the other two are held anyway, which makes that gate free.
+	-- THE KEYSTROKE IS THE ANSWER, and everything that was asking for it comes down on it. onCast fires
+	-- for a real player cast only -- bots and the staged force-casts never reach it.
+	--
+	-- Off the press rather than off the poll that notices the cooldown: at 2Hz the card went on
+	-- pulsing and the key cap went on miming for up to half a second after they had already done it,
+	-- and a prompt that outlives the thing it asked for reads as a prompt that is not listening.
 	Import("AbilityService").onCast(function(player: Player, abilityId: string)
 		local coach = coaches[player]
-		if not (coach and coach.slowUntil) then
+		if not coach then
 			return
 		end
 		local lesson = TutorialConfig.Lessons[coach.lesson]
-		if lesson and lesson.ability == abilityId then
+		if coach.cued and lesson and lesson.ability == abilityId then
 			endSlowMo(coach)
+			clearCue(coach)
+		elseif coach.awaitingAnswer == abilityId then
+			-- A reactive hint pointing at the same card: they answered that too.
+			clearCue(coach)
 		end
 	end)
 	for _, p in Players:GetPlayers() do

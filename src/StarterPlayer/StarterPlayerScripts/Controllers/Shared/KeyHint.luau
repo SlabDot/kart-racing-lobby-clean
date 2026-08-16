@@ -17,6 +17,12 @@
 	and ALWAYS on touch, which has no keys at all. A phone's answer is the on-screen button it already
 	draws, and only the caller knows how to point at that.
 
+	    KeyHint.words("TAP to move forward", 5)   -- the sentence, no caps: the touch half of a cue
+
+	`words` is that fallback's other half. The cap is the only part of a cue a phone cannot show; the
+	sentence beside it still applies, and dropping it left a touch player with a pulsing pedal and
+	nothing saying what it was for.
+
 	On a gamepad a cap wears the pad's OWN button artwork (PadHint), not a letter: "R2" is a DualSense
 	trigger and an Xbox pad prints RT on the same button.
 
@@ -111,11 +117,27 @@ local CAPTION_GAP = 0.2 -- to the left of the caps, in cap widths: near enough t
 local CAPTION_WIDTH = 1.5
 local CAPTION_HEIGHT = 0.42
 
+-- ...and the same label carrying a whole sentence on its own (KeyHint.words). Wider and taller,
+-- because there are no caps beside it to be read as one unit with.
+local WORDS_WIDTH_FRAC = 0.8 -- of the viewport
+local WORDS_HEIGHT = 0.55 -- in cap heights
+-- ON A PHONE it goes UP, not where a cap row would sit. 0.62 is mid-screen on a desktop and lands in
+-- the driving pad on a handset — over the joystick, the ability rack, the thing the sentence is
+-- telling them to press. A phone is also a small screen read at arm's length, so the line gets a
+-- backing plate to lift it off the road and a text ceiling so it never eats the middle of the screen.
+local WORDS_Y_TOUCH = 0.2
+local WORDS_WIDTH_TOUCH = 0.86
+local WORDS_TEXT_MAX = 34
+local PLATE_PAD = 0.55 -- of the line's height, split across both sides
+local PLATE_FADE = 0.35
+
 type Cap = { shell: Frame, face: Frame, label: TextLabel, art: ImageLabel, ripple: Frame, edge: UIStroke }
 
 local gui: ScreenGui? = nil
 local row: Frame? = nil
 local caption: TextLabel? = nil
+local plate: Frame? = nil -- behind a words row only; a caption beside caps needs no backing
+local textCap: UITextSizeConstraint? = nil
 local caps: { Cap } = {}
 local capActions: { string } = {} -- parallel to `caps`: which action each one draws
 -- ...and whether that cap is teaching a LET GO rather than a hold. Both mechanics this exists for are
@@ -135,6 +157,8 @@ local tapMode = false
 -- asking for it again, and the player presses a second time looking for the acknowledgement.
 local dismissOnPress = false
 local inputConn: RBXScriptConnection? = nil
+-- Is the caption standing alone, with no caps under it? The touch row; see KeyHint.words.
+local wordsOnly = false
 -- A SECOND step, swapped in once every cap in the current row is genuinely held. This is how a combo
 -- is taught one key at a time: the gas on its own, then the gas plus the handbrake once the gas is
 -- actually down. Driven off the same live input the caps already mirror, so "they are doing it" and
@@ -346,6 +370,20 @@ local function build()
 	layout.SortOrder = Enum.SortOrder.LayoutOrder
 	layout.Parent = strip
 
+	local backing = Instance.new("Frame")
+	backing.Name = "WordsPlate"
+	backing.AnchorPoint = Vector2.new(0.5, 0.5)
+	backing.BackgroundColor3 = SHADOW
+	backing.BackgroundTransparency = PLATE_FADE
+	backing.BorderSizePixel = 0
+	backing.Active = false
+	backing.Visible = false
+	backing.ZIndex = 198
+	backing.Parent = screen
+	local plateRound = Instance.new("UICorner")
+	plateRound.CornerRadius = UDim.new(0.35, 0)
+	plateRound.Parent = backing
+
 	-- A SIBLING of the row, not a child: the row is measured by a UIListLayout, so a label inside it
 	-- would be laid out as another cap.
 	local word = Instance.new("TextLabel")
@@ -366,8 +404,11 @@ local function build()
 	edge.Thickness = 2
 	edge.Transparency = 0.35
 	edge.Parent = word
+	local cap = Instance.new("UITextSizeConstraint")
+	cap.MaxTextSize = WORDS_TEXT_MAX
+	cap.Parent = word
 
-	gui, row, caption = screen, strip, word
+	gui, row, caption, plate, textCap = screen, strip, word, backing, cap
 end
 
 -- GROUPS. A caller passes a flat action ("drift"), or a list, and any ENTRY in that list may itself
@@ -455,6 +496,9 @@ local function setActions(groups: { { string } }, release: { [string]: boolean }
 end
 
 local function relabel()
+	if wordsOnly then
+		return -- a words row has no glyph to re-resolve, and the touch check below would take it down
+	end
 	local device = InputMode.bindDevice()
 	if device == "touch" or InputMode.isTouchDevice() then
 		KeyHint.hide() -- a phone appeared mid-cue; see show() for why a cap is the wrong answer there
@@ -479,7 +523,57 @@ local function relabel()
 	end
 end
 
+local function viewport(): Vector2
+	local camera = workspace.CurrentCamera
+	return if camera then camera.ViewportSize else Vector2.new(1280, 720)
+end
+
+local function capSide(vp: Vector2): number
+	return math.clamp(math.min(vp.X, vp.Y) * SIZE_FRAC, SIZE_MIN, SIZE_MAX)
+end
+
+-- The caption on its own, centred where the row would have been — except on a phone, where that spot
+-- is the driving pad and the line goes up over the road instead (see WORDS_Y_TOUCH).
+local function stepWords()
+	local word = caption
+	if not (word and word.Visible) then
+		return
+	end
+	if hideAt > 0 and os.clock() >= hideAt then
+		KeyHint.hide()
+		return
+	end
+	local vp = viewport()
+	local side = capSide(vp)
+	local touch = InputMode.isTouchDevice()
+	local width = vp.X * (if touch then WORDS_WIDTH_TOUCH else WORDS_WIDTH_FRAC)
+	local height = math.max(side * WORDS_HEIGHT, vp.Y * 0.07)
+	local centerY = vp.Y * (if touch then WORDS_Y_TOUCH else ANCHOR.Y)
+	word.AnchorPoint = Vector2.new(0.5, 0.5)
+	word.TextXAlignment = Enum.TextXAlignment.Center
+	word.TextWrapped = true
+	word.Size = UDim2.fromOffset(width, height)
+	word.Position = UDim2.fromOffset(vp.X * ANCHOR.X, centerY)
+	if textCap then
+		(textCap :: UITextSizeConstraint).MaxTextSize =
+			if touch then math.clamp(vp.Y * 0.055, 16, WORDS_TEXT_MAX) else WORDS_TEXT_MAX
+	end
+	if plate then
+		local backing = plate :: Frame
+		-- Hugs the line rather than the label: a fixed plate as wide as the label is a bar across the
+		-- road, and the sentences here run from two words to six.
+		local pad = height * PLATE_PAD
+		backing.Size = UDim2.fromOffset(math.min(width + pad, word.TextBounds.X + pad * 2), height + pad)
+		backing.Position = UDim2.fromOffset(vp.X * ANCHOR.X, centerY)
+		backing.Visible = true
+	end
+end
+
 local function step()
+	if wordsOnly then
+		stepWords()
+		return
+	end
 	local strip = row
 	if not (strip and strip.Visible) then
 		return
@@ -489,9 +583,8 @@ local function step()
 		KeyHint.hide()
 		return
 	end
-	local camera = workspace.CurrentCamera
-	local vp = if camera then camera.ViewportSize else Vector2.new(1280, 720)
-	local side = math.clamp(math.min(vp.X, vp.Y) * SIZE_FRAC, SIZE_MIN, SIZE_MAX)
+	local vp = viewport()
+	local side = capSide(vp)
 	local gap = side * GAP_FRAC
 	-- Width has to count the JOINERS as well as the caps: a row sized for caps alone clips its own
 	-- last key the moment a "/" appears between two of them.
@@ -504,8 +597,17 @@ local function step()
 	local centerX, centerY = vp.X * ANCHOR.X, vp.Y * ANCHOR.Y
 	local shift = side * (CAPTION_WIDTH + CAPTION_GAP) / 2
 	strip.Position = UDim2.fromOffset(centerX + shift, centerY)
+	if plate then
+		(plate :: Frame).Visible = false -- backing belongs to a words row; beside caps it is a slab
+	end
+	if textCap then
+		(textCap :: UITextSizeConstraint).MaxTextSize = math.max(side, WORDS_TEXT_MAX)
+	end
 	if caption then
 		local word = caption :: TextLabel
+		word.AnchorPoint = Vector2.new(1, 0.5) -- back from the centred words row, if it drew last
+		word.TextXAlignment = Enum.TextXAlignment.Right
+		word.TextWrapped = false
 		word.Size = UDim2.fromOffset(side * CAPTION_WIDTH, side * CAPTION_HEIGHT)
 		word.Position = UDim2.fromOffset(centerX + shift - width / 2 - side * CAPTION_GAP, centerY)
 	end
@@ -589,6 +691,7 @@ end
 local function showRow(a: string | { any }, seconds: number?, releaseList: { string }?,
 	nextStep: { actions: any, release: { string }? }?, tap: boolean?): boolean
 	tapMode = tap == true
+	wordsOnly = false
 	-- Only a PRESS row is answered by a keystroke. A hold row's keystroke is the START of what it is
 	-- teaching, and it has its own ending: the release caps, or the next step in `pending`.
 	dismissOnPress = tapMode
@@ -618,7 +721,7 @@ local function showRow(a: string | { any }, seconds: number?, releaseList: { str
 	-- Replaces any step queued by an earlier cue: a new instruction cancels the old one's follow-up.
 	pending = if nextStep and nextStep.actions then nextStep else nil
 	if not gui or not (gui :: ScreenGui).Parent then
-		gui, row, caption = nil, nil, nil
+		gui, row, caption, plate, textCap = nil, nil, nil, nil, nil
 		table.clear(caps)
 		table.clear(capActions)
 		table.clear(capRelease)
@@ -704,6 +807,53 @@ function KeyHint.press(a: string | { any }, seconds: number?): boolean
 	return showRow(a, seconds, nil, nil, true)
 end
 
+-- WORDS, no caps. What is left of a cue on a device with no key to draw: the caller has already sat a
+-- Pointer on the button (that is the "press this"), and this is the line that says what pressing it
+-- does. Unlike show/press it does NOT refuse on touch — touch is who it exists for.
+function KeyHint.words(text: string, seconds: number?): boolean
+	if type(text) ~= "string" or #text == 0 then
+		return false
+	end
+	if not gui or not (gui :: ScreenGui).Parent then
+		gui, row, caption, plate, textCap = nil, nil, nil, nil, nil
+		table.clear(caps)
+		table.clear(capActions)
+		table.clear(capRelease)
+		table.clear(joiners)
+		signature = ""
+		build()
+	end
+	local word = caption
+	if not word then
+		Log.printf("[KeyHint] words REFUSED: no PlayerGui to build into")
+		return false
+	end
+	wordsOnly = true
+	tapMode = false
+	dismissOnPress = false
+	pending = nil
+	if row then
+		(row :: Frame).Visible = false
+	end
+	local fresh = not word.Visible or word.Text ~= text
+	word.Text = text
+	word.Visible = true
+	if fresh then
+		shownAt = os.clock()
+		UIAnim.popIn(word)
+		if plate then
+			UIAnim.popIn(plate :: Frame)
+		end
+	end
+	Log.printf("[KeyHint] words SHOWN as %q for %ss", text, tostring(seconds or "inf"))
+	hideAt = if seconds and seconds > 0 then os.clock() + seconds else 0
+	step()
+	if not conn then
+		conn = RunService.RenderStepped:Connect(step)
+	end
+	return true
+end
+
 -- The press curve, for a cap this module does not own. The tutorial's authored cue (Tutorial/CueCard)
 -- mimes the same press on authored art, and the shape IS the instruction — two copies of these
 -- timings would drift apart and teach a hold on one screen and a tap on the other.
@@ -715,6 +865,7 @@ function KeyHint.hide()
 	hideAt = 0
 	pending = nil
 	dismissOnPress = false
+	wordsOnly = false
 	if inputConn then
 		inputConn:Disconnect()
 		inputConn = nil
@@ -724,6 +875,9 @@ function KeyHint.hide()
 	end
 	if caption then
 		(caption :: TextLabel).Visible = false
+	end
+	if plate then
+		(plate :: Frame).Visible = false
 	end
 	if conn then
 		conn:Disconnect()

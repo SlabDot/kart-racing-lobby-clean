@@ -288,7 +288,7 @@ return Runtime.compile({
 	Name = "Jump",
 	Icon = "⤴️",
 	Image = "rbxassetid://130879402622384",
-	Description = "A spring-loaded pogo hop over bumps and short walls.",
+	Description = "Launches your kart into the air, letting you jump over bumps, obstacles, and short walls.",
 	Cooldown = CONFIG.Cooldown,
 	Shape = "self",
 

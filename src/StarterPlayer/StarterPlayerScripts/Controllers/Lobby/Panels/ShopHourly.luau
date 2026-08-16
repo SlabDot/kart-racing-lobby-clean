@@ -263,9 +263,21 @@ local function paintPrice(card: Card)
 	elseif volts then
 		label.Text = Money.comma(offer.volts)
 	else
-		label.Text = Money.robux(offer.robux)
+		-- The storefront's price is what the prompt will actually charge; the offer carries
+		-- PriceConfig's authored guess, which stands in only until the storefront lands.
+		label.Text = Money.robux(Monetization.robuxFor(offer.kind, offer.id) or offer.robux)
 	end
 end
+
+-- Subscribed at module scope, not in bind(): bind runs again on every rebind and a per-bind connection
+-- would stack. A republish only moves the digits, so this repaints rather than rebuilds.
+Monetization.onStorefront(function()
+	for _, row in rows do
+		for _, card in row.cards do
+			paintPrice(card)
+		end
+	end
+end)
 
 -- Through the SHARED painter (RarityPaint), so a Legendary here is the same Legendary as on a garage
 -- tile and in the ability bar: a dark body with the tier blooming through it, the ramp on the rim and
@@ -621,13 +633,12 @@ end
 local function bindCard(frame: GuiObject, rowShelf: string, slot: number): Card
 	local buy = frame:FindFirstChild("Buy")
 	local icon = frame:FindFirstChild("Icon")
-	-- The two rows author their buy chip DIFFERENTLY, and both shapes have to work. On the skin cards
-	-- `Buy` is a frame holding a `Main` button; on the spray cards `Buy` IS the button, with the price
-	-- and icon as its own children. Asking only for `Main` bound nothing on the sprays -- no handler, no
-	-- press, no log, which is exactly what "clicking does nothing" looks like.
-	--
-	-- Everything else is searched DEEP, so re-nesting the art doesn't silently kill the row again.
-	local hit = if buy and buy:IsA("GuiButton") then buy else buy and buy:FindFirstChild("Main", true)
+	-- THE WHOLE CARD IS THE BUTTON, as it is on the bundles. A card is one offer told over the entire
+	-- tile — the art, the name, the rarity — so pointing anywhere on it and getting nothing back reads
+	-- as a dead tile, and the chip is a small target on a phone. The overlay sits above every authored
+	-- descendant, so the `Buy` chip stops receiving input and stays what it always was: the price plate.
+	-- It also means an OWNED card still answers (its chip is hidden — see paint), with "Already yours".
+	local hit = UIAnim.cardHit(frame)
 	local plate = buy and (buy:FindFirstChild("Background", true) or buy)
 	local card: Card = {
 		frame = frame,
@@ -651,21 +662,30 @@ local function bindCard(frame: GuiObject, rowShelf: string, slot: number): Card
 	;(card :: any).row = rowShelf
 	;(card :: any).slot = slot
 
-	if card.button then
-		UIAnim.bindButton(card.button, {
-			target = frame,
-			hover = CARD_MOTION.hover,
-			press = CARD_MOTION.press,
-			wobble = CARD_MOTION.wobble,
-			lights = if card.buyGlow then { card.buyGlow } else nil,
-		})
-		card.button.Activated:Connect(function()
-			pressCard(card)
-		end)
-	else
-		-- Said out loud, because the failure is invisible otherwise: the card draws, prices and greys
-		-- correctly and simply cannot be pressed.
-		warn(`[ShopHourly] {frame:GetFullName()} has no buy button; that card cannot be bought`)
+	-- Everything the card owns reacts at once, the way a bundle does: the tile scales, the chip pops with
+	-- it, and any glow it ships flares — the chip's, and the card-level halo where the art has one.
+	local lights: { GuiObject } = {}
+	if card.glow then
+		table.insert(lights, card.glow)
+	end
+	if card.buyGlow then
+		table.insert(lights, card.buyGlow)
+	end
+	UIAnim.bindButton(hit, {
+		target = frame,
+		hover = CARD_MOTION.hover,
+		press = CARD_MOTION.press,
+		wobble = CARD_MOTION.wobble,
+		card = card.buy,
+		lights = if #lights > 0 then lights else nil,
+	})
+	hit.Activated:Connect(function()
+		pressCard(card)
+	end)
+	if not buy then
+		-- Said out loud, because the failure is quiet otherwise: the card is still pressable, but there
+		-- is nowhere to draw what it costs.
+		warn(`[ShopHourly] {frame:GetFullName()} has no Buy chip; that card shows no price`)
 	end
 	return card
 end

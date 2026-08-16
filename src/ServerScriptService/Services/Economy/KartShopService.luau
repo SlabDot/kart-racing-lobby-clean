@@ -1,13 +1,13 @@
 --@title: KartShopService
 --[[@description:
 	Server side of the Kart showcase. Buy a locked kart (deduct Coins → grant kart) and buy/equip
-	skins. Skins are owned GLOBALLY (one unlock → usable on any kart) and can be bought with Coins
-	OR dropped from crates (InventoryService calls GrantSkin). Kart equip itself stays on the
-	existing KartEquipRequest (KartService).
+	skins. A PAINT is held per kart, the same as one out of a crate or a quest; a MODEL skin is held
+	globally and equipped per kart. Both can also be dropped from crates (InventoryService calls
+	GrantSkin). Kart equip itself stays on the existing KartEquipRequest (KartService).
 
 	Remotes:
 		KartBuyRequest            (C->S) kartId
-		KartSkinBuyRequest        (C->S) skinId            (paint; deduct Coins → grant globally)
+		KartSkinBuyRequest        (C->S) kartId, skinId    (paint; deduct Coins → unlock on that kart)
 		KartModelSkinBuyRequest   (C->S) kartId, skinId    (model swap; needs the kart owned)
 		KartSkinEquipRequest      (C->S) kartId, skinId   (paint recolour; "Default" = original)
 		KartModelSkinEquipRequest (C->S) kartId, skinId   (model swap; "Default" = the kart's own model)
@@ -257,13 +257,13 @@ function KartShopService.ownsKart(player: Player, kartId: string): boolean
 	return false
 end
 
--- A paint is held one of two ways, and the entry format is the difference: a BARE id is global (bought,
--- or dropped from a crate — wearable on every kart), while "<kartId>:<skinId>" is that kart alone (a
--- quest ladder pays out in these).
+-- A paint is held one of two ways, and the entry format is the difference: "<kartId>:<skinId>" is that
+-- kart alone — what every door that sells or pays out a paint now writes — while a BARE id is the whole
+-- garage, kept for the Robux catalogue and for profiles from before the buy was scoped.
 --
 -- The two questions callers ask are different, so the argument picks one. Omit `kartId` for "do they own
--- this outright?" — what the buy/grant doors want, since holding it on one kart must not block earning it
--- everywhere. Pass one for "can they wear it HERE?", which is the equip door.
+-- this outright?", which is what the Robux door wants — holding it on one kart must not block buying it
+-- everywhere. Pass one for "is it theirs HERE?": the equip door, and the per-kart buy.
 function KartShopService.ownsSkin(player: Player, skinId: string, kartId: string?): boolean
 	local owned = DataService:Get(player, "OwnedKartSkins")
 	if type(owned) ~= "table" then
@@ -335,9 +335,10 @@ end
 -- Grant a skin. `source` is an AnalyticsConfig.RewardSource -- a free unlock is still economy inflow.
 -- Returns true if it was newly granted.
 --
--- `kartId` scopes it to ONE kart (`"<kartId>:<skinId>"`), which is what a crate and a quest ladder pay
--- out; omit it for the outright unlock the shop sells. Already holding it globally makes a scoped
--- grant a duplicate -- ownsSkin answers that -- so buying a spray can never be undone by rolling one.
+-- `kartId` scopes it to ONE kart (`"<kartId>:<skinId>"`), which is what a crate, a quest ladder and the
+-- hourly card pay out; omit it for the outright unlock the Robux catalogue and admin grants hand over.
+-- Already holding it globally makes a scoped grant a duplicate -- ownsSkin answers that -- so an outright
+-- unlock can never be undone by rolling one.
 function KartShopService.GrantSkin(player: Player, skinId: string, source: string?, kartId: string?): boolean
 	if not KartShopConfig.skinById(skinId) then
 		return false
@@ -445,9 +446,11 @@ local function buyKart(player: Player, kartId: string)
 	reply(player, "buyKart", true, kartId)
 end
 
--- Buy a paint skin with Coins (global unlock, usable on any kart). Skins can ALSO drop from crates
--- (GrantSkin); this is the currency path, mirroring buyKart.
-local function buySkin(player: Player, skinId: string)
+-- Buy a paint skin with Coins, ON ONE KART -- the kart the garage was showing when the button was
+-- pressed. Every other way in (crate roll, quest ladder, hourly card) already unlocks a paint for a
+-- single kart, and a Volts buy that unlocked it for the whole garage at the same tier price made the
+-- other three the expensive route. Owning that kart is NOT required, for the reason buyModelSkin gives.
+local function buySkin(player: Player, kartId: string, skinId: string)
 	if not DataService:GetProfile(player) then
 		return reply(player, "buySkin", false, skinId, "no-profile")
 	end
@@ -455,7 +458,12 @@ local function buySkin(player: Player, skinId: string)
 	if not skin then
 		return reply(player, "buySkin", false, skinId, "unknown")
 	end
-	if KartShopService.ownsSkin(player, skinId) then
+	-- The catalogue roster, not KartConfigs: the stat preset "Default" and the admin shells answer to
+	-- KartConfigs.exists, and scoping a paint to one of those writes an entry nothing can ever wear.
+	if not table.find(CatalogKinds.Kinds.Karts.ids(), kartId) then
+		return reply(player, "buySkin", false, skinId, "unknown-kart")
+	end
+	if KartShopService.ownsSkin(player, skinId, kartId) then
 		return reply(player, "buySkin", false, skinId, "owned")
 	end
 	-- PRICED means sellable, which is the same rule the Robux door enforces (Catalog.canBuy). Without
@@ -495,7 +503,7 @@ local function buySkin(player: Player, skinId: string)
 	logPurchase(player, AnalyticsConfig.RewardKind.KartSkin, skinId, price, AnalyticsConfig.Transaction.SkinPurchase)
 	DataService:Update(player, "OwnedKartSkins", function(list)
 		list = if type(list) == "table" then table.clone(list) else {}
-		table.insert(list, skinId)
+		table.insert(list, `{kartId}:{skinId}`)
 		return list
 	end)
 	Import("ChatAnnounce").bought(player, "Paints", skinId)
@@ -694,9 +702,9 @@ function KartShopService:Start()
 			buyKart(player, kartId)
 		end
 	end)
-	Network.OnServerEvent("KartSkinBuyRequest"):Connect(function(player, skinId)
-		if type(skinId) == "string" and buyLimit:CheckRate(player) then
-			buySkin(player, skinId)
+	Network.OnServerEvent("KartSkinBuyRequest"):Connect(function(player, kartId, skinId)
+		if type(kartId) == "string" and type(skinId) == "string" and buyLimit:CheckRate(player) then
+			buySkin(player, kartId, skinId)
 		end
 	end)
 	Network.OnServerEvent("KartModelSkinBuyRequest"):Connect(function(player, kartId, skinId)

@@ -180,6 +180,11 @@ function Catalog.canBuy(player: Player, kind: string, id: string): (boolean, str
 	return true, nil
 end
 
+function Catalog.owns(player: Player, kind: string, id: string): boolean
+	local verbs = Catalog.Kinds[kind]
+	return verbs ~= nil and verbs.owns(player, id)
+end
+
 -- Hand it over. False means the player already had it -- the caller pays that back rather than
 -- taking Robux for nothing.
 --

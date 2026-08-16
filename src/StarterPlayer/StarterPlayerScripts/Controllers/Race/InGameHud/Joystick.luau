@@ -7,9 +7,12 @@
 	coasts, pulled down brakes/reverses — so the whole kart is one thumb and only Drift stays a button.
 	The sim's throttle is a FLAG, not a pedal, so Y is three zones rather than a continuous power curve.
 	TouchControls owns which mode is active; this just drives the widget.
+	Joystick.demo(direction) rides a ghost knob out of the centre on a loop — the tutorial's cue for an
+	action the stick swallowed, where there is no button to point at and no key to draw.
 ]]
 
 local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
 
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
@@ -194,6 +197,115 @@ function Joystick.mount(ctx: any)
 		end
 	end)
 	recenter(true)
+end
+
+-- The widget itself, for anything that has to POINT at it rather than name a key (the tutorial on a
+-- phone). nil unless the stick is actually up.
+function Joystick.control(): GuiObject?
+	return if active and frame and frame.Visible then frame else nil
+end
+
+-- THE STICK MIMING ITSELF. A click cursor sat on a joystick is the wrong instruction twice over: it
+-- says tap where the answer is a drag, and it says nothing about WHICH WAY. So a ghost knob rides out
+-- of the centre the way the player's thumb should go, over and over, and the shape of that travel is
+-- the whole lesson. Same reasoning as KeyHint's caps: a first-timer copies the animation.
+local DEMO_OFFSET = { up = Vector2.new(0, -1), down = Vector2.new(0, 1), left = Vector2.new(-1, 0),
+	right = Vector2.new(1, 0) }
+local DEMO_REACH = 0.42 -- of the base, in scale: past the throttle zone, short of the rim
+local DEMO_OUT, DEMO_HOLD, DEMO_BACK, DEMO_REST = 0.45, 0.55, 0.25, 0.4
+local DEMO_CYCLE = DEMO_OUT + DEMO_HOLD + DEMO_BACK + DEMO_REST
+local DEMO_GHOST = 0.45 -- transparency at full reach; it fades out of the real knob and back into it
+-- IT DOES NOT GIVE UP ON THE FIRST TOUCH. A first-timer grabs the stick, wiggles it, lets go — and a
+-- demo that ended on that touch leaves them with nothing to copy at the moment they look back down.
+-- So the ghost only STANDS ASIDE while a thumb is on the stick (two knobs on one base is noise) and
+-- picks the loop back up from centre on release. The window is what ends it.
+local DEMO_MIN, DEMO_MAX = 3, 5
+
+-- Direction is a compass word, not an action: this module knows nothing about throttle or steering.
+-- Returns a stop function, or nil when there is no stick on screen to demonstrate on.
+function Joystick.demo(direction: string, seconds: number?): (() -> ())?
+	local dir = DEMO_OFFSET[direction]
+	if not (dir and base and knob and Joystick.control()) then
+		return nil
+	end
+	local realKnob = knob :: GuiObject
+	-- A CanvasGroup so ONE transparency fades the whole clone, whatever the art inside it is. Fading a
+	-- cloned tree property by property means remembering every authored value and putting them all back.
+	local ghost = Instance.new("CanvasGroup")
+	ghost.Name = "DemoKnob"
+	ghost.AnchorPoint = Vector2.new(0.5, 0.5) -- positioned by its centre, like the knob it stands in for
+	ghost.Size = realKnob.Size
+	ghost.BackgroundTransparency = 1
+	ghost.Active = false
+	ghost.ZIndex = realKnob.ZIndex + 1
+	ghost.Parent = realKnob.Parent
+
+	local art = realKnob:Clone()
+	art.Name = "Art"
+	art.AnchorPoint = Vector2.new(0.5, 0.5)
+	art.Position = UDim2.fromScale(0.5, 0.5)
+	art.Size = UDim2.fromScale(1, 1)
+	art.Active = false
+	for _, d in art:GetDescendants() do
+		if d:IsA("GuiButton") then
+			d:Destroy()
+		end
+	end
+	art.Parent = ghost
+
+	local started = os.clock()
+	local endsAt = started + math.clamp(seconds or DEMO_MIN, DEMO_MIN, DEMO_MAX)
+	local cycleFrom = started -- reset on every release, so the loop always restarts from centre
+	local conn: RBXScriptConnection? = nil
+	local stopped = false
+	local function stop()
+		if stopped then
+			return
+		end
+		stopped = true
+		if conn then
+			conn:Disconnect()
+			conn = nil
+		end
+		ghost:Destroy()
+	end
+	conn = RunService.RenderStepped:Connect(function()
+		local now = os.clock()
+		if stopped or not Joystick.control() then
+			stop()
+			return
+		end
+		if now >= endsAt then
+			stop()
+			return
+		end
+		-- A thumb is on the stick: stand aside rather than swing a second knob under it, and be ready to
+		-- start the loop over the moment they let go.
+		if dragging or mouseDrag then
+			ghost.Visible = false
+			cycleFrom = now
+			return
+		end
+		ghost.Visible = true
+		local c = (now - cycleFrom) % DEMO_CYCLE
+		local reach
+		if c < DEMO_OUT then
+			local p = c / DEMO_OUT
+			reach = p * p * (3 - 2 * p)
+		elseif c < DEMO_OUT + DEMO_HOLD then
+			reach = 1
+		elseif c < DEMO_OUT + DEMO_HOLD + DEMO_BACK then
+			local p = 1 - (c - DEMO_OUT - DEMO_HOLD) / DEMO_BACK
+			reach = p * p * (3 - 2 * p)
+		else
+			reach = 0
+		end
+		ghost.Position = UDim2.fromScale(0.5 + dir.X * DEMO_REACH * reach, 0.5 + dir.Y * DEMO_REACH * reach)
+		-- Solid where it leaves, faint where it lands: the ghost reads as the knob's own travel rather
+		-- than a second knob sitting on the pad.
+		ghost.GroupTransparency = DEMO_GHOST * reach
+	end)
+	return stop
 end
 
 -- TouchControls flips this when the steer mode / kart presence / device changes.

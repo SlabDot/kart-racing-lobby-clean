@@ -231,11 +231,18 @@ return Runtime.compile({
 
 	Steps = {},
 
-	OnActivated = function(ownerId: number, _abilityId: string, kartModel: Model?)
+	OnActivated = function(ownerId: number, _abilityId: string, kartModel: Model?, ctx: any)
 		local kart = Karts.onActivatedSetup(ownerId, kartModel)
 		if not kart then return end
 
-		local cf = Karts.getCFrame(kart)
+		-- A PLACED drop: the caller names where the slab goes instead of it coming off the caster's own
+		-- rear. Same convention as a kart CFrame -- RightVector is the "behind" direction -- so every
+		-- line below is unchanged. Only the tutorial sends one (act.dropCF), because a lesson that has
+		-- to wait for a bot to be standing in exactly the right place waits forever.
+		local act = if typeof(ctx) == "table" then ctx.act else nil
+		local placed = if typeof(act) == "table" and typeof(act.dropCF) == "CFrame" then act.dropCF else nil
+
+		local cf = placed or Karts.getCFrame(kart)
 		if not cf then return end
 		local behind = cf.RightVector
 		local behindFlat = Vector3.new(behind.X, 0, behind.Z)

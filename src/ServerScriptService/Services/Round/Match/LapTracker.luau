@@ -74,8 +74,10 @@ local NODE_FILL_MAX = 12
 -- driving there, and billing that as travel is what used to desync lap counting permanently. Detected
 -- here off world displacement (NOT road progress -- a shortcut covers road fast while covering studs
 -- normally, so a progress-based test punishes exactly the line we want to allow). A detected jump
--- re-seeds the tracker without marking nodes or counting a crossing, so it is worth nothing and costs
--- nothing. Horizontal only, matching RoadPath: a void fall must not read as a teleport, its rescue must.
+-- re-seeds the tracker without marking any nodes, so it is worth nothing -- but the seam crossing is
+-- still tested, because a rescue near the line lands on the node just PAST it and dropping the test
+-- there costs the racer the lap they already drove.
+-- Horizontal only, matching RoadPath: a void fall must not read as a teleport, its rescue must.
 local TELEPORT_SLOP = 1.5
 local TELEPORT_MIN_STUDS = 40
 
@@ -137,6 +139,11 @@ type RacerState = {
 	visited: { [number]: boolean }?, -- nodes touched since the last counted lap
 	visitedCount: number?,
 	offTrackSince: number?,
+	-- Set when a reposition drops the racer back BEHIND a seam they have already banked. The next
+	-- forward crossing is that same seam a second time, so it is consumed silently rather than run
+	-- through the gate, which would reject it (the lap's nodes were cleared when it was credited) and
+	-- toast a skip warning at someone who just got rescued.
+	seamDebt: boolean?,
 	dbgSection: number?, -- last logged quarter-of-lap (0..3), so section changes print once
 }
 
@@ -286,6 +293,39 @@ function LapTracker.new(mapName: string, gameLogic: Instance?, lapPart: BasePart
 		announceLap(state)
 	end
 
+	-- A forward seam crossing on the node path, put through the earned-lap gate. `note` names the path
+	-- it arrived on so the console trace distinguishes a driven crossing from a repositioned one.
+	local function creditCrossing(state: RacerState, now: number, curRel: number, nodes: number, note: string)
+		if state.seamDebt then
+			state.seamDebt = nil
+			lapLog("%s re-crossed the line they were rescued back over — lap %d already banked",
+				state.name, state.lap)
+			return
+		end
+		local needed = math.ceil(nodes * LAP_NODE_FRACTION)
+		local hit = state.visitedCount or 0
+		if now - state.lastLapAt < (mapConfig and mapConfig.MinLapTime or 0) then
+			lapLog("%s crossed the line too soon after lap %d — ignored", state.name, state.lap)
+			return
+		end
+		if hit < needed then
+			lapLog("%s lap REJECTED: only %d/%d nodes visited (need %d)", state.name, hit, nodes, needed)
+			if now - state.lastRejectAt > 2 then
+				state.lastRejectAt = now
+				send("LapRejected", { userId = state.userId })
+			end
+			return
+		end
+		state.lap += 1
+		state.lastLapAt = now
+		state.nextCp = 1 -- re-arm the checkpoint log for the new lap
+		state.misses = 0
+		clearVisited(state)
+		state.progress = state.lap * nodes + curRel
+		lapLog("%s ✓ COMPLETED lap %d (%d/%d nodes visited%s)", state.name, state.lap, hit, nodes, note)
+		announceLap(state)
+	end
+
 	local function advance(pos: { [number]: Vector3 })
 		local n = #checkpoints
 		local now = os.clock()
@@ -349,18 +389,31 @@ function LapTracker.new(mapName: string, gameLogic: Instance?, lapPart: BasePart
 				local step = loopDelta(curS, state.prevS, nodes)
 
 				-- Moved further than the kart could have driven: something repositioned it. Re-seed and
-				-- charge nothing either way -- no nodes marked, no crossing tested.
+				-- mark no nodes -- the jump bought no road.
 				local dxw, dzw = p.X - state.prevPos.X, p.Z - state.prevPos.Z
 				local worldStep = math.sqrt(dxw * dxw + dzw * dzw)
 				local teleportStuds = math.max(
 					KartRegistry.plausibleTopSpeed(state.userId) * dt * TELEPORT_SLOP,
 					TELEPORT_MIN_STUDS)
 				if worldStep > teleportStuds then
-					lapLog("%s repositioned %.0f studs (>%.0f) — re-seeding, no lap credit",
+					lapLog("%s repositioned %.0f studs (>%.0f) — re-seeding",
 						state.name, worldStep, teleportStuds)
+					-- The crossing IS still tested. A rescue anchors to the nearest road node, and near the
+					-- line the nearest node is often the one just PAST it, so a fall in the last few studs of
+					-- a lap lands the racer over their own seam. Dropping the test there ate the lap they had
+					-- already driven and made them run the whole thing again. Withholding the node marks is
+					-- what keeps this honest: the gate below still demands LAP_NODE_FRACTION of the chain
+					-- visited on the road, which a jump can never supply.
+					local jumpedSeam = step >= 0 and curRel < prevRel
+					local fellBackOverSeam = step < 0 and curRel > prevRel
 					state.prevS = curS
 					state.prevPos = p
 					state.progress = state.lap * nodes + curRel
+					if jumpedSeam then
+						creditCrossing(state, now, curRel, nodes, ", repositioned over the line")
+					elseif fellBackOverSeam and state.lap > 0 then
+						state.seamDebt = true
+					end
 					continue
 				end
 
@@ -381,28 +434,8 @@ function LapTracker.new(mapName: string, gameLogic: Instance?, lapPart: BasePart
 
 				-- Forward crossing of the seam: travelling forward, the seam-relative coordinate climbs and
 				-- wraps back to ~0 as it passes. Reversing over the line steps it backward and counts nothing.
-				local crossed = step >= 0 and curRel < prevRel
-				if crossed then
-					local needed = math.ceil(nodes * LAP_NODE_FRACTION)
-					local hit = state.visitedCount or 0
-					if now - state.lastLapAt < (mapConfig and mapConfig.MinLapTime or 0) then
-						lapLog("%s crossed the line too soon after lap %d — ignored", state.name, state.lap)
-					elseif hit < needed then
-						lapLog("%s lap REJECTED: only %d/%d nodes visited (need %d)", state.name, hit, nodes, needed)
-						if now - state.lastRejectAt > 2 then
-							state.lastRejectAt = now
-							send("LapRejected", { userId = state.userId })
-						end
-					else
-						state.lap += 1
-						state.lastLapAt = now
-						state.nextCp = 1 -- re-arm the checkpoint log for the new lap
-						state.misses = 0
-						clearVisited(state)
-						state.progress = state.lap * nodes + curRel
-						lapLog("%s ✓ COMPLETED lap %d (%d/%d nodes visited)", state.name, state.lap, hit, nodes)
-						announceLap(state)
-					end
+				if step >= 0 and curRel < prevRel then
+					creditCrossing(state, now, curRel, nodes, "")
 				end
 				continue
 			end

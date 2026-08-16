@@ -214,7 +214,6 @@ function KartController:Init()
 	AbilitySlotState.start()
 	AnnounceBanner.attach()
 	MobileHud.attach()
-	MenuManager.attachLauncher() -- the "☰" menu button (touch entry point for every menu)
 
 	-- Start-line gate: RoundService toggles KartDriveEnable to hold/release the driver around GO.
 	task.spawn(function()

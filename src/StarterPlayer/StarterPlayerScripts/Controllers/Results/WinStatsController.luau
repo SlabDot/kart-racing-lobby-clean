@@ -198,7 +198,7 @@ local function fillCard(entry: any)
 		return
 	end
 	setText(c:FindFirstChild("DisplayName"), DisplayName.clip(player.DisplayName))
-	setText(c:FindFirstChild("Username"), `@{DisplayName.clipUser(player.Name)}`)
+	setText(c:FindFirstChild("Username"), DisplayName.clipUser(player.Name))
 	setPair(pathTo(c, "Level", "Level"), tostring(PlayerData.level()))
 
 	local head = c:FindFirstChild("PlayerImage", true) :: ImageLabel?

@@ -5,8 +5,8 @@
 	items -- their ascending order, display colour and whether they animate (Mythic cycles a
 	rainbow), plus the gradients that re-hue an authored card to an accent colour. Used by the
 	garage stand LEDs, showcase badge, roster ordering, ability HUD. The palettes themselves are
-	authored as UIGradients in ReplicatedStorage.Assets.Gradients and read into TierRamp; CardArt (the
-	ability card) is derived from that.
+	authored as UIGradients in ReplicatedStorage.Assets: Gradients holds the tier ramp (read into
+	TierRamp), DeepGradients the dark card body (read into CardArt).
 ]]
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -154,24 +154,35 @@ local function ramp(rotation: number, stops: { RampStop }): Ramp
 	return { color = ColorSequence.new(keypoints), rotation = rotation, cycle = cycle }
 end
 
--- The authored sheet: ReplicatedStorage.Assets.Gradients, one UIGradient per ramp below, named for it.
+-- Two authored sheets under ReplicatedStorage.Assets, one UIGradient per tier in each, named for it:
+--   Gradients      the tier RAMP -- full brightness, what a word or a rim wears.
+--   DeepGradients  the CARD BODY -- the same tier taken down to a dark bloom between two blacks.
 -- Editing a palette means dragging its stops in Studio's gradient editor, not retyping float triples
--- here. Missing or unnamed gradients fall through to the transcribed stops, which stay the fallback so
--- the sheet is never load-bearing for boot.
-local SHEET = ReplicatedStorage:FindFirstChild("Assets")
-SHEET = SHEET and SHEET:FindFirstChild("Gradients")
+-- here. A missing or unnamed gradient falls through to the derivation below, which stays the fallback
+-- so neither sheet is load-bearing for boot.
+local ASSETS = ReplicatedStorage:FindFirstChild("Assets")
+local SHEET = ASSETS and ASSETS:FindFirstChild("Gradients")
+local DEEP_SHEET = ASSETS and ASSETS:FindFirstChild("DeepGradients")
+
+local function authoredGradient(sheet: Instance?, name: string): UIGradient?
+	local gradient = sheet and sheet:FindFirstChild(name)
+	if gradient and gradient:IsA("UIGradient") then
+		return gradient
+	end
+	return nil
+end
 
 local function authored(name: string): Ramp?
-	local gradient = SHEET and SHEET:FindFirstChild(name)
-	if not (gradient and gradient:IsA("UIGradient")) then
+	local gradient = authoredGradient(SHEET, name)
+	if not gradient then
 		return nil
 	end
-	local keypoints = (gradient :: UIGradient).Color.Keypoints
+	local keypoints = gradient.Color.Keypoints
 	local cycle: { Color3 } = table.create(#keypoints)
 	for i, keypoint in keypoints do
 		cycle[i] = keypoint.Value
 	end
-	return { color = (gradient :: UIGradient).Color, rotation = (gradient :: UIGradient).Rotation, cycle = cycle }
+	return { color = gradient.Color, rotation = gradient.Rotation, cycle = cycle }
 end
 
 local function sheetRamp(name: string, rotation: number, stops: { RampStop }): Ramp
@@ -256,21 +267,25 @@ local BODY_MID = 0.576923072
 -- it, so it shows the tier as a dark bloom between two blacks; at ramp brightness it drowns them.
 local BODY_DEPTH = 0.57
 
--- The ability card, built from the ramp above rather than from a second hand-transcribed sheet: the
--- card, the tier word and the crate plate then cannot drift apart, because there is one palette. `rim`
--- doubles as the halo -- Main's stroke and the Glow image take the same gradient.
--- The body's bloom is the ramp's LAST stop, not its middle: the two top tiers alternate colour/BLACK,
--- so their midpoint is black and would leave a Mythic card with no tier in it at all.
+-- The ability card. `rim` doubles as the halo -- Main's stroke and the Glow image take the same
+-- gradient -- and is always the ramp itself, so a card's edge and the tier word beside it cannot drift.
+-- The BODY comes off DeepGradients when that sheet has the tier, and is otherwise derived from the ramp
+-- so a tier added to one sheet still renders before it is drawn into the other. The derivation's bloom
+-- is the ramp's LAST stop, not its middle: the two top tiers alternate colour/BLACK, so their midpoint
+-- is black and would leave a Mythic card with no tier in it at all.
 local function fromRamp(rarity: string): CardArt
 	local ramp = RarityConfig.tierRamp(rarity)
 	local lit = ramp.cycle[#ramp.cycle]
+	local deep = authoredGradient(DEEP_SHEET, rarity)
 	return {
-		body = ColorSequence.new({
-			ColorSequenceKeypoint.new(0, BLACK),
-			ColorSequenceKeypoint.new(BODY_MID, Color3.new(lit.R * BODY_DEPTH, lit.G * BODY_DEPTH, lit.B * BODY_DEPTH)),
-			ColorSequenceKeypoint.new(1, BLACK),
-		}),
-		bodyRotation = RarityConfig.CARD_ROTATION,
+		body = if deep
+			then deep.Color
+			else ColorSequence.new({
+				ColorSequenceKeypoint.new(0, BLACK),
+				ColorSequenceKeypoint.new(BODY_MID, Color3.new(lit.R * BODY_DEPTH, lit.G * BODY_DEPTH, lit.B * BODY_DEPTH)),
+				ColorSequenceKeypoint.new(1, BLACK),
+			}),
+		bodyRotation = if deep then deep.Rotation else RarityConfig.CARD_ROTATION,
 		rim = ramp.color,
 		rimRotation = RarityConfig.CARD_ROTATION,
 	}

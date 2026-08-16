@@ -215,6 +215,54 @@ local SHAKE = table.freeze({
 
 local BIND_NAME = "KartCameraStep"
 
+-- Settings > Camera speed: one multiplier over every swing the rig makes toward where it should be
+-- looking, so it DIVIDES those taus (the yaw chase, the look-behind flip, the free-look recentre) and
+-- touches nothing else. Absent (or a bad value) = 1, the tuned feel.
+local CAMERA_SPEED_PREF = "Setting_CameraSpeed"
+local SPEED_MIN = 0.5
+local SPEED_MAX = 3
+local cameraSpeed = 1
+
+local function readCameraSpeed()
+	local v = Players.LocalPlayer:GetAttribute(CAMERA_SPEED_PREF)
+	cameraSpeed = if typeof(v) == "number" and v > 0 then math.clamp(v, SPEED_MIN, SPEED_MAX) else 1
+end
+
+readCameraSpeed()
+Players.LocalPlayer:GetAttributeChangedSignal(CAMERA_SPEED_PREF):Connect(readCameraSpeed)
+
+-- Settings > Camera height: studs added to wherever the rig would otherwise sit. Applied with the
+-- per-skin bonus, i.e. after the size reframe and the speed swing, so the player's choice is the same
+-- lift on every kart and at every speed.
+--
+-- The floor is relaxed while the player is asking to go DOWN: MIN_HEIGHT_OVER_KART is the automatic
+-- stack's safety margin, and at speed heightTarget already sits within 0.2 studs of it -- enforced
+-- unchanged, the entire lower half of this setting had nowhere to travel and read as broken. A
+-- deliberate "low" still may not enter the bodywork, so it clears the measured roof by LOW_CLEARANCE.
+local CAMERA_HEIGHT_PREF = "Setting_CameraHeight"
+local HEIGHT_OFFSET_MIN = -4
+local HEIGHT_OFFSET_MAX = 10
+-- "Normal" is a LIFTED rig, not the raw tuning: this is the resting height now. Must match the
+-- CameraHeight row's `default` in SettingsController -- a mismatch shows the panel reading Normal
+-- while the camera sits somewhere else. Negatives are unreachable from the panel but still arrive
+-- from a pref saved when Low was one.
+local DEFAULT_HEIGHT_OFFSET = 2.5
+local LOW_CLEARANCE = 0.35
+-- Raising the lens without backing it off just tips the view down onto your own roof. Trail with it,
+-- less than 1:1 so the kart still grows in frame as you climb rather than holding a fixed size.
+local HEIGHT_DIST_RATIO = 0.6
+local cameraHeightOffset = DEFAULT_HEIGHT_OFFSET
+
+local function readCameraHeight()
+	local v = Players.LocalPlayer:GetAttribute(CAMERA_HEIGHT_PREF)
+	cameraHeightOffset = if typeof(v) == "number"
+		then math.clamp(v, HEIGHT_OFFSET_MIN, HEIGHT_OFFSET_MAX)
+		else DEFAULT_HEIGHT_OFFSET
+end
+
+readCameraHeight()
+Players.LocalPlayer:GetAttributeChangedSignal(CAMERA_HEIGHT_PREF):Connect(readCameraHeight)
+
 -- Bound target + connections.
 local kartModel: Model? = nil
 local stateRef: Types.KartState? = nil
@@ -543,6 +591,13 @@ local function step(dt: number)
 	-- rather than being scaled down on a small model. 0 for every kart that doesn't ask.
 	distTarget += stats.CameraDistBonus
 	heightTarget += stats.CameraHeightBonus
+	local heightFloor = stats.CameraHalfHeight
+		+ (if cameraHeightOffset < 0 then LOW_CLEARANCE else TUNE.MIN_HEIGHT_OVER_KART)
+	local tunedHeight = heightTarget
+	heightTarget = math.max(heightTarget + cameraHeightOffset, heightFloor)
+	-- Off the APPLIED lift, not the raw pref: a "Low" pick that the floor swallowed must not still
+	-- pull the rig forward into the kart.
+	distTarget += (heightTarget - tunedHeight) * HEIGHT_DIST_RATIO
 
 	local steerIn = liveSteer()
 
@@ -617,7 +672,7 @@ local function step(dt: number)
 		if spectacle then
 			Sm.yaw += TUNE.SPECTACLE_ORBIT_RATE * dt -- lazy showcase orbit, not the spin
 		else
-			Sm.yaw += MathUtil.shortestArcDelta(yaw, Sm.yaw) * alpha(dt, TUNE.YAW_TAU)
+			Sm.yaw += MathUtil.shortestArcDelta(yaw, Sm.yaw) * alpha(dt, TUNE.YAW_TAU / cameraSpeed)
 		end
 		Sm.dist += (distTarget - Sm.dist) * alpha(dt, TUNE.DIST_TAU)
 		Sm.height += (heightTarget - Sm.height) * alpha(dt, TUNE.HEIGHT_TAU)
@@ -630,7 +685,7 @@ local function step(dt: number)
 		Sm.pitch += (pitchTarget - Sm.pitch) * alpha(dt, TUNE.PITCH_TAU)
 		Sm.up = Sm.up:Lerp(upTarget, alpha(dt, TUNE.WALL_UP_TAU))
 		Sm.accelPunch += (punchTarget - Sm.accelPunch) * alpha(dt, TUNE.ACCEL_PUNCH_TAU)
-		Sm.lookBehind += (lookBehindTarget - Sm.lookBehind) * alpha(dt, TUNE.LOOK_BEHIND_TAU)
+		Sm.lookBehind += (lookBehindTarget - Sm.lookBehind) * alpha(dt, TUNE.LOOK_BEHIND_TAU / cameraSpeed)
 		if landed then Sm.landDip = TUNE.LAND_DIP * stats.CameraLandDipScale end
 		Sm.landDip += (0 - Sm.landDip) * alpha(dt, TUNE.HEIGHT_TAU)
 	end
@@ -686,7 +741,7 @@ local function step(dt: number)
 	local blend = 0
 	local fl = freeLook
 	if fl then
-		fl.step(dt)
+		fl.step(dt, cameraSpeed)
 		blend = fl.blend()
 		if blend > 0 then
 			camPos = fl.applyOffset(camPos, focus, right)

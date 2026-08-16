@@ -42,7 +42,6 @@ UI.Huds = {
 	-- the queue context went up. `keep` reads the same for every other context — modal, showcase,
 	-- spectate all still blank it — it only spares it during matchmaking, where its child is the point.
 	LobbyHUD = { keep = { matchmaking = true } },
-	LobbyInfoHud = "lobby",
 	-- The queue board (who else is forming a match). Chrome, except while YOU are queueing: watching
 	-- the other stations fill is the point of it, so it survives `matchmaking` like the versus strip.
 	QueueBoard = { keep = { matchmaking = true } },
@@ -114,10 +113,13 @@ UI.Huds = {
 	-- Another player's profile card. Not "manual": that is only ever forced OFF, and the `profile`
 	-- context below both hides the rest of the screen AND has to leave this one standing.
 	PlayerProfileUI = { show = { profile = true } },
-	-- The garage's full-screen backdrop (DisplayOrder -10, so it sits under everything). `show` and not
-	-- chrome: it is the room's own background and has no business behind the lobby. Whitelisted in
-	-- `showcase` below as well — the exclusive pass blanks every ScreenGui it isn't told about,
-	-- registered or not, so a policy alone would show it and the blank would take it straight back down.
+	-- The garage's floor strip — a frame in the shared ModalBackgrounds screen (DisplayOrder -1000, so
+	-- every background sits under everything). `show` and not chrome: it is the room's own background
+	-- and has no business behind the lobby. This drives its Visible; its SCREEN is whitelisted under
+	-- `showcase` below, because the exclusive pass blanks every ScreenGui it isn't told about and that
+	-- would take the frame down however this policy reads.
+	-- Do NOT also give it a MenuDef backdrop: ModalBackdrop owns the Visible of any frame it is asked
+	-- for, and two owners on one frame is the bug this whole screen has already had once.
 	GarageBackground = { show = { showcase = true } },
 }
 
@@ -128,11 +130,16 @@ UI.Huds = {
 -- Listing a ScreenGui here means "the units to reason about are my children, not me": an exclusive
 -- context hides those Frames individually rather than blanking the whole container (Scoreboard has to
 -- survive `spectate` while the rest of the match HUD hides).
--- StarterGui is nine ScreenGuis now, by z-band: LobbyUI(12) Actions(30) MatchUI(30) MatchTop(30)
--- SharedUI(35) ModalUI(41) WinPanel(60) DebugUI(100), plus KartsGarage (the garage — it stays
--- standalone because it's visible DURING its own `showcase` context, while everything "lobby" hides).
--- These MUST be listed or an exclusive context blanks the whole container: `spectate` whitelists
--- Scoreboard/SpectateUI, which are Frames inside MatchUI.
+-- StarterGui is grouped into four ZONE folders, flattened to PlayerGui at boot (see LAYOUT below), and
+-- within them the screens are ordered by z-band:
+--   Lobby/  ModalBackgrounds(-1000) LobbyUI(-1) Leaderboard(0) KartsGarage(8)
+--   Match/  MatchTop(30) Actions(30) MatchUI(30) OtherPlayers(30) WinPanel(60) HitVignette(90)
+--   Shared/ SharedUI(35) ModalUI(41) Notice(150) ZoneCover(1e6)
+--   Debug/  DebugUI(100)
+-- The folder is for whoever opens the Explorer and nothing else — every lookup is by NAME.
+-- A container MUST be listed here or an exclusive context blanks the whole thing: `spectate`
+-- whitelists Scoreboard/SpectateUI, which are Frames inside MatchUI. Screens that are NOT containers
+-- (KartsGarage, HitVignette, Notice, ZoneCover, OtherPlayers, ModalBackgrounds) are each one unit.
 UI.Containers = {
 	LobbyUI = true,
 	MatchUI = true,
@@ -154,7 +161,14 @@ UI.Containers = {
 	MatchTop = true,
 }
 
-local FOLDER_NAMES = { Lobby = true, Training = true, Match = true, Spectate = true, Shared = true }
+-- ANY Folder under PlayerGui is a layout folder. It used to be a hardcoded name list, and a folder
+-- that wasn't on it was skipped in silence: someone grouped the in-game screens under `Game`, which
+-- nothing hoisted, so MatchTop / Actions / WinPanel kept the Enabled = false they were authored with,
+-- got no HudScale binding, and no respawn re-copy warning. The organising folder is a convenience for
+-- whoever opens the Explorer; it must never be load-bearing.
+local function isLayoutFolder(node: Instance): boolean
+	return node:IsA("Folder")
+end
 
 -- An EXCLUSIVE context blanks the screen down to a whitelist: while it's active EVERY other ScreenGui
 -- (registered or not — kart HUD, mobile controls, banners, …) is hidden and restored on exit. Spectate
@@ -197,8 +211,11 @@ local EXCLUSIVE = {
 	-- land before the phase packet that drops this context.
 	-- HitVignette for the same reason as RaceBanner, one layer further out: it is the VICTORY/DEFEAT
 	-- wash that frames the banner, raised by the same packet this context blanks the screen for.
+	-- Banner has no art at the moment (WinnerShowcaseController warns and stands its victory banner
+	-- down); the entry stays so the whitelist is ready if it is re-authored. `Panels` was the previous
+	-- design's and is gone from every place file — UI.audit reports the difference.
 	results = { Holder = true, Result = true, WashState = true, Actions = true, Banner = true,
-		Panels = true, RaceBanner = true, Notice = true, HitVignette = true },
+		RaceBanner = true, Notice = true, HitVignette = true },
 	-- The garage is reachable from training (M), where the player keeps their kart — so unlike the
 	-- lobby, the driving HUD (ability bar, touch controls, training hint) is live and would sit on top
 	-- of the showroom. Blank to the garage itself; ScreenFade covers the open/close either way.
@@ -207,7 +224,11 @@ local EXCLUSIVE = {
 	-- GarageBackground is the room's backdrop rather than a HUD, and it is the reason a whitelist entry
 	-- is not optional: it renders under everything (DisplayOrder -10), so being blanked here looked like
 	-- the art had simply not been added.
-	showcase = { KartsGarage = true, GarageBackground = true, ScreenFade = true },
+	-- ModalBackgrounds is the SCREEN, and it is what has to be named: it is not a UI.Containers entry,
+	-- so the unit this pass hides is the whole screen and naming only the GarageBackground frame inside
+	-- it blanked the backdrop it was meant to spare. Whitelisting the screen leaves every frame in
+	-- there to its own owner — the garage strip to the policy above, the modal art to ModalBackdrop.
+	showcase = { KartsGarage = true, ModalBackgrounds = true, ScreenFade = true },
 	-- Queueing: the mode picker (GamemodeHolder — 1v1 / 2v2 / … / Ranked) and the search banner are the
 	-- only things on screen until the player leaves the queue. LobbyHUD is whitelisted for its QueueCard
 	-- child (the queue card the pad exists to show) — PlayMenuController hides the HUD's other children
@@ -262,7 +283,7 @@ local function alwaysShown(name: string): boolean
 	-- behind whatever is on screen was never delivered. Two whitelists named it by hand (results,
 	-- stockShop) and every other context blanked it, so an announcement fired while anyone was in the
 	-- garage, the queue or a profile card simply did not exist for them.
-	-- ZoneCoverV2 is the transition cover, and it is the one screen whose whole job is to be in front
+	-- ZoneCover is the transition cover, and it is the one screen whose whole job is to be in front
 	-- of everything else. Blanking it mid-transition switches off the very thing hiding the teleport --
 	-- which reads as the cover "flashing" and vanishing on the way into training, because entering
 	-- raises an exclusive and the pass took the cover down with the lobby chrome. ScreenFade is
@@ -278,7 +299,7 @@ local function alwaysShown(name: string): boolean
 	-- Spotlight is the same pair of hands as Pointer: the tint AROUND the taught button. It is only up
 	-- while something is pointing, and it follows its target's own visibility, so exempting it cannot
 	-- strand a dim over a screen that has gone.
-	return name == "SettingsPanel" or name == "Notice" or name == "ZoneCoverV2"
+	return name == "SettingsPanel" or name == "Notice" or name == "ZoneCover"
 		or name == "Pointer" or name == "KeyHint" or name == "Spotlight"
 		or string.sub(name, 1, 6) == "Topbar"
 end
@@ -300,7 +321,6 @@ local HUD_GROUP = {
 	KeybindHints = true,
 	TrainingHud = true,
 	Countdown = true,
-	Overtake = true,
 	RaceInfoHud = true,
 	MiniLeaderboard = true,
 	Scoreboard = true,
@@ -875,12 +895,12 @@ end
 -- HudScale.attach, so moving them did nothing to the authored screens the player is actually looking
 -- at. Bind every authored screen's top-level frames to their group instead (a ScreenGui can't carry a
 -- UIScale). Purely multiplicative and 1.0 by default, so the designer's layout is untouched until the
--- player asks. Authored screens only — the runtime ones (topbar, menu launcher) size themselves.
+-- player asks. Authored screens only — the runtime ones (topbar, FPS pill) size themselves.
 local autoScaled: { [Instance]: boolean } = {}
 
 -- Code-built screens size themselves (TopbarPlus lays its widgets out against the real topbar inset;
--- the menu launcher and the FPS pill are viewport-relative already), so they stay out of this.
-local RUNTIME_SCREEN_PREFIXES = { "Topbar", "Menu_", "MenuLauncher", "FpsCounter" }
+-- the FPS pill is viewport-relative already), so they stay out of this.
+local RUNTIME_SCREEN_PREFIXES = { "Topbar", "Menu_", "FpsCounter" }
 
 local function isRuntimeScreen(name: string): boolean
 	for _, prefix in RUNTIME_SCREEN_PREFIXES do
@@ -930,32 +950,50 @@ local function autoScale(screen: ScreenGui)
 	screen.ChildAdded:Connect(bind)
 end
 
+-- Every LayerCollector, not just ScreenGuis: a world board is authored as a SurfaceGui and its
+-- controller looks for it as a direct child of PlayerGui, so leaving it in the folder stranded it
+-- exactly the way the `Game` folder stranded the match HUD. The folder is never load-bearing.
 local function hoist(child: Instance)
 	local g = gui()
-	if g and child:IsA("ScreenGui") then
-		table.clear(hudCache)
-		markAuthored(child)
-		child.Parent = g
-		-- A managed screen that (re)appears — e.g. ResetOnSpawn re-copies it into its folder — must
-		-- take its POLICY visibility, not whatever Enabled it was authored with, or it can leak.
-		if UI.Huds[child.Name] ~= nil then
-			local shown = visibleUnder(UI.Huds[child.Name])
-			if shown ~= nil then
-				setShown(child, shown)
-			end
-		end
-		autoScale(child :: ScreenGui)
-		refreshObservers() -- a re-copy lands here; observers re-bind to the new instance
+	if not (g and child:IsA("LayerCollector")) then
+		return
 	end
+	table.clear(hudCache)
+	markAuthored(child)
+	child.Parent = g
+	refreshObservers() -- a re-copy lands here; observers re-bind to the new instance
+	if not child:IsA("ScreenGui") then
+		-- A SurfaceGui draws on a part, in studs: it has no screen-space policy and HudScale would be
+		-- scaling world art against a slider meant for the HUD.
+		return
+	end
+	-- A managed screen that (re)appears — e.g. ResetOnSpawn re-copies it into its folder — must
+	-- take its POLICY visibility, not whatever Enabled it was authored with, or it can leak.
+	if UI.Huds[child.Name] ~= nil then
+		local shown = visibleUnder(UI.Huds[child.Name])
+		if shown ~= nil then
+			setShown(child, shown)
+		end
+	end
+	autoScale(child :: ScreenGui)
 end
 
+-- Nested folders are followed too, so no depth of tidying-up in the Explorer can strand a screen.
 local function watchFolder(node: Instance)
-	if node:IsA("Folder") and FOLDER_NAMES[node.Name] then
-		for _, child in node:GetChildren() do
+	if not isLayoutFolder(node) then
+		return
+	end
+	local function take(child: Instance)
+		if isLayoutFolder(child) then
+			watchFolder(child)
+		else
 			hoist(child)
 		end
-		node.ChildAdded:Connect(hoist) -- ResetOnSpawn re-copies land back in the folder
 	end
+	for _, child in node:GetChildren() do
+		take(child)
+	end
+	node.ChildAdded:Connect(take) -- ResetOnSpawn re-copies land back in the folder
 end
 
 -- Container ScreenGuis carry their HUDs as child Frames and must stay Enabled: each child drives its
@@ -963,14 +1001,108 @@ end
 -- container. A container left disabled in Studio — as SharedUI was — blanks every HUD inside it (tasks,
 -- ability bar, settings, mobile controls) with nothing at runtime to correct it. LobbyUI is exempt: it
 -- is ALSO a policy-managed HUD, so applyHuds owns its Enabled.
+-- By name AND by class, recursively: a container can still be sitting inside its authoring folder when
+-- this runs, and a plain FindFirstChild(name, true) would hand back the first NAMESAKE it met — the
+-- `Actions` Frame inside WinPanel rather than the `Actions` ScreenGui beside it — which then failed the
+-- IsA check and left the real container dark.
+local function findScreen(g: Instance, name: string): ScreenGui?
+	for _, d in g:GetDescendants() do
+		if d.Name == name and d:IsA("ScreenGui") then
+			return d :: ScreenGui
+		end
+	end
+	return nil
+end
+
 local function enableContainers(g: Instance)
 	for name in UI.Containers do
 		if UI.Huds[name] == nil then
-			local s = g:FindFirstChild(name)
-			if s and s:IsA("ScreenGui") then
-				(s :: ScreenGui).Enabled = true
+			local s = findScreen(g, name)
+			if s then
+				s.Enabled = true
 			end
 		end
+	end
+end
+
+-- AUDIT ---------------------------------------------------------------------
+
+-- Screens nothing authors: built at runtime by their own controller, so "no instance yet" is normal.
+local RUNTIME_BUILT = {
+	LoadingScreen = true, ScreenFade = true, MatchBackdrop = true, TeleportScreen = true,
+	Pointer = true, KeyHint = true, Spotlight = true,
+	InviteScrim = true, GiftScrim = true, TasksScrim = true,
+	TouchGui = true, -- the PlayerModule's own touch controls
+	GunnerFire = true, -- built by GunnerController when a duo rider takes the back seat
+	MyHud = true, -- the example name in the UI.register docstring
+	-- Waiting on art rather than missing it: the policy parks it behind an empty `show` and
+	-- TrainingButtonController sits on a UI.observe until the authored exit pill lands.
+	TrainingButton = true,
+}
+
+-- Every name this module ADDRESSES: a policy key, a container, a whitelist entry, a scale group.
+local function addressedNames(): { [string]: boolean }
+	local names: { [string]: boolean } = {}
+	for name in UI.Huds do names[name] = true end
+	for name in UI.Containers do names[name] = true end
+	for name in HUD_GROUP do names[name] = true end
+	for name in SELF_OWNED do names[name] = true end
+	for _, wl in EXCLUSIVE do
+		for name in wl do names[name] = true end
+	end
+	return names
+end
+
+-- Authored UI is edited without the code (see docs/ui-system.md), and a name that stops resolving is
+-- silent by construction: a policy for a screen that is gone simply never fires, and a whitelist entry
+-- that no longer matches blanks the very thing it was meant to spare. One pass, once the batch has
+-- landed, turns both into a line in Output.
+--
+-- The AMBIGUOUS half is the one that keeps costing time. `UI.get` is a recursive name search and makes
+-- no promise about which namesake it hands back, so three controllers already carry hand-written
+-- "resolve through my container instead" workarounds (CountdownController, InviteFriendsController,
+-- RematchBarController). This names the next collision the moment it is authored rather than after
+-- someone spends an evening on a panel that binds the wrong frame.
+local audited = false
+
+function UI.audit()
+	if audited then
+		return
+	end
+	local g = gui()
+	if not g then
+		return
+	end
+	audited = true
+
+	local counts: { [string]: number } = {}
+	for _, d in g:GetDescendants() do
+		if d:IsA("GuiObject") or d:IsA("ScreenGui") then
+			counts[d.Name] = (counts[d.Name] or 0) + 1
+		end
+	end
+
+	local orphans, ambiguous = {}, {}
+	for name in addressedNames() do
+		local n = counts[name] or 0
+		if n == 0 then
+			if not RUNTIME_BUILT[name] and not isRuntimeScreen(name) then
+				table.insert(orphans, name)
+			end
+		elseif n > 1 then
+			table.insert(ambiguous, `{name} x{n}`)
+		end
+	end
+	table.sort(orphans)
+	table.sort(ambiguous)
+
+	if #orphans > 0 then
+		warn(`[UI audit] addressed but not in PlayerGui — the policy/whitelist entry does nothing: `
+			.. table.concat(orphans, ", "))
+	end
+	if #ambiguous > 0 then
+		warn(`[UI audit] name is not unique, so UI.get may return the wrong one — resolve through the `
+			.. `container instead: ` .. table.concat(ambiguous, ", "))
 	end
 end
 
@@ -1031,7 +1163,7 @@ function UI.waitForAuthored(timeout: number?): boolean
 
 	local function landed(): boolean
 		for name in UI.Containers do
-			if g:FindFirstChild(name, true) then
+			if findScreen(g, name) then
 				return true
 			end
 		end
@@ -1048,6 +1180,7 @@ function UI.waitForAuthored(timeout: number?): boolean
 		-- The copy arrives as one batch, but not in one frame; let the rest of it in before the pass.
 		task.wait(0.15)
 		enableContainers(g)
+		UI.audit() -- the one moment everything authored is present and nothing has been hidden yet
 	end
 	applyHuds()
 	return ok

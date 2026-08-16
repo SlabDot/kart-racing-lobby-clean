@@ -10,8 +10,14 @@
 	MouseLeave for a button that stops being hittable, so whatever was hovered at that moment would
 	keep its hover pose forever. `reset` puts that panel's motion back.
 
+	The same raycast is also why YOUR OWN CHARACTER is made non-queryable here once a panel exists:
+	standing in front of a board, your torso is simply nearer the camera than the surface and takes the
+	press. Mouse.Target ignores the local character; this hit test does not. Client-local (CanQuery set
+	on the client does not replicate), and only the local rig — everyone else stays clickable.
+
 	Client-only helper: no Init/Start, required on demand. ]]
 
+local Players = game:GetService("Players")
 local Workspace = game:GetService("Workspace")
 
 local Controllers = script:FindFirstAncestor("Controllers")
@@ -42,11 +48,43 @@ local function applySuppression()
 	end
 end
 
+local player = Players.LocalPlayer
+local characterConn: RBXScriptConnection? = nil
+
+local function clearCharacter(character: Model)
+	for _, d in character:GetDescendants() do
+		if d:IsA("BasePart") then
+			d.CanQuery = false
+		end
+	end
+end
+
+-- Accessories and limbs land after CharacterAdded, so the pass is repeated as parts arrive rather
+-- than run once — a hat is as good a click-blocker as a torso.
+local function ownCharacter()
+	if characterConn then
+		return
+	end
+	local function bind(character: Model)
+		clearCharacter(character)
+		character.DescendantAdded:Connect(function(d)
+			if d:IsA("BasePart") then
+				d.CanQuery = false
+			end
+		end)
+	end
+	characterConn = player.CharacterAdded:Connect(bind)
+	if player.Character then
+		bind(player.Character)
+	end
+end
+
 local function start()
 	if started then
 		return
 	end
 	started = true
+	ownCharacter()
 	task.spawn(function()
 		while true do
 			task.wait(POLL)

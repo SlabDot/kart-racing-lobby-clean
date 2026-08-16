@@ -25,16 +25,34 @@ export type Drop = ShopConfig.Grant & { weight: number }
 
 local CrateConfig = {}
 
--- Half the WHEEL, paid back when a roll can't be granted -- a spray already owned, an item at its
--- stack cap. Without it the roll is simply lost: the crate is consumed, the grant no-ops, and the
+-- A tenth of the WHEEL, paid back when a roll can't be granted -- a spray already owned, an item at
+-- its stack cap. Without it the roll is simply lost: the crate is consumed, the grant no-ops, and the
 -- reveal still plays.
 --
 -- The wheel, never the DROP. What was spent is the only honest measure of what a lost roll cost you:
 -- the drop's own price says a duplicate Legendary spray is worth more than the 49-Volt wheel that
 -- rolled it, and both skin economies are Robux-or-crate (PriceConfig.Volts.AbilitySkins is
--- deliberately empty) so half their price is half of nothing. Under 1 so a wheel full of things you
--- already own can never pay for the next wheel.
-CrateConfig.DuplicateRefund = 0.5
+-- deliberately empty) so half their price is half of nothing. Small on purpose: a duplicate is a
+-- consolation, and paying most of the wheel back turns a spin you lost into a spin you nearly won.
+CrateConfig.DuplicateRefund = 0.1
+
+-- What a drop is worth on the spin once the player already owns it. Weighted DOWN, never out: a wheel
+-- you cannot lose is not a wheel, and the duplicate still pays `DuplicateRefund` when it lands. The
+-- odds BETWEEN everything else are untouched, so owning three skins makes the other ten likelier
+-- without making any one of them likelier than another.
+--
+-- THE knob for how much owning things helps. It cannot fix the late game -- own 11 of the 13 ability
+-- skins and the two left are the rarest rows in the table, so most pulls are duplicates however this is
+-- tuned, which is what the refund is for. What it does fix is the middle: the four Rares are 68% of the
+-- gold wheel on their own, and owning them takes that to 17.5% here (34.7% at 0.25, 68% at 1).
+CrateConfig.OwnedWeight = 0.1
+
+export type Owned = (Drop) -> boolean
+
+local function weightOf(drop: Drop, owns: Owned?): number
+	local weight = math.max(0, drop.weight)
+	return if owns and owns(drop) then weight * CrateConfig.OwnedWeight else weight
+end
 
 -- One wheel's worth in Volts. A wheel with a shelf price is worth it directly; a Robux-only one is
 -- converted at the same rate the rest of the economy uses (PriceConfig.Conversion).
@@ -76,18 +94,22 @@ end
 -- NO VOLTS EITHER. A wheel is bought to get a cosmetic; a currency drop is the pull that reads as
 -- nothing happening, and in the paid crate it was 10% of the table doing it.
 CrateConfig.Crates = {
-	-- SPRAYS (96%), banded by the tiers in KartShopConfig.Rarities, over a thin tail holding EVERY skin
-	-- in the game bar the ones that are somebody's property. Weights are out of 968000: Common 13.4% x5,
-	-- Rare spray 5.2% x4, Epic spray 2.1% x3, Legendary spray 0.6% x3 and Rainbow at 0.2% (Legendary is
-	-- the paint ceiling, so Rainbow is simply the rarest of them); then the 13 ability skins from 0.41%
-	-- (Rare) to 0.021% (Mythic) and the 8 kart skins from 0.29% to 0.041%.
+	-- SPRAYS (90%), banded by the tiers in KartShopConfig.Rarities, over a tail holding EVERY skin in
+	-- the game bar the ones that are somebody's property. Weights are out of 1031200: Common 12.6% x5,
+	-- Rare spray 4.8% x4, Epic spray 1.9% x3, Legendary spray 0.58% x3 and Rainbow at 0.19% (Legendary
+	-- is the paint ceiling, so Rainbow is simply the rarest of them); then the 13 ability skins from
+	-- 1.16% (Rare) to 0.029% (Mythic) and the 8 kart skins from 0.81% to 0.058%.
 	--
-	-- THE SKIN TAIL SITS DELIBERATELY ABOVE ITS EXPECTED VALUE. A Rare ability skin is 299 R$ -- 1495
-	-- Volts against a 49-Volt wheel -- so at these weights the table averages ~147 Volts a pull, three
-	-- times what the wheel charges, and about 1 pull in 25 is a skin. Chosen, not drifted: divide every
-	-- skin row by 10 and the average lands back on 49, the wheel's own price. Whichever way it moves,
-	-- the Chances panel follows (CrateConfig.oddsFor reads this table), so what the player is shown is
-	-- always what the server rolls.
+	-- THE TAIL IS 1 PULL IN 10, raised from 1 in 25 because 96% sprays read as a spray dispenser rather
+	-- than a skin wheel. Raised BY TIER, not flat -- Rare x3 down to Mythic x1.5 -- so the wheel hands
+	-- out its cheap skins three times as often while a Mythic stays a Mythic. The ladder inside the tail
+	-- is what makes the good pull worth waiting for, and a flat multiplier inflates the top of it too.
+	--
+	-- IT SITS DELIBERATELY ABOVE ITS EXPECTED VALUE. A Rare ability skin is 299 R$ against a 49-Volt
+	-- wheel, so the table is worth several times what it charges; that is the draw, and the ceiling on
+	-- it is the tier ladder above rather than the tail being thin. Whichever way it moves, the Chances
+	-- panel follows (CrateConfig.oddsFor reads this table), so what the player is shown is always what
+	-- the server rolls.
 	crate_basic = {
 		{ weight = 130000, paints = { "Crimson" } },
 		{ weight = 130000, paints = { "Citrus" } },
@@ -110,34 +132,34 @@ CrateConfig.Crates = {
 
 		{ weight = 2000, paints = { "Rainbow" } },
 
-		{ weight = 4000, abilitySkins = { "NitroBoost_Blue" } },
-		{ weight = 4000, abilitySkins = { "Magnetizer_Voidpull" } },
-		{ weight = 4000, abilitySkins = { "TNTDrop_TimeBomb" } },
-		{ weight = 4000, abilitySkins = { "BEWARE_Industrial" } },
+		{ weight = 12000, abilitySkins = { "NitroBoost_Blue" } },
+		{ weight = 12000, abilitySkins = { "Magnetizer_Voidpull" } },
+		{ weight = 12000, abilitySkins = { "TNTDrop_TimeBomb" } },
+		{ weight = 12000, abilitySkins = { "BEWARE_Industrial" } },
 
-		{ weight = 1900, abilitySkins = { "SlimeThrow_Tomato" } },
-		{ weight = 1900, abilitySkins = { "Jump_Chopper" } },
-		{ weight = 1900, abilitySkins = { "Shield_Aegis" } },
-		{ weight = 1900, abilitySkins = { "BalloonBoost_Paraglider" } },
+		{ weight = 4750, abilitySkins = { "SlimeThrow_Tomato" } },
+		{ weight = 4750, abilitySkins = { "Jump_Chopper" } },
+		{ weight = 4750, abilitySkins = { "Shield_Aegis" } },
+		{ weight = 4750, abilitySkins = { "BalloonBoost_Paraglider" } },
 
-		{ weight = 600, abilitySkins = { "Rocket_Wingman" } },
-		{ weight = 600, abilitySkins = { "DiscoFever_Sun" } },
-		{ weight = 600, abilitySkins = { "BlackHole_Tornado" } },
+		{ weight = 1200, abilitySkins = { "Rocket_Wingman" } },
+		{ weight = 1200, abilitySkins = { "DiscoFever_Sun" } },
+		{ weight = 1200, abilitySkins = { "BlackHole_Tornado" } },
 
-		{ weight = 200, abilitySkins = { "UFO_Mothership" } },
-		{ weight = 200, abilitySkins = { "BlackHole_Singularity" } },
+		{ weight = 300, abilitySkins = { "UFO_Mothership" } },
+		{ weight = 300, abilitySkins = { "BlackHole_Singularity" } },
 
-		{ weight = 2800, modelSkins = { "Kart7_RoadHog" } },
+		{ weight = 8400, modelSkins = { "Kart7_RoadHog" } },
 
-		{ weight = 2000, modelSkins = { "Kart2_Voltquad" } },
-		{ weight = 2000, modelSkins = { "Kart3_Ambulance" } },
-		{ weight = 2000, modelSkins = { "Kart4_ApexGT" } },
+		{ weight = 5000, modelSkins = { "Kart2_Voltquad" } },
+		{ weight = 5000, modelSkins = { "Kart3_Ambulance" } },
+		{ weight = 5000, modelSkins = { "Kart4_ApexGT" } },
 
-		{ weight = 1000, modelSkins = { "Kart5_HotShot" } },
-		{ weight = 1000, modelSkins = { "Kart6_Hypercar" } },
-		{ weight = 1000, modelSkins = { "Kart4_BananaDenis" } },
+		{ weight = 2000, modelSkins = { "Kart5_HotShot" } },
+		{ weight = 2000, modelSkins = { "Kart6_Hypercar" } },
+		{ weight = 2000, modelSkins = { "Kart4_BananaDenis" } },
 
-		{ weight = 400, modelSkins = { "Kart1_HoverKart" } },
+		{ weight = 600, modelSkins = { "Kart1_HoverKart" } },
 	},
 	-- ABILITY SKINS, and nothing else -- every pull is a skin. Weights are out of 10000, so each row IS
 	-- its percentage over 100: Rare 17% x4, Epic 6% x4, Legendary 2% x3, Mythic 1% x2. Shield_Crimson is
@@ -216,18 +238,19 @@ function CrateConfig.isCrate(itemId: string): boolean
 end
 
 -- Roll one drop. `rng` is passed in so the server can use its own source and a preview can replay a
--- seed; nil takes the global one.
-function CrateConfig.roll(drops: { Drop }, rng: Random?): Drop?
+-- seed; nil takes the global one. `owns` answers "does this player already have this drop", which
+-- costs it `OwnedWeight` of its pull -- omit it for the table's own printed odds.
+function CrateConfig.roll(drops: { Drop }, rng: Random?, owns: Owned?): Drop?
 	local total = 0
 	for _, drop in drops do
-		total += math.max(0, drop.weight)
+		total += weightOf(drop, owns)
 	end
 	if total <= 0 then
 		return nil
 	end
 	local roll = if rng then rng:NextNumber() * total else math.random() * total
 	for _, drop in drops do
-		roll -= math.max(0, drop.weight)
+		roll -= weightOf(drop, owns)
 		if roll <= 0 then
 			return drop
 		end
@@ -237,29 +260,31 @@ end
 
 -- Roll among the drops `keep` accepts, nil if it accepts none. Used to redirect a pull onto something the
 -- player can wear (a kart skin onto a kart they own), never to decide whether the pull happens.
-function CrateConfig.rollWhere(drops: { Drop }, keep: (Drop) -> boolean, rng: Random?): Drop?
+function CrateConfig.rollWhere(drops: { Drop }, keep: (Drop) -> boolean, rng: Random?, owns: Owned?): Drop?
 	local subset = {}
 	for _, drop in drops do
 		if drop.weight > 0 and keep(drop) then
 			table.insert(subset, drop)
 		end
 	end
-	return CrateConfig.roll(subset, rng)
+	return CrateConfig.roll(subset, rng, owns)
 end
 
--- Odds as percentages, for the "what's inside" preview. Same order as the drop list.
-function CrateConfig.oddsFor(crateId: string): { number }
+-- Odds as percentages, for the "what's inside" preview. Same order as the drop list. With no `owns` these
+-- are the table's own odds, which is what a preview shows: what the wheel holds, before anything the
+-- player happens to have already.
+function CrateConfig.oddsFor(crateId: string, owns: Owned?): { number }
 	local drops = CrateConfig.Crates[crateId]
 	if not drops then
 		return {}
 	end
 	local total = 0
 	for _, drop in drops do
-		total += math.max(0, drop.weight)
+		total += weightOf(drop, owns)
 	end
 	local out = {}
 	for index, drop in drops do
-		out[index] = if total > 0 then math.max(0, drop.weight) / total * 100 else 0
+		out[index] = if total > 0 then weightOf(drop, owns) / total * 100 else 0
 	end
 	return out
 end

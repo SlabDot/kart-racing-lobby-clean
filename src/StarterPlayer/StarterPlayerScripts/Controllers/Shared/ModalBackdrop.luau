@@ -138,15 +138,17 @@ local function step(dt: number)
 	if anyUp then
 		return
 	end
-	-- Nothing left on screen: drop the loop AND the screen, so an idle lobby isn't paying a
-	-- RenderStepped connection to animate art nobody can see.
+	-- Nothing left on screen: drop the loop, so an idle lobby isn't paying a RenderStepped connection
+	-- to animate art nobody can see.
+	--
+	-- The SCREEN stays enabled. ModalBackgrounds is shared — it holds one frame per look, and not all
+	-- of them are ours: the garage's floor strip lives there too and is raised by its UI.Huds policy,
+	-- not by this module. Switching the whole screen off when the last MODAL backdrop faded meant
+	-- opening a panel and closing it left the garage with no floor. Every frame in there is already
+	-- Visible = false by then, so a still-enabled ScreenGui at DisplayOrder -1000 draws nothing.
 	if conn then
 		conn:Disconnect()
 		conn = nil
-	end
-	local s = screen()
-	if s then
-		s.Enabled = false
 	end
 end
 

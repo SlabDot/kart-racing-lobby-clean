@@ -260,6 +260,23 @@ function close()
 	InteractionController.notifyClosed()
 end
 
+-- The T press as a function, so the training bar's touch button is the SAME press rather than its own
+-- copy of the rule: one press, one screen change — close what this opened, or clear a menu that is up,
+-- or open. Callers own the "is T even ours right now" question; this owns the cooldown.
+function AbilitySwitchPanel.toggle()
+	if os.clock() - lastToggle < TOGGLE_COOLDOWN then
+		return
+	end
+	lastToggle = os.clock()
+	if isOpen then
+		close()
+	elseif MenuManager.anyOpen() then
+		MenuManager.closeAll() -- the next press opens the picker
+	else
+		open()
+	end
+end
+
 function AbilitySwitchPanel:Init()
 	-- Idempotent bind (SelectionController may also bind); no-op if already bound.
 	GridSelector.bind()
@@ -336,17 +353,7 @@ function AbilitySwitchPanel:Start()
 		if not inTraining and not isOpen then
 			return -- T is an ability CAST key outside here (KeybindConfig.ABILITY_KEYS)
 		end
-		if os.clock() - lastToggle < TOGGLE_COOLDOWN then
-			return
-		end
-		lastToggle = os.clock()
-		if isOpen then
-			close()
-		elseif MenuManager.anyOpen() then
-			MenuManager.closeAll() -- one press, one screen change; the next T opens the picker
-		else
-			open()
-		end
+		AbilitySwitchPanel.toggle()
 	end)
 end
 

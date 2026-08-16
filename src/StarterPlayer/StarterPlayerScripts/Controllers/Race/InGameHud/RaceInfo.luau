@@ -25,8 +25,20 @@ local RaceInfo = {}
 local GOLD = Color3.fromRGB(240, 200, 80)
 local WHITE = Color3.fromRGB(255, 255, 255)
 local DIM = Color3.fromRGB(150, 156, 168)
-local WARNING = Color3.fromRGB(255, 80, 80)
-local CLOCK_CALM = Color3.fromRGB(34, 200, 255)
+-- THE CLOCK'S HEAT RAMP, and it has three stops rather than two on purpose. A straight lerp from the
+-- resting colour to red passes through pink (from white) or through grey (from the old cyan), and both
+-- read as a UI fault rather than as time running out. Amber in the middle is what makes it read as
+-- HEAT -- and it lands the ramp so the back half of the warning window is the part that goes red.
+--
+-- Rest is WHITE, the same white the lap counter carries, so the two halves of this block read as one
+-- readout instead of a blue number next to a white one.
+local CLOCK_REST = Color3.fromRGB(255, 255, 255)
+local CLOCK_WARM = Color3.fromRGB(255, 176, 32)
+local CLOCK_HOT = Color3.fromRGB(255, 58, 48)
+-- The authored label ships a blue UIGradient. A gradient MULTIPLIES the fill, so leaving it up means
+-- the ramp above never actually shows -- white comes out blue and the red comes out muddy. Flattened
+-- to white at rest and only handed back to the OVERTIME gradient, which is meant to be seen.
+local TIMER_FLAT = ColorSequence.new(Color3.new(1, 1, 1))
 
 local player = Players.LocalPlayer
 
@@ -40,7 +52,6 @@ local lapStroke: UIStroke? = nil
 local timerStroke: UIStroke? = nil
 local timerGradient: UIGradient? = nil
 local overtimeGradient: UIGradient? = nil
-local timerGradientBase: ColorSequence? = nil
 local lapStrokeBase, timerStrokeBase = WHITE, WHITE
 local sweepLap: () -> () = function() end
 local sweepTimer: () -> () = function() end
@@ -49,6 +60,12 @@ local teamBtn: GuiButton? = nil
 
 local phase: string? = nil
 local racingStartedAt: number? = nil
+-- BEFORE THE FLAG. The lap counter is hidden and the clock shows the PHASE's own countdown instead of
+-- the race length: "LAP 0" is a readout of nothing, and the only number that matters on the grid is
+-- how long is left to change your abilities. `preRace` is the whole gate, so the two halves can never
+-- disagree about which race this is.
+local preRace = false
+local phaseEndsAt: number? = nil
 local raceDuration = RoundConfig.RaceDuration
 local overtime = false
 local lastOrder: { any } = {}
@@ -142,19 +159,26 @@ local CLOCK_TILT = 3
 local overtimeShown: boolean? = nil
 
 -- The lap counter and the OVERTIME word share one slot in the art, so exactly one is ever enabled.
+-- ONE OWNER for the lap counter's visibility, because two things hide it and they overlap: sudden
+-- death shows OVERTIME in the same slot, and every phase before Racing has no lap to show yet.
+-- Writing Visible from either alone is how one of them turns it back on over the other.
+local function applyLapVisible()
+	if lapLabel then
+		lapLabel.Visible = not overtimeShown and not preRace
+	end
+end
+
 -- Idempotent: the spectate path re-asserts this at 10Hz and must not re-punch on every poll.
 local function showOvertime(on: boolean)
 	if overtimeShown == on then
 		return
 	end
 	overtimeShown = on
-	if lapLabel then
-		lapLabel.Visible = not on
-	end
+	applyLapVisible()
 	-- The clock borrows the OVERTIME word's own gradient for the duration, so the pair reads as one
 	-- readout instead of a red word above a grey timer.
-	local gradient = if on and overtimeGradient then overtimeGradient.Color else timerGradientBase
-	if timerGradient and gradient then
+	local gradient = if on and overtimeGradient then overtimeGradient.Color else TIMER_FLAT
+	if timerGradient then
 		timerGradient.Color = gradient
 	end
 	if overtimeLabel then
@@ -164,6 +188,15 @@ local function showOvertime(on: boolean)
 			swing(overtimeLabel, -CLOCK_TILT * 1.6, CLOCK_PRESET)
 		end
 	end
+end
+
+-- 0 = rest, 1 = out of time. Amber owns the first half of the ramp and red the second, so the number
+-- warms up long before it starts shouting.
+local function heatColor(heat: number): Color3
+	if heat <= 0.5 then
+		return CLOCK_REST:Lerp(CLOCK_WARM, heat * 2)
+	end
+	return CLOCK_WARM:Lerp(CLOCK_HOT, (heat - 0.5) * 2)
 end
 
 local function paintClock(seconds: number)
@@ -177,13 +210,13 @@ local function paintClock(seconds: number)
 		-- colours on even seconds -- that read as a glitch rather than as time running out.
 		-- In overtime the borrowed red gradient IS the warning, and tinting it warning-red on top
 		-- multiplies into mud, so the fill goes back to white and lets the gradient carry it.
-		timerLabel.TextColor3 = if overtime then WHITE else CLOCK_CALM:Lerp(WARNING, heat)
+		timerLabel.TextColor3 = if overtime then WHITE else heatColor(heat)
 	end
 	-- The outline rides the same ramp, a little behind the fill, so the word thickens into the warning
 	-- rather than only changing hue. Written every tick, which is why the beat below tilts the label
 	-- instead of flashing this stroke -- a spring here would be overwritten on the next poll.
 	if timerStroke then
-		timerStroke.Color = if overtime then timerStrokeBase else timerStrokeBase:Lerp(WARNING, heat * 0.75)
+		timerStroke.Color = if overtime then timerStrokeBase else timerStrokeBase:Lerp(CLOCK_HOT, heat * 0.75)
 	end
 	if not urgent then
 		urgentArmed = false
@@ -207,6 +240,14 @@ local function paintClock(seconds: number)
 end
 
 local function renderClock()
+	-- Plainly, with none of paintClock's urgency beats: a selection timer running out is not the race
+	-- ending, and a HUD that flashes red at someone reading ability cards is telling them the wrong
+	-- thing. Ahead of the spectate branch because there is no RaceEndsAt to read yet either.
+	if preRace then
+		local left = if phaseEndsAt then math.max(0, math.ceil(phaseEndsAt - os.clock())) else nil
+		setText(timerLabel, if left then fmtClock(left) else fmtClock(raceDuration))
+		return
+	end
 	local _, watchedMatch = watchedKart()
 	if watchedMatch then
 		local scene = MatchScene.scene(watchedMatch)
@@ -611,7 +652,7 @@ function RaceInfo.reset()
 		swing(lapLabel, 0, CLOCK_PRESET) -- an interrupted beat can leave a label parked off-square
 	end
 	if timerLabel then
-		timerLabel.TextColor3 = CLOCK_CALM
+		timerLabel.TextColor3 = CLOCK_REST
 		swing(timerLabel, 0, CLOCK_PRESET)
 	end
 	if timerStroke then
@@ -619,7 +660,8 @@ function RaceInfo.reset()
 	end
 	lastShownSecond = nil
 	urgentArmed = false
-	if phase == Enums.Phase.Racing and racingStartedAt then
+	applyLapVisible()
+	if (phase == Enums.Phase.Racing and racingStartedAt) or preRace then
 		renderClock()
 	else
 		setText(timerLabel, fmtClock(raceDuration))
@@ -634,6 +676,16 @@ local function onRoundPhase(payload: any)
 	-- carried over from the last one.
 	lastRankOf = {}
 	overtime = false
+	-- EVERY phase before Racing, not just Selection: Loading and Countdown have no lap to show either,
+	-- and their own clocks are what is actually happening. Selection is the one that matters -- it is
+	-- the time left to change abilities -- but the rule is the same for all of them, so there is no
+	-- phase that can fall between the two behaviours.
+	preRace = phase == Enums.Phase.Voting or phase == Enums.Phase.Selection
+		or phase == Enums.Phase.Loading or phase == Enums.Phase.Countdown
+	local phaseTime = tonumber(payload.duration)
+	-- A resync mid-phase sends what is LEFT rather than the full length (Match's RoundPhaseSyncRequest),
+	-- so this is right for a player who joined the picker late as well.
+	phaseEndsAt = if preRace and phaseTime and phaseTime > 0 then os.clock() + phaseTime else nil
 	if phase == Enums.Phase.Racing then
 		raceDuration = tonumber(payload.duration) or RoundConfig.RaceDuration
 		racingStartedAt = os.clock()
@@ -713,7 +765,6 @@ function RaceInfo.mount(context: any)
 		overtimeLabel = tierLap:FindFirstChild("Overtime") :: TextLabel?
 		timerGradient = timerLabel and timerLabel:FindFirstChildOfClass("UIGradient")
 		overtimeGradient = overtimeLabel and overtimeLabel:FindFirstChildOfClass("UIGradient")
-		timerGradientBase = timerGradient and timerGradient.Color
 		showOvertime(false)
 		lapStroke = lapLabel and lapLabel:FindFirstChildOfClass("UIStroke")
 		timerStroke = timerLabel and timerLabel:FindFirstChildOfClass("UIStroke")

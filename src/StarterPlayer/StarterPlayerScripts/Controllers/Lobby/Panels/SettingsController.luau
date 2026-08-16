@@ -8,7 +8,8 @@
 	no row to live on (switch on/off endpoints, dropdown popup) sit in SettingsPanel.Templates.
 	Prefs persist as LocalPlayer attributes (Setting_*, no server API) and drive
 	real effects: audio (MusicController + SFX/Music SoundGroups), video (FPS counter; the lighting
-	rows are LightingController's), interface (control hints, stock notifications). Opened by a
+	rows are LightingController's), camera (CameraFov / CameraShake / KartCamera read their own
+	attributes), interface (control hints, stock notifications). Opened by a
 	gear icon on the Roblox topbar (TopbarPlus); closed by Header.Close.
 ]]
 
@@ -122,15 +123,30 @@ local TABS = {
 		{ kind = "toggle", inst = "PerfMode", pref = "PerfMode", default = false },
 		{ kind = "dropdown", inst = "RivalFx", pref = "RivalFx", default = "all",
 			options = { { label = "All Karts", value = "all" }, { label = "Nearby Only", value = "near" }, { label = "Own Kart Only", value = "off" } } },
+		{ kind = "dropdown", inst = "LobbyTime", pref = "LobbyTime", default = "auto",
+			options = { { label = "Day / Night Cycle", value = "auto" }, { label = "Always Day", value = "day" }, { label = "Always Night", value = "night" } } },
+	} },
+	-- Everything about where the lens sits and how it moves, split off Video (which is now purely
+	-- what the machine renders). Each row is owned by the module that reads its attribute -- CameraFov,
+	-- CameraShake, KartCamera -- not by applyAll.
+	{ name = "Camera", rows = {
+		{ kind = "header", inst = "Header" },
 		{ kind = "dropdown", inst = "Fov", pref = "Fov", default = 0,
 			options = { { label = "Narrow", value = -10 }, { label = "Normal", value = 0 }, { label = "Wide", value = 10 }, { label = "Extra Wide", value = 20 } } },
+		-- One multiplier over every camera swing KartCamera makes -- the chase settling behind you, the
+		-- look-behind flip, the free-look recentre. Higher = faster.
+		{ kind = "dropdown", inst = "CameraSpeed", pref = "CameraSpeed", default = 1,
+			options = { { label = "Slow", value = 0.6 }, { label = "Normal", value = 1 }, { label = "Fast", value = 1.8 }, { label = "Instant", value = 2.8 } } },
+		-- Studs the chase rig sits above its tuned height, and it trails back with the lift (see
+		-- HEIGHT_DIST_RATIO). Lower sells ground rush, higher shows more of the road ahead. Read by
+		-- KartCamera off the attribute.
+		{ kind = "dropdown", inst = "CameraHeight", pref = "CameraHeight", default = 2.5,
+			options = { { label = "Low", value = 0 }, { label = "Normal", value = 2.5 }, { label = "High", value = 5 }, { label = "Highest", value = 9 } } },
 		-- Hidden on phones: shake is off there for good (see CameraShake), so the row would be a dial
 		-- wired to nothing.
 		{ kind = "dropdown", inst = "CameraShake", pref = "CameraShake", default = 1,
 			disabled = InputMode.isTouchDevice(),
 			options = { { label = "Off", value = 0 }, { label = "Subtle", value = 0.5 }, { label = "Normal", value = 1 }, { label = "Intense", value = 1.5 } } },
-		{ kind = "dropdown", inst = "LobbyTime", pref = "LobbyTime", default = "auto",
-			options = { { label = "Day / Night Cycle", value = "auto" }, { label = "Always Day", value = "day" }, { label = "Always Night", value = "night" } } },
 	} },
 	{ name = "Interface", rows = {
 		{ kind = "header", inst = "Header" },

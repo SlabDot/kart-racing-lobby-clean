@@ -36,6 +36,10 @@ local PRE_WALK_IDLE = 0.6 -- beat at the spawn spot before he sets off
 local WALK_TIME = 2.2 -- Spawn → Center travel
 local RAISE_MAX = 3 -- cap on waiting for the one-shot raise to finish
 local WAVE_TO_LEAVE = 0.8 -- fallback wave duration when the clip length can't be read
+local WAVE_SPEED = 1.4 -- the authored wave winds up too slowly to read as a start signal
+-- How early the caller must fire `go()` for the flag to reach the BOTTOM of its swing on the GO beat:
+-- the wind-up runs before the drop, so starting the clip at GO lands the drop a beat late.
+FlagMarshal.GO_LEAD = 0.45
 local PARK_DOWN = Vector3.new(0, -500, 0) -- where a parked (hidden) rig sits
 
 type Nodes = { rig: Model, spawn: BasePart, center: BasePart }
@@ -276,8 +280,11 @@ function FlagMarshal.begin(nodes: Nodes?): Handle?
 		flagUp = true
 		stopAll("Wave")
 		local wave = play("Wave", false)
+		if wave then
+			wave:AdjustSpeed(WAVE_SPEED)
+		end
 		task.spawn(function()
-			local waveLen = clipLength(wave)
+			local waveLen = clipLength(wave) / WAVE_SPEED
 			task.wait(math.max(WAVE_TO_LEAVE, waveLen > 0 and waveLen or WAVE_TO_LEAVE))
 			if dead then
 				return

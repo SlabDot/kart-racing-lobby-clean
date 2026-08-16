@@ -15,12 +15,6 @@
 
 local WheelShell = {}
 
--- The shell is knocked well back on the clone. A camera child is lit by the sun but takes no shadow
--- from the world, so it renders at full daylight wherever the player is standing — and at Brightness 3
--- the Metal gold saturates into a flat sheet with no tread on it. This is presentation only; the model
--- in Workspace keeps its colours. THE knob for how bright the wheel reads: raise toward 1 to lighten.
-local TINT = 0.4
-
 -- The two parts the artist named on the Golden shell, and what they mean: `Seal` is the front cap a
 -- tap is aimed at, `BackSeal` is the wall behind the cavity that stays put so the prize comes out of
 -- something rather than out of nowhere. A shell with neither name falls back to geometry (frontmost
@@ -74,8 +68,6 @@ function WheelShell.build(template: Model, span: number, parent: Instance): Shel
 		if not part:IsA("BasePart") then
 			continue
 		end
-		local c = part.Color
-		part.Color = Color3.new(c.R * TINT, c.G * TINT, c.B * TINT)
 		local offset = origin:ToObjectSpace(part.CFrame)
 		local z = offset.Position.Z
 		local floor = part.Name == FLOOR_NAME or math.abs(z) < SIDE_DEADZONE
