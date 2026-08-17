@@ -11,6 +11,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Shared = ReplicatedStorage.Scripts
 local Config = ReplicatedStorage.Config
+local NoticeConfig = require(Config.NoticeConfig)
 local Network = require(Shared.Network)
 local IconConfig = require(Config.IconConfig)
 local ItemConfig = require(Config.ItemConfig)
@@ -39,13 +40,7 @@ local RewardNotice = require(SharedUI:WaitForChild("RewardNotice"))
 local ShopController = {}
 
 -- Why the server refused, in words. Keys are ShopService's `reason` codes.
-local REFUSAL = {
-	["no-profile"] = "Still loading your data",
-	["not-sold"] = "That isn't for sale",
-	["not-enough-volts"] = "Not enough Volts",
-	["none-owned"] = "You don't have one to sell",
-	["cant-sell"] = "That can't be sold",
-}
+local REFUSAL = NoticeConfig.Reason.Shop
 
 local panel: Frame?
 local grid: ScrollingFrame?
@@ -257,13 +252,13 @@ local function paintItems(cratesOnly: boolean)
 				rarity = item.rarity,
 				-- NOT dimmed and NOT locked when it costs more than you have. A card you cannot afford is
 				-- the one most worth pressing: it is how a player finds out they need Volts, and the press
-				-- takes them to the packs. Greyed out and inert, it just looked broken.
+				-- offers the pack that covers the gap. Greyed out and inert, it just looked broken.
 				onClick = function()
 					Telemetry.step("Purchase", "ItemViewed", { itemId = listing.itemId })
 					if affordable then
 						Network:FireServer("ShopBuyRequest", listing.itemId)
 					else
-						RewardNotice.shortOnVolts()
+						RewardNotice.shortOnVolts(listing.cost)
 					end
 				end,
 			})
@@ -505,10 +500,12 @@ function ShopController:Start()
 			-- The warn goes to a console the player cannot see, so until now the comment above was only
 			-- half true: the repaint was still the whole answer.
 			if reason == "not-enough-volts" then
-				RewardNotice.shortOnVolts()
+				-- The TOTAL, bulk tier included: the shortfall a pack has to cover is what the press would
+				-- actually have been charged, not the price of one.
+				RewardNotice.shortOnVolts(ItemShopConfig.totalCostOf(itemId, tonumber(qty)))
 			else
 				local refused = ItemConfig.get(itemId)
-				Notice.fail(`Couldn't {tostring(action)} that`, REFUSAL[reason], {
+				Notice.fail(REFUSAL[reason] or `Couldn't {tostring(action)} that`, {
 					icon = (refused and refused.image) or IconConfig.SHOP,
 				})
 			end

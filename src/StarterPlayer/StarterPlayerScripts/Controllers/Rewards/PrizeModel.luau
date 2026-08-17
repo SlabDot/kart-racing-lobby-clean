@@ -68,13 +68,44 @@ local function sanitize(model: Model)
 	end
 end
 
+local CORNERS = {
+	Vector3.new(1, 1, 1), Vector3.new(1, 1, -1), Vector3.new(1, -1, 1), Vector3.new(1, -1, -1),
+	Vector3.new(-1, 1, 1), Vector3.new(-1, 1, -1), Vector3.new(-1, -1, 1), Vector3.new(-1, -1, -1),
+}
+
+-- The box the player can actually SEE, in the model's own pivot frame. An authored pack is mostly
+-- SCAFFOLDING — emitter hosts, a mount root, an invisible collider the effect is sized against — and
+-- measuring that gets the visible art wrong twice over: the Voidpull magnet's scaffolding is 53 studs
+-- across while its ring is 7, so fitted to the whole box the ring lands a fraction of a stud wide, and
+-- centred on it the ring hangs off to one side. Nothing visible (an all-emitter pack) falls back to
+-- the real box, which is all there is to go on.
+local function visibleBox(model: Model): (Vector3, number)
+	local pivot = model:GetPivot()
+	local min: Vector3?, max: Vector3? = nil, nil
+	for _, d in model:GetDescendants() do
+		if d:IsA("BasePart") and d.Transparency < 1 then
+			local rel = pivot:ToObjectSpace(d.CFrame)
+			local half = d.Size * 0.5
+			for _, corner in CORNERS do
+				local at = rel * (half * corner)
+				min = if min then min:Min(at) else at
+				max = if max then max:Max(at) else at
+			end
+		end
+	end
+	if not (min and max) then
+		local cf, size = model:GetBoundingBox()
+		return cf.Position, size.Magnitude
+	end
+	return (pivot * ((min + max) * 0.5)), (max - min).Magnitude
+end
+
 -- `span` is the diameter of the SPHERE the piece has to fit inside, not its longest side. A prize is
 -- presented turning, and a prize framed by its longest side swings its corners out past wherever that
 -- side was measured — a cube-ish prop (the Mothership) then leaves the bottom of the screen halfway
 -- through its turn. Bound the sphere and no orientation can be bigger than any other.
 local function fit(model: Model, span: number)
-	local _, size = model:GetBoundingBox()
-	local across = size.Magnitude
+	local _, across = visibleBox(model)
 	if across > 1e-3 and span > 0 then
 		model:ScaleTo(model:GetScale() * (span / across))
 	end
@@ -93,12 +124,12 @@ local function finish(inst: Instance, span: number, front: Vector3?): Model
 		-- lookAt's LookVector is -Z, so aiming it AWAY from the front puts the front on +Z.
 		then CFrame.lookAt(Vector3.zero, -flat.Unit).Rotation
 		else CFrame.identity
-	-- Posed BEFORE it is fitted, and centred again after. GetBoundingBox measures in the PIVOT's frame,
+	-- Posed BEFORE it is fitted, and centred again after. The box is measured in the PIVOT's frame,
 	-- so a model whose authored pivot is turned (several of the ability skins) is measured across a
 	-- different side than the one it will be presented on, and comes out of the fit oversized.
-	model.WorldPivot = CFrame.new(model:GetBoundingBox().Position) * rot
+	model.WorldPivot = CFrame.new((visibleBox(model))) * rot
 	fit(model, span)
-	model.WorldPivot = CFrame.new(model:GetBoundingBox().Position) * rot
+	model.WorldPivot = CFrame.new((visibleBox(model))) * rot
 	return model
 end
 
@@ -164,8 +195,12 @@ local function firstModelIn(folder: Instance?): Instance?
 end
 
 -- The prop the ability puts on your kart. `ShowPiece.asset` is the garage podium's answer to the same
--- question, so a prize and a podium never disagree about what an ability looks like; the first model
--- in the pack is the fallback for an ability that has no resting piece but does have art.
+-- question, so a prize and a podium never disagree about what an ability looks like.
+--
+-- `Models/Held` next, for a podium piece that BUILDS itself and so names no asset (SlimeThrow, whose
+-- driver cocks back with the gob in hand): what the driver holds is the object you would hand someone.
+-- The first model in the pack is the last resort, and only that -- it is as likely to be a
+-- projectile's collision root, which is how the Tomato used to be handed over as a translucent ball.
 local function abilityProp(abilityId: string, skinId: string?): Instance?
 	local desc = AbilityConfigs.get(abilityId)
 	local piece = desc and (desc :: any).ShowPiece
@@ -175,7 +210,7 @@ local function abilityProp(abilityId: string, skinId: string?): Instance?
 			return prop
 		end
 	end
-	return firstModelIn(Assets.getFolder(abilityId, "Models", skinId))
+	return assetClone(abilityId, "Models/Held", skinId) or firstModelIn(Assets.getFolder(abilityId, "Models", skinId))
 end
 
 -- A tier-coloured medal with the reward's icon struck on both faces, so it reads from either side as
@@ -250,9 +285,24 @@ function PrizeModel.icon(reward): string?
 	return nil
 end
 
+-- The ability whose authored VFX stands in for a prize that has no prop, and the skin to resolve it
+-- through. Only ever consulted for a reward that came back as a coin: an ability is a capability
+-- rather than an object, and for the ones that are PURELY an effect (BlackHole, the Tornado skin over
+-- it) the medal is the only thing the reveal has to show. Nil for anything you can hold.
+function PrizeModel.effect(reward): (string?, string?)
+	if reward.kind == "Abilities" then
+		return reward.id, nil
+	elseif reward.kind == "AbilitySkins" then
+		local _, abilityId = AbilitySkinConfig.findSkin(reward.id)
+		return abilityId, reward.id
+	end
+	return nil, nil
+end
+
 -- `reward` is a CatalogKinds.Reward; `look` its CatalogKinds.look. Never nil: a kind with no art of
--- its own still comes back as a coin, so the reveal always has something to open onto.
-function PrizeModel.build(reward, look, accent: Color3, span: number): (Model, Hint)
+-- its own still comes back as a coin, so the reveal always has something to open onto. The third
+-- return says it IS that coin, which is what tells the caller to play the reward's effect instead.
+function PrizeModel.build(reward, look, accent: Color3, span: number): (Model, Hint, boolean)
 	local kind = reward.kind
 	local prize: Instance? = nil
 	local hint: Hint = PROP_HINT
@@ -288,11 +338,12 @@ function PrizeModel.build(reward, look, accent: Color3, span: number): (Model, H
 	end
 
 	local front = if kart and prize and prize:IsA("Model") then kartFront(prize :: Model) else nil
-	if not prize then
+	local plain = prize == nil
+	if plain then
 		prize = coin(PrizeModel.icon(reward), look.icon, accent)
 		hint = FLAT_HINT
 	end
-	return finish(prize :: Instance, span, front), hint
+	return finish(prize :: Instance, span, front), hint, plain
 end
 
 -- ── the tease ───────────────────────────────────────────────────────────────

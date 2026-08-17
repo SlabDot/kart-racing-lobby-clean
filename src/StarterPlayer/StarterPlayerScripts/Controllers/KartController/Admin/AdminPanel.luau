@@ -193,13 +193,15 @@ function AdminPanel.attach(): Handle
 	-- call sites pass no flag at all and are confirmations of an action that fired, so the default has
 	-- to be green. This flag used to be accepted and DISCARDED (the parameter was literally named
 	-- `_good`), which is why "Type a message first" arrived looking exactly like "+500 Volts → Bob".
-	-- Every message here is a whole sentence, so it is the SUBTITLE: a toast reads title-first, and a
-	-- sentence in the title slot is a wall of text where the eye expects a two-word verdict.
+	--
+	-- The message IS the toast, with no "Admin" verdict in front of it. Every message here is already a
+	-- whole sentence, and a toast is one line of about forty characters — a title that spends a sixth of
+	-- it saying where the press came from is a sixth the panel on screen has already said.
 	local function setStatus(msg: string, good: boolean?)
 		if good == false then
-			Notice.fail("Admin", msg, { icon = IconConfig.GEAR })
+			Notice.fail(msg, { icon = IconConfig.GEAR })
 		else
-			Notice.ok("Admin", msg, { icon = IconConfig.CHECK })
+			Notice.ok(msg, { icon = IconConfig.CHECK })
 		end
 	end
 

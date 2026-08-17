@@ -13,6 +13,7 @@ local UserInputService = game:GetService("UserInputService")
 
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local InputGather = Import("InputGather")
+local InputMode = Import("InputMode")
 local UIAnim = Import("UIAnim")
 local PressFx = require(script.Parent:WaitForChild("PressFx"))
 local Joystick = require(script.Parent:WaitForChild("Joystick"))
@@ -23,16 +24,23 @@ local player = Players.LocalPlayer
 
 -- Steer input style, from Settings > Controls (Setting_SteerMode). The bare `SteerMode` attribute stays
 -- readable as a dev override so a mode can be tried from the command bar without the panel.
---   joystick — steering stick + Gas / Brake / Drift buttons (default)
---   stick    — one two-axis stick drives AND pedals; only Drift stays a button
+--   joystick — steering stick + Gas / Brake / Drift buttons (desktop default)
+--   stick    — one two-axis stick drives AND pedals; only Drift stays a button (touch default)
 --   arrows   — ‹ › steer buttons + the same pedals
 local SETTING_ATTR = "Setting_SteerMode"
 local MODES = { joystick = true, stick = true, arrows = true }
 
+-- The default a player who never opened Settings drives with. Touch gets Stick Only: it frees the two
+-- pedal slots for the ability rack, which is the layout the phone HUD is designed around. Keyed off the
+-- HARDWARE, not the live input mode — a phone player who taps a keyboard must not have the pad relayout.
+function TouchControls.defaultMode(): string
+	return if InputMode.isTouchDevice() then "stick" else "joystick"
+end
+
 -- Public: the coordinator reads it too, because "stick" is also what moves the ability rack onto the pad.
 function TouchControls.steerMode(): string
 	local m = player:GetAttribute("SteerMode") or player:GetAttribute(SETTING_ATTR)
-	return if typeof(m) == "string" and MODES[m] then m else "joystick"
+	return if typeof(m) == "string" and MODES[m] then m else TouchControls.defaultMode()
 end
 
 TouchControls.SETTING_ATTR = SETTING_ATTR

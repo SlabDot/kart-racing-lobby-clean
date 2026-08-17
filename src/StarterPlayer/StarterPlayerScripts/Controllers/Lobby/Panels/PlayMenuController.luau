@@ -10,10 +10,10 @@
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local RunService = game:GetService("RunService")
 
 local Shared = ReplicatedStorage.Scripts
 local Config = ReplicatedStorage.Config
+local NoticeConfig = require(Config.NoticeConfig)
 local Network = require(Shared.Network)
 local MatchModes = require(Config.MatchModes)
 local IconConfig = require(Config.IconConfig)
@@ -181,129 +181,14 @@ local function startSearch(modeLabel: string)
 	end
 end
 
--- THE COMMIT. The card you picked IS the transition: a copy of it lifts out of the grid and swells
--- over the screen while the panel sinks away underneath, landing on the search banner. A COPY,
--- because the real tile is a UIListLayout child — swelling that one would shove its neighbours
--- across the row on its way out (see TILE_MOTION). The copy answers to no layout, so it can grow as
--- far as it likes.
--- ENTRANCE. Each card flies up into its slot, a beat after the one before, rather than the grid
--- appearing as one block. Wrapping the tiles (see wrapTile) is what makes this possible at all: a
--- card is no longer the layout child, so the layout owns neither its Position NOR its Visible, and
--- both are ours to animate. Position especially — a UIListLayout child ignores it outright, so
--- before the wrap the only entrance available was a scale pop in place.
-local PANEL_DROP = 34 -- the panel's own rise; calmer than the cards, since it is the floor they land on
+-- THE PANEL IS THE ONLY THING THAT MOVES. It rises in and sinks out as one object — the same
+-- entrance and exit every other lobby panel gets (riseIn / sinkOut), so the picker opens and closes
+-- like the shop and the garage rather than in a voice of its own. The cards ride it.
+-- Deliberately NOT a per-card cascade: an earlier version dealt the tiles in one at a time and
+-- scattered them on the way out, which put the better part of a second between the press and the
+-- screen answering, twice, on a menu whose whole job is two clicks.
+local PANEL_DROP = 34
 local PANEL_SPRING = { 0.85, 5 }
-local TILE_STAGGER = 0.055 -- beat between cards; seven of them, so ~0.35s end to end
-local TILE_DROP = 42 -- px below its slot a card starts, ~a quarter of its own height
-local TILE_TILT = 6 -- sign ALTERNATES down the list, so the row reads as dealt by hand, not stamped
-local TILE_POP = 0.84
-local TILE_SPRING = { 0.52, 5 } -- lands with a small overshoot; the card settles, it doesn't stop dead
--- Where wrapTile parks every card inside its holder, and therefore what the entrance springs TO and
--- the exit leaves FROM. Ours by construction, so it doesn't have to be read back off the instance.
-local TILE_HOME = UDim2.fromScale(0.5, 0.5)
-
--- CLOSE. The cards SCATTER — each winds up, then tumbles away — and the panel follows them out.
---
--- Ordered from the card you picked OUTWARD, so committing reads as one movement: the picked card
--- becomes the hero, and the rest fall away from it in a ripple. Closing with X has no origin, so it
--- runs the entrance in reverse instead (last card dealt is first to leave).
---
--- WIND-UP, then fall. The anticipation is not only for looks: it is what makes driving Scale in the
--- second phase safe. The card you close from is hovered, and bindButton's MouseLeave springs Scale
--- back to 1 on the snappy SNAP preset — mid-exit, it would half-undo the very card you are watching.
--- Shutting the panel to input at the top of the close makes that MouseLeave fire at the START, and
--- the wind-up then buys a clear ANTICIPATE_TIME before anything touches Scale, by which point
--- bindButton is done and no further mouse events can reach a non-interactable button. Phase one is
--- still Position + Rotation only, which nothing else drives (TILE_MOTION carries no `wobble`).
-local CLOSE_STAGGER = 0.05
-local ANTICIPATE = 12 -- px the card gathers UPWARD before it drops
-local ANTICIPATE_TIME = 0.09
-local ANTICIPATE_SPRING = { 0.9, 9 } -- tight and quick; this is a gather, not a move
-local CLOSE_DROP = 70 -- and then it goes, properly
-local CLOSE_TILT = 14 -- tumbling, not merely tilted
-local CLOSE_SCALE = 0.86 -- receding as it falls, which also keeps it inside the panel it is leaving
-local CLOSE_SPRING = { 0.85, 2.8 } -- heavy and slow: the fall is the part worth watching
--- The panel holds still while the cards go, then leaves under its own weight. Hand-rolled rather
--- than sinkOut, whose fade is a flat 0.15s tuned for every other panel in the game — that hard
--- dissolve was most of why this close read as instant no matter how the cards moved.
-local CLOSE_LEAD = 0.34
-local PANEL_EXIT_DROP = 40
-local PANEL_EXIT_SCALE = 0.9
-local PANEL_EXIT_SPRING = { 0.9, 3.2 }
-local PANEL_FADE = 0.3
--- Set by joinQueue so the scatter knows which card was picked; consumed by the close that follows.
-local closeOrigin: number? = nil
--- The panel's authored resting Position, captured before anything has moved it. The exit springs
--- FROM here; riseIn captures the same value independently and springs back TO it.
-local menuHome = UDim2.new()
--- Tiles in reading order (top row, bottom row, then Ranked), collected as they bind.
-local tileOrder: { GuiButton } = {}
--- Bumped per deal, so re-opening mid-cascade abandons the pending reveals instead of letting them
--- land on top of the new one (or flick a card visible behind a panel that is closing).
-local dealGen = 0
-
-local HERO_SCALE = 2.1
-local HERO_SPRING = { 0.9, 3 } -- one long accelerating swell; no bounce, it is leaving
-local HERO_FADE = 0.3
-local HERO_LIFE = 0.45
-
--- The copy flies in a full-screen host frame, which exists ONLY for the length of the flourish and
--- is torn down with it. Nothing here may outlive the animation: an earlier version cached the host,
--- which parked a full-screen frame over ModalUI for the rest of the session — the flourish played
--- once and every panel under it was behind an invisible sheet from then on.
--- The host earns its keep by being something whose AbsolutePosition we can measure the tile against,
--- rather than hand-correcting the topbar inset and hoping. That measurement needs one frame of
--- layout, hence the Heartbeat wait — the tile's own rect is captured UP FRONT, before the panel
--- starts sinking, so the wait costs nothing.
-local function heroLaunch(btn: GuiButton)
-	if player:GetAttribute("Setting_ReducedMotion") == true then
-		return
-	end
-	local screen = menu and menu:FindFirstAncestorWhichIsA("ScreenGui")
-	local size, at = btn.AbsoluteSize, btn.AbsolutePosition
-	if not screen or size.X <= 0 or size.Y <= 0 then
-		return
-	end
-
-	local host = Instance.new("Frame")
-	host.Name = "PlayMenuHero"
-	host.BackgroundTransparency = 1
-	host.Size = UDim2.fromScale(1, 1)
-	host.ZIndex = 50
-	host.Active = false
-	host.Interactable = false
-	host.Parent = screen
-
-	task.spawn(function()
-		RunService.Heartbeat:Wait()
-		if not host.Parent then
-			return
-		end
-		local copy = btn:Clone()
-		-- A picture of a button, not a button: an ImageButton captures the pointer whatever `Active`
-		-- says, and this one covers most of the screen while it swells.
-		copy.Name = "Hero"
-		copy.Active = false
-		copy.AutoButtonColor = false
-		copy.Interactable = false
-		copy.AnchorPoint = Vector2.new(0.5, 0.5)
-		copy.Size = UDim2.fromOffset(size.X, size.Y)
-		local origin = host.AbsolutePosition
-		copy.Position = UDim2.fromOffset(
-			at.X + size.X / 2 - origin.X,
-			at.Y + size.Y / 2 - origin.Y
-		)
-		copy.ZIndex = 51
-		copy.Parent = host
-		UIAnim.scaleTo(copy, HERO_SCALE, HERO_SPRING)
-		UIAnim.fadeTree(copy, 1, HERO_FADE)
-		task.delay(HERO_LIFE, function()
-			host:Destroy()
-		end)
-	end)
-end
-
-local TITLE = "Queue" -- these toasts are about getting into a match, not about the party itself
 
 -- Only the two reasons the client can both SEE and be sure the server agrees with. A pad commitment
 -- doesn't replicate, so `pad` is server-only; `spectate` is left out deliberately — MatchmakingService
@@ -334,7 +219,7 @@ local function holdsTicket(quiet: boolean?): boolean
 	end
 	if not quiet then
 		UiSound.play(DENY_CUE, DENY_VOL, DENY_PITCH)
-		Notice.fail(TITLE, `Only {PartyController.leaderName() or "the party leader"} can do that`, { icon = IconConfig.LOCK })
+		Notice.fail(NoticeConfig.fill(NoticeConfig.Say.OnlyThey, { who = PartyController.leaderName() or "the leader" }), { icon = IconConfig.LOCK })
 	end
 	return false
 end
@@ -347,7 +232,7 @@ local function partyTooBig(mode: MatchModes.Mode): number?
 	return if size > mode.teamSize then size else nil
 end
 
-local function joinQueue(modeId: string, tile: GuiButton?)
+local function joinQueue(modeId: string)
 	local mode = MatchModes.byId(modeId)
 	if not mode then
 		return
@@ -358,21 +243,17 @@ local function joinQueue(modeId: string, tile: GuiButton?)
 	local tooBig = partyTooBig(mode)
 	if tooBig then
 		UiSound.play(DENY_CUE, DENY_VOL, DENY_PITCH)
-		Notice.fail(TITLE, `Party too big. {mode.label} is {mode.teamSize} per team`, { icon = IconConfig.FLAG })
+		Notice.fail(NoticeConfig.fill(NoticeConfig.Say.PartyTooBig, { mode = mode.label }), { icon = IconConfig.FLAG })
 		return
 	end
 	local who, what = busyMember()
 	if who then
 		UiSound.play(DENY_CUE, DENY_VOL, DENY_PITCH)
-		Notice.fail(TITLE, `{who} is {what}`, { icon = IconConfig.FLAG })
+		Notice.fail(NoticeConfig.fill(NoticeConfig.Say.PlayerBusy, { who = who, why = what }), { icon = IconConfig.FLAG })
 		return
 	end
 	UiSound.play(COMMIT_CUE, COMMIT_VOL)
 	Network:FireServer("MatchmakeRequest", { action = "join", modeId = modeId, channel = CHANNEL })
-	if tile then
-		heroLaunch(tile)
-		closeOrigin = table.find(tileOrder, tile) -- the close scatters outward from this card
-	end
 	-- Hand over to the top search banner, THEN close the picker: the banner takes its own hold on the
 	-- screen first, so the blanking is continuous — closing first would drop the last hold for a frame
 	-- and flash the whole lobby back in behind the panel on its way out.
@@ -392,104 +273,6 @@ local function leaveQueue(quiet: boolean?)
 	Network:FireServer("MatchmakeRequest", { action = "leave" })
 end
 
--- A card waiting its turn is HIDDEN rather than parked below its slot, which is only safe because
--- the holder — not the card — is what the row measures: hiding a layout child would collapse the
--- row and shuffle everything left. Hiding is also why nothing here touches transparency; the panel's
--- own riseIn is already fading the whole tree, and two writers on one property leaves the loser
--- parked wherever it last wrote.
-local function dealIn()
-	dealGen += 1
-	local gen = dealGen
-	for _, btn in tileOrder do
-		btn.Visible = false
-		btn.Interactable = true -- set per card, not inherited from the panel: see dealOut
-	end
-	for i, btn in tileOrder do
-		task.delay(TILE_STAGGER * (i - 1), function()
-			if gen ~= dealGen or not btn.Parent then
-				return
-			end
-			btn.Visible = true
-			UIAnim.slideIn(btn, Vector2.new(0, TILE_DROP), {
-				skipFade = true,
-				scale = TILE_POP,
-				rotate = if i % 2 == 0 then TILE_TILT else -TILE_TILT,
-				preset = TILE_SPRING,
-			})
-		end)
-	end
-end
-
--- Pull the cards back out, last-dealt first, under the panel's own sink. Also abandons a cascade
--- still in flight (the gen bump), so closing mid-deal stops the undealt cards rather than flicking
--- them on behind a closing panel — they were never on screen, so they have nothing to leave.
--- Cards are left displaced afterwards on purpose: dealIn parks every card before it flies it back,
--- so the next open re-homes them and there is no reset to keep in sync with.
--- The beat each card leaves on: nearest the picked card goes first and the ripple travels outward;
--- with no origin (the X button) the entrance simply runs backwards.
-local function scatterOrder(n: number, origin: number?): { number }
-	local order = {}
-	for i = 1, n do
-		order[i] = i
-	end
-	table.sort(order, function(a, b)
-		if not origin then
-			return a > b
-		end
-		local da, db = math.abs(a - origin), math.abs(b - origin)
-		return if da == db then a < b else da < db
-	end)
-	return order
-end
-
-local function dealOut()
-	dealGen += 1
-	local gen = dealGen
-	local origin = closeOrigin
-	closeOrigin = nil
-	local n = #tileOrder
-	local beat = 0
-	for _, i in scatterOrder(n, origin) do
-		local btn = tileOrder[i]
-		-- Belt and braces with the panel's own Interactable: that one relies on input blocking
-		-- inheriting down the tree, and a card that stays clickable while it falls can queue twice.
-		btn.Interactable = false
-		if i == origin then
-			-- The hero copy IS this card now. Leaving the original to tumble as well showed the same
-			-- card twice — one swelling, one falling — which is the last thing the commit needs.
-			btn.Visible = false
-			continue
-		end
-		if not btn.Visible then
-			continue -- never dealt, so it has nothing to leave
-		end
-		local at = beat * CLOSE_STAGGER
-		beat += 1
-		local tilt = if i % 2 == 0 then CLOSE_TILT else -CLOSE_TILT
-		task.delay(at, function()
-			if gen ~= dealGen or not btn.Parent then
-				return -- re-opened under us; dealIn owns these cards now
-			end
-			-- Gather up...
-			UIAnim.springTo(btn, {
-				Position = TILE_HOME - UDim2.fromOffset(0, ANTICIPATE),
-				Rotation = -tilt * 0.25,
-			}, ANTICIPATE_SPRING)
-			task.delay(ANTICIPATE_TIME, function()
-				if gen ~= dealGen or not btn.Parent then
-					return
-				end
-				-- ...and go. Scale is safe to drive from here; see the CLOSE block.
-				UIAnim.springTo(btn, {
-					Position = TILE_HOME + UDim2.fromOffset(0, CLOSE_DROP),
-					Rotation = tilt,
-				}, CLOSE_SPRING)
-				UIAnim.scaleTo(btn, CLOSE_SCALE, CLOSE_SPRING)
-			end)
-		end)
-	end
-end
-
 -- MenuManager owns open/close (grouping, the X key, the blur + `modal` context); this is the render.
 local function setOpen(open: boolean)
 	local frame = menu
@@ -500,38 +283,16 @@ local function setOpen(open: boolean)
 		setFocus("picker", true)
 		frame.Interactable = true
 		UIAnim.riseIn(frame, PANEL_DROP, PANEL_SPRING)
-		dealIn()
 		return
 	end
-	-- Shut to input for the whole exit, which now lasts long enough to click through: a second tile
-	-- picked off a panel already leaving would queue twice. It also settles the hovered card's
-	-- MouseLeave HERE, at the start, instead of it firing halfway through the fall.
+	-- Shut to input for the exit: a second tile picked off a panel already leaving would queue twice.
 	frame.Interactable = false
-	dealOut()
-	-- The cards get CLOSE_LEAD to themselves before the panel goes; fading the tree over them would
-	-- blank them where they stand. Guarded on the generation dealOut just took, so re-opening during
-	-- that lead abandons the exit rather than fading out the panel we just raised.
-	local gen = dealGen
-	task.delay(CLOSE_LEAD, function()
-		if gen ~= dealGen or not frame.Parent then
-			return
-		end
-		UIAnim.springTo(frame, { Position = menuHome + UDim2.fromOffset(0, PANEL_EXIT_DROP) }, PANEL_EXIT_SPRING)
-		UIAnim.scaleTo(frame, PANEL_EXIT_SCALE, PANEL_EXIT_SPRING)
-		-- fadeTree carries its own generation stamp, so a riseIn landing mid-fade abandons this one
-		-- and its onDone never fires — which is what keeps the hide below from stealing a re-open.
-		UIAnim.fadeTree(frame, 1, PANEL_FADE, function()
-			frame.Visible = false
-			-- Undo the fade now that nothing can see it. This close is hand-rolled rather than sinkOut,
-			-- and leaving the tree parked at fully-transparent is what made the panel come back with
-			-- pieces missing (most visibly the mode labels) after a while on mobile — see clearFade.
-			UIAnim.clearFade(frame)
-			-- Released only once the panel is actually gone: the chrome returns with no animation of
-			-- its own, so dropping the hold earlier pops the whole lobby in behind a panel still on
-			-- screen. riseIn re-homes Position, Scale and the fade on the next open, so nothing here
-			-- has to put them back.
-			setFocus("picker", false)
-		end)
+	-- The focus is released by the exit LANDING, not by the press: the chrome returns with no
+	-- animation of its own, so handing it back earlier pops the whole lobby in behind a panel still on
+	-- screen. sinkOut skips its finish when a riseIn takes the node over mid-exit, which is exactly
+	-- when the hold should stay — the picker is back up.
+	UIAnim.sinkOut(frame, PANEL_DROP, function()
+		setFocus("picker", false)
 	end)
 end
 
@@ -541,6 +302,13 @@ function PlayMenuController.Open()
 	if menu then
 		MenuManager.open(MENU_ID)
 	end
+end
+
+-- Queue a mode with NO PICKER, banner and all. For onboarding: the first race's last beat is "press
+-- Play", and a wall of nine modes is not what a player who has raced exactly once should have to read
+-- to answer it. Everything the tiles check still runs (party leader, party too big for the mode).
+function PlayMenuController.Queue(modeId: string)
+	joinQueue(modeId)
 end
 
 local function onStatus(payload: any)
@@ -571,7 +339,7 @@ local function onStatus(payload: any)
 		-- the request that would have taken us out was refused.
 		UiSound.play(DENY_CUE, DENY_VOL, DENY_PITCH)
 		local who = if typeof(payload.name) == "string" then payload.name else "the party leader"
-		Notice.fail(TITLE, `Only {who} can do that`, { icon = IconConfig.LOCK })
+		Notice.fail(NoticeConfig.fill(NoticeConfig.Say.OnlyThey, { who = who }), { icon = IconConfig.LOCK })
 	elseif payload.state == "party" or payload.state == "member" then
 		-- Both are refusals the press normally catches first, so reaching here means the roster changed
 		-- underneath it — a member accepting an invite, or walking into a match, while the picker was up.
@@ -580,10 +348,10 @@ local function onStatus(payload: any)
 		UiSound.play(DENY_CUE, DENY_VOL, DENY_PITCH)
 		if payload.state == "party" then
 			local m = if type(payload.modeId) == "string" then MatchModes.byId(payload.modeId) else nil
-			Notice.fail(TITLE, `Party too big. {m and m.label or "That mode"} is {payload.teamSize or "fewer"} per team`, { icon = IconConfig.FLAG })
+			Notice.fail(NoticeConfig.fill(NoticeConfig.Say.PartyTooBig, { mode = m and m.label or "that mode" }), { icon = IconConfig.FLAG })
 		else
 			local who = if typeof(payload.name) == "string" then payload.name else "A party member"
-			Notice.fail(TITLE, `{who} is {PartyController.busyLine(payload.why)}`, { icon = IconConfig.FLAG })
+			Notice.fail(NoticeConfig.fill(NoticeConfig.Say.PlayerBusy, { who = who, why = PartyController.busyLine(payload.why) }), { icon = IconConfig.FLAG })
 		end
 	elseif payload.state == "error" then
 		searchActive = false
@@ -609,9 +377,8 @@ end
 -- the panel idles on a slightly stronger version of the original art and a pointed-at card jumps
 -- 0.42 of transparency brighter, on top of the movement.
 -- Their originals are on each glow's `AuthoredGlow` attribute; restore from there, not from memory.
--- No `wobble`: it would put bindButton on the card's Rotation, which the close exit owns. See the
--- CLOSE block — a hovered card's MouseLeave fires mid-exit and would spring the tilt back out from
--- under it. The press already reads through the scale alone.
+-- No `wobble`: a tilt on hover is one motion too many on a card that already grows and lights, and
+-- the press reads through the scale alone.
 local TILE_MOTION = { hover = 1.045, press = 0.97, lightDim = 0.42 }
 -- Cards sit 10px apart and a 1.045 grow adds ~5.2px per side, so a hovered card just reaches its
 -- neighbour. Every tile is authored at ZIndex 1, so lift the hovered one over the row (ModalUI is
@@ -687,10 +454,6 @@ local function tileOpts(btn: GuiButton)
 	return opts
 end
 
-local function addTileEntry(btn: GuiButton)
-	table.insert(tileOrder, btn)
-end
-
 local function bindModeTiles(grid: Instance)
 	for _, mode in MatchModes.List do
 		-- Hidden modes are launched by something other than this menu (the tutorial's `beginners`), so
@@ -703,9 +466,8 @@ local function bindModeTiles(grid: Instance)
 			wrapTile(btn) -- before binding: everything below measures the card in its final home
 			UIAnim.bindButton(btn, tileOpts(btn))
 			bindHoverCue(btn)
-			addTileEntry(btn)
 			btn.Activated:Connect(function()
-				joinQueue(mode.id, btn)
+				joinQueue(mode.id)
 			end)
 		else
 			warn(string.format("[PlayMenuController] mode %q has no %s tile; it is unreachable from the menu",
@@ -722,7 +484,6 @@ function PlayMenuController:Init()
 		return
 	end
 	menu = frame :: Frame
-	menuHome = frame.Position -- before any animation has touched it
 	frame.Visible = false
 	-- No HudScale: the panel sizes itself off a UIAspectRatioConstraint, and a UIScale on top of that
 	-- double-scales it (see docs/responsive-ui.md).
@@ -878,10 +639,9 @@ function PlayMenuController:Start()
 		wrapTile(rankedButton)
 		UIAnim.bindButton(rankedButton, tileOpts(rankedButton))
 		bindHoverCue(rankedButton)
-		addTileEntry(rankedButton) -- last beat of the deal, sitting beside the two mode rows
 		rankedButton.Activated:Connect(function()
 			UiSound.play(DENY_CUE, DENY_VOL, DENY_PITCH)
-			Notice.fail("Ranked", "Coming soon", { icon = IconConfig.TROPHY })
+			Notice.fail(NoticeConfig.Text.RankedSoon, { icon = IconConfig.TROPHY })
 		end)
 	end
 

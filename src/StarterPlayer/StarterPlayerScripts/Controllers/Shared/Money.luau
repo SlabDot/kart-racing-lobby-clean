@@ -31,6 +31,13 @@ function Money.robux(price: number | string): string
 	return Money.ROBUX_GLYPH .. text
 end
 
+-- The ability stock card, and only it. Its price sits in a small authored slot where the glyph and the
+-- first digit touch and read as one smudged character. An exception with a reason, not a second
+-- convention: everywhere else the tight form above is the right one.
+function Money.robuxSpaced(price: number | string): string
+	return Money.ROBUX_GLYPH .. " " .. (if type(price) == "number" then Money.comma(price) else tostring(price))
+end
+
 -- Volts are the soft currency and have their own authored icon on nearly every card, so this is just
 -- the number -- kept here so callers have one place to ask about money rather than two conventions.
 function Money.volts(amount: number): string

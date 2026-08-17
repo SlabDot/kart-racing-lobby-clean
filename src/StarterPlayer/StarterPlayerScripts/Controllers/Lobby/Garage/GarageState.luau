@@ -89,6 +89,17 @@ GarageState.buyRobuxWidget = nil :: GuiObject? -- Buttons.Buttons.BuyRobux; both
 -- What BuyRobux would buy, written by the same refresh that decides whether to show it — so nil here
 -- and a hidden widget are always the same answer.
 GarageState.robuxTarget = nil :: { kind: string, id: string }?
+-- The Volts price the buy button is currently ADVERTISING, so a refusal that arrives from the server
+-- can size a Volt pack against the number the player was actually looking at. nil whenever the button
+-- is not selling for Volts.
+GarageState.buyVolts = nil :: number?
+-- The garage was opened to LOOK at one item (a shop card press) rather than to browse: the rail, the
+-- tabs and every button stand down, leaving the item's line and the way out. Cleared on close.
+GarageState.previewOnly = false
+GarageState.shopWidget = nil :: GuiObject? -- Buttons.Buttons.Shop; the whole CTA for a locked skin or spray
+-- Which skin the Shop button would go and get, as a CatalogKinds kind + id. Same contract as
+-- robuxTarget: written by the refresh that shows the button, nil whenever it is hidden.
+GarageState.shopTarget = nil :: { kind: string, id: string }?
 GarageState.equipWidget = nil :: GuiObject? -- Buttons.Buttons.Equip; replaces the buy pair once owned
 GarageState.previewWidget = nil :: GuiObject? -- Buttons.Buttons.Preview; the owned-ability action
 GarageState.ownedWidget = nil :: GuiObject? -- Buttons.Buttons.Owned; retired chip, kept only to force it hidden

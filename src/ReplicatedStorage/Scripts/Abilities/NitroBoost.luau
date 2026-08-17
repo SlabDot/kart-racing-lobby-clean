@@ -222,7 +222,7 @@ return Runtime.compile({
 
 		Assets.spawnVFX("NitroBoost", "Burst", MatchScene.localVfxParent(), Karts.getCFrame(kart) or body.CFrame, 1.0, skin)
 		local pitch = skinPitch(skin)
-		local turboSound = Assets.playSound("NitroBoost", "Turbo", body, if isSelf then 0.9 else 0.6, skin)
+		local turboSound = Assets.playSound("NitroBoost", "Turbo", body, if isSelf then 0.5 else 0.35, skin)
 		pitchSound(turboSound, pitch)
 
 		local fizzleDelay = if kart:GetAttribute("Drifting") == true
@@ -238,7 +238,7 @@ return Runtime.compile({
 			end
 			if kart.Parent and Scale.tokenStillCurrent(kart, TOKEN_ATTR, token) and body.Parent then
 				-- Quiet + clipped fizzle: a brief spend-out cue, not a second of tail after the boost ends.
-				local fizz = Assets.playSound("NitroBoost", "Turbo Fizz", body, 0.3, skin)
+				local fizz = Assets.playSound("NitroBoost", "Turbo Fizz", body, 0.18, skin)
 				pitchSound(fizz, pitch)
 				if fizz then
 					task.delay(0.45, function()

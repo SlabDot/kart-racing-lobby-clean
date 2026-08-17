@@ -25,7 +25,17 @@ function BootFailure.watchTeleports()
 			return require(script.Parent:WaitForChild("Notice", 5))
 		end)
 		if ok and Notice then
-			Notice.fail("Couldn't join the match", "You're still in the lobby", { duration = 5 })
+			-- The words come from NoticeConfig like everything else, but lazily and with the line spelled
+			-- out behind it: this module's whole job is the boot that already went wrong, so it cannot
+			-- assume ReplicatedStorage.Config resolved. A toast with no text is worse than a duplicated
+			-- string, and this is the one place in the game that trade is worth making.
+			local read, NoticeConfig = pcall(function()
+				local rs = game:GetService("ReplicatedStorage")
+				return require(rs:WaitForChild("Config", 5):WaitForChild("NoticeConfig", 5))
+			end)
+			Notice.fail(
+				if read and NoticeConfig then NoticeConfig.Text.BootFailed else "Couldn't join, you're still in the lobby",
+				{ duration = 5 })
 		end
 	end)
 end

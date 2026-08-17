@@ -22,7 +22,7 @@
 
 	Absorbs the two guides that came before it: the screen-space CheckpointArrow GUI (its AFK case is
 	the `stopped` reason here) and WrongWayController, whose flashing banner is now the authored
-	StarterGui.MatchUI.WrongWay -- raised off THIS detector, so the word and the arrows can never
+	StarterGui.MatchUI.LostWarning -- raised off THIS detector, so the word and the arrows can never
 	disagree. Its look (size, font, colour, stroke, the string) is entirely Studio's; see
 	docs/navigation-arrows.md.
 ]]
@@ -98,13 +98,15 @@ local STALL_TIME = 3
 local AFK_SPEED = 8
 local AFK_TIME = 2.5
 
--- THE POINTER. One arrow pinned in front of the driver's own view, lying on the ground and rotated to
+-- THE POINTER. One arrow pinned in front of the driver's own view, lying ON THE ROAD and rotated to
 -- the road direction. This is the cue that actually gets seen: the lane below runs DOWN-TRACK from
 -- where the player is on the road, which when they are facing the wrong way is squarely behind them.
 -- Placed off the CAMERA rather than the kart's nose on purpose — "in front of me" means in front of
 -- where I am looking, and it dodges the kart-forward convention (forward is -Body.RightVector here).
+-- It is dropped onto the ground by the same raycast the lane uses, never floated at the kart's own
+-- height: an arrow hanging in the air over the player reads as a HUD marker pointing at them rather
+-- than as a direction painted on the road.
 local PIN_AHEAD = 24
-local POINTER_LIFT = 1.5 -- above the kart's own ground plane, so it clears road camber and kerbs
 -- THE LANE. Five more arrows down the road, spaced wider than the arrow is long so it reads as a
 -- dashed lane rather than a solid stripe.
 local ARROW_COUNT = 6
@@ -158,13 +160,31 @@ local BRIGHT_FACTOR = 0.2 -- of the template's authored transparency, i.e. the o
 local OUTLINE_COLOR = Color3.fromRGB(255, 255, 255)
 local OUTLINE_REST = 0.45
 
--- THE BANNER. Authored art: StarterGui.MatchUI.WrongWay, a full-screen Frame holding `Root` (the box a
--- designer moves) and the shadow twin Warning[Shadow] > Warning[Text]. Size, font, colour, stroke and
--- the STRING itself all live in Studio — this file only decides WHEN it is up and flashes it, so
--- restyling never means touching code. It was a TextLabel owned by Notice.setWarning before, which put
+-- THE PANEL. Authored art: StarterGui.MatchUI.LostWarning, a full-screen Frame holding `Root` (the box
+-- a designer moves) and the Title + Message labels. Size, font, colour, stroke and BOTH sets of words
+-- live in Studio — this file only decides WHICH reason is up and flashes it, so restyling or
+-- rewording never means touching code. It was a TextLabel owned by Notice.setWarning before, which put
 -- one feature's look behind another module's API.
-local BANNER_FLASH_HZ = 2.4
-local BANNER_FLASH_DEPTH = 0.8 -- how far toward invisible each flash dips from the authored value
+-- THE FLASH, shared by both panels. NOTHING here touches transparency: a warning that fades spends
+-- half of its own cycle being hard to read, which is the opposite of what it is for. Two things move
+-- instead, and both are fully opaque at every frame:
+--
+--   * the text swings from its authored colour to WHITE and back;
+--   * a small scale punch on the label, so it reads at the edge of vision where a colour change alone
+--     might not.
+--
+-- The UIStroke is left exactly as authored. It was swung too at first, and the black outline is what
+-- holds the word legible against a bright road at both ends of the cycle -- animating it took away the
+-- one part that was not moving.
+--
+-- Smoothstepped rather than raw sine: it HOLDS at red and at white and snaps between them, which is a
+-- warning light. A plain sine spends most of its time in the pink middle, which is a fade.
+local FLASH_TO = Color3.new(1, 1, 1)
+-- Wrong way is the emergency and off-road is the advisory, so they are deliberately not the same beat.
+-- Both are slow on purpose. A fast strobe is what an arcade warning WANTS to be and it is wrong here:
+-- this sits on screen for seconds at a time while the player is trying to read the road through it.
+local WRONG_FLASH = { hz = 1.35, punch = 0.06 }
+local OFFROAD_FLASH = { hz = 0.85, punch = 0.03 }
 
 -- THE RED SCREEN, through HitVignette (the same edge wash every hostile effect paints). Wrong way
 -- only: it is the one reason with a thing to DO about it, and framing the screen for merely being off
@@ -211,24 +231,103 @@ end
 local probe = { speed = 0, dot = 0, along = 0, heading = false, offBy = 0, nodes = 0, idx = 0, s = 0 }
 local laneShown = 0
 
-local banner: Frame? = nil
--- Authored base transparency per label, captured once, so the flash dips from whatever the designer
--- set rather than from a number this file invented (and restoring it can never leave them faded out).
-local bannerBase: { [TextLabel]: number } = {}
+type FlashPart = {
+	label: TextLabel,
+	color: Color3,
+	scale: UIScale,
+	rest: number,
+}
+type Flash = { parts: { FlashPart }, hz: number, punch: number }
 
-local function setBanner(on: boolean)
-	local frame = banner
+-- Everything the flash moves is captured ONCE from the authored art, so it swings from whatever the
+-- designer set rather than from colours this file invented — and restoring it can never leave a panel
+-- the wrong red or the wrong size.
+--
+-- The UIScale goes on the LABEL, never on `Root`: Roblox honours one UIScale per object and HudScale
+-- already owns Root's. `rest` is whatever the label was authored at, so the punch multiplies a design
+-- decision instead of overwriting it.
+local function captureFlash(frame: Frame, beat: { hz: number, punch: number }): Flash
+	local parts: { FlashPart } = {}
+	for _, d in frame:GetDescendants() do
+		if d:IsA("TextLabel") then
+			local base = d.TextColor3
+			-- A label authored white has nowhere to swing to, so it is left alone: that keeps the
+			-- Message still under a flashing Title, which is where you want it. The line you read once
+			-- moves; the line you read through does not.
+			if (base.R + base.G + base.B) / 3 < 0.9 then
+				local scale = d:FindFirstChildOfClass("UIScale") or Instance.new("UIScale")
+				scale.Parent = d
+				table.insert(parts, { label = d, color = base, scale = scale, rest = scale.Scale })
+			end
+		end
+	end
+	return { parts = parts, hz = beat.hz, punch = beat.punch }
+end
+
+local function drawFlash(f: Flash?, now: number)
+	if not f then
+		return
+	end
+	local t = (math.sin(now * f.hz * math.pi * 2) + 1) * 0.5
+	local eased = t * t * (3 - 2 * t)
+	for _, p in f.parts do
+		p.label.TextColor3 = p.color:Lerp(FLASH_TO, eased)
+		p.scale.Scale = p.rest * (1 + f.punch * eased)
+	end
+end
+
+local function restFlash(f: Flash?)
+	if not f then
+		return
+	end
+	for _, p in f.parts do
+		p.label.TextColor3 = p.color
+		p.scale.Scale = p.rest
+	end
+end
+
+-- ONE panel for both spoken reasons: StarterGui.MatchUI.LostWarning (Root > Title + Message). Wrong
+-- way and off the road were two identical Frames at the same position saying different words, which is
+-- two things to restyle, two to keep in sync, and nothing gained.
+--
+-- The COPY still lives in Studio, as attributes on the frame: Title_<reason> / Message_<reason>. A
+-- designer edits the words and writes no wiring; a reason with no attributes keeps whatever the labels
+-- were authored with rather than going blank.
+local PANEL_BEAT = { wrongWay = WRONG_FLASH, offLine = OFFROAD_FLASH }
+
+local panel: Frame? = nil
+local panelFlash: Flash? = nil
+local panelTitle: TextLabel? = nil
+local panelMessage: TextLabel? = nil
+
+local function setPanel(which: string?)
+	local frame = panel
 	if not frame then
 		return
 	end
-	frame.Visible = on
-	if not on then
-		for lbl, base in bannerBase do
-			lbl.TextTransparency = base
-		end
+	local beat = if which then PANEL_BEAT[which] else nil
+	if not (which and beat) then
+		frame.Visible = false
+		restFlash(panelFlash)
+		return
 	end
+	local title = frame:GetAttribute("Title_" .. which)
+	local message = frame:GetAttribute("Message_" .. which)
+	if panelTitle and type(title) == "string" then
+		panelTitle.Text = title
+	end
+	if panelMessage and type(message) == "string" then
+		panelMessage.Text = message
+	end
+	if panelFlash then
+		panelFlash.hz, panelFlash.punch = beat.hz, beat.punch
+	end
+	frame.Visible = true
 end
 local reason: string? = nil
+-- A reason held down by /navarrow, so every surface (arrows, banner, panel, wash) can be looked at
+-- without driving backwards into a wall to earn it. nil = the detector decides, as normal.
+local forced: string? = nil
 -- os.clock() the lane may stay up until, refreshed on every lost tick. 0 = nothing to show.
 local arrowsUntil = 0
 
@@ -282,6 +381,20 @@ local function groundAt(p: Vector3, ignore: { Instance }): (Vector3, Vector3)
 		return hit.Position + hit.Normal * LIFT, hit.Normal
 	end
 	return p + Vector3.yAxis * LIFT, Vector3.yAxis
+end
+
+local function rayIgnore(): { Instance }
+	local ignore: { Instance } = {}
+	if container then
+		table.insert(ignore, container)
+	end
+	for _, kf in MatchScene.allKartFolders() do
+		table.insert(ignore, kf)
+	end
+	if player.Character then
+		table.insert(ignore, player.Character)
+	end
+	return ignore
 end
 
 -- The template lies flat with its tip toward local +Z, so +Z is the direction it points. Built from
@@ -374,8 +487,9 @@ local function newArrow(tpl: Model, index: number, scale: number): Model
 end
 
 -- THE POINTER, driven per frame. It hangs off the live camera, so anything slower than RenderStepped
--- visibly steps as the player looks around — and it carries no raycast for the same reason: it sits a
--- fixed lift above the kart, which is already on the ground.
+-- visibly steps as the player looks around. The ground ray runs per frame with it: the point it is
+-- pinned to sweeps across the scenery as the player turns, so a height sampled any less often leaves
+-- the arrow buried in a kerb or floating over a dip.
 local function updatePointer()
 	local arrow = pointer
 	if not arrow then
@@ -392,7 +506,8 @@ local function updatePointer()
 	look = Vector3.new(look.X, 0, look.Z)
 	local nose = if look.Magnitude > 1e-3 then look.Unit else dir
 	local base = kart:GetPivot().Position
-	arrow:PivotTo(arrowCFrame(base + nose * PIN_AHEAD + Vector3.yAxis * POINTER_LIFT, dir, Vector3.yAxis))
+	local ground, up = groundAt(base + nose * PIN_AHEAD, rayIgnore())
+	arrow:PivotTo(arrowCFrame(ground, dir, up))
 	if arrow.Parent ~= container and container then
 		arrow.Parent = container -- self-heal a frame that ran while the kart or camera was missing
 	end
@@ -411,13 +526,7 @@ local function layArrows(p: RoadPath.Path, fromS: number, kart: Model?)
 		folder.Parent = MatchScene.localPropsParent()
 		container = folder
 	end
-	local ignore: { Instance } = { folder }
-	for _, kf in MatchScene.allKartFolders() do
-		table.insert(ignore, kf)
-	end
-	if player.Character then
-		table.insert(ignore, player.Character)
-	end
+	local ignore = rayIgnore()
 
 	laneShown = 0
 	for i = 1, ARROW_COUNT - 1 do
@@ -588,6 +697,12 @@ end
 
 local function tick(dt: number)
 	local found = sample(dt)
+	-- /navarrow. sample() still RUNS under a preview -- it owns the tracked chain position, so skipping
+	-- it would leave the real detector reading a stale one the moment the preview is switched off.
+	if forced then
+		found = forced
+		wrongHeldFor += dt -- so the wash ramps as it does in a real one instead of sitting at its floor
+	end
 	if found then
 		arrowsUntil = os.clock() + ARROW_HOLD
 	end
@@ -596,12 +711,12 @@ local function tick(dt: number)
 			tostring(reason), tostring(found), probe.speed, probe.dot, probe.along,
 			tostring(wrongLatched), recoveredFor)
 		reason = found
-		-- Only the wrong-way case gets words: the others are "you are lost", which a banner saying
-		-- WRONG WAY would actively misdescribe. The banner goes the instant the diagnosis does — it
-		-- is a statement about the driver, and holding it after they have turned round makes it a
-		-- false one. The arrows are not a statement, they are directions, and those stay useful for
-		-- exactly as long as it takes to follow them (ARROW_HOLD).
-		setBanner(found == "wrongWay")
+		-- The panel wears the words of the reason that raised it, and shows for no other: `stopped` and
+		-- `stalled` stay wordless, because both WRONG WAY and OFF THE ROAD would misdescribe them. It
+		-- goes the instant its diagnosis does — it is a statement about the driver, and holding it
+		-- after they have turned round makes it a false one. The arrows are not a statement, they are directions, and
+		-- those stay useful for exactly as long as it takes to follow them (ARROW_HOLD).
+		setPanel(found)
 	end
 	local limit = wrongLimit()
 	if reason or wrongLatched or wrongFor > 0 then
@@ -663,12 +778,13 @@ end
 local function disarm()
 	racing = false
 	reason = nil
+	forced = nil -- a preview never survives the race it was typed in
 	wrongFor, wrongStuds, offLineFor, stallFor, stillFor = 0, 0, 0, 0, 0
 	wrongLatched, recoveredFor, wrongHeldFor = false, 0, 0
 	arrowsUntil = 0 -- or a lane held at the buzzer re-lays itself over the next race's opening seconds
 	lastPos, prevS = nil, nil
 	path, pathFrom = nil, nil
-	setBanner(false)
+	setPanel(nil)
 	clearArrows()
 end
 
@@ -681,21 +797,21 @@ function NavArrowController:Init()
 		warn("[NavArrow] Assets.Templates.NavigationArrow missing; road arrows disabled")
 	end
 
-	local frame = UI.wait("WrongWay", 20)
+	local frame = UI.wait("LostWarning", 20)
 	if frame and frame:IsA("Frame") then
-		banner = frame :: Frame
+		panel = frame :: Frame
 		frame.Visible = false
-		for _, d in frame:GetDescendants() do
-			if d:IsA("TextLabel") then
-				bannerBase[d] = d.TextTransparency
-			end
-		end
+		panelFlash = captureFlash(frame :: Frame, WRONG_FLASH)
 		local root = frame:FindFirstChild("Root")
 		if root and root:IsA("GuiObject") then
 			HudScale.attach(root, { min = 0.7, max = 1.0 })
+			local title = root:FindFirstChild("Title")
+			local message = root:FindFirstChild("Message")
+			panelTitle = if title and title:IsA("TextLabel") then title else nil
+			panelMessage = if message and message:IsA("TextLabel") then message else nil
 		end
 	else
-		warn("[NavArrow] StarterGui.MatchUI.WrongWay missing; the wrong-way banner is disabled")
+		warn("[NavArrow] StarterGui.MatchUI.LostWarning missing; the wrong-way / off-road panel is disabled")
 	end
 end
 
@@ -719,19 +835,34 @@ function NavArrowController:Start()
 			if path then #path.positions .. " nodes" else "NONE (no RoadNodes reachable)")
 	end)
 
+	-- /navarrow <reason|off>, from AdminCommands. Holds one reason down so every surface can be looked
+	-- at without earning it: it runs the SAME tick, so what you see is the real thing and not a mock.
+	-- Off the Start thread: this is a dev remote, and OnClientEvent waits for it to replicate.
+	task.spawn(function()
+		Network.OnClientEvent("NavArrowPreview"):Connect(function(payload)
+			local wanted = type(payload) == "table" and payload.reason
+			forced = if type(wanted) == "string" and wanted ~= "" then wanted else nil
+			if not forced then
+				wrongHeldFor = 0
+				if not racing then
+					disarm()
+				end
+			end
+			Log.printf("[NavArrow] preview -> %s", tostring(forced))
+		end)
+	end)
+
 	-- The pointer rides the camera, so it updates per frame; everything else is fine on the poll.
 	RunService.RenderStepped:Connect(function()
-		if not (racing and reason) then
+		if not reason then
 			return
 		end
 		if pointer then
 			updatePointer()
 		end
-		if banner and banner.Visible then
-			local wave = (math.sin(os.clock() * BANNER_FLASH_HZ * math.pi * 2) + 1) * 0.5
-			for lbl, base in bannerBase do
-				lbl.TextTransparency = base + (1 - base) * wave * BANNER_FLASH_DEPTH
-			end
+		local now = os.clock()
+		if panel and panel.Visible then
+			drawFlash(panelFlash, now)
 		end
 	end)
 
@@ -744,11 +875,13 @@ function NavArrowController:Start()
 			-- keeps a division safe.
 			local dt = math.clamp(now - lastAt, 1 / 120, 0.5)
 			lastAt = now
-			if racing then
+			-- A preview arms the loop on its own, so the panels can be checked from the lobby. The
+			-- arrows still need a map: with no RoadNodes reachable tick() lays none and says so.
+			if racing or forced then
 				if not path or now - pathAt >= PATH_REFRESH then
 					loadPath()
 				end
-				if path then
+				if path or forced then
 					tick(dt)
 				end
 			end

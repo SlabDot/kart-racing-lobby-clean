@@ -18,6 +18,7 @@ local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local AbilityConfigs = Import("Scripts/Abilities")
 local DataController = Import("DataController")
 local SlotConfig = Import("Scripts/Abilities/Util/AbilitySlotConfig")
+local NoticeConfig = Import("Config/NoticeConfig")
 local IconConfig = Import("Config/IconConfig")
 local SlotState = Import("AbilitySlotState")
 local AbilityIcon = Import("AbilityIcon")
@@ -30,6 +31,7 @@ local UIAnim = Import("UIAnim")
 local UiSound = Import("UiSound")
 local Notice = Import("Notice")
 local MatchScene = Import("Scripts/MatchScene")
+local MatchLayer = Import("Scripts/MatchLayer")
 local RemoteKartView = Import("RemoteKartView")
 local Pointer = Import("Pointer")
 local VfxKit = Import("Scripts/Abilities/Util/VfxKit")
@@ -378,21 +380,25 @@ local function isHeldAbility(abilityId: string?): boolean
 end
 
 local function cooldownToast(abilityId: string?, remain: number?)
+	-- A TUTORIAL HOLD SAYS NOTHING, and it is tested before the throttle so a silent refusal does not
+	-- spend the window a real cooldown line needs. Cd*Held is only ever set by a lesson, so this is the
+	-- first race and nowhere else — and there the coach is already on screen naming the ability this
+	-- beat is for, so a card is a second voice for a press the squash, the red flash and the deny cue
+	-- have all answered. It must not fall through to the line below either: a lesson lock is not a
+	-- cooldown, and the seconds the server would report are the current top-up rather than a wait the
+	-- player can plan around.
+	if isHeldAbility(abilityId) then
+		return
+	end
 	local now = os.clock()
 	if now - lastCooldownToast < COOLDOWN_TOAST_GAP then
 		return
 	end
 	lastCooldownToast = now
 	local name = AbilityIcon.name(abilityId) or "That ability"
-	-- A lesson lock is not a cooldown and must not quote one: the seconds the server would report are
-	-- the current top-up, not a wait the player can plan around.
-	if isHeldAbility(abilityId) then
-		Notice.fail("Not this one", string.format("%s is locked for now", name), { icon = IconConfig.LOCK })
-		return
-	end
-	Notice.fail("On cooldown", (if remain and remain > 0
-		then string.format("%s is ready in %.1fs", name, remain)
-		else string.format("%s isn't ready yet", name)), { icon = IconConfig.HOURGLASS })
+	Notice.fail((if remain and remain > 0
+		then NoticeConfig.fill(NoticeConfig.Say.AbilityReady, { name = name, time = string.format("%.1f", remain) })
+		else NoticeConfig.fill(NoticeConfig.Say.AbilityNotReady, { name = name })), { icon = IconConfig.HOURGLASS })
 end
 
 -- A press the local gate dropped before the server ever heard it: no AbilityActivateResult is coming to
@@ -638,12 +644,21 @@ end
 -- punch, the cue, the refusal toast — which is what they were always good for.
 local warnedNoKart = false
 
+-- In a match or in training the player owns a kart; in the lobby they do not.
+local function onKartLayer(): boolean
+	local layer = player:GetAttribute(MatchLayer.KART_ATTR)
+	return typeof(layer) == "string" and layer ~= ""
+end
+
 local function syncOwn()
 	local kart = MatchScene.findByOwner(player.UserId)
 	if not kart then
 		-- Once, not per frame. The row keeps its last known state rather than flashing ready: a missing
 		-- kart is a streaming/respawn gap, not the server saying every ability is available.
-		if not warnedNoKart and activeCount > 0 then
+		-- Only on a LAYER though. This runs from mount, which is the whole session — in the lobby the
+		-- row is populated off the saved loadout and there is no kart to read, so the unguarded warning
+		-- fired on every join and said nothing.
+		if not warnedNoKart and activeCount > 0 and onKartLayer() then
 			warnedNoKart = true
 			warn("[InGameHud.AbilitySlots] no local kart in the scene index; ability cooldowns are stale")
 		end

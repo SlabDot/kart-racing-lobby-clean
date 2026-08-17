@@ -78,7 +78,7 @@ local function ownerNameFor(kart: Model): string
 	-- Player display name, else the AI racer's rolled one. The model name is the last resort and reads
 	-- as "Kart3" over someone's head, which is the tell the persona exists to remove.
 	local display = DisplayName.forKart(kart)
-	return DisplayName.clip(display or kart.Name)
+	return display or kart.Name
 end
 
 type Plate = { gui: BillboardGui, label: TextLabel, friend: UIGradient, enemy: UIGradient }
@@ -116,6 +116,7 @@ local function buildPlate(kart: Model, body: BasePart): Plate?
 	end
 	gui.StudsOffsetWorldSpace = Vector3.new(0, STUDS_OFFSET_Y, 0)
 	gui.ResetOnSpawn = false
+	DisplayName.fit(label)
 	label.Text = ownerNameFor(kart)
 	gui.Parent = markerFolder() or body
 	return { gui = gui, label = label, friend = friend, enemy = enemy }

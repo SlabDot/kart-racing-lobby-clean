@@ -33,6 +33,7 @@ local listeners: { () -> () } = {}
 -- carry (⇧ᴿ) named a distinction nobody makes.
 local PRETTY: { [string]: string } = {
 	Left = "←", Right = "→", Up = "↑", Down = "↓",
+	Space = "SPACE",
 	LeftShift = "SHIFT", RightShift = "SHIFT",
 	LeftControl = "CTRL", RightControl = "CTRL",
 	LeftAlt = "ALT", RightAlt = "ALT",

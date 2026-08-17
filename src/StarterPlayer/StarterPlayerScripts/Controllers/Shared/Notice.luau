@@ -5,45 +5,42 @@
 	ONE reusable on-screen notice system — every transient text overlay routes through it
 	instead of each owning a ScreenGui. Drives the authored StarterGui.Notice. Four modes:
 
-	  Notice.ok(title, body?, opts?)       -- green toast: it worked
-	  Notice.fail(title, body?, opts?)     -- red toast: it didn't
+	  Notice.ok(text, opts?)               -- green text: it worked
+	  Notice.fail(text, opts?)             -- red text: it didn't
 	  Notice.global(text, opts?)           -- server-wide announcement, on the authored GlobalMessages row
 	  Notice.banner(heading, body, dur?)   -- top slide-in card (code-placed; kept for its old callers)
 	  Notice.setWarning(on, text?, color?) -- persistent flashing centre warning (wrong way)
 
-	The TOASTS are the everyday one. They clone Notice.ToastTemplates.GreenNoti / .RedNoti into
-	Notice.Toasts, a full-screen frame with a UIListLayout — which is what the templates were drawn
-	for, so each keeps its authored scale. They STACK rather than replace: two results landing together
-	(a gift sent and a gift received) are two separate answers, and coalescing them would swallow one.
-	Oldest expires first, and the stack is capped so a burst can't paper the screen. The stack rides at
-	the top of the screen and only drops to its authored spacing while a GlobalMessages row is actually
-	up there to clear.
+	The TOASTS are the everyday one. A toast is now ONE TEXT LABEL — the authored Notice.Toasts
+	`Notifcation` (that spelling is the art's; the correct one is accepted too) — cloned into
+	Notice.Toasts, a full-screen frame with a UIListLayout. No card, no badge, no second line: the
+	green and red panels are gone and the WORDS carry the colour. They STACK rather than replace: two
+	results landing together (a gift sent and a gift received) are two separate answers, and coalescing
+	them would swallow one. Oldest expires first, and the stack is capped so a burst can't paper the
+	screen. The stack rides at the top of the screen and only drops to its authored spacing while a
+	GlobalMessages row is actually up there to clear.
 
-	TITLE THEN SUBTITLE, ALWAYS. The title is a two-or-three-word verdict ("Gift sent", "Can't buy",
-	"On cooldown"); the sentence that explains it goes in the body. A whole sentence in the title slot
-	is a wall of text where the eye expects a label, and it leaves the subtitle line empty underneath —
-	which is what "Nobody else is in this server yet" looked like. A refusal code table (REFUSAL[reason])
-	is a BODY source, never a title.
+	THE COLOUR IS STILL THE MESSAGE, it just moved from the panel to the text: ok writes TEXT_COLOR.good
+	and fail writes .bad, every time, so a caller can no more pick a tint than it could pick a template.
+	The label's authored UIGradient is left alone — it is a top-light/bottom-dark SHADING ramp that
+	multiplies over whichever colour is written, so the art still owns the look.
 
-	`Notice.flash(text, opts)` is the older single-line call. It has no subtitle at all, so it is only
-	for text that IS a title ("LAP 3!"); anything with an explanation wants ok/fail. It is a green toast
-	unless given `kind = "bad"` — the colour IS the message, and a caller picking a Color3 by hand is how
-	"failed" ended up looking like "done".
+	ONE MESSAGE. A toast takes a single string and shows it -- there is no title, no subtitle and no
+	"Title: body" join, because a label with one line has nowhere to put a second half and a colon in
+	the middle of it just spends characters announcing the sentence that follows. Write the thing you
+	mean: "Not enough Volts", "Nitro Wheel went to Bob", "That kart is out of stock". About forty
+	characters fit at full size; past that the label halves to make room for a second line.
 
-	THE BADGE SAYS WHAT THE NEWS IS ABOUT. Pass `icon` (IconConfig, or the item's own art) on any toast
-	with a subject: the shop bag for a purchase, the kart for a restock, the bolt for an ability. The
-	tick is the default only for a bare confirmation, and a tick on every card is a tick that says
-	nothing.
+	`opts.icon` is accepted and ignored — the label has no badge slot. Left in the type because ~50 call
+	sites pass one and would rather keep saying what their news is about than be swept.
 
 	Lazy-binds the GUI on first use; a missing GUI just no-ops.
 ]]
 
 local Players = game:GetService("Players")
-local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 local TweenService = game:GetService("TweenService")
 
-local IconConfig = require(ReplicatedStorage.Config.IconConfig)
 local HudScale = require(script.Parent:WaitForChild("HudScale"))
 local UIAnim = require(script.Parent:WaitForChild("UIAnim"))
 local UiSound = require(script.Parent:WaitForChild("UiSound"))
@@ -144,16 +141,13 @@ function Notice.banner(headingText: string, bodyText: string, duration: number?)
 	end)
 end
 
--- ── toasts (green = it worked, red = it didn't) ──────────────────────────────
+-- ── toasts (green text = it worked, red text = it didn't) ───────────────────
 
 export type ToastOpts = {
 	kind: ("good" | "bad")?,
-	body: string?, -- the Description line; omitted collapses to a title-only card
 	duration: number?,
-	-- The card's own IconHolder.Icon: PICTURE OF THE NEWS. A purchase wears the shop bag, a restocked
-	-- shelf wears the kart, a reward wears the thing that landed. Pass one wherever the toast is about
-	-- something in particular -- the tick is for "the thing you just ran worked", and a tick on every
-	-- card makes it mean nothing. IconConfig holds the shared marks.
+	-- Accepted and IGNORED: the toast is a text label with no badge slot. Kept in the type so the ~50
+	-- call sites that name what their news is about survive a template that grows one back.
 	icon: string?,
 	-- BACKGROUND NEWS, not an answer. A shelf rotated, a quest finished, a gift arrived — things that
 	-- happen TO the player rather than because of something they just pressed. Ambient toasts are
@@ -164,11 +158,18 @@ export type ToastOpts = {
 	ambient: boolean?,
 }
 
--- What a card wears when the caller had nothing better. The tick still says "done" for a plain
--- confirmation; the red side takes the padlock rather than the authored exclamation mark, which added
--- nothing to a card that is already red. Written every time, so a re-imported template cannot drift
--- back to its own badge.
-local DEFAULT_ICON = { good = IconConfig.CHECK, bad = IconConfig.LOCK }
+-- THE VERDICT, in the only channel a text-only toast has. Written every time, so a re-imported label
+-- cannot drift back to the authored white.
+--
+-- The label's own UIGradient MULTIPLIES over these (rotation 90, white down to 148,149,149), so what
+-- lands on screen is the colour at the top of the glyph and ~58% of it at the bottom. Both are the
+-- flat channel by request -- 255,0,0 over 148,0,0 and 0,255,0 over 0,148,0 -- so neither carries a
+-- tint the other doesn't.
+local TEXT_COLOR = { good = Color3.fromRGB(0, 255, 0), bad = Color3.fromRGB(255, 0, 0) }
+
+-- The art's spelling first. Both are accepted so renaming it in Studio cannot silently kill every
+-- toast in the game -- there is no other symptom than nothing ever appearing.
+local TEMPLATE_NAMES = { "Notifcation", "Notification" }
 
 local TOAST_TIME = 3
 local MAX_TOASTS = 4 -- past this the oldest is retired early; a burst must not paper the screen
@@ -187,37 +188,52 @@ local SOUND_GAP = 0.6
 local lastSoundAt, lastSoundKind = 0, "good"
 
 local toastHolder: Frame? = nil
-local templates: { [string]: Frame } = {}
-local liveToasts: { Frame } = {}
+local toastTemplate: TextLabel? = nil
+local liveToasts: { TextLabel } = {}
 local toastSeq = 0
 
--- The stack hangs off the holder's authored PaddingTop, and that number was drawn to clear the
--- GlobalMessages row overhead — a row that is hidden almost all the time. So the everyday toast sat a
--- seventh of the screen down from the top with nothing above it. The authored value is kept for when a
--- global message IS up (it is what the two were spaced against) and stood down when there is nothing
--- to clear.
+-- WHERE THE STACK PARKS, and the whole rule is "is anything else up there".
 --
--- AND IT DOES NOT CLEAR THE TOPBAR. It used to add GetGuiInset().Y, which parked every toast ~70px
--- down a phone screen — a tenth of the display spent avoiding a strip whose MIDDLE is empty. The
--- topbar's buttons live at its far left and right; a toast is centred and about a quarter of the
--- screen wide (x 0.37..0.63), so it passes between them. This ScreenGui is IgnoreGuiInset, so y=0 is
--- genuinely the top of the display and the gap below is the whole offset.
-local TOAST_TOP_GAP = 12
+-- In a race the top strip is empty, so the toast rides at TOP. It does NOT clear the Roblox topbar:
+-- adding GetGuiInset().Y parked every toast ~70px down a phone screen to avoid a strip whose MIDDLE is
+-- empty (the topbar's buttons live at its far edges, and this ScreenGui is IgnoreGuiInset, so y=0 is
+-- genuinely the top of the display).
+--
+-- On the LOBBY SIDE it is not empty. Measured off the authored art: the Volts pill is top-CENTRE at
+-- y 0.019..0.091, and a GlobalMessages row lands in the same strip at 0.006..0.106 — and the toast is
+-- nearly half the screen wide, so at TOP all three sit on top of each other. TOP_CLEAR drops below
+-- both. One number rather than two: the authored PaddingTop it replaces was 0.01, which never cleared
+-- the row it was supposed to be spaced against.
+--
+-- AN OPEN PANEL DOES NOT MOVE IT, and that is a correction rather than an omission. There used to be a
+-- third park at 0.24, reasoning that with a panel up the strip belongs to the panel's header. But
+-- FullscreenShop is authored 0.000..1.000: there is no free strip under its header to drop into, so
+-- 0.24 just parked the toast in the MIDDLE of the shop, which is where it read as broken. A toast is
+-- at DisplayOrder 150, above every panel in the game, so it does not need a gap in the chrome — it
+-- needs to be where the player already looks for it, and that is under the Volts pill whether or not
+-- something is open in front of it.
+local TOAST_TOP = UDim.new(0, 12)
+local TOAST_TOP_CLEAR = UDim.new(0.11, 0)
 local TOAST_SHIFT = TweenInfo.new(0.22, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
 local toastPadding: UIPadding? = nil
-local authoredToastPad: UDim? = nil
 local globalsOnScreen = false -- written by the globals section below
+
+-- isShowroom as well as the zone: the garage is reachable from training with the kart still held, and
+-- for that whole session the zone reads Training while the garage chrome is on screen.
+local function toastTop(): UDim
+	if globalsOnScreen or PlayerState.isLobby() or PlayerState.isShowroom() then
+		return TOAST_TOP_CLEAR
+	end
+	return TOAST_TOP
+end
 
 local function syncToastTop()
 	local pad = toastPadding
 	if not pad then
 		return
 	end
-	local want = authoredToastPad
-	if not globalsOnScreen then
-		want = UDim.new(0, TOAST_TOP_GAP)
-	end
-	if not want or pad.PaddingTop == want then
+	local want = toastTop()
+	if pad.PaddingTop == want then
 		return
 	end
 	-- Tweened, because a global message arriving or expiring under a live toast would otherwise teleport
@@ -226,7 +242,8 @@ local function syncToastTop()
 end
 
 local function resolveToasts(): Frame?
-	if toastHolder and toastHolder.Parent then
+	if toastHolder and toastHolder.Parent and toastTemplate then
+		toastHolder.Visible = true
 		return toastHolder
 	end
 	local lp = Players.LocalPlayer
@@ -234,28 +251,33 @@ local function resolveToasts(): Frame?
 	local gui = pg and pg:WaitForChild("Notice", 10)
 	raise(gui) -- toasts can resolve before the banner ever does, so both entry points assert it
 	local holder = gui and gui:FindFirstChild("Toasts")
-	local tpl = gui and gui:FindFirstChild("ToastTemplates")
-	if not (holder and holder:IsA("Frame") and tpl) then
+	if not (holder and holder:IsA("Frame")) then
 		return nil
 	end
 	passThrough(holder)
-	for kind, name in { good = "GreenNoti", bad = "RedNoti" } do
-		local t = tpl:FindFirstChild(name)
-		if t and t:IsA("Frame") then
-			templates[kind] = t
-			t.Visible = false
-		else
-			warn(`[Notice] ToastTemplates.{name} missing; "{kind}" toasts fall back to the other colour`)
+	-- The canvas, not a card: a full-bleed transparent frame that exists to position clones. Authored
+	-- false (and re-imported false again), which hides every toast in the game with no other symptom —
+	-- the clone lands, fades in, expires, and nobody ever sees it. Owned here so Studio cannot take it.
+	holder.Visible = true
+	-- The authored label IS the template and is never the one on screen, the same way the GlobalMessages
+	-- row is. Never one of our own clones: those are named Toast<n>, so a re-resolve after a toast has
+	-- landed still adopts the art rather than a copy carrying the last message's words and colour.
+	local tpl: TextLabel? = nil
+	for _, name in TEMPLATE_NAMES do
+		local node = holder:FindFirstChild(name)
+		if node and node:IsA("TextLabel") then
+			tpl = node
+			break
 		end
 	end
-	toastHolder = holder
-	-- Captured before anything moves it, so the "a global is up" spacing stays whatever the art says
-	-- rather than a number this file invented.
-	local pad = holder:FindFirstChildOfClass("UIPadding")
-	if pad then
-		toastPadding = pad
-		authoredToastPad = authoredToastPad or pad.PaddingTop
+	if not tpl then
+		warn(`[Notice] Toasts has no {TEMPLATE_NAMES[1]} TextLabel to clone; toasts have nowhere to go`)
+		return nil
 	end
+	tpl.Visible = false
+	toastTemplate = tpl
+	toastHolder = holder
+	toastPadding = holder:FindFirstChildOfClass("UIPadding")
 	syncToastTop()
 	-- NO HudScale HERE, and it is worth saying why it was removed rather than left as an oversight.
 	-- `holder` is a FULL-BLEED canvas (Size {1,1}, anchored top-left); the cards are positioned inside
@@ -264,13 +286,13 @@ local function resolveToasts(): Frame?
 	-- at 70% size on a phone, while a desktop (where the fit clamps to 1.00) showed nothing wrong at
 	-- all. That is the whole "it doesn't spawn right on mobile" report. UI.luau's autoGroup refuses to
 	-- scale full-bleed frames for this exact reason; a direct attach() just walks around that guard.
-	-- Nothing replaces it: the cards carry a Width-dominant UIAspectRatioConstraint, so their footprint
-	-- is already a constant fraction of screen width on every device. Adding a viewport fit on top is
-	-- the double-scale docs/responsive-ui warns about.
+	-- Nothing replaces it: the label is sized in SCALE and TextScaled, so its footprint is already a
+	-- constant fraction of the screen on every device. Adding a viewport fit on top is the double-scale
+	-- docs/responsive-ui warns about.
 	return holder
 end
 
-local function retire(card: Frame)
+local function retire(card: TextLabel)
 	local idx = table.find(liveToasts, card)
 	if not idx then
 		return -- already on its way out
@@ -290,8 +312,14 @@ local function ambientWanted(): boolean
 	return PlayerState.isLobby() or PlayerState.isTraining()
 end
 
+-- ~42 characters fit on ONE full-height line of the authored label (measured: its 915x47px box at
+-- 1080p in GothamSSm). Past that TextScaled falls back to two half-size lines, which is the difference
+-- between a toast read at a glance and one nobody finishes. Studio-only, because the fix is always a
+-- reword at the call site and there is nothing a player could do about it.
+local LINE_BUDGET = 42
+
 -- One toast. Returns nothing: a caller that needs to take it back wants a different widget.
-function Notice.toast(title: string, opts: ToastOpts?)
+function Notice.toast(text: string, opts: ToastOpts?)
 	local o = opts or {}
 	-- Before resolveToasts, so a suppressed notice costs nothing and never touches the stack.
 	if o.ambient and not ambientWanted() then
@@ -302,7 +330,7 @@ function Notice.toast(title: string, opts: ToastOpts?)
 		return
 	end
 	local kind = o.kind or "good"
-	local template = templates[kind] or templates.good or templates.bad
+	local template = toastTemplate
 	if not template then
 		return
 	end
@@ -331,22 +359,11 @@ function Notice.toast(title: string, opts: ToastOpts?)
 	toastSeq += 1
 	card.Name = "Toast" .. toastSeq
 	card.LayoutOrder = toastSeq -- newest at the bottom of the stack, so nothing jumps as one expires
-	local text = card:FindFirstChild("TextHolder")
-	local main = text and text:FindFirstChild("MainTxt")
-	local desc = text and text:FindFirstChild("Description")
-	if main and main:IsA("TextLabel") then
-		main.Text = title
+	if #text > LINE_BUDGET and RunService:IsStudio() then
+		warn(`[Notice] {#text} chars, over the {LINE_BUDGET} that fit one line — shorten it: "{text}"`)
 	end
-	if desc and desc:IsA("TextLabel") then
-		-- Emptied rather than hidden for a title-only toast: an empty label draws nothing either way, and
-		-- writing Visible on authored art is a layout decision this has no business making.
-		desc.Text = o.body or ""
-	end
-	local iconHolder = card:FindFirstChild("IconHolder")
-	local badge = iconHolder and iconHolder:FindFirstChild("Icon")
-	if badge and badge:IsA("ImageLabel") then
-		badge.Image = o.icon or DEFAULT_ICON[kind] or DEFAULT_ICON.good
-	end
+	card.Text = text
+	card.TextColor3 = if kind == "bad" then TEXT_COLOR.bad else TEXT_COLOR.good
 	card.Visible = true
 	card.Parent = holder
 	table.insert(liveToasts, card)
@@ -363,20 +380,20 @@ function Notice.toast(title: string, opts: ToastOpts?)
 	end)
 end
 
-function Notice.ok(title: string, body: string?, opts: ToastOpts?)
+function Notice.ok(text: string, opts: ToastOpts?)
 	local o: ToastOpts = if opts then table.clone(opts) else {}
-	o.kind, o.body = "good", body or o.body
-	Notice.toast(title, o)
+	o.kind = "good"
+	Notice.toast(text, o)
 end
 
-function Notice.fail(title: string, body: string?, opts: ToastOpts?)
+function Notice.fail(text: string, opts: ToastOpts?)
 	local o: ToastOpts = if opts then table.clone(opts) else {}
-	o.kind, o.body = "bad", body or o.body
-	Notice.toast(title, o)
+	o.kind = "bad"
+	Notice.toast(text, o)
 end
 
--- The original single-line call. `color` is accepted and ignored: the template's colour says whether
--- it worked, and honouring an arbitrary tint on top of that only ever contradicted it.
+-- The original single-line call. `color` is accepted and ignored: TEXT_COLOR says whether it worked,
+-- and honouring an arbitrary tint on top of that only ever contradicted it.
 function Notice.flash(text: string, opts: { color: Color3?, duration: number?, kind: ("good" | "bad")?, icon: string? }?)
 	local o = opts or {}
 	Notice.toast(text, { kind = o.kind, duration = o.duration, icon = o.icon })
@@ -540,9 +557,10 @@ function Notice.setWarning(on: boolean, text: string?, color: Color3?)
 	end
 end
 
--- Eagerly, not just from the lazy resolvers above: the canvases cover the screen from the moment the
--- GUI exists, so waiting for the first toast leaves world panels dead for the whole session on a
--- client that never gets one.
+-- Eagerly, not just from the lazy resolvers above, for two reasons: the canvases cover the screen from
+-- the moment the GUI exists, so waiting for the first toast leaves world panels dead for the whole
+-- session on a client that never gets one; and the toast template is authored VISIBLE, so until
+-- something hides it the player reads its placeholder line as a real notice.
 task.spawn(function()
 	local lp = Players.LocalPlayer
 	local pg = lp and lp:WaitForChild("PlayerGui", 10)
@@ -551,7 +569,7 @@ task.spawn(function()
 		return
 	end
 	passThrough(gui:FindFirstChild("Root"))
-	passThrough(gui:FindFirstChild("Toasts"))
+	resolveToasts()
 end)
 
 return Notice

@@ -22,6 +22,7 @@ local SocialService = game:GetService("SocialService")
 local Network = require(ReplicatedStorage.Scripts.Network)
 local Zones = require(ReplicatedStorage.Scripts.Zones)
 local IconConfig = require(ReplicatedStorage.Config.IconConfig)
+local NoticeConfig = require(ReplicatedStorage.Config.NoticeConfig)
 local Controllers = script:FindFirstAncestor("Controllers")
 local UIAnim = require(Controllers:WaitForChild("Shared"):WaitForChild("UIAnim"))
 local UI = require(Controllers:WaitForChild("Shared"):WaitForChild("UI"))
@@ -34,11 +35,6 @@ local PartyController = {}
 local player = Players.LocalPlayer
 
 local DEFAULT_MAX = 5 -- until the first PartyState lands (mirrors PartyService.MAX_PARTY)
-
--- Every party toast wears the same title and says the news on the line below it. The title is the
--- SYSTEM, not the outcome — the colour already carries whether it worked, and a headline that restated
--- it left the two lines saying the same thing twice.
-local TITLE = "Party"
 
 type Roster = {
 	you: GuiObject?, -- PlayerViewer frame; your headshot fills its MainCircle
@@ -318,7 +314,7 @@ end
 
 -- "in a match". Fits `{name} is {busyLine(why)}` and `You're {busyLine(why)}`.
 function PartyController.busyLine(why: string?): string
-	return WHY_LINE[tostring(why)] or "busy right now"
+	return NoticeConfig.Reason.Busy[tostring(why)] or "busy right now"
 end
 
 -- Someone the party could actually take right now: free, not already aboard, and with a seat left.
@@ -375,7 +371,7 @@ function PartyController.promptInvite(targetUserId: number?, name: string?)
 				return SocialService:CanSendGameInviteAsync(player, targetUserId)
 			end)
 			if okCan and can == false then
-				Notice.fail(TITLE, `Can't invite {name or "them"} right now`, {
+				Notice.fail(NoticeConfig.fill(NoticeConfig.Say.CantInvite, { who = name or "them" }), {
 					icon = `rbxthumb://type=AvatarHeadShot&id={targetUserId}&w=150&h=150`,
 				})
 				return
@@ -514,9 +510,9 @@ local function onInviteResult(payload: any)
 
 	local icon = RESULT_ICON[state] or IconConfig.FLAG
 	if state == "joined" then
-		Notice.ok(TITLE, line, { icon = icon })
+		Notice.ok(line, { icon = icon })
 	else
-		Notice.fail(TITLE, line, { icon = icon })
+		Notice.fail(line, { icon = icon })
 	end
 end
 
@@ -642,7 +638,7 @@ function PartyController:Start()
 	-- PartyState that says you're solo.
 	Network.OnClientEvent("PartyKicked"):Connect(function(payload)
 		local by = if type(payload) == "table" then payload.byName else nil
-		Notice.fail(TITLE, `{by or "The leader"} removed you from the party`, { icon = IconConfig.FLAG })
+		Notice.fail(NoticeConfig.fill(NoticeConfig.Say.RemovedYou, { who = by or "The leader" }), { icon = IconConfig.FLAG })
 	end)
 end
 

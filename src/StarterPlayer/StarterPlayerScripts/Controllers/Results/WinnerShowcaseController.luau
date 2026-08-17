@@ -30,7 +30,6 @@ local RunService = game:GetService("RunService")
 local Shared = ReplicatedStorage:WaitForChild("Scripts")
 local Network = require(Shared:WaitForChild("Network"))
 local Enums = require(Shared:WaitForChild("Enums"))
-local DisplayName = require(Shared:WaitForChild("DisplayName"))
 local MatchLayer = require(Shared:WaitForChild("MatchLayer"))
 local AbilitySweep = require(Shared:WaitForChild("Abilities"):WaitForChild("Util"):WaitForChild("AbilitySweep"))
 local KartController = require(script.Parent.Parent:WaitForChild("KartController"))
@@ -215,7 +214,7 @@ local function bannerText(payload: any): (string, string, Color3?)
 	local winners = payload.winners or {}
 	local names = {}
 	for _, w in winners do
-		table.insert(names, DisplayName.clip(tostring(w.name)))
+		table.insert(names, tostring(w.name))
 	end
 	if payload.isTeam then
 		local n = tonumber(payload.teamId)
@@ -403,6 +402,11 @@ function WinnerShowcaseController:Init()
 		local frame = found :: Frame
 		banner = frame
 		frame.Visible = false -- layering is the section's ZIndex inside WinPanel, not a DisplayOrder
+		-- A WinPanel section is a unit an exclusive context blanks and hands back; claimed so the restore
+		-- can't put a finished cinematic's banner back on screen (see UI.own).
+		UI.own(frame, function()
+			return showing
+		end)
 		titleHolder = frame:FindFirstChild("Title") :: Frame?
 		subHolder = frame:FindFirstChild("Subtitle") :: Frame?
 	else

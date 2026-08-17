@@ -3,13 +3,14 @@
 --[[@description:
 	What happens AFTER the first race. The player lands in a public lobby knowing how to drive and
 	nothing else, so they are walked through two beats: buy Mini Mode off Armin's shelf (which is
-	where they learn abilities are a thing you own), then stand on a queue pad (which is what the
-	Volts they just spent are earned back on).
+	where they learn abilities are a thing you own), then press PLAY (which is what the Volts they
+	just spent are earned back on, and the control every later session starts with).
 
 	This file only decides WHICH beat is live and stamps it on the player as the LobbyGuide attribute;
-	Controllers/Tutorial/LobbyGuideController draws the arrow beam to it. Beats are satisfied by state
-	the rest of the game already writes -- ownership for the shelf, Zones.QUEUE_ATTR for the pad -- so
-	nothing here has to be told when the player is done.
+	Controllers/Tutorial/LobbyGuideController draws it -- a beam to the shelf, the click icon on the
+	button. Beats are satisfied by state the rest of the game already writes -- ownership for the
+	shelf, a matchmaking ticket for the queue -- so nothing here has to be told when the player is
+	done. The one thing it IS told is a give-up: `skip`, the end screen's PLAY AGAIN.
 
 	The merchant beat tops the player up to LobbyGuideConfig.MinVolts before it opens: pointing a new
 	player at a 50-Volt purchase they cannot afford is worse than not pointing at all. Pair it with
@@ -37,6 +38,8 @@ local POLL = 1
 -- Told to the client so it can say WHY the server refused something (the training pad and the queue
 -- pads are walk-into triggers: nothing on those paths is client-side to notice).
 local BLOCK_REMOTE = "LobbyGuideBlocked"
+-- The end screen's PLAY AGAIN, which gives up the beats to go straight back into a real race.
+local SKIP_REMOTE = "LobbyGuideSkip"
 local PROFILE_WAIT = 20
 
 -- Funnel step per beat, and the step its purchase/arrival reports. See AnalyticsConfig.LobbyGuide for
@@ -78,7 +81,11 @@ local function satisfied(player: Player, stepId: string): boolean
 	if stepId == "merchant" then
 		return Import("AbilityService").ownsAbility(player, LobbyGuideConfig.ShopItem)
 	elseif stepId == "queue" then
-		return player:GetAttribute(Zones.QUEUE_ATTR) == true
+		-- A TICKET, however they got one. The beat points at the PLAY button, which queues through
+		-- MatchmakingService and never touches the pad flag -- but a player who walks onto a pad
+		-- instead has still done the thing the beat is asking for, so both count.
+		return Import("MatchmakingService").HasTicket(player.UserId)
+			or player:GetAttribute(Zones.QUEUE_ATTR) == true
 			or player:GetAttribute(Zones.ATTR) == Zones.Zone.Queue
 	end
 	return true
@@ -210,6 +217,21 @@ function LobbyGuideService.start(player: Player, force: boolean?)
 	end)
 end
 
+-- PLAY AGAIN on the first race's end screen. They are going straight back into a real match, which is
+-- what the beats exist to get them to -- so pointing them at a shelf afterwards is asking them to walk
+-- back out of the thing they just asked for. Marks the guide walked whether or not it is running yet:
+-- on a teleport this press lands before the hub has started one.
+function LobbyGuideService.skip(player: Player)
+	local guide = guides[player]
+	if guide then
+		guide.stop = true
+		guides[player] = nil
+	end
+	player:SetAttribute(ATTR, nil)
+	setProfile(player, PROFILE_FIELD, DONE)
+	Log.printf("[LobbyGuide] %s skipped the lobby guide", player.Name)
+end
+
 -- `/lobbyguide reset`: clears the completion so the beats run again from the top.
 function LobbyGuideService.reset(player: Player)
 	local guide = guides[player]
@@ -234,13 +256,13 @@ end
 
 -- ...and the narrower one, for the things the LAST beat is trying to get them to do. Racing is held
 -- shut while they are being sent to the shelf and opens on the queue beat, because that beat IS
--- "go and race" -- a gate that stayed shut there would refuse the thing it is pointing at.
+-- "press Play" -- a gate that stayed shut there would refuse the button it is pointing at.
 function LobbyGuideService.holdingRace(player: Player): boolean
 	local guide = guides[player]
 	return LobbyGuideService.holding(player) and (guide == nil or guide.step ~= "queue")
 end
 
--- Say why something was refused. The client owns the wording (LobbyGuideConfig.HoldTitle); this only
+-- Say why something was refused. The client owns the wording (NoticeConfig.Text.TutorialFirst); this only
 -- names what was blocked, so a second caller cannot invent a second sentence for the same rule.
 function LobbyGuideService.refuse(player: Player, what: string)
 	Network:FireClient(BLOCK_REMOTE, player, what)
@@ -254,6 +276,11 @@ end
 
 function LobbyGuideService:Init()
 	Network.getRemoteEvent(BLOCK_REMOTE)
+	-- Nothing to validate and nothing to exploit: the only thing it can do is give up the player's own
+	-- beats, which they can also do by simply not walking them.
+	Network.OnServerEvent(SKIP_REMOTE):Connect(function(player: Player)
+		LobbyGuideService.skip(player)
+	end)
 end
 
 function LobbyGuideService:Start()

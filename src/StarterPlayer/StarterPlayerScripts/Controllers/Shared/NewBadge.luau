@@ -1,18 +1,19 @@
 --!nonstrict
 --@title: NewBadge
 --[[@description:
-	Puts an unread COUNT on any GuiObject, using the lobby hotbar's own authored `Notification` badge as
-	the art. No look is invented here: the template is CLONED off BottomHotbar at runtime, so retinting
-	the hotbar badge in Studio retints every badge in the game with it.
+	Marks any GuiObject as unread, using the lobby hotbar's own authored `Notification` badge as the art.
+	No look is invented here: the template is CLONED off BottomHotbar at runtime, so retinting the hotbar
+	badge in Studio retints every badge in the game with it.
+
+	The mark is always "!", never a count — a badge exists to say "something in here is new", and a
+	number on it invites reading it as a quantity nobody can act on.
 
 	Mounting is idempotent — a caller can re-mount on every refresh and gets the same setter back.
 ]]
 
-local ReplicatedStorage = game:GetService("ReplicatedStorage")
-
 local UI = require(script.Parent:WaitForChild("UI"))
 local UIAnim = require(script.Parent:WaitForChild("UIAnim"))
-local Log = require(ReplicatedStorage.Scripts.Log)
+local InputMode = require(script.Parent:WaitForChild("InputMode"))
 
 local NewBadge = {}
 
@@ -24,22 +25,32 @@ local MOUNT_NAME = "NewDot"
 -- chrome; a badge that renders under the thing it is marking is invisible.
 local Z = 60
 
--- Fraction of the host's SHORT edge, then clamped to a pixel range. The two host shapes are far apart
--- — a mode tab is ~65px on its short edge, a rail tile ~150 — so no single fraction reads right on
--- both: tuned for the tile it vanishes on the button, tuned for the button it swallows the tile.
+-- Fraction of the host's SHORT edge, then clamped to a pixel range so the badge stays about one size
+-- across a screen holding hosts as different as a 150px tile and a 25px tab.
 --
--- So the FRACTION serves the small hosts (buttons land near 29px) and the CLAMP serves the large ones
--- (tiles run past the ceiling and sit at 30). Both end up about the size of the hotbar badge the
--- player already knows, which is the point — one badge size across the screen, not three.
+-- CEIL is what makes the floor safe. The garage's rail buttons are wide and only ~25px tall, so a pixel
+-- MINIMUM alone put a badge across two thirds of the button — the clamp has to lose to the host when the
+-- host is the smaller of the two.
 local SIZE = 0.45
-local MIN_PX, MAX_PX = 18, 30
+local MIN_PX, MAX_PX = 14, 30
+local CEIL = 0.5
 
--- Matches the hotbar's own cap so one number never reads two ways across the screen.
-local MAX_SHOWN = 9
+-- A phone's hosts are physically smaller while the badge is not, so the desktop numbers cover a third of
+-- a card and read as art rather than as a mark. Hardware, not the live input mode: a phone with a
+-- keyboard paired is still a phone-sized screen.
+local TOUCH_SIZE = 0.2
+local TOUCH_MIN_PX, TOUCH_MAX_PX = 8, 14
+local TOUCH_CEIL = 0.42
+
+-- What an AUTHORED badge (the hotbar's, a tile that ships its own `Notification`) is multiplied by on a
+-- phone. Those are drawn against a desktop button and cannot be re-pinned the way a clone can, so the
+-- only honest knob is a resting scale.
+local TOUCH_AUTHORED = 0.45
+
+local MARK = "!"
 
 local template: GuiObject? = nil
 local searched = false
-local warnedNoArt = false
 
 -- The hotbar buttons all carry the same badge; whichever resolves first is the art.
 local function findTemplate(): GuiObject?
@@ -55,7 +66,12 @@ local function findTemplate(): GuiObject?
 		local badge = button:FindFirstChild("Notification")
 		if badge and badge:IsA("GuiObject") then
 			template = badge:Clone()
-			Log.printf("[NewDots] badge art cloned from %s", badge:GetFullName())
+			-- The hotbar shrinks its own badge on phones through a UIScale; cloning that would shrink an
+			-- already phone-sized tile badge a second time, and carry its animation state with it.
+			local scale = template:FindFirstChildOfClass("UIScale")
+			if scale then
+				scale:Destroy()
+			end
 			break
 		end
 	end
@@ -78,39 +94,65 @@ end
 -- host in BOTH axes at a hand-placed offset, which on a square button is a corner badge and on any
 -- other shape is a stretched blob in the wrong place.
 --
--- So the CLONE is re-pinned: round, sized off whichever edge is SHORTER (a tall tile must not get a
--- badge scaled to its height), clamped to a sane pixel range, and centred on the host's top-right
--- corner so it half-overhangs the way the authored one does. The hotbar's own badge is never touched —
--- this only ever runs on a copy.
+-- So the CLONE is re-pinned: square, sized in PIXELS off whichever edge of the host is shorter, and
+-- centred on the host's top-right corner so it half-overhangs the way the authored one does. The hotbar's
+-- own badge is never touched — this only ever runs on a copy.
+--
+-- Pixels rather than a scale plus an aspect/size constraint pair: the constraints fought each other on a
+-- short wide host, where the minimum won and produced a badge taller than half the button.
 local function pinToCorner(badge: GuiObject, host: GuiObject, y: number)
-	badge.Size = UDim2.fromScale(SIZE, SIZE)
+	local touch = InputMode.isTouchDevice()
+	local fraction = if touch then TOUCH_SIZE else SIZE
+	local minPx = if touch then TOUCH_MIN_PX else MIN_PX
+	local maxPx = if touch then TOUCH_MAX_PX else MAX_PX
+	local ceil = if touch then TOUCH_CEIL else CEIL
+
 	badge.AnchorPoint = Vector2.new(0.5, 0.5)
 	badge.Position = UDim2.fromScale(1, y)
 
-	local ratio = Instance.new("UIAspectRatioConstraint")
-	ratio.AspectRatio = 1
-	ratio.Parent = badge
-
-	local limit = Instance.new("UISizeConstraint")
-	limit.MinSize = Vector2.new(MIN_PX, MIN_PX)
-	limit.MaxSize = Vector2.new(MAX_PX, MAX_PX)
-	limit.Parent = badge
-
-	-- Which edge is short depends on the host, and the host has no size until it has been laid out —
-	-- so this follows AbsoluteSize rather than being decided once at mount.
+	-- The host has no size until it has been laid out, so this follows AbsoluteSize rather than being
+	-- decided once at mount.
 	local function fit()
 		local size = host.AbsoluteSize
-		if size.X <= 0 or size.Y <= 0 then
+		local short = math.min(size.X, size.Y)
+		if short <= 0 then
 			return
 		end
-		ratio.DominantAxis = if size.Y > size.X then Enum.DominantAxis.Width else Enum.DominantAxis.Height
+		local px = math.min(math.clamp(short * fraction, minPx, maxPx), short * ceil)
+		badge.Size = UDim2.fromOffset(math.round(px), math.round(px))
 	end
 	fit()
 	host:GetPropertyChangedSignal("AbsoluteSize"):Connect(fit)
 end
 
--- Returns a setter taking the unread COUNT, or nil when there is no art to mount (never a stub: a
--- caller that gets nil can say so once rather than silently doing nothing forever).
+-- Bring an AUTHORED badge down to phone size, and put the mark in it. Held on the UIScale's `_hudBase`
+-- rather than on Scale, because UIAnim's popIn/punch compose against that attribute — writing Scale
+-- directly would be thrown away by the first arrival animation.
+-- No-op off touch hardware, so a caller can call it unconditionally.
+function NewBadge.fitAuthored(frame: GuiObject?)
+	if not frame then
+		return
+	end
+	local label = frame:FindFirstChild("Amount")
+	if label and label:IsA("TextLabel") then
+		label.Text = MARK
+	end
+	if not InputMode.isTouchDevice() then
+		return
+	end
+	local scale = frame:FindFirstChildOfClass("UIScale")
+	if not scale then
+		scale = Instance.new("UIScale")
+		scale.Parent = frame
+	end
+	scale:SetAttribute("_hudBase", TOUCH_AUTHORED)
+	local mult = scale:GetAttribute("_uiAnimMult")
+	scale.Scale = TOUCH_AUTHORED * (if type(mult) == "number" then mult else 1)
+end
+
+-- Returns a setter taking the unread COUNT — which only decides whether the mark is up, and whether an
+-- arrival punches it — or nil when there is no art to mount (never a stub: a caller that gets nil can
+-- say so once rather than silently doing nothing forever).
 --
 -- `y` is where on the host's RIGHT edge the badge centres, 0 being the top corner. A rail slot passes a
 -- lower value: on a tall tile the corner badge floats off in empty space above the art, while a hotbar-
@@ -128,12 +170,6 @@ function NewBadge.mount(host: GuiObject?, y: number?): ((number) -> ())?
 	if not badge then
 		local art = findTemplate()
 		if not art then
-			-- Every host asks on every refresh, so the miss is said once: it is one condition (no art
-			-- yet), not one problem per caller.
-			if not warnedNoArt then
-				warnedNoArt = true
-				Log.printf("[NewDots] mount FAILED — no badge art yet (first miss: %s)", host:GetFullName())
-			end
 			return nil
 		end
 		badge = art:Clone()
@@ -146,6 +182,9 @@ function NewBadge.mount(host: GuiObject?, y: number?): ((number) -> ())?
 	end
 	local found = badge:FindFirstChild("Amount")
 	amount = if found and found:IsA("TextLabel") then found else nil
+	if amount then
+		amount.Text = MARK
+	end
 
 	local shown = -1
 	return function(count: number)
@@ -155,9 +194,6 @@ function NewBadge.mount(host: GuiObject?, y: number?): ((number) -> ())?
 		end
 		local was = shown
 		shown = count
-		if amount then
-			amount.Text = if count > MAX_SHOWN then `{MAX_SHOWN}+` else tostring(count)
-		end
 		if count == 0 then
 			badge.Visible = false
 			return

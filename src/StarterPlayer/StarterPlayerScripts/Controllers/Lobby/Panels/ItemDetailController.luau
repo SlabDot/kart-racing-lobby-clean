@@ -452,7 +452,6 @@ function ItemDetailController:Init()
 			if on then
 				openQty = 1 -- every card opens on a single pull; a ten-open is asked for, never inherited
 				refresh()
-				UiSound.play(UiSound.OPEN, 0.4)
 				if scrim then
 					-- Fades UP to the authored alpha rather than snapping: the grid dropping back is what
 					-- says "this is on top of that", and a hard cut reads as a screen swap.
@@ -463,7 +462,9 @@ function ItemDetailController:Init()
 				p.Visible = true
 				UIAnim.riseIn(p)
 			else
-				UiSound.close()
+				-- No cue of its own, on either edge. MenuManager owns both and — unlike a panel — knows
+				-- WHY it is closing: pressing Open on a crate takes the whole screen down silently, and a
+				-- whoosh with a click layered in it fires straight into the wheel leaving your hand.
 				if scrim then
 					local s = scrim
 					UIAnim.fadeTree(s, 1, 0.15, function()

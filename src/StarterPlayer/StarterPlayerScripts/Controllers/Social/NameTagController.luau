@@ -106,6 +106,8 @@ local function build(player: Player, head: BasePart): Entry?
 	-- The streak badge's number label is authored as "Level" too — same plate art, flame Icon instead
 	-- of the star.
 	local streakBadge = main and main:FindFirstChild("Streak")
+	DisplayName.fit(main and main:FindFirstChild("DisplayName"))
+	DisplayName.fit(gui:FindFirstChild("Username"))
 	return {
 		gui = gui,
 		name = main and main:FindFirstChild("DisplayName") :: TextLabel,
@@ -150,10 +152,10 @@ end
 
 local function paint(player: Player, entry: Entry)
 	if entry.name then
-		entry.name.Text = DisplayName.clip(player.DisplayName)
+		entry.name.Text = player.DisplayName
 	end
 	if entry.user then
-		entry.user.Text = DisplayName.clipUser(player.Name)
+		entry.user.Text = DisplayName.user(player.Name)
 	end
 
 	-- Staff rank: the authored label carries its own rainbow gradient, so only the TEXT is touched --

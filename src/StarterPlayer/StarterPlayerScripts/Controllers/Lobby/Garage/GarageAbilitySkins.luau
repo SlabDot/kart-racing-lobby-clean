@@ -50,10 +50,16 @@ function GarageAbilitySkins.lockedLookFor(abilityId: string?, useSelection: bool
 	if not abilityId then
 		return false
 	end
+	local skinId = GarageAbilitySkins.shownSkinOf(abilityId, useSelection)
+	-- ON THE HOURLY SHELF WINS, the same way it does for a kart skin (GarageShowroom.lockedFor): a skin
+	-- replaces the look entirely, so not owning the ability under it decides nothing about what is on
+	-- screen -- and the shop card that deep-linked here was a picture of the skin, not of a shadow.
+	if Stock.skinOnShelf("AbilitySkins", skinId) then
+		return false
+	end
 	if Data.ownedAbilitySet()[abilityId] ~= true and not Stock.offered("Abilities", abilityId) then
 		return true
 	end
-	local skinId = GarageAbilitySkins.shownSkinOf(abilityId, useSelection)
 	return skinId ~= nil and not Data.ownsAbilitySkin(skinId) and not Stock.offered("AbilitySkins", skinId)
 end
 

@@ -1,0 +1,168 @@
+--!strict
+--@title: NoticeCore
+--[[@description:
+	THE LINES A NORMAL PLAYER ACTUALLY SEES. Everything here answers something an ordinary session
+	does: a cast, a buy, an equip, a gift, an invite, a lap. If a line only fires on a corner case it
+	belongs in NoticeExtra instead -- see that file's header for the test.
+
+	Same shape as NoticeConfig (Reason / Text / Say / Reward); NoticeConfig merges the two and is
+	still what every caller requires. Moving a line between the two files is cut and paste -- no call
+	site names either module.
+]]
+
+return {
+	Reason = {
+		Ability = {
+			["not-racing"] = "Abilities only work while racing!",
+			["race-over"] = "The race is over!",
+			["parked"] = "Wait for the race to start!",
+			["not-equipped"] = "That ability isn't equipped!",
+		},
+
+		Garage = {
+			["not-on-shelf"] = "This is not in stock right now!",
+			["need-kart"] = "You need to own the kart first!",
+			["need-ability"] = "You need to unlock the ability first!",
+			["not-enough"] = "You don't have enough Volts!",
+			["not-enough-volts"] = "You don't have enough Volts!",
+			["not-owned"] = "You don't own that yet!",
+			["owned"] = "You already own that!",
+		},
+
+		Inventory = {
+			["none-owned"] = "You have none of those",
+			["player-left"] = "They left the server",
+			["not-giftable"] = "That can't be gifted",
+			["not-yourself"] = "Pick someone else",
+		},
+
+		Gift = {
+			["not-giftable"] = "That can't be gifted",
+			["none-owned"] = "You have none to give",
+			["player-left"] = "They left the server",
+			["not-yourself"] = "Pick someone else",
+		},
+
+		Shop = {
+			["not-sold"] = "That isn't for sale",
+			["not-enough-volts"] = "Not enough Volts",
+			["none-owned"] = "You have none to sell",
+		},
+
+		Hourly = {
+			["not-for-volts"] = "Robux only",
+			["not-enough-volts"] = "Not enough Volts",
+			["owned"] = "You already own it",
+		},
+
+		Stock = {
+			["not-enough-volts"] = "Not enough Volts",
+			["already-owned"] = "You already own it",
+		},
+
+		Teleport = {},
+
+		-- Reads as the tail of "{who} is ___", so every line finishes that sentence.
+		Busy = {
+			match = "in a match",
+			spectate = "spectating",
+			training = "in training",
+			pad = "on a queue pad",
+			queue = "in the queue",
+			away = "not in this server",
+		},
+	},
+
+	Text = {
+		-- garage
+		DontOwnAbility = "You don't own this ability",
+		DontOwnKart = "You don't own this kart",
+		KartOutOfStock = "That kart is out of stock",
+		GarageRefused = "That didn't go through",
+
+		-- economy
+		NotEnoughVolts = "Not enough Volts",
+		CantBuy = "Can't buy that",
+		CodeRedeemed = "Code redeemed",
+		CodeFailed = "Code didn't work",
+
+		-- gifting
+		NothingToGift = "Nothing to gift",
+		NobodyHere = "Nobody else is here yet",
+		GiftFailed = "The gift didn't go through",
+		CantGiftThat = "Can't gift that",
+
+		-- the lobby's like/group board
+		RewardClaimed = "Reward claimed",
+		JoinGroup = "Join the group first",
+		LikeFirst = "Like the game first",
+		AlreadyClaimed = "You already claimed this",
+
+		-- queue, match and duel
+		PadFull = "That pad is full, try another",
+		RankedSoon = "Ranked is coming soon",
+		DuelFailed = "1v1 couldn't start",
+		MatchStartFailed = "Couldn't start the match",
+
+		-- racing
+		LapMissed = "Lap missed a checkpoint",
+		DuoGunner = "You're the GUNNER",
+		DuoDriver = "You're DRIVING",
+
+		Unreachable = "Couldn't reach the server!",
+	},
+
+	Say = {
+		Unlocked = "{name} unlocked",
+		CantBuyItem = "Can't buy {name}",
+		AlreadyOwn = "You already own {name}",
+		AlreadyYours = "{name} is already yours",
+		CodeRedeemedFor = "Code redeemed for {what}",
+		-- Said instead of the flat "Not enough Volts" when the price is known, because the pack prompt
+		-- that follows is sized off exactly this number.
+		NeedMoreVolts = "Need {amount} more Volts",
+
+		GiftSent = "{item} went to {who}",
+		GiftReceived = "{who} sent you {item}",
+
+		CantInvite = "Can't invite {who}",
+		RemovedYou = "{who} removed you",
+		OnlyThey = "Only {who} can do that",
+		PartyTooBig = "Party too big for {mode}",
+		PlayerBusy = "{who} is {why}", -- {why} comes from Reason.Busy
+
+		DuelSent = "1v1 sent to {who}",
+		DuelDeclined = "{who} declined the 1v1",
+
+		DuoGunnerWith = "You shoot, {who} drives",
+		DuoDriverWith = "You drive, {who} shoots",
+
+		-- the payout rides in the same sentence, so the reward is not lost to a second line
+		QuestDone = "{name} complete",
+		QuestAchieved = "{name} achieved",
+		QuestWithReward = "{done}, {reward}",
+
+		KartsRestocked = "New karts on the shelf",
+		AbilitiesRestocked = "New abilities in stock",
+		ShelvesRestocked = "Karts and abilities restocked",
+	},
+
+	-- RewardNotice composes every purchase toast out of these, so they stay together: dropping one
+	-- fragment does not remove a message, it leaves a hole in the middle of one.
+	--
+	-- The toast names WHAT the player got and stops. It used to append where it went ("→ Backpack",
+	-- "→ Garage"), which spent a third of the line telling a player who just pressed the Backpack
+	-- button that their item is in the Backpack.
+	Reward = {
+		Bought = "Bought",
+		Unlocked = "Unlocked",
+		Tier = "{tier}!", -- Epic and up lead on the rarity instead
+		Volts = "{amount} Volts",
+		Item = "{name}{count}",
+		Unlock = "{name}",
+		-- The kart stays: a spray unlocks on ONE kart, so this is which thing you got, not where it sits.
+		ForKart = "{name} for {kart}",
+		AndMore = "{line} +{count} more",
+		Line = "{verb} {what}",
+	},
+}

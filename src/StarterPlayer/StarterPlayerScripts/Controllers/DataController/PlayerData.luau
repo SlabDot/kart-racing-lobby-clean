@@ -105,6 +105,13 @@ function PlayerData.onOwnedKartsChanged(fn: (karts: { string }) -> ())
 	onKey("OwnedKarts", PlayerData.ownedKarts, fn)
 end
 
+function PlayerData.socialRewardClaimed(): boolean
+	return get("GroupRewardClaimed", false) == true
+end
+function PlayerData.onSocialRewardChanged(fn: (claimed: boolean) -> ())
+	onKey("GroupRewardClaimed", PlayerData.socialRewardClaimed, fn)
+end
+
 -- Loadout spans two replicated keys (the slots + the slot-1 mirror); one signal covers both.
 function PlayerData.onLoadoutChanged(fn: (abilities: { string }, primary: string) -> ())
 	DataController:OnReady(function()

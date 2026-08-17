@@ -18,7 +18,6 @@ local RunService = game:GetService("RunService")
 local MatchLayer = require(script.Parent:WaitForChild("MatchLayer"))
 local RateLimit = require(script.Parent:WaitForChild("RateLimit"))
 local Karts = require(script.Parent:WaitForChild("Abilities"):WaitForChild("Util"):WaitForChild("Karts"))
-local DisplayName = require(script.Parent:WaitForChild("DisplayName"))
 
 local ActionFeed = {}
 
@@ -194,7 +193,7 @@ end
 local function nameFor(userId: number): string
 	local player = Players:GetPlayerByUserId(userId)
 	if player then
-		return DisplayName.clip(player.DisplayName)
+		return player.DisplayName
 	end
 	local kart = Karts.findByOwner(userId)
 	if not (kart and kart:GetAttribute("SimBot")) then

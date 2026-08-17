@@ -112,7 +112,7 @@ local ACTIONS: { Action } = {
 		lobby = true,
 		run = function(p)
 			closeBoardFor(function()
-				StockShopController.OpenForGift(p.UserId, DisplayName.clip(p.DisplayName))
+				StockShopController.OpenForGift(p.UserId, p.DisplayName)
 			end)
 		end,
 	},
@@ -124,6 +124,28 @@ local ACTIONS: { Action } = {
 		end,
 	},
 }
+
+-- The card slides out from under the board and leaves the way it came, rather than popping into being
+-- beside it. Short travel on purpose: this is a card emerging, not a panel crossing the screen.
+local EMERGE = 34
+local CARD_IN = { 0.62, 5.2 }
+local CARD_FROM = 0.94
+
+-- Which side the board is on, measured rather than hardcoded, so moving the card in Studio can't leave
+-- it flying the wrong way. Before it has ever been laid out, assume the board is to its right.
+local function emergeOffset(): Vector2
+	local card = panel
+	if not card then
+		return Vector2.new(EMERGE, 0)
+	end
+	local parent = card.Parent
+	local board = if parent then parent:FindFirstChild("Main") else nil
+	if board and board:IsA("GuiObject") and card.AbsoluteSize.X > 1 then
+		local behind = if board.AbsolutePosition.X < card.AbsolutePosition.X then -EMERGE else EMERGE
+		return Vector2.new(behind, 0)
+	end
+	return Vector2.new(EMERGE, 0)
+end
 
 local rows: { [string]: Frame } = {}
 
@@ -193,6 +215,7 @@ function PlayerInfoPanel.show(p: Player)
 	if not (panel and avatar and nameLabel and userLabel) then
 		return
 	end
+	local swapping = viewed ~= nil and viewed ~= p
 	viewed = p
 	if zoneConn then
 		zoneConn:Disconnect()
@@ -200,10 +223,20 @@ function PlayerInfoPanel.show(p: Player)
 	-- They can climb onto a kart or leave while the card is up; the actions go with them.
 	zoneConn = p:GetAttributeChangedSignal(Zones.ATTR):Connect(refreshRows)
 	;(avatar :: ImageLabel).Image = `rbxthumb://type=AvatarHeadShot&id={p.UserId}&w=150&h=150`
-	;(nameLabel :: TextLabel).Text = DisplayName.clip(p.DisplayName)
-	;(userLabel :: TextLabel).Text = DisplayName.clipUser(p.Name)
+	DisplayName.fit(nameLabel)
+	DisplayName.fit(userLabel)
+	;(nameLabel :: TextLabel).Text = p.DisplayName
+	;(userLabel :: TextLabel).Text = DisplayName.user(p.Name)
 	refreshRows()
-	UIAnim.popIn(panel :: Frame)
+	local card = panel :: Frame
+	if swapping then
+		-- Already up for someone else: flying it out and back reads as the card leaving, when all that
+		-- changed is who is in it.
+		UIAnim.punch(card, 1.04)
+	else
+		card.Visible = true -- slideIn only moves; the last slideOut left it hidden
+		UIAnim.slideIn(card, emergeOffset(), { preset = CARD_IN, scale = CARD_FROM })
+	end
 end
 
 function PlayerInfoPanel.hide()
@@ -215,7 +248,7 @@ function PlayerInfoPanel.hide()
 		zoneConn:Disconnect()
 		zoneConn = nil
 	end
-	UIAnim.popOut(panel :: Frame)
+	UIAnim.slideOut(panel :: Frame, emergeOffset())
 	if onClosed then
 		onClosed()
 	end

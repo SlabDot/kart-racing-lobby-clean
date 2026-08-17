@@ -54,6 +54,11 @@ local result: TextLabel?
 local winRamp: UIGradient?
 local loseRamp: UIGradient?
 local statRows: { StatRow } = {}
+-- Is the end screen OURS right now? UI's exclusive restore asks this before handing a node it blanked
+-- back on: PLAY AGAIN drops `results` and then queues, so the search banner's `matchmaking` context
+-- snapshots these sections mid-exit-fade — and without a claim, closing that banner put the win screen
+-- back over the lobby.
+local screenUp = false
 
 -- Walk a name path, nil if any link is missing (authored trees vary; never assume).
 local function pathTo(node: Instance?, ...): any
@@ -197,8 +202,10 @@ local function fillCard(entry: any)
 	if not c then
 		return
 	end
-	setText(c:FindFirstChild("DisplayName"), DisplayName.clip(player.DisplayName))
-	setText(c:FindFirstChild("Username"), DisplayName.clipUser(player.Name))
+	DisplayName.fit(c:FindFirstChild("DisplayName"))
+	DisplayName.fit(c:FindFirstChild("Username"))
+	setText(c:FindFirstChild("DisplayName"), player.DisplayName)
+	setText(c:FindFirstChild("Username"), DisplayName.user(player.Name))
 	setPair(pathTo(c, "Level", "Level"), tostring(PlayerData.level()))
 
 	local head = c:FindFirstChild("PlayerImage", true) :: ImageLabel?
@@ -390,6 +397,7 @@ local function litNodes(): { GuiObject }
 end
 
 local function hide()
+	screenUp = false -- said BEFORE the fade: the exit is what a context raised mid-fade must not undo
 	revealToken += 1 -- retire any in-flight reveal so it can't animate a screen that is gone
 	local token = revealToken
 	if stopGleam then
@@ -443,6 +451,7 @@ local function onScoreboard(results: any)
 		stopGleam = nil
 	end
 	fillCard(mine)
+	screenUp = true
 	panels.Visible = true
 	revealWash(won)
 	if result then
@@ -551,6 +560,15 @@ function WinStatsController:Init()
 	else
 		warn("[WinStats] WinPanel.Result missing; the win/lose word is disabled")
 	end
+
+	-- Each of these is a WinPanel top-level frame, which is a unit an exclusive context blanks and hands
+	-- back. Claimed so the restore asks whether the screen is still ours instead of switching it on.
+	local function wanted()
+		return screenUp
+	end
+	UI.own(panels, wanted)
+	UI.own(wash, wanted)
+	UI.own(result, wanted)
 end
 
 function WinStatsController:Start()

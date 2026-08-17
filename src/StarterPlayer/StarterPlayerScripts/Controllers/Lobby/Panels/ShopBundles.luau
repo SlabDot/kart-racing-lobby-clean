@@ -11,6 +11,7 @@
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local IconConfig = require(ReplicatedStorage.Config.IconConfig)
+local NoticeConfig = require(ReplicatedStorage.Config.NoticeConfig)
 local ShopConfig = require(ReplicatedStorage.Config.ShopConfig)
 
 local Controllers = script:FindFirstAncestor("Controllers")
@@ -39,12 +40,15 @@ local PASS_ORDER = { "SlimeBundle", "VIPBundle" }
 
 -- The WHOLE card lifts, so the numbers are gentler than a chip's: 6% on a full card is a lurch.
 local CARD_MOTION = { hover = 1.04, press = 0.97, wobble = 2 }
--- The card's art is one hue told four ways (body, halo, rim, inner rim). Sliding those ramps together
--- is what makes the card read as lit rather than printed; the rim ALSO swirls, on a period that does
--- not divide the slide's, so the highlight never retraces the same path.
+-- The card's art is one hue told several ways (body, rim, inner rim). Sliding those ramps together is
+-- what makes the card read as lit rather than printed; the rim ALSO swirls, on a period that does not
+-- divide the slide's, so the highlight never retraces the same path.
+--
+-- `Glow` IS NOT ONE OF THEM AND IS NEVER TOUCHED. Despite the name it is the card's own silhouette one
+-- size up sitting behind it, so only a thin ring of it shows: scaling it thickens that ring and sliding
+-- its ramp drags light through a sliver nobody can read. Leave the shape exactly as drawn.
 local BODY_SHINE = { amount = 0.26, period = 3.6 }
 local RIM_SWIRL = { arc = 30, period = 5.3 }
-local HALO_PULSE, HALO_PERIOD = 1.035, 3.9
 -- The bundle art is a KART. It floats and banks rather than breathing: a scale pulse on a vehicle
 -- reads as the image zooming, while a rise with a little tilt reads as the thing itself hovering.
 local ICON_BOB = { rise = 0.02, period = 2.1, tilt = 5 }
@@ -64,7 +68,6 @@ type Card = {
 	label: TextLabel?,
 	icon: GuiObject?,
 	sheen: GuiObject?,
-	halo: GuiObject?,
 	body: { UIGradient },
 	rim: { UIGradient },
 	phase: number,
@@ -144,7 +147,7 @@ function ShopBundles.refreshPrices()
 		local owned = known and owns(card.pass)
 		if owned and ownedSeen[card.pass] == false then
 			local row = passRow(card.pass)
-			Notice.ok(row and row.title or card.pass, "Unlocked. Everything in it is yours.", { icon = IconConfig.SHOP })
+			Notice.ok(NoticeConfig.fill(NoticeConfig.Say.Unlocked, { name = row and row.title or card.pass }), { icon = IconConfig.SHOP })
 			if card.ownedPlate then
 				-- The stamp POPS on: it is arriving, where the card underneath is only changing state.
 				UIAnim.popIn(card.ownedPlate :: GuiObject)
@@ -195,8 +198,8 @@ function startMotion()
 		return
 	end
 	for _, card in cards do
-		-- An owned bundle sits still. All of this -- the shine, the swirl, the breathing halo, the
-		-- hovering kart -- is there to pull the eye toward something you can buy, and a card advertising
+		-- An owned bundle sits still. All of this -- the shine, the swirl, the hovering kart -- is
+		-- there to pull the eye toward something you can buy, and a card advertising
 		-- itself to someone who already paid is the shelf shouting at the wrong person. It keeps its
 		-- Owned plate and its grey art, both of which are static by design.
 		if owns(card.pass) then
@@ -205,9 +208,6 @@ function startMotion()
 		table.insert(motionStops, UIAnim.shine(card.body, { amount = BODY_SHINE.amount, period = BODY_SHINE.period, phase = card.phase }))
 		table.insert(motionStops, UIAnim.shine(card.rim, { amount = BODY_SHINE.amount, period = BODY_SHINE.period, phase = card.phase }))
 		table.insert(motionStops, UIAnim.swirl(card.rim, { arc = RIM_SWIRL.arc, period = RIM_SWIRL.period, phase = card.phase }))
-		if card.halo then
-			table.insert(motionStops, UIAnim.pulse(card.halo, HALO_PULSE, HALO_PERIOD))
-		end
 		if card.icon then
 			local opts = table.clone(ICON_BOB) :: any
 			-- The two karts hover out of step; in step they read as one image cut in half.
@@ -250,7 +250,6 @@ local function bindCard(root: GuiObject, pass: string, index: number)
 	local label = chip and chip:FindFirstChild("Title", true)
 	local icon = root:FindFirstChild("Icon")
 	local sheen = root:FindFirstChild("Shine")
-	local halo = root:FindFirstChild("Glow")
 
 	local row = passRow(pass)
 	if row and title and title:IsA("TextLabel") then
@@ -268,8 +267,7 @@ local function bindCard(root: GuiObject, pass: string, index: number)
 		label = if label and label:IsA("TextLabel") then label else nil,
 		icon = if icon and icon:IsA("GuiObject") then icon else nil,
 		sheen = if sheen and sheen:IsA("GuiObject") then sheen else nil,
-		halo = if halo and halo:IsA("GuiObject") then halo else nil,
-		body = gradientsUnder(root, { "Background", "Glow" }),
+		body = gradientsUnder(root, { "Background" }),
 		rim = gradientsUnder(root, { "Outline" }),
 		-- Golden-ratio spacing, the same trick the ability grid uses: two cards land far apart in the
 		-- cycle instead of breathing together.
@@ -286,21 +284,19 @@ local function bindCard(root: GuiObject, pass: string, index: number)
 		press = CARD_MOTION.press,
 		wobble = CARD_MOTION.wobble,
 		card = if chip and chip:IsA("GuiObject") then chip else nil,
-		-- The hover light is the SHEEN, never the halo. `Glow` is not a glow: it is the card's own
-		-- silhouette one size up, sitting behind it, so only a thin ring of it is ever visible — fading
-		-- that in and out is a change you cannot see, and it parked the halo at 0.45 transparency at rest,
-		-- below the opaque the designer drew. `Shine` is an actual highlight, so flaring it reads.
+		-- The hover light is the SHEEN and only the sheen: `Shine` is an actual highlight, so flaring it
+		-- reads, while fading `Glow` moved it off the opaque the designer drew for a change nobody sees.
 		lights = if sheen and sheen:IsA("GuiObject") then { sheen } else nil,
 	})
 	hit.Activated:Connect(function()
 		if owns(pass) then
-			Notice.ok(row and row.title or pass, "You already own this bundle.", { icon = IconConfig.SHOP })
+			Notice.ok(NoticeConfig.fill(NoticeConfig.Say.AlreadyYours, { name = row and row.title or pass }), { icon = IconConfig.SHOP })
 			return
 		end
 		local price = robuxFor(pass)
 		if not price then
 			ShopAudio.denied()
-			Notice.fail("Not on sale yet", "This bundle isn't buyable right now.", { icon = IconConfig.LOCK })
+			Notice.fail(NoticeConfig.Text.BundleNotOnSale, { icon = IconConfig.LOCK })
 			return
 		end
 		UIAnim.punch(root, 1.05)

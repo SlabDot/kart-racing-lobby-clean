@@ -205,6 +205,7 @@ AnalyticsConfig.Transaction = table.freeze({
 	QuestReward = "QuestReward",
 	VoltPickup = "VoltPickup",
 	CodeReward = "CodeReward",
+	SocialReward = "SocialReward",
 	LapReward = "LapReward",
 	OvertimeReward = "OvertimeReward",
 	AbilityHitReward = "AbilityHitReward",

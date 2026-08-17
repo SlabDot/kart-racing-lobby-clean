@@ -23,9 +23,15 @@
 
 local Workspace = game:GetService("Workspace")
 
+local InputMode = require(script.Parent:WaitForChild("InputMode"))
+
 local HudScale = {}
 
-export type Opts = { refW: number?, refH: number?, min: number?, max: number?, group: string? }
+-- `touch` multiplies the fit on touch HARDWARE, deliberately past `max`: the fit answers "how much of
+-- the screen is there", and a phone has plenty of pixels but you are holding it at arm's length, so a
+-- widget that is right on a monitor is unreadable at the same fraction of a phone. The overlap cap
+-- still applies on top, so a boosted HUD can't grow into its neighbour.
+export type Opts = { refW: number?, refH: number?, min: number?, max: number?, group: string?, touch: number? }
 
 -- Per-group multipliers from Settings: "hud" = gameplay control HUD (abilities/speed/top),
 -- "menu" = everything else. Default group is "menu".
@@ -271,6 +277,7 @@ function HudScale.attach(target: GuiObject, opts: Opts?): UIScale
 	local minS = o.min or 0.65
 	local maxS = o.max or 1.0
 	local group = o.group or "menu"
+	local touch = if InputMode.isTouchDevice() then (o.touch or 1) else 1
 
 	-- Roblox honours only ONE UIScale per GuiObject, so this is the same instance UIAnim animates on
 	-- a panel. The two compose instead of fighting: we own the BASE (viewport fit x user multiplier)
@@ -303,7 +310,7 @@ function HudScale.attach(target: GuiObject, opts: Opts?): UIScale
 				retry(pending, update)
 			end
 		end
-		local fit = math.clamp(math.min(vp.X / refW, vp.Y / refH), minS, maxS)
+		local fit = math.clamp(math.min(vp.X / refW, vp.Y / refH), minS, maxS) * touch
 		binding.applied = math.min(fit * (groupScale[group] or 1), cap)
 		writeBase(scale, binding.applied)
 	end
@@ -561,6 +568,21 @@ function HudScale.releaseAutoAncestors(node: Instance?)
 			end
 		end
 		node = node.Parent
+	end
+end
+
+-- For a frame that owns its own SIZE rather than a UIScale (the queue card resolves every authored
+-- width off its own height, so it can only fold the multiplier into that one number). Such a frame
+-- must releaseAutoAncestors(itself) first, or it takes the multiplier twice.
+function HudScale.groupScale(group: string): number
+	return groupScale[group] or 1
+end
+
+-- Re-run `fn` whenever a slider moves. Returns an unsubscribe.
+function HudScale.onGroupChanged(fn: () -> ()): () -> ()
+	updaters[fn] = true
+	return function()
+		updaters[fn] = nil
 	end
 end
 

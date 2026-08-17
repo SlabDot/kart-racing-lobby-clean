@@ -10,6 +10,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Workspace = game:GetService("Workspace")
 
 local IconConfig = require(ReplicatedStorage.Config.IconConfig)
+local NoticeConfig = require(ReplicatedStorage.Config.NoticeConfig)
 
 local Controllers = script:FindFirstAncestor("Controllers")
 local AbilityIcon = require(Controllers:WaitForChild("Shared"):WaitForChild("AbilityIcon"))
@@ -24,6 +25,42 @@ local GarageStats = require(script.Parent:WaitForChild("GarageStats"))
 local S = require(script.Parent:WaitForChild("GarageState"))
 
 local GarageHud = {}
+
+-- Filled by build(); see applyPreviewChrome.
+local previewChrome: { GuiObject } = {}
+
+-- The garage opened to LOOK at one item -- a shop card press -- rather than to browse: the rail, the
+-- tabs, the CTA cluster, the level bar and the stat sheet all stand down, leaving the item's own line
+-- (name, tier, description) and the way out.
+--
+-- Re-applied at the END of every refresh rather than once on entry, because refresh writes its own
+-- answer into two of these: the level bar follows the tab and the stock line follows the CTA, so both
+-- would put themselves back the moment anything moved.
+function GarageHud.applyPreviewChrome()
+	local previewing = S.previewOnly
+	for _, frame in previewChrome do
+		frame.Visible = not previewing
+	end
+	if not previewing then
+		return
+	end
+	-- Only ever forced DOWN, never back up: these belong to the refresh (the level bar follows the tab,
+	-- the stock line follows the CTA), and putting them back here would overrule it -- the level card
+	-- would reappear on the ability tab, where it describes nothing on screen.
+	local function hide(part: Instance?)
+		if part and part:IsA("GuiObject") then
+			part.Visible = false
+		end
+	end
+	for _, bit in S.card.bits do
+		hide(bit)
+	end
+	-- The InfoHolder stays, but only the three lines that describe the item: the shelf answer and the
+	-- wallet are the browsing surface, and they read as a price tag on a screen with nothing to press.
+	for _, name in { "Stock", "RestockTimer", "VoltPill" } do
+		hide(S.infoHolder and S.infoHolder:FindFirstChild(name))
+	end
+end
 
 function GarageHud.setDual(labelInst: TextLabel?, shadowInst: TextLabel?, text: string)
 	if labelInst then labelInst.Text = text end
@@ -164,7 +201,7 @@ function GarageHud.build()
 			end
 			GarageAudio.denied()
 			Refresh.flashBuy()
-			Notice.fail("You don't own this ability", "Buy it first to customise it", {
+			Notice.fail(NoticeConfig.Text.DontOwnAbility, {
 				icon = AbilityIcon.image(id) or IconConfig.ABILITY,
 			})
 			return true
@@ -176,10 +213,10 @@ function GarageHud.build()
 		GarageAudio.denied()
 		if desc and not Stock.inStock(desc.Id) then
 			Refresh.denyStock()
-			Notice.fail("That kart is out of stock", "Come back when it restocks", { icon = IconConfig.HOURGLASS })
+			Notice.fail(NoticeConfig.Text.KartOutOfStock, { icon = IconConfig.HOURGLASS })
 		else
 			Refresh.flashBuy()
-			Notice.fail("You don't own this kart", "Buy it first to customise it", { icon = IconConfig.KART })
+			Notice.fail(NoticeConfig.Text.DontOwnKart, { icon = IconConfig.KART })
 		end
 		return true
 	end
@@ -268,6 +305,19 @@ function GarageHud.build()
 	local rewardVolts = levelHolder:FindFirstChild("Muliplier") or levelHolder:FindFirstChild("Multiplier")
 	S.card.rewardVolts = if rewardVolts and rewardVolts:IsA("TextLabel") then rewardVolts else nil
 	S.card.bits = { levelHolder } -- hidden in the ABILITIES mode by setMode
+
+	-- Everything that stands down in preview-only mode (applyPreviewChrome). The InfoHolder and the
+	-- CloseButton are what is left, so neither is here.
+	table.clear(previewChrome)
+	local function standsDown(frame: Instance?)
+		if frame and frame:IsA("GuiObject") then
+			table.insert(previewChrome, frame)
+		end
+	end
+	standsDown(bottomHolder)
+	standsDown(carFrame:FindFirstChild("LeftButtons"))
+	standsDown(rightPanel:FindFirstChild("Buttons"))
+	standsDown(rightPanel:FindFirstChild("StatsButtonHolder"))
 
 	-- Stat rows are dropped: the imported design ships no rows, and setStat no-ops on an empty statBars.
 	S.kartParts = {}
@@ -423,6 +473,10 @@ function GarageHud.build()
 	S.equipWidget = if equipWidget and equipWidget:IsA("GuiObject") then equipWidget else nil
 	local previewWidget = carFrame:FindFirstChild("Preview", true)
 	S.previewWidget = if previewWidget and previewWidget:IsA("GuiObject") then previewWidget else nil
+	-- Taken from the CTA cluster rather than recursively: "Shop" is also the name of a lobby hotbar
+	-- button and of several gradients, and the pair authored beside Buy is the only one meant here.
+	local shopWidget = buyWidget and buyWidget.Parent and buyWidget.Parent:FindFirstChild("Shop")
+	S.shopWidget = if shopWidget and shopWidget:IsA("GuiObject") then shopWidget else nil
 	-- Retired chip, still authored: looked up only so setCta can keep it hidden. Never bound.
 	local ownedWidget = carFrame:FindFirstChild("Owned", true)
 	S.ownedWidget = if ownedWidget and ownedWidget:IsA("GuiObject") then ownedWidget else nil
@@ -452,6 +506,9 @@ function GarageHud.build()
 	bindWidget(S.buyWidget, Actions.onAction, Enum.KeyCode.ButtonA)
 	bindWidget(S.equipWidget, Actions.onAction, Enum.KeyCode.ButtonA)
 	bindWidget(S.buyRobuxWidget, Actions.buyWithRobux, Enum.KeyCode.ButtonX)
+	-- Cross as well, for the same reason Buy and Equip share it: this button stands where they do and
+	-- only one of the three is ever on screen.
+	bindWidget(S.shopWidget, Actions.toShop, Enum.KeyCode.ButtonA)
 	bindWidget(S.previewWidget, function()
 		if S.mode == "abilities" and S.subMode == "abilitySkins" then
 			Actions.previewAbilitySkin()

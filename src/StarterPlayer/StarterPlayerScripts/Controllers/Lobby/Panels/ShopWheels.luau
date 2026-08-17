@@ -12,9 +12,9 @@ local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Config = ReplicatedStorage.Config
+local NoticeConfig = require(Config.NoticeConfig)
 local CrateConfig = require(Config.CrateConfig)
 local CatalogKinds = require(Config.CatalogKinds)
-local AbilitySkinConfig = require(Config.AbilitySkinConfig)
 local IconConfig = require(Config.IconConfig)
 local ItemConfig = require(Config.ItemConfig)
 local ItemShopConfig = require(Config.ItemShopConfig)
@@ -35,7 +35,6 @@ local Monetization = require(Controllers:WaitForChild("Monetization"):WaitForChi
 local PrizeModel = require(Controllers:WaitForChild("Rewards"):WaitForChild("PrizeModel"))
 local Garage = Controllers:WaitForChild("Lobby"):WaitForChild("Garage")
 local SprayPreview = require(Garage:WaitForChild("SprayPreview"))
-local KartShowcase = require(Garage:WaitForChild("KartShowcaseController"))
 local ShopAudio = require(script.Parent:WaitForChild("ShopAudio"))
 
 local ShopWheels = {}
@@ -111,9 +110,6 @@ end
 -- card reads as the row shaking when there are six of them. The press is the only part a player needs
 -- to feel; hover just has to say "this one".
 local BUY_MOTION = { hover = 1.03, press = 0.96, wobble = 0 }
--- Bigger than the buy chips': a pip is a small tile in a row of seven, and it has to lift out of its
--- neighbours to read as the thing under the pointer.
-local PIP_MOTION = { hover = 1.14, press = 0.95, wobble = 8 }
 -- Chip motion: the ramp behind the price drifts, and nothing touches the price itself. Staggered by
 -- tier so the row lights left to right instead of flashing as one bar.
 local CHIP_SHINE = { amount = 0.1, period = 4.8 }
@@ -149,14 +145,6 @@ local slots: { Slot } = {}
 -- that the shop is off screen, and a second open would stack another set on top.
 local motionStops: { () -> () } = {}
 local animating = false
--- Which drop each pip's hit button currently points at. The handler reads this rather than closing
--- over a drop, so a repaint re-aims the same button instead of stacking another connection on it.
---
--- WEAK KEYS, for the same reason warnedNoOverlay below has them: this is keyed by authored buttons and
--- is never cleared (bind() clears `slots` and `pendingSprays`, not this -- it can't, because the
--- entries are what stop a rebind stacking a second handler on the same pip). Strong keys would make it
--- the one thing keeping a discarded panel's buttons alive.
-local pipRoute: { [GuiButton]: any } = setmetatable({}, { __mode = "k" }) :: any
 -- Weak keys: the cards belong to the authored panel, and this must not be what keeps a rebound one alive.
 local warnedNoOverlay: { [GuiObject]: boolean } = setmetatable({}, { __mode = "k" }) :: any
 -- Spray cans are mounted on first OPEN, not at bind. SprayPreview frames the can off the host's
@@ -241,43 +229,10 @@ local function paintIcon(slot: ImageLabel, image: string?, emoji: string?)
 	end
 end
 
--- Where a drop LIVES. Clicking a pip takes you to the surface that owns it rather than trying to sell
--- it here: a crate preview is a look at the pool, and the answer to "what is that?" is the garage
--- strip it sits on. Volts has no such home, so it goes to the packs on this same page.
-type Hooks = { toVolts: (() -> ())?, armReturn: (() -> ())? }
--- Held rather than passed down: the drop row repaints on its own clock now, so the paint is no longer
--- reached only from bind's argument list.
-local boundHooks: Hooks? = nil
-
--- The kinds whose home is the garage, i.e. the ones that take the player OFF this page.
-local LEAVES_SHOP = { Paints = true, AbilitySkins = true, Abilities = true, ModelSkins = true, Karts = true }
-
-local function goTo(reward: any, hooks: Hooks?)
-	local kind, id = reward.kind, reward.id
-	-- Mark where the shop was BEFORE the garage opens over it, so leaving the garage comes back to this
-	-- shelf rather than to the top of a shop the player has to find their place in again. Only for the
-	-- kinds that actually leave: arming on a jump WITHIN the page would leave a mark behind that pulls
-	-- the player back here the next time they close the garage for their own reasons.
-	if LEAVES_SHOP[kind] and hooks and hooks.armReturn then
-		hooks.armReturn()
-	end
-	if kind == "Paints" then
-		KartShowcase.OpenTo("sprays", id)
-	elseif kind == "AbilitySkins" then
-		-- The strip belongs to the ABILITY, not to the skin: a skin id alone names nothing the garage
-		-- can focus, so it is resolved back to its ability first.
-		local _, abilityId = AbilitySkinConfig.findSkin(id)
-		KartShowcase.OpenTo("abilitySkins", abilityId)
-	elseif kind == "Abilities" then
-		KartShowcase.OpenTo("abilities", id)
-	elseif kind == "ModelSkins" then
-		KartShowcase.OpenTo("karts", string.match(id, "^(Kart%d+)_") or id)
-	elseif kind == "Karts" then
-		KartShowcase.OpenTo("karts", id)
-	elseif hooks and hooks.toVolts then
-		hooks.toVolts() -- Volts, and anything else with no garage home of its own
-	end
-end
+-- A DROP PIP IS A READOUT, NOT A CONTROL. It has no hover, no press and no destination: the row is
+-- what is inside this wheel, and the only thing to act on here is the wheel itself. Pressing one used
+-- to open the garage on the item, which took the player off the page they were deciding on. The
+-- HOURLY shelf is the one place a card still leads somewhere, because there the card IS the buy.
 
 -- The whole table, rarest first. That order is what each lane then walks, so a lane shows its best
 -- before its worst. Ties break on odds, so two Mythics sort the longer shot first.
@@ -529,39 +484,13 @@ local function paintPip(pip: GuiObject, row: any): Pip?
 			glow.ImageColor3 = Color3.new(1, 1, 1)
 		end
 
-		-- The pip is a Frame, so the pointer needs something to land on: an authored transparent `Hit`
-		-- button filling it. Bound once, on the first paint that sees it -- a repaint re-tints the same
-		-- tile rather than rebuilding the row, so binding every time would stack handlers on it.
-		local hit = pip:FindFirstChild("Hit") :: TextButton?
-		if not hit then
-			warn(`[ShopWheels] {pip.Name} has no Hit button; that drop cannot be clicked`)
-			return {
-				gradients = AbilityCard.paint(pip, row.rarity),
-			}
+		-- The authored `Hit` button is stood DOWN rather than left unbound: a transparent button filling
+		-- the pip still swallows the pointer and still turns the cursor, which reads as something that
+		-- should do something. Hidden, it takes no input at all.
+		local hit = pip:FindFirstChild("Hit")
+		if hit and hit:IsA("GuiObject") then
+			hit.Visible = false
 		end
-		if pipRoute[hit] == nil then
-			UIAnim.bindButton(hit, {
-				target = pip,
-				hover = PIP_MOTION.hover,
-				press = PIP_MOTION.press,
-				wobble = PIP_MOTION.wobble,
-				lights = if glow and glow:IsA("GuiObject") then { glow } else nil,
-			})
-		end
-		-- Rebound on every paint: which drop a pip shows is data, and a handler captured at build time
-		-- would keep sending you to whatever was in that slot the first time the shelf was drawn.
-		if pipRoute[hit] == nil then
-			hit.Activated:Connect(function()
-				local route = pipRoute[hit]
-				if not route then
-					return
-				end
-				UIAnim.punch(pip, 1.12)
-				UiSound.play(UiSound.TICK, 0.4, 1.5)
-				goTo(route, boundHooks)
-			end)
-		end
-		pipRoute[hit] = row.reward
 
 		return {
 			gradients = AbilityCard.paint(pip, row.rarity),
@@ -887,12 +816,11 @@ function ShopWheels.setActive(on: boolean)
 	end
 end
 
-function ShopWheels.bind(section: GuiObject, hooks: Hooks?)
+function ShopWheels.bind(section: GuiObject)
 	ShopWheels.setActive(false)
 	table.clear(slots)
 	table.clear(pendingSprays)
 	laidOut = false
-	boundHooks = hooks
 	for index, card in guiChildren(section) do
 		local title = card:FindFirstChild("Title")
 		local named = CRATE_BY_NAME[card.Name]
@@ -984,7 +912,7 @@ function ShopWheels.bind(section: GuiObject, hooks: Hooks?)
 				if PolicyConfig.restricted(Players.LocalPlayer) then
 					UIAnim.punch(chip, 0.94)
 					ShopAudio.denied()
-					Notice.fail(PolicyConfig.REFUSAL_TITLE, PolicyConfig.REFUSAL_BODY, { icon = IconConfig.LOCK })
+					Notice.fail(NoticeConfig.Text.PolicyBlocked, { icon = IconConfig.LOCK })
 					return
 				end
 				UIAnim.punch(chip, 1.1)

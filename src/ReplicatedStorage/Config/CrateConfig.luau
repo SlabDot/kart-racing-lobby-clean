@@ -3,7 +3,8 @@
 --[[@description:
 	What each loot box can roll, keyed by the crate's itemId in ItemConfig. Opening one
 	(InventoryService:OpenCrate) consumes it and rolls ONE drop by `weight` -- relative, need not sum
-	to anything.
+	to anything. The roll itself is LootPlan (Scripts/LootPlan, vendored): a weighted single plan built
+	per open, which is also what prints the odds, so the panel and the payout can never disagree.
 
 	A drop is a GRANT: the same table a shop product or gamepass hands over, so a crate can roll
 	Volts, items, karts, abilities, paints, kart skins and ability skins with no new plumbing. Add a
@@ -17,6 +18,7 @@
 	Shared, so the crate UI can preview the odds without asking the server.
 ]]
 
+local LootPlan = require(script.Parent.Parent.Scripts.LootPlan)
 local ShopConfig = require(script.Parent.ShopConfig)
 local ItemShopConfig = require(script.Parent.ItemShopConfig)
 local PriceConfig = require(script.Parent.PriceConfig)
@@ -237,25 +239,40 @@ function CrateConfig.isCrate(itemId: string): boolean
 	return CrateConfig.Crates[itemId] ~= nil
 end
 
+-- One LootPlan over `drops`, keyed by INDEX rather than by what the row hands over: two rows can drop
+-- the same thing (the wheels share their ability skins) and a plan keys by name, so nothing else in a
+-- row is unique enough. A zero-weight row is left out rather than added at 0 -- it can never be rolled
+-- either way, and out of the plan it cannot be handed back by a rounding edge.
+--
+-- Built per call because the weights are per PLAYER: `owns` costs a drop you already have most of its
+-- pull, so there is no plan that survives to the next opener. ~40 rows and one sort per open.
+local function planFor(drops: { Drop }, owns: Owned?, seed: number?)
+	local plan = LootPlan.newSingle(seed)
+	local rows = 0
+	for index, drop in drops do
+		local weight = weightOf(drop, owns)
+		if weight > 0 then
+			plan:AddLoot(tostring(index), weight)
+			rows += 1
+		end
+	end
+	return plan, rows
+end
+
 -- Roll one drop. `rng` is passed in so the server can use its own source and a preview can replay a
 -- seed; nil takes the global one. `owns` answers "does this player already have this drop", which
 -- costs it `OwnedWeight` of its pull -- omit it for the table's own printed odds.
-function CrateConfig.roll(drops: { Drop }, rng: Random?, owns: Owned?): Drop?
-	local total = 0
-	for _, drop in drops do
-		total += weightOf(drop, owns)
-	end
-	if total <= 0 then
+-- `luck` is LootPlan's best-of-N: a roll at N is distributed as the rarest of N rolls at 1. Nothing
+-- passes it yet, and nothing should until there is a thing in the game that GRANTS luck.
+function CrateConfig.roll(drops: { Drop }, rng: Random?, owns: Owned?, luck: number?): Drop?
+	-- A plan owns its own Random, so an injected source is spent on the SEED rather than the roll.
+	-- Same guarantee either way: the caller's stream decides the outcome, and a replayed seed replays
+	-- the pull.
+	local plan, rows = planFor(drops, owns, if rng then rng:NextInteger(1, 2 ^ 31 - 1) else nil)
+	if rows == 0 then
 		return nil
 	end
-	local roll = if rng then rng:NextNumber() * total else math.random() * total
-	for _, drop in drops do
-		roll -= weightOf(drop, owns)
-		if roll <= 0 then
-			return drop
-		end
-	end
-	return drops[#drops]
+	return drops[tonumber(plan:GetRandomLoot(luck)) :: number]
 end
 
 -- Roll among the drops `keep` accepts, nil if it accepts none. Used to redirect a pull onto something the
@@ -273,18 +290,18 @@ end
 -- Odds as percentages, for the "what's inside" preview. Same order as the drop list. With no `owns` these
 -- are the table's own odds, which is what a preview shows: what the wheel holds, before anything the
 -- player happens to have already.
-function CrateConfig.oddsFor(crateId: string, owns: Owned?): { number }
+-- Off the SAME plan the pull is rolled from, so what the panel prints cannot drift from what the
+-- server hands out: at luck 1 a row's chance is its share of the weight, and under luck it is the
+-- best-of-N figure rather than a percentage the preview worked out on its own.
+function CrateConfig.oddsFor(crateId: string, owns: Owned?, luck: number?): { number }
 	local drops = CrateConfig.Crates[crateId]
 	if not drops then
 		return {}
 	end
-	local total = 0
-	for _, drop in drops do
-		total += weightOf(drop, owns)
-	end
+	local plan, rows = planFor(drops, owns)
 	local out = {}
 	for index, drop in drops do
-		out[index] = if total > 0 then weightOf(drop, owns) / total * 100 else 0
+		out[index] = if rows > 0 and weightOf(drop, owns) > 0 then plan:GetLootChance(tostring(index), luck) else 0
 	end
 	return out
 end

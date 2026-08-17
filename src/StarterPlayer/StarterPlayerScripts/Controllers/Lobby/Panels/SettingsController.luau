@@ -38,6 +38,7 @@ local SlotState = Import("AbilitySlotState")
 local CameraFov = Import("CameraFov")
 local InputMode = Import("InputMode")
 local KartTuning = Import("KartTuning")
+local TouchControls = Import("TouchControls")
 local MusicController = require(Controllers:WaitForChild("Audio"):WaitForChild("MusicController"))
 local SfxBus = require(Controllers:WaitForChild("Audio"):WaitForChild("SfxBus"))
 
@@ -83,8 +84,9 @@ local function controlRows(): { any }
 	-- (default true), matching how Haptics reads the attribute: absent means on.
 	table.insert(rows, { kind = "toggle", inst = "Vibration", pref = "Vibration", default = true })
 	-- Touch driving layout. Read by InGameHud.TouchControls off its own attribute, so no applyAll entry.
-	-- Left visible on desktop: the joystick takes a mouse drag, which is how it gets tested.
-	table.insert(rows, { kind = "dropdown", inst = "SteerMode", pref = "SteerMode", default = "joystick",
+	-- Left visible on desktop: the joystick takes a mouse drag, which is how it gets tested. The default
+	-- is the device's (Stick Only on a phone) and must stay TouchControls' — this row only paints it.
+	table.insert(rows, { kind = "dropdown", inst = "SteerMode", pref = "SteerMode", default = TouchControls.defaultMode(),
 		options = {
 			{ label = "Stick + Pedals", value = "joystick" },
 			{ label = "Stick Only", value = "stick" },

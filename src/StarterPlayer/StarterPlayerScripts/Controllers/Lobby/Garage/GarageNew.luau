@@ -15,7 +15,6 @@ local Controllers = script:FindFirstAncestor("Controllers")
 local Data = require(Controllers:WaitForChild("DataController"))
 local Network = require(ReplicatedStorage.Scripts.Network)
 local CosmeticNew = require(ReplicatedStorage.Scripts.CosmeticNew)
-local Log = require(ReplicatedStorage.Scripts.Log)
 
 local GarageNew = {}
 
@@ -35,7 +34,6 @@ local flushing = false
 -- Every path that can change the answer goes through fire() or markSeen(), so invalidating in those two
 -- places is complete. Nothing here is time-based: a stale cache would be a dot that lies.
 local cache: { [string]: boolean }? = nil
-local lastWaitTrace: string? = nil
 
 local function fire()
 	cache = nil
@@ -106,40 +104,17 @@ function GarageNew.unseen(): { [string]: boolean }
 	-- NOT cached: the profile arriving does not go through fire() until OnReady runs, and caching the
 	-- empty answer before that would freeze every dot off for the session.
 	if not Data:IsReady() or Data:Get(CosmeticNew.SEEDED_KEY) ~= true then
-		-- Asked once per tile per surface while the profile is still landing, so only the STATE is worth
-		-- a line — printing the ask buried the boot log in hundreds of identical copies.
-		local trace = string.format("[NewDots] unseen=0 — waiting: ready=%s seeded=%s",
-			tostring(Data:IsReady()), tostring(Data:Get(CosmeticNew.SEEDED_KEY)))
-		if trace ~= lastWaitTrace then
-			lastWaitTrace = trace
-			Log.print(trace)
-		end
 		return out
 	end
-	lastWaitTrace = nil
 	local seen = seenSet()
-	local nOwned, nSeen, nUnseen = 0, 0, 0
-	local sample: { string } = {}
-	for _ in seen do
-		nSeen += 1
-	end
 	for entry in CosmeticNew.ownedEntries(function(k)
 		return Data:Get(k)
 	end) do
-		nOwned += 1
 		if not seen[entry] and not marked[entry] then
 			out[entry] = true
-			nUnseen += 1
-			if #sample < 6 then
-				table.insert(sample, entry)
-			end
 		end
 	end
 	cache = out
-	-- Only on a RECOMPUTE (the cache above swallows every repeat ask), so this is one line per actual
-	-- change rather than one per tile per refresh.
-	Log.printf("[NewDots] recompute: owned=%d seen=%d unseen=%d%s", nOwned, nSeen, nUnseen,
-		if nUnseen > 0 then " -> " .. table.concat(sample, ", ") else " (nothing to badge)")
 	return out
 end
 

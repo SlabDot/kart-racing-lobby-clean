@@ -54,7 +54,7 @@
 	different row just reads as the hint changing its mind.
 
 	ONE WRITER, self-drawn. The press is computed in the frame step, not tweened, and nothing is held
-	between frames. No authored art, so it works before StarterGui has a TutorialUI.
+	between frames. No authored art, so it works before StarterGui's MatchUI has landed.
 
 	Pure helper: no Init/Start.
 ]]

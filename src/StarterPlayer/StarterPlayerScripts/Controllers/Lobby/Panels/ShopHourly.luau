@@ -15,6 +15,7 @@
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Config = ReplicatedStorage.Config
+local NoticeConfig = require(Config.NoticeConfig)
 local CatalogKinds = require(Config.CatalogKinds)
 local IconConfig = require(Config.IconConfig)
 local HourlyShopConfig = require(Config.HourlyShopConfig)
@@ -65,10 +66,11 @@ local PLATE_SHINE = { amount = 0.18, period = 3.6 }
 local OWNED_SHINE = { amount = 0.12, period = 5 }
 
 local CARD_MOTION = { hover = 1.05, press = 0.95, wobble = 5 }
--- The Restock chip does NOT grow on hover. It sits under the shelf at a fixed size next to a row of
--- cards that do scale, and a button swelling there shoves the eye down the page every time the pointer
--- crosses it. Hover is carried by the press alone.
-local REFRESH_MOTION = { hover = 1, press = 0.96, wobble = 0 }
+-- The Restock chip grows LESS than the cards do (1.05): it sits under the shelf next to that row, and a
+-- second thing swelling as hard down there pulls the eye off the shelf every time the pointer crosses
+-- it. Scale, not a rise -- the chip is its own hit surface, so lifting it would slide the target out
+-- from under a pointer resting on its bottom edge and flicker enter/leave forever.
+local REFRESH_MOTION = { hover = 1.04, press = 0.96, wobble = 0 }
 -- The crossfade a turnover plays. `DEAL_STAGGER` is the gap between neighbouring cards, so the row
 -- reads as a wave travelling along it rather than ten things blinking together; `DEAL_FADE` is how long
 -- one card takes to go. Ten cards at 0.05 gives a ~0.5s sweep each way -- long enough to follow, short
@@ -81,15 +83,7 @@ local SHOW_FADE = 0.28
 -- The server answers with a CODE. A player reading "not-for-volts" learns nothing, so each one gets a
 -- sentence -- and anything unmapped falls through as the raw code rather than a blank toast, which is
 -- what makes a new refusal visible instead of silent.
-local REFUSALS = {
-	["not-on-shelf"] = "That's not on the shelf any more.",
-	["not-for-volts"] = "This one is Robux only.",
-	["not-enough-volts"] = "Not enough Volts.",
-	["not-for-sale"] = "This isn't for sale right now.",
-	["owned"] = "You already own this.",
-	["no-profile"] = "Your data hasn't loaded yet.",
-	["refused"] = "The shop wouldn't take that.",
-}
+local REFUSALS = NoticeConfig.Reason.Hourly
 
 type Card = {
 	frame: GuiObject,
@@ -616,7 +610,7 @@ local function pressCard(card: Card)
 	UIAnim.punch(card.frame, 1.08)
 	UiSound.play(UiSound.TICK, 0.45, 1.6)
 	if card.owned then
-		return Notice.ok("Already yours", `You already own {CatalogKinds.look({ kind = offer.kind, id = offer.id }).name}.`, {
+		return Notice.ok(NoticeConfig.fill(NoticeConfig.Say.AlreadyOwn, { name = CatalogKinds.look({ kind = offer.kind, id = offer.id }).name }), {
 			icon = PrizeModel.icon({ kind = offer.kind, id = offer.id }) or IconConfig.SHOP,
 		})
 	end
@@ -630,14 +624,33 @@ local function pressCard(card: Card)
 	Monetization:PromptCatalog(offer.kind, offer.id)
 end
 
+-- Pressing the tile SHOWS you the thing: the garage opens on it, stripped to its name, tier and
+-- description (KartShowcaseController.PreviewItem). Buying stayed on the chip, which is why the chip is
+-- lifted back above the card overlay below.
+local function previewCard(card: Card)
+	local offer = card.offer
+	if not offer then
+		return
+	end
+	local _, parentId = HourlyShopConfig.parentOf({ kind = offer.kind, id = offer.id } :: any)
+	-- A spray's kart comes off the OFFER (it is sold per kart); anything else goes on the parent the
+	-- config names. Neither is required -- the garage falls back to whatever kart is focused.
+	local parent = if offer.kind == "Paints" then (offer.kart or parentId) else parentId
+	Telemetry.step("Purchase", "ItemViewed", { itemId = offer.id })
+	-- Lazy, the same way the garage reaches the shop: its controller pulls in GarageActions, which opens
+	-- this panel, so a top-level require here would close the loop.
+	local Showcase = require(Controllers:WaitForChild("Lobby"):WaitForChild("Garage"):WaitForChild("KartShowcaseController"))
+	Showcase.PreviewItem(offer.kind, offer.id, parent)
+end
+
 local function bindCard(frame: GuiObject, rowShelf: string, slot: number): Card
 	local buy = frame:FindFirstChild("Buy")
 	local icon = frame:FindFirstChild("Icon")
 	-- THE WHOLE CARD IS THE BUTTON, as it is on the bundles. A card is one offer told over the entire
 	-- tile — the art, the name, the rarity — so pointing anywhere on it and getting nothing back reads
-	-- as a dead tile, and the chip is a small target on a phone. The overlay sits above every authored
-	-- descendant, so the `Buy` chip stops receiving input and stays what it always was: the price plate.
-	-- It also means an OWNED card still answers (its chip is hidden — see paint), with "Already yours".
+	-- as a dead tile. The overlay carries the PREVIEW; the chip is lifted back over it below and keeps
+	-- the purchase, which is the one press on a card that spends money.
+	-- An OWNED card still answers (its chip is hidden — see paint): pressing it previews what you own.
 	local hit = UIAnim.cardHit(frame)
 	local plate = buy and (buy:FindFirstChild("Background", true) or buy)
 	local card: Card = {
@@ -680,8 +693,18 @@ local function bindCard(frame: GuiObject, rowShelf: string, slot: number): Card
 		lights = if #lights > 0 then lights else nil,
 	})
 	hit.Activated:Connect(function()
-		pressCard(card)
+		previewCard(card)
 	end)
+	-- The overlay above covers every authored descendant, the chip included, so the chip has to be
+	-- lifted back over it or the only thing a card could do would be preview.
+	if buy and buy:IsA("GuiButton") then
+		buy.ZIndex = hit.ZIndex + 1
+		buy.Active = true
+		UIAnim.bindButton(buy, { press = CARD_MOTION.press })
+		buy.Activated:Connect(function()
+			pressCard(card)
+		end)
+	end
 	if not buy then
 		-- Said out loud, because the failure is quiet otherwise: the card is still pressable, but there
 		-- is nowhere to draw what it costs.
@@ -728,6 +751,7 @@ function ShopHourly.bind(section: GuiObject)
 			hover = REFRESH_MOTION.hover,
 			press = REFRESH_MOTION.press,
 			wobble = REFRESH_MOTION.wobble,
+			lift = REFRESH_MOTION.lift,
 		})
 		;(refreshButton :: GuiButton).Activated:Connect(function()
 			-- The press reacts immediately and the SHELF reacts when the server answers. Splitting them
@@ -773,13 +797,17 @@ function ShopHourly.bind(section: GuiObject)
 				if refreshRoot then
 					UIAnim.punch(refreshRoot :: GuiObject, 0.94)
 				end
-				return Notice.fail("Can't refresh", REFUSALS[reason] or "Try again in a moment.", { icon = IconConfig.SHOP })
+				if reason == "not-enough-volts" then
+					return RewardNotice.shortOnVolts(shelf and shelf.rerollCost)
+				end
+				return Notice.fail(REFUSALS[reason] or NoticeConfig.Text.CantRefresh, { icon = IconConfig.SHOP })
 			end
 			if reason == "not-enough-volts" then
-				return RewardNotice.shortOnVolts()
+				local priced = offerById(id)
+				return RewardNotice.shortOnVolts(priced and priced.volts)
 			end
 			local refused = offerById(id)
-			Notice.fail("Can't buy that", REFUSALS[reason] or "Try again in a moment.", {
+			Notice.fail(REFUSALS[reason] or NoticeConfig.Text.CantBuy, {
 				icon = (refused and PrizeModel.icon({ kind = refused.kind, id = refused.id })) or IconConfig.SHOP,
 			})
 		end)

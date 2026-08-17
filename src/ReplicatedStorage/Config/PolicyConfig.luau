@@ -23,8 +23,9 @@ PolicyConfig.ATTR = "PaidRandomRestricted"
 
 -- One wording for every surface that has to say no. Deliberately says nothing about age or region:
 -- the player did not choose this and does not need it explained back at them.
-PolicyConfig.REFUSAL_TITLE = "Not available"
-PolicyConfig.REFUSAL_BODY = "Your account settings don't allow this purchase."
+-- The words live in NoticeConfig with every other line the game says; this only re-exports them so a
+-- server caller does not have to know which config owns the wording.
+PolicyConfig.REFUSAL_LINE = require(script.Parent.NoticeConfig).Text.PolicyBlocked
 
 function PolicyConfig.restricted(player: Player): boolean
 	return player:GetAttribute(PolicyConfig.ATTR) == true

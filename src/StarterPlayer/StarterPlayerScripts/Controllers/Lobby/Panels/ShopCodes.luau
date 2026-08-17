@@ -14,6 +14,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local TweenService = game:GetService("TweenService")
 
 local CodeConfig = require(ReplicatedStorage.Config.CodeConfig)
+local NoticeConfig = require(ReplicatedStorage.Config.NoticeConfig)
 local IconConfig = require(ReplicatedStorage.Config.IconConfig)
 local Network = require(ReplicatedStorage.Scripts.Network)
 
@@ -29,9 +30,7 @@ local ShopCodes = {}
 local GOOD = Color3.fromRGB(96, 230, 128)
 local BAD = Color3.fromRGB(255, 96, 96)
 local FLASH_TIME = 0.5
--- Nudge rather than a shake: the box sits in a UIListLayout page, so travelling it far enough to read
--- as a shake would drag the rest of the section with it.
-local NUDGE = 14
+local FLASH_HOLD = 0.45
 
 local busy = false
 local box: TextBox? = nil
@@ -51,24 +50,22 @@ local function findFirst(root: Instance, name: string, class: string): any?
 	return nil
 end
 
+local flashToken = 0
+
 local function flashStroke(colour: Color3)
 	local s = stroke
 	if not s then
 		return
 	end
 	strokeRest = strokeRest or s.Color
+	flashToken += 1
+	local token = flashToken
 	s.Color = colour
-	TweenService:Create(s, TweenInfo.new(FLASH_TIME), { Color = strokeRest }):Play()
-end
-
-local function nudge()
-	local frame = box and box.Parent
-	if not (frame and frame:IsA("GuiObject")) then
-		return
-	end
-	local home = frame.Position
-	frame.Position = home + UDim2.fromOffset(NUDGE, 0)
-	UIAnim.springTo(frame, { Position = home })
+	task.delay(FLASH_HOLD, function()
+		if flashToken == token and stroke == s then
+			TweenService:Create(s, TweenInfo.new(FLASH_TIME), { Color = strokeRest }):Play()
+		end
+	end)
 end
 
 -- Feedback lands in TWO places on purpose: the toast is the answer you read, the box is the thing you
@@ -83,7 +80,9 @@ local function answer(result: any)
 		if (result.given or 0) > 0 then
 			table.insert(won, `{result.given} item(s)`)
 		end
-		Notice.ok("Code redeemed", #won > 0 and table.concat(won, " + ") or nil, { icon = IconConfig.GIFT })
+		Notice.ok(if #won > 0
+			then NoticeConfig.fill(NoticeConfig.Say.CodeRedeemedFor, { what = table.concat(won, " + ") })
+			else NoticeConfig.Text.CodeRedeemed, { icon = IconConfig.GIFT })
 		ShopAudio.redeemed()
 		if box then
 			box.Text = ""
@@ -93,9 +92,8 @@ local function answer(result: any)
 		end
 	else
 		flashStroke(BAD)
-		nudge()
 		ShopAudio.denied()
-		Notice.fail("Code didn't work", result.reason, { icon = IconConfig.GIFT })
+		Notice.fail(result.reason or NoticeConfig.Text.CodeFailed, { icon = IconConfig.GIFT })
 	end
 end
 
@@ -103,7 +101,7 @@ local function submit()
 	local input = box and box.Text or ""
 	if busy or CodeConfig.normalise(input) == "" then
 		if not busy then
-			nudge() -- an empty box is a miss, not a request worth a round trip
+			flashStroke(BAD) -- an empty box is a miss, not a request worth a round trip
 		end
 		return
 	end
@@ -123,7 +121,7 @@ local function submit()
 		if not ok or type(result) ~= "table" then
 			flashStroke(BAD)
 			ShopAudio.denied()
-			Notice.fail("Couldn't reach the server", "Try again", { icon = IconConfig.HOURGLASS })
+			Notice.fail(NoticeConfig.Text.Unreachable, { icon = IconConfig.HOURGLASS })
 			return
 		end
 		answer(result)

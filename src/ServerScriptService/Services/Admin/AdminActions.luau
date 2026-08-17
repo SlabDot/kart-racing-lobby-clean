@@ -535,7 +535,7 @@ function AdminActions.roundOp(player: Player, op: string, winnerId: number?): (s
 	end
 
 	if not match then
-		return "no race running here — start one with /matchmaking", false
+		return "No race here: start one with /matchmaking", false
 	end
 	local dev = match.dev
 	local where = string.format("%s (%s)", match.id, tostring(match.phase))
@@ -766,7 +766,7 @@ local function voltsOp(player: Player, payload: any): (string, boolean?)
 	elseif op == "test" then
 		local placed = VoltDrops.dropInFront(player, count)
 		if placed == 0 then
-			return "nowhere to put them — no character and no kart", false
+			return "Nowhere to put them", false
 		end
 		return string.format("⚡ %d in front of you", placed), true
 	elseif op == "drop" then
@@ -786,7 +786,7 @@ local function voltsOp(player: Player, payload: any): (string, boolean?)
 		end
 		local placed, maps = VoltDrops.scatter(count, nil, nil, here)
 		if placed == 0 then
-			return "nothing placed — no live map, and nowhere to put you", false
+			return "Nothing placed: no live map", false
 		end
 		return string.format("⚡ %d pickups %s", placed,
 			if maps > 0 then string.format("across %d map(s)", maps) else "around you"), true

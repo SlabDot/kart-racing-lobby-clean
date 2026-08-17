@@ -17,6 +17,7 @@ local Shared = ReplicatedStorage:WaitForChild("Scripts")
 local Network = require(Shared:WaitForChild("Network"))
 local Signal = require(Shared:WaitForChild("Signal"))
 local Config = ReplicatedStorage:WaitForChild("Config")
+local NoticeConfig = require(Config:WaitForChild("NoticeConfig"))
 local PolicyConfig = require(Config:WaitForChild("PolicyConfig"))
 local IconConfig = require(Config:WaitForChild("IconConfig"))
 local SharedUI = script:FindFirstAncestor("Controllers"):WaitForChild("Shared")
@@ -103,7 +104,7 @@ function MonetizationController:Init()
 	-- a refusal that only some of them reported would leave the others looking broken.
 	Network.OnClientEvent("PolicyRefused"):Connect(function()
 		promptPending = false
-		Notice.fail(PolicyConfig.REFUSAL_TITLE, PolicyConfig.REFUSAL_BODY, { icon = IconConfig.LOCK })
+		Notice.fail(NoticeConfig.Text.PolicyBlocked, { icon = IconConfig.LOCK })
 	end)
 	-- What a RECEIPT just gave us. Every Volts buy answers on its own result remote and composes its own
 	-- toast from what it asked for; this is the Robux half, which no client can see coming -- the grant

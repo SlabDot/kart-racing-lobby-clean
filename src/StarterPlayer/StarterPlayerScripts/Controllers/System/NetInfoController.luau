@@ -1,5 +1,5 @@
 --@title: NetInfoController
---[[@description: The "Europe · 42 ms" readout — server region (ReplicatedStorage "ServerRegion",
+--[[@description: The "Europe (42 ms)" readout — server region (ReplicatedStorage "ServerRegion",
 	written by ServerRegionService) and the local player's live ping. A LOCKED TopbarPlus widget sitting
 	immediately left of the settings gear: the topbar sizes itself against Roblox's own inset, so the
 	readout stays proportionate on a phone instead of the fixed-offset corner label it used to be (18px
@@ -29,7 +29,7 @@ local function text(): string
 	local ping = math.floor(player:GetNetworkPing() * 1000 + 0.5)
 	local region = ReplicatedStorage:GetAttribute(REGION_ATTR)
 	local ms = `{ping} ms`
-	return if type(region) == "string" and region ~= "" then `{region}  ·  {ms}` else ms
+	return if type(region) == "string" and region ~= "" then `{region} ({ms})` else ms
 end
 
 -- setLabel rather than writing IconLabel.Text: the widget's width is recomputed from a theme change,

@@ -1,7 +1,7 @@
 --@title: HotbarNotifications
---[[@description: Unread counts on the bottom-hotbar buttons (Shop / Quests / Garage / Backpack),
-	drawn into each button's authored `Notification` badge. Layout lives in Studio -- this fills, shows
-	and animates it.
+--[[@description: Unread marks on the bottom-hotbar buttons (Shop / Quests / Garage / Backpack),
+	drawn into each button's authored `Notification` badge. Layout lives in Studio -- this shows and
+	animates it. The badge reads "!", never a count.
 
 	Two kinds of unread, because "opening the tab reads it" is only true of one of them:
 	  * SESSION -- a shelf rotated, an item came into reach, a quest completed. The EVENT is the unread
@@ -17,10 +17,12 @@ local DataController = require(Controllers:WaitForChild("DataController"))
 local Import = require(Controllers:WaitForChild("Shared"):WaitForChild("Import"))
 local UI = Import("UI")
 local UIAnim = Import("UIAnim")
+local NewBadge = Import("NewBadge")
 local MenuManager = Import("MenuManager")
 local Network = Import("Scripts/Network")
 local Notice = Import("Notice")
 local IconConfig = Import("Config/IconConfig")
+local NoticeConfig = Import("Config/NoticeConfig")
 local GarageNew = Import("GarageNew")
 local Log = Import("Scripts/Log")
 
@@ -29,11 +31,12 @@ local HotbarNotifications = {}
 -- The hotbar button names, which are also the MenuManager ids they toggle.
 local TABS = { "Shop", "Quests", "Garage", "Backpack" }
 
-local MAX_SHOWN = 9
+-- The mark itself and the phone-size shrink both live in NewBadge (fitAuthored), so the hotbar and the
+-- garage tiles cannot drift apart.
 
-local RESTOCK_TOAST: { [string]: { title: string, body: string, icon: string } } = {
-	Garage = { title = "Karts restocked", body = "New karts on the garage shelf", icon = IconConfig.KART },
-	Shop = { title = "Shop restocked", body = "New abilities in stock", icon = IconConfig.ABILITY },
+local RESTOCK_TOAST: { [string]: { text: string, icon: string } } = {
+	Garage = { text = NoticeConfig.Say.KartsRestocked, icon = IconConfig.KART },
+	Shop = { text = NoticeConfig.Say.AbilitiesRestocked, icon = IconConfig.ABILITY },
 }
 
 -- BOTH SHELVES AT ONCE IS THE NORMAL CASE, not an edge one: they rotate on the same hourly boundary,
@@ -42,7 +45,7 @@ local RESTOCK_TOAST: { [string]: { title: string, body: string, icon: string } }
 -- two packets — long enough to catch the pair, short enough that the notice still reads as a reaction
 -- to the clock the player just watched run out.
 local RESTOCK_MERGE_WINDOW = 0.4
-local MERGED_RESTOCK = { title = "Shelves restocked", body = "New karts and abilities in stock", icon = IconConfig.SHOP }
+local MERGED_RESTOCK = { text = NoticeConfig.Say.ShelvesRestocked, icon = IconConfig.SHOP }
 
 local restockPending: { [string]: boolean } = {}
 local restockFlushQueued = false
@@ -67,7 +70,7 @@ local function flushRestockToast()
 		return
 	end
 	-- `ambient`: background news, so Notice drops it outright in a match or while spectating.
-	Notice.ok(text.title, text.body, { icon = text.icon, ambient = true })
+	Notice.ok(text.text, { icon = text.icon, ambient = true })
 end
 
 local function queueRestockToast(tab: string)
@@ -78,7 +81,7 @@ local function queueRestockToast(tab: string)
 	end
 end
 
-type Badge = { frame: GuiObject, amount: TextLabel?, shown: number }
+type Badge = { frame: GuiObject, shown: number }
 
 local badges: { [string]: Badge } = {}
 
@@ -138,9 +141,6 @@ local function render(tab: string)
 		return
 	end
 	local n = countFor(tab)
-	if badge.amount then
-		badge.amount.Text = if n > MAX_SHOWN then `{MAX_SHOWN}+` else tostring(n)
-	end
 	if n == 0 then
 		if badge.shown > 0 then
 			UIAnim.popOut(badge.frame)
@@ -178,27 +178,12 @@ end
 -- The whole sticky set is re-derived rather than diffed. It is small (owned minus seen), and the two
 -- things that move it — a grant arriving and a tile being clicked — both change it by an unknown
 -- amount, so recomputing is both simpler and the only version that cannot drift.
-local lastBadgeTrace: string? = nil
-
 local function scanUnseen()
 	local set: { [string]: boolean } = {}
-	local n = 0
 	for entry in GarageNew.unseen() do
 		set[entry] = true
-		n += 1
 	end
 	sticky[STICKY_TAB] = set
-	local session = 0
-	for _ in pending[STICKY_TAB] or {} do
-		session += 1
-	end
-	-- Runs on every GarageNew change, and most of those move nothing here.
-	local trace = string.format("[NewDots] hotbar %s badge: sticky=%d session=%d total=%d",
-		STICKY_TAB, n, session, n + session)
-	if trace ~= lastBadgeTrace then
-		lastBadgeTrace = trace
-		Log.print(trace)
-	end
 	render(STICKY_TAB)
 end
 
@@ -284,13 +269,9 @@ local function bind()
 		local button = hotbar:FindFirstChild(tab)
 		local frame = button and button:FindFirstChild("Notification")
 		if frame and frame:IsA("GuiObject") then
-			local amount = frame:FindFirstChild("Amount")
 			frame.Visible = false
-			badges[tab] = {
-				frame = frame,
-				amount = if amount and amount:IsA("TextLabel") then amount else nil,
-				shown = 0,
-			}
+			NewBadge.fitAuthored(frame)
+			badges[tab] = { frame = frame, shown = 0 }
 		else
 			warn("[HotbarNotifications] no Notification badge on hotbar button: " .. tab)
 		end
@@ -309,14 +290,6 @@ function HotbarNotifications:Start()
 
 	MenuManager.observe(function(id: string, open: boolean)
 		if open and pending[id] then
-			local session, stuck = 0, 0
-			for _ in pending[id] do
-				session += 1
-			end
-			for _ in sticky[id] or {} do
-				stuck += 1
-			end
-			Log.printf("[NewDots] %s opened: clearing %d session marks, KEEPING %d unseen items", id, session, stuck)
 			clear(id)
 		end
 	end)

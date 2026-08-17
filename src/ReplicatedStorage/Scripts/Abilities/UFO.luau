@@ -37,8 +37,8 @@ local CONFIG = {
 	-- a hard swerve does. `Grace` is the client's slack for the levitate attribute to replicate before
 	-- it decides the abduction failed and flies the hull off empty-handed.
 	Lock = {
-		Time = 1.1,
-		Escape = 13,
+		Time = 0.6,
+		Escape = 18,
 		Grace = 0.35,
 	},
 
@@ -49,10 +49,17 @@ local CONFIG = {
 	-- The saucer ARRIVES over the caster and then hunts: it flies to its mark at Speed and the abduction
 	-- only starts once it is overhead. Server and client derive the delay from this same table and the
 	-- same two positions, so the beam landing and the actual levitate stay on the same beat.
+	-- The hunt is a launch-and-accelerate, not a constant crawl. It LEAVES at the caster's own speed
+	-- (a saucer launched from a kart doing 150 does not start from a standstill), then builds at
+	-- `Accel` toward a cruise that is always `Overtake` faster than the kart that launched it — a flat
+	-- speed meant a fast target simply outran the beam.
 	Approach = {
-		Speed = 60, -- studs/sec it closes on its target
-		MinTime = 0.4, -- floor: a point-blank cast still reads as a hunt, not an instant grab
-		MaxTime = 2.0, -- ceiling: a target out at MaxStuds can't eat the whole cast in transit
+		Cruise = 150, -- studs/sec floor for the cruise cap
+		Overtake = 1.4, -- cruise is at least this multiple of the launch speed, so it always closes
+		Accel = 280, -- studs/sec² it builds from the launch speed to the cruise
+		MinLaunch = 45, -- a saucer cast from a stopped kart still leaves with some pace
+		MinTime = 0.25, -- floor: a point-blank cast still reads as a hunt, not an instant grab
+		MaxTime = 0.9, -- ceiling: a target out at MaxStuds can't eat the whole cast in transit
 	},
 
 	-- One saucer PER nearby enemy (up to MaxTargets). Each drops in from high overhead, tracks its own
@@ -221,18 +228,53 @@ local function playHover(body: BasePart, life: number, volume: number, skinId: s
 	return sound
 end
 
--- How long the saucer spends flying from where it entered to its mark. Horizontal only — the hover
--- height is constant, so counting the vertical gap would stretch the flight of a target standing on a
--- ramp. Called on BOTH sides with the same two positions: the client to drive the hull, the server to
--- delay the levitate until the hull is actually there.
-local function approachTime(from: Vector3, to: Vector3): number
-	local flat = Vector3.new(to.X - from.X, 0, to.Z - from.Z).Magnitude
+-- Speed the saucer LEAVES the caster at: the kart's own, so a cast at pace launches at pace. Signed
+-- on the kart (reverse is negative), and capped at the cruise floor so a rocket-boosted kart can't
+-- launch a saucer that is already past its own top speed.
+local function launchSpeed(kart: Model?): number
 	local ap = CONFIG.Approach
-	return math.clamp(flat / ap.Speed, ap.MinTime, ap.MaxTime)
+	return math.clamp(math.abs(Karts.getSpeed(kart)), ap.MinLaunch, ap.Cruise)
 end
 
-local function smoothstep(t: number): number
-	return t * t * (3 - 2 * t)
+-- The whole flight in one table, so the hull the client draws and the levitate the server schedules
+-- are derived from the SAME curve. `dur` is what both sides time off; `raw` is the unclamped flight
+-- the easing keeps its shape from, so a clamp shortens the trip without flattening the acceleration.
+type Plan = { dur: number, raw: number, dist: number, v0: number, cruise: number }
+
+local function distanceAt(t: number, v0: number, cruise: number): number
+	local accel = CONFIG.Approach.Accel
+	local tCap = math.max(0, (cruise - v0) / accel)
+	if t <= tCap then return v0 * t + 0.5 * accel * t * t end
+	local dCap = v0 * tCap + 0.5 * accel * tCap * tCap
+	return dCap + cruise * (t - tCap)
+end
+
+-- Horizontal only — the hover height is constant, so counting the vertical gap would stretch the
+-- flight of a target standing on a ramp.
+local function planApproach(from: Vector3, to: Vector3, v0: number): Plan
+	local ap = CONFIG.Approach
+	local dist = Vector3.new(to.X - from.X, 0, to.Z - from.Z).Magnitude
+	local cruise = math.max(ap.Cruise, v0 * ap.Overtake)
+	local accel = ap.Accel
+	local tCap = math.max(0, (cruise - v0) / accel)
+	local dCap = distanceAt(tCap, v0, cruise)
+	local raw = if dist <= dCap
+		then (math.sqrt(v0 * v0 + 2 * accel * dist) - v0) / accel
+		else tCap + (dist - dCap) / cruise
+	return {
+		dur = math.clamp(raw, ap.MinTime, ap.MaxTime),
+		raw = math.max(raw, 1e-3),
+		dist = dist,
+		v0 = v0,
+		cruise = cruise,
+	}
+end
+
+-- Share of the gap closed at normalised flight progress `a`. Reads as a launch that keeps gaining
+-- rather than the old symmetric ease-in-out, which spent its first third barely moving.
+local function planFraction(plan: Plan, a: number): number
+	if plan.dist <= 1e-3 then return a end
+	return math.clamp(distanceAt(a * plan.raw, plan.v0, plan.cruise) / plan.dist, 0, 1)
 end
 
 -- Whether the tractor beam actually took hold. The server owns the levitate, so BOTH sides read the
@@ -503,10 +545,12 @@ local function runSaucer(
 	loiterGetter: () -> Vector3,
 	engageSeconds: number,
 	waitSeconds: number,
-	-- Flight time, when the caller already fixed it at cast (so the hull, the hover sound and the
-	-- server's levitate all run off ONE number). Omitted on the loitering path, where the mark isn't
-	-- known yet and the duration is derived at acquisition instead — as the server's poll also does.
-	approachSeconds: number?,
+	-- The flight, when the caller already fixed it at cast (so the hull, the hover sound and the
+	-- server's levitate all run off ONE curve). Omitted on the loitering path, where the mark isn't
+	-- known yet and the plan is built at acquisition instead — as the server's poll also does.
+	plan: Plan?,
+	-- Launch speed for that late plan, sampled when the mark is taken rather than at cast.
+	speedGetter: () -> number,
 	-- Did the beam take hold? Polled once the lock window is up; false means the victim swerved out of
 	-- it, and the hull leaves empty-handed instead of miming an abduction the server never applied.
 	heldGetter: (() -> boolean)?
@@ -545,7 +589,7 @@ local function runSaucer(
 	local spin = 0
 	local t0 = os.clock()
 	local acquiredAt: number? = nil -- when the hunt began (never before the drop-in has landed)
-	local approachDur = approachSeconds or CONFIG.Approach.MinTime
+	local flight: Plan? = plan
 	local engagedAt: number? = nil -- when it arrived overhead and the beam started charging
 	local held = false
 	local exitStart: number? = nil
@@ -579,11 +623,13 @@ local function runSaucer(
 		-- Gated on the drop-in finishing, so the hunt starts from a saucer the caster can already see.
 		if center and not acquiredAt and el >= CONFIG.EntryTime then
 			acquiredAt = now
-			if not approachSeconds then
-				approachDur = approachTime(origin, center)
+			if not flight then
+				flight = planApproach(origin, center, speedGetter())
 			end
 		end
-		local approach = if acquiredAt then math.clamp((now - acquiredAt) / math.max(approachDur, 1e-3), 0, 1) else 0
+		local approach = if acquiredAt and flight
+			then math.clamp((now - acquiredAt) / math.max((flight :: Plan).dur, 1e-3), 0, 1)
+			else 0
 		if approach >= 1 and not engagedAt then
 			engagedAt = now
 		end
@@ -610,7 +656,9 @@ local function runSaucer(
 
 		local tilt: CFrame? = nil
 		-- Rides from the caster across to the mark, and sinks out of its search height as it closes.
-		local aim = if center then origin:Lerp(center, smoothstep(approach)) else origin
+		local aim = if center and flight
+			then origin:Lerp(center, planFraction(flight :: Plan, approach))
+			else origin
 		local hoverH = hover + CONFIG.LoiterHoverBonus * (1 - approach)
 		local landed = aim + Vector3.new(0, hoverH, 0)
 
@@ -883,7 +931,9 @@ return {
 		-- that landed long ago.
 		local function grabOnArrival(kart: Model, entry: boolean)
 			local from, to = Karts.getPos(activator), Karts.getPos(kart)
-			local flight = if from and to then approachTime(from, to) else CONFIG.Approach.MinTime
+			local flight = if from and to
+				then planApproach(from, to, launchSpeed(activator)).dur
+				else CONFIG.Approach.MinTime
 			task.delay(flight + (if entry then CONFIG.EntryTime else 0), function()
 				-- Re-checked on arrival: a victim who left or lost their kart in transit is simply missed.
 				if not (kart.Parent and Karts.getBody(kart)) then return end
@@ -939,6 +989,9 @@ return {
 		local scope = Scope.new()
 		local function casterPos(): Vector3
 			return Karts.getPos(activator) or actBody.Position
+		end
+		local function casterSpeed(): number
+			return launchSpeed(activator)
 		end
 
 		-- DRIFT-cast: the mothership. Triggered off the replicated `Drifting` attribute (what Nitro's
@@ -1006,10 +1059,10 @@ return {
 			-- its own mark, so a cast on three karts reads as a squadron launching rather than as three
 			-- hulls blinking into existence across the map.
 			for _, kart in targets do
-				local flight = approachTime(casterPos(), Karts.getPos(kart) or casterPos())
+				local flight = planApproach(casterPos(), Karts.getPos(kart) or casterPos(), launchSpeed(activator))
 				-- Held for the flight: the hover bed belongs to a saucer overhead, and at cast it is still
 				-- sat over the caster. Re-resolved on arrival so it rides the body the victim has THEN.
-				task.delay(CONFIG.EntryTime + flight + CONFIG.Lock.Time + CONFIG.Lock.Grace, function()
+				task.delay(CONFIG.EntryTime + flight.dur + CONFIG.Lock.Time + CONFIG.Lock.Grace, function()
 					local body = if kart.Parent then Karts.getBody(kart) else nil
 					if body and isHeld(kart) then
 						playHover(body, CONFIG.LevitateDuration + CONFIG.VisualLinger, CONFIG.HoverVolume, skinId)
@@ -1018,7 +1071,7 @@ return {
 				local function live(): Vector3?
 					return if kart.Parent and Karts.getBody(kart) then Karts.getPos(kart) else nil
 				end
-				runSaucer(scope, skinId, live, casterPos, CONFIG.Lock.Time + CONFIG.LevitateDuration, 0, flight, function()
+				runSaucer(scope, skinId, live, casterPos, CONFIG.Lock.Time + CONFIG.LevitateDuration, 0, flight, casterSpeed, function()
 					return kart.Parent ~= nil and isHeld(kart)
 				end)
 			end
@@ -1048,7 +1101,7 @@ return {
 				end
 				return nil
 			end
-			runSaucer(scope, skinId, scan, casterPos, CONFIG.Lock.Time + CONFIG.LevitateDuration, CONFIG.HoverWaitDuration, nil, function()
+			runSaucer(scope, skinId, scan, casterPos, CONFIG.Lock.Time + CONFIG.LevitateDuration, CONFIG.HoverWaitDuration, nil, casterSpeed, function()
 				return locked ~= nil and (locked :: Model).Parent ~= nil and isHeld(locked :: Model)
 			end)
 			scope:CleanAfter(CONFIG.EntryTime + CONFIG.HoverWaitDuration + CONFIG.Approach.MaxTime + CONFIG.Lock.Time + CONFIG.LevitateDuration + exitTime + CONFIG.VisualLinger + 0.5)

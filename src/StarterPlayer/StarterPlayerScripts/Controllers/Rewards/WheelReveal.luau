@@ -43,6 +43,7 @@ local CatalogKinds = Import("Config/CatalogKinds")
 local ItemConfig = Import("Config/ItemConfig")
 local RarityConfig = Import("Config/RarityConfig")
 local KartShopConfig = Import("Config/KartShopConfig")
+local AbilityPreviews = Import("AbilityPreviews")
 local Haptics = Import("Haptics")
 local PlayerState = Import("PlayerState")
 local RarityVfx = Import("RarityVfx")
@@ -74,8 +75,8 @@ local PROBE_DOWN = 12 -- and how far below it before that spot counts as a drop 
 local WHEEL_SIZE = 3.6 -- wheel diameter in studs: a real kart wheel, because it lands in a real place
 local PRIZE_SPAN = 4.5 -- the sphere the prize fits inside (see PrizeModel.fit)
 local HOVER = 3.2 -- how high over the ground the prize hangs while you look at it
-local PLATE_UP = 2.6 -- and how far over the prize its name sits
-local PLATE_HEIGHT = 1.05
+local PLATE_UP = 3.2 -- and how far over the prize its name sits
+local PLATE_HEIGHT = 2.3
 
 -- The throw. It leaves your hand, arcs out edge-on like a tossed wheel and is spinning the whole way.
 local THROW = 0.45
@@ -95,7 +96,7 @@ local REVEAL_STING = 1
 -- drop was, and it has to come through the lid and the card chime landing just before it — on a
 -- SoundGroup already at half, anything level with those two is heard as part of them.
 local REVEAL_STING_VOL = 1.5
-local HOLD = 1.3 -- how long it hangs there
+local HOLD = 2.4 -- how long it hangs there
 local FLY = 0.75 -- and how long it takes to reach you
 local GRAVITY = Vector3.new(0, -55, 0) -- what the thrown lid falls under; not the world's, it is debris
 
@@ -128,6 +129,12 @@ local ORBIT_BRAKE = 0.6
 local ORBIT_STEP = 2.4
 
 local TRAIL_SPAN = 0.9 -- ribbon width on the prize's flight home
+-- An ability you cannot hold opens onto a coin with its icon on it, so the ability's OWN effect plays
+-- out of the bowl under it while the prize is read -- for the ones that are purely an effect (a black
+-- hole, a tornado) that is the only thing the reveal has to show you. Small on purpose: it is the
+-- ability saying what it looks like, not a cast going off in the lobby.
+local EFFECT_SCALE = 0.35
+
 -- The lid's flash: how hard the prize light kicks on the burst frame, and how fast it decays. Short
 -- enough that it is a pop of light rather than a lamp the reveal carries around.
 local FLASH, FLASH_FALL = 14, 4
@@ -150,6 +157,10 @@ local TIER = {
 
 -- Written the way the rest of the game writes them. The plate used to shout every line; a tier the
 -- garage calls "Legendary" reading as "LEGENDARY" here is the same drift as a name in block capitals.
+-- A REFUND's Volts wear the top tier's ramp rather than the item's. That line is what you actually
+-- got, and a duplicate Common paying out in flat grey reads as the payout being worth nothing.
+local REFUND_TIER = "Legendary"
+
 local KIND_WORD = {
 	Karts = "Kart",
 	Abilities = "Ability",
@@ -528,7 +539,7 @@ function WheelReveal.play(reward, owner: Player?, info: Info?): boolean
 
 	-- Built and blacked out before the wheel has even landed: it is already in there, and the sliver of
 	-- it that shows as the lid breaks its seam should be a shape rather than the answer.
-	local prize, hint = PrizeModel.build(reward, look, accent, PRIZE_SPAN)
+	local prize, hint, plain = PrizeModel.build(reward, look, accent, PRIZE_SPAN)
 	prize.Parent = model
 	local prizeScale = prize:GetScale()
 	local unmask: (() -> ())? = PrizeModel.silhouette(prize)
@@ -870,6 +881,15 @@ function WheelReveal.play(reward, owner: Player?, info: Info?): boolean
 				})
 				Debris:AddItem(column, 0.9)
 			end
+			-- The ability's own effect, out of the bowl the coin is rising from: a prize with no prop to
+			-- hand you shows what it DOES instead, and for a black hole or a tornado that is all there is
+			-- to show.
+			if plain and not reduced then
+				local effectId, effectSkin = PrizeModel.effect(reward)
+				if effectId then
+					AbilityPreviews.playAt(effectId, CFrame.new(ground), RISE + HOLD, EFFECT_SCALE, model, effectSkin)
+				end
+			end
 			-- The tier's own authored stand rig. It was drawn around a garage podium — which is exactly
 			-- what a wheel on the floor with something rising out of it now is.
 			local tierRig = RarityVfx.play(CFrame.new(ground), look.rarity, RISE + HOLD, model)
@@ -886,7 +906,7 @@ function WheelReveal.play(reward, owner: Player?, info: Info?): boolean
 				local stops = {}
 				for _, face in faces do
 					PrizePlate.reveal(face)
-					table.insert(stops, PrizePlate.dress(face, look.rarity))
+					table.insert(stops, PrizePlate.dress(face, if refund > 0 then REFUND_TIER else look.rarity))
 				end
 				entry.shine = function()
 					for _, stop in stops do

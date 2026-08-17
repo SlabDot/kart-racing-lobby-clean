@@ -19,6 +19,7 @@ local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local Network = Import("Scripts/Network")
 local Notice = Import("Notice")
 local IconConfig = Import("Config/IconConfig")
+local NoticeConfig = Import("Config/NoticeConfig")
 
 local TeleportScreen = {}
 
@@ -55,12 +56,7 @@ local wanted: string? = nil
 
 -- Why a launch died, in the player's words. Anything unrecognised says nothing beyond "try again":
 -- a reason string is a server-side label, not a sentence to show someone.
-local FAIL_LINES: { [string]: string } = {
-	["reserve-failed"] = "Couldn't get a server. Try again.",
-	["teleport-failed"] = "The teleport didn't go through. Try again.",
-	["party-left"] = "Your party left before it started.",
-	["begin-failed"] = "No free arena right now. Try again.",
-}
+local FAIL_LINES = NoticeConfig.Reason.Teleport
 
 local function backgroundOf(gui: ScreenGui): Frame?
 	local bg = gui:FindFirstChild("Background")
@@ -213,8 +209,8 @@ local function onLaunchStatus(payload: any)
 		task.delay(1, TeleportScreen.lower)
 	elseif state == "failed" then
 		TeleportScreen.lower()
-		Notice.fail("Couldn't start the match",
-			FAIL_LINES[tostring(payload.reason)] or "Something went wrong. Try again.", { duration = 6, icon = IconConfig.FLAG })
+		Notice.fail(FAIL_LINES[tostring(payload.reason)] or NoticeConfig.Text.MatchStartFailed,
+			{ duration = 6, icon = IconConfig.FLAG })
 	end
 end
 

@@ -35,6 +35,7 @@ local GarageStock = require(script.Parent:WaitForChild("GarageStock"))
 local S = require(script.Parent:WaitForChild("GarageState"))
 local W = require(script.Parent:WaitForChild("GarageWidgets"))
 local Telemetry = require(Controllers:WaitForChild("Shared"):WaitForChild("Telemetry"))
+local RewardNotice = require(Controllers:WaitForChild("Shared"):WaitForChild("RewardNotice"))
 
 local GarageActions = {}
 
@@ -249,11 +250,18 @@ function GarageActions.toHourly()
 	Shop.OpenTo("Hourly")
 end
 
--- Not enough Volts. The refusal cue still plays -- it is the answer to "why didn't that buy" -- and then
--- the press lands on where Volts come from, rather than on a flash the player has to interpret. No wallet
--- flash: the pill it flashes is lobby chrome, which the shop blanks in the same frame.
-function GarageActions.toVolts()
+-- Not enough Volts. The refusal cue still plays -- it is the answer to "why didn't that buy" -- and the
+-- press is answered with the pack that covers what is missing, prompted over the garage the player is
+-- already standing in. No wallet flash: the pill it flashes is lobby chrome, which the shop blanks in
+-- the same frame.
+--
+-- The trip to the packs shelf is the FALLBACK, for when there is no pack to offer (none priced on the
+-- dashboard yet). A refusal has to lead somewhere.
+function GarageActions.topUpVolts(cost: number?)
 	GarageAudio.denied()
+	if RewardNotice.shortOnVolts(cost) then
+		return
+	end
 	markReturn()
 	local Shop = require(Controllers:WaitForChild("Lobby"):WaitForChild("Panels"):WaitForChild("ExclusiveShopController"))
 	Shop.OpenTo("Volts")
@@ -283,6 +291,31 @@ function GarageActions.toParent(kind: string?, id: string)
 	-- The trip lands on a panel that looks like every other one, so the button it was FOR gets lit.
 	-- Deferred: OpenTo navigates in place and the CTA is painted by the refresh that navigation fires.
 	task.defer(GarageRefresh.flashBuy)
+end
+
+-- The one CTA a locked skin or spray has (GarageRefresh sets S.shopTarget alongside the button). Three
+-- destinations, because a skin comes from a different shelf depending on the cycle: bundle content has
+-- only ever its bundle, something the hourly shelf is not carrying today comes out of a Wheel, and one
+-- it IS carrying is bought from the shelf itself.
+function GarageActions.toShop()
+	local target = S.shopTarget
+	if not target then
+		GarageAudio.denied()
+		warn("[Garage] Shop did nothing: no skin focused")
+		return
+	end
+	-- The SHELF alone, not GarageStock.offered: that one also answers false for a skin whose kart or
+	-- ability you don't own, and owning the parent has nothing to do with which section carries the skin.
+	local onShelf = if target.kind == "Paints"
+		then GarageStock.sprayOffer(target.id) ~= nil
+		else GarageStock.skinOffer(target.kind, target.id) ~= nil
+	local section = if ShopConfig.passGranting(target.kind, target.id)
+		then "Bundles"
+		elseif onShelf then "Hourly"
+		else "Wheels"
+	markReturn()
+	local Shop = require(Controllers:WaitForChild("Lobby"):WaitForChild("Panels"):WaitForChild("ExclusiveShopController"))
+	Shop.OpenTo(section)
 end
 
 function GarageActions.toBundles()
@@ -368,7 +401,7 @@ function GarageActions.onAction()
 				Network:FireServer("AbilitySkinBuyRequest", skinId)
 				GarageAudio.sprayed("skin")
 			else
-				GarageActions.toVolts()
+				GarageActions.topUpVolts(price)
 			end
 			return
 		end
@@ -392,7 +425,7 @@ function GarageActions.onAction()
 				Network:FireServer("AbilityBuyRequest", id)
 				GarageAudio.bought()
 			else
-				GarageActions.toVolts()
+				GarageActions.topUpVolts(price)
 			end
 		end
 		return
@@ -426,7 +459,7 @@ function GarageActions.onAction()
 			-- Rattle only: the hiss belongs to the cans that fly in when the grant lands (GarageSpray).
 			GarageAudio.canShake()
 		else
-			GarageActions.toVolts()
+			GarageActions.topUpVolts(offer.volts)
 		end
 		return
 	elseif S.subMode == "skins" and S.selectedModelSkin ~= "Default" and not Data.ownsModelSkin(S.selectedModelSkin) then
@@ -449,7 +482,7 @@ function GarageActions.onAction()
 			Network:FireServer("KartModelSkinBuyRequest", d.Id, S.selectedModelSkin)
 			GarageAudio.canShake()
 		else
-			GarageActions.toVolts()
+			GarageActions.topUpVolts(s and s.Price)
 		end
 		return
 	end
@@ -496,7 +529,7 @@ function GarageActions.onAction()
 			Network:FireServer("KartBuyRequest", kartId)
 			GarageAudio.bought()
 		else
-			GarageActions.toVolts()
+			GarageActions.topUpVolts(KartShopConfig.priceOf(kartId))
 		end
 	elseif DataController:Get("EquippedKart") ~= kartId then
 		Network:FireServer(equipRemote(), kartId)

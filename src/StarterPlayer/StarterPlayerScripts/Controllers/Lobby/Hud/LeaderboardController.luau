@@ -31,6 +31,16 @@ local LeaderboardController = {}
 
 -- Clearance past the screen edge, so the board starts fully outside it rather than peeking.
 local SLIDE_PAD = 60
+-- Entrance travel. Barely overshoots, unlike the default POP: a full-height panel pinned to the screen
+-- edge that swings ~80px past home and back reads as slipping rather than landing.
+local BOARD_IN = { 0.78, 4.6 }
+-- Rows arrive top-down BEHIND the board instead of with it, so the list reads as filling rather than as
+-- a finished picture sliding on. Capped, or the last row of a full server lands after the board settles.
+local ROW_CASCADE = 0.028
+local ROW_CASCADE_MAX = 10
+local ROW_FADE = 0.16
+-- Long enough for the entrance to be over, so measureTravel reads a board that has stopped moving.
+local SETTLE_TIME = 0.6
 
 -- The standings button, sized and scaled to match the settings gear so the two read as one topbar set —
 -- and ordered to sit directly against it. Right-aligned icons run left to right, so the gear's 2 keeps
@@ -116,6 +126,7 @@ local function ensureRow(p: Player): Frame?
 	local row = (template :: Frame):Clone()
 	row.Name = "Row_" .. p.UserId
 	row.Visible = true
+	DisplayName.fit(row:FindFirstChild("PlayerName"))
 	paint(row, false)
 	local hit = row:FindFirstChild("TextButton")
 	if hit and hit:IsA("GuiButton") then
@@ -158,7 +169,7 @@ local function repaint()
 		if row then
 			live[p] = true
 			row.LayoutOrder = i
-			setLabel(row, "PlayerName", DisplayName.clip(p.DisplayName))
+			setLabel(row, "PlayerName", p.DisplayName)
 			setLabel(row, "Winstreak", tostring(statOf(p, "WinStreak")))
 			setLabel(row, "Level", tostring(statOf(p, "Level")))
 		end
@@ -197,16 +208,52 @@ local function refresh()
 	end
 end
 
--- How far right the board has to travel to sit entirely off-screen. Measured from where it actually is
--- rather than from its width, so it still clears the edge if the design is moved in Studio. Nothing has
--- been laid out on the frame the board is first enabled, so AbsoluteSize of 0 falls back to a slice of
--- the viewport instead of a slide from nowhere.
-local function offscreenRight(frame: Frame): Vector2
-	local viewport = workspace.CurrentCamera.ViewportSize
-	if frame.AbsoluteSize.X <= 1 then
-		return Vector2.new(viewport.X * 0.4, 0)
+-- Every row starts invisible and lights up a beat after the one above it. The board itself is slid
+-- WITHOUT a fade for this (skipFade): the tree fade walks every descendant, so a fading board over
+-- fading rows is two writers on one transparency and the rows land wherever the loser stopped.
+-- Stamped with the open's generation, so a close mid-cascade abandons the pending rows to the board's
+-- own exit fade instead of re-lighting them behind it.
+local function cascadeRows(token: number)
+	if UIAnim.isReduced() then
+		return
 	end
-	return Vector2.new(viewport.X - frame.AbsolutePosition.X + SLIDE_PAD, 0)
+	local ordered: { Frame } = {}
+	for _, row in rows do
+		table.insert(ordered, row)
+	end
+	table.sort(ordered, function(a, b)
+		return a.LayoutOrder < b.LayoutOrder
+	end)
+	for i, row in ordered do
+		UIAnim.fadeTree(row, 1, 0)
+		task.delay(ROW_CASCADE * math.min(i - 1, ROW_CASCADE_MAX), function()
+			if token == gen and row.Parent then
+				UIAnim.fadeTree(row, 0, ROW_FADE)
+			end
+		end)
+	end
+end
+
+-- How far right the board has to travel to sit entirely off-screen. Measured from where it actually is
+-- rather than from its width, so it still clears the edge if the design is moved in Studio.
+--
+-- CACHED, and only ever taken while the board is parked at home. Measured live it read the position the
+-- board had already flown to: closing during the entrance asked for a slide from OFF-SCREEN to further
+-- off-screen still, so a fast double-tap of Tab threw it several screens out. Nothing is laid out on the
+-- frame the board is first enabled, so until one open has settled this falls back to a slice of the
+-- viewport rather than a slide from nowhere.
+local travel: Vector2? = nil
+
+local function measureTravel()
+	local frame = main
+	if not frame or frame.AbsoluteSize.X <= 1 then
+		return
+	end
+	travel = Vector2.new(workspace.CurrentCamera.ViewportSize.X - frame.AbsolutePosition.X + SLIDE_PAD, 0)
+end
+
+local function slideAway(): Vector2
+	return travel or Vector2.new(workspace.CurrentCamera.ViewportSize.X * 0.4, 0)
 end
 
 function LeaderboardController.open()
@@ -218,12 +265,20 @@ function LeaderboardController.open()
 		paint(row, row == selected) -- the board opens with nothing lit but the card that is up
 	end
 	gen += 1
+	local token = gen
 	board.Enabled = true
 	local frame = main :: Frame
 	frame.Visible = true -- slideOut leaves it hidden; slideIn only moves, it never re-shows
 	fitEnd()
-	UIAnim.slideIn(frame, offscreenRight(frame))
+	cascadeRows(token)
+	UIAnim.slideIn(frame, slideAway(), { preset = BOARD_IN, skipFade = true })
 	UiSound.play(UiSound.OPEN, 0.4)
+	-- The only moment the geometry is worth reading: enabled, laid out, and back at rest. See travel.
+	task.delay(SETTLE_TIME, function()
+		if token == gen then
+			measureTravel()
+		end
+	end)
 end
 
 function LeaderboardController.close()
@@ -234,7 +289,7 @@ function LeaderboardController.close()
 	local token = gen
 	PlayerInfoPanel.hide() -- the card belongs to the board; it never outlives it
 	local frame = main :: Frame
-	UIAnim.slideOut(frame, offscreenRight(frame), function()
+	UIAnim.slideOut(frame, slideAway(), function()
 		if board and token == gen then
 			board.Enabled = false
 		end

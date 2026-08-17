@@ -1,8 +1,8 @@
 --@title: CueCard
 --[[@description:
-	The tutorial's authored key prompt: StarterGui.TutorialUI.Cue, a key cap reading into a few words
-	("[Q] to move forward"). One key only — a combo goes to Shared/KeyHint, which is the only channel
-	that can draw two keys held together.
+	The tutorial's authored key prompt: the `Cue` frame in the MatchUI container, a key cap reading into
+	a few words ("[Q] to move forward"). One key only — a combo goes to Shared/KeyHint, which is the only
+	channel that can draw two keys held together.
 
 	TWO CAPS, ONE ENABLED. `Cap` is square and `Long` is wide, so SHIFT gets a shift-shaped key instead
 	of a letter's box with a word crammed into it. The glyph picks which; the other is hidden.
@@ -26,19 +26,19 @@ local Import = require(Controllers.Shared.Import)
 local InputMode = Import("InputMode")
 local Keybinds = Import("Keybinds")
 local KeyHint = Import("KeyHint")
+local UI = Import("UI")
 local UIAnim = Import("UIAnim")
 local Log = Import("Scripts/Log")
 
 local CueCard = {}
 
-local GUI_NAME = "TutorialUI"
+local FRAME_NAME = "Cue"
 local UNBOUND = "—"
 -- How far the cap travels on a press, in cap heights.
 local DEPTH = 0.09
 
 local player = Players.LocalPlayer
 
-local bound = false
 local cue: Frame? = nil
 local caption: TextLabel? = nil
 -- `parts` is every piece that travels on the press: the outline, the face and the letter together.
@@ -75,15 +75,32 @@ local function readCap(name: string): Cap?
 	return if #parts > 0 then { root = frame, key = key, parts = parts } else nil
 end
 
+local function showing(): boolean
+	return live ~= nil or wordsOnly
+end
+
+local missingLogged = false
+
+-- The panel is a Frame in the MATCH container, so it is a unit the exclusive pass reasons about: the
+-- results screen blanks it and hands it back when that clears, which would put the last lesson's cap
+-- over the lobby. `showing` is the honest answer to "should this be up", asked at restore time.
+--
+-- Re-resolved rather than latched, because a failure here is not permanent: the authored batch is
+-- copied with the character and a cue can be asked for before it lands.
 local function resolve(): boolean
-	if bound then
-		return cue ~= nil
-	end
-	bound = true
 	local pg = player:FindFirstChildOfClass("PlayerGui")
-	local gui = pg and pg:FindFirstChild(GUI_NAME)
-	local frame = gui and gui:FindFirstChild("Cue")
+	if cue and pg and (cue :: Frame):IsDescendantOf(pg) then
+		return next(caps) ~= nil
+	end
+	cue, caption = nil, nil
+	live, liveAction, wordsOnly = nil, nil, false
+	table.clear(caps)
+	local frame = UI.get(FRAME_NAME)
 	if not (frame and frame:IsA("Frame")) then
+		if not missingLogged then
+			missingLogged = true
+			Log.printf("[CueCard] no %s frame in PlayerGui; keyboard cues fall back to KeyHint", FRAME_NAME)
+		end
 		return false
 	end
 	cue = frame :: Frame
@@ -94,6 +111,7 @@ local function resolve(): boolean
 		cap.root.Visible = false
 	end
 	frame.Visible = false
+	UI.own(frame, showing)
 	return next(caps) ~= nil
 end
 

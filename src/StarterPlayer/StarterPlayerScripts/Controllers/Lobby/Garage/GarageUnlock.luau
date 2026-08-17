@@ -16,6 +16,7 @@ local Workspace = game:GetService("Workspace")
 
 local Shared = ReplicatedStorage.Scripts
 local Config = ReplicatedStorage.Config
+local NoticeConfig = require(Config.NoticeConfig)
 local Controllers = script:FindFirstAncestor("Controllers")
 local AbilityConfigs = require(Shared.Abilities)
 local KartConfigs = require(Shared.Kart.Config.KartConfigs)
@@ -816,7 +817,7 @@ function GarageUnlock.claim(field: string, focusedId: string?, reveal: (() -> ()
 		elseif kind then
 			RewardNotice.one(kind, id)
 		else
-			Notice.ok(`{item.name} unlocked`, item.kind, { icon = item.image })
+			Notice.ok(NoticeConfig.fill(NoticeConfig.Say.Unlocked, { name = item.name }), { icon = item.image })
 		end
 	end
 	if not hero then

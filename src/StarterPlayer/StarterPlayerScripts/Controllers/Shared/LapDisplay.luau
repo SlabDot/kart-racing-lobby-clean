@@ -16,12 +16,12 @@ end
 function LapDisplay.counter(lap: any, lapGoal: number?): string
 	local n = LapDisplay.count(lap)
 	if not lapGoal then
-		return `LAP {n}`
+		return `Lap {n}`
 	end
 	if n > lapGoal then
 		return "FINISHED"
 	end
-	return `LAP {n}/{lapGoal}`
+	return `Lap {n}/{lapGoal}`
 end
 
 -- Compact per-racer chip in a standings row.

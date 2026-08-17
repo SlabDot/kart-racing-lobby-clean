@@ -5,10 +5,10 @@
 
 	  * The panels (AbilityPanelDisplay): the ability the server put on them -- a fixed podium
 	    headliner (Top = 1/2/3) or a rotating offer -- as AbilityId / Rarity / Stock / PriceRobux
-	    attributes. This repaints when they change, and the whole panel is a button: pressing one
-	    deep-links into the garage's ability rail on that ability, where it can actually be read and
-	    bought. The price shown is the storefront's (what will actually be charged) rather than the
-	    attribute's.
+	    attributes. This repaints when they change, and the whole panel is a button: pressing one opens
+	    the Robux prompt for that ability. Owned, or no product behind it, and it deep-links into the
+	    garage's ability rail instead. The price shown is the storefront's (what will actually be
+	    charged) rather than the attribute's.
 	  * The loadout panels (ThreeAbillitiesDisplay): the LOCAL player's last RACED loadout, on parts
 	    carrying a LoadoutSlot attribute -- either the authored three-card AbilityBar or the older
 	    one-part-per-slot Holder. Client-side because it is per-player: every client repaints the same
@@ -56,6 +56,8 @@ local UiSound = require(Controllers:WaitForChild("Shared"):WaitForChild("UiSound
 local WorldPanelInput = require(Controllers:WaitForChild("Shared"):WaitForChild("WorldPanelInput"))
 local AbilityIcon = require(Controllers:WaitForChild("Shared"):WaitForChild("AbilityIcon"))
 local AbilityCard = require(Controllers:WaitForChild("Shared"):WaitForChild("AbilityCard"))
+local Telemetry = require(Controllers:WaitForChild("Shared"):WaitForChild("Telemetry"))
+local GarageData = require(Controllers:WaitForChild("Lobby"):WaitForChild("Garage"):WaitForChild("GarageData"))
 
 local PANEL_NAME = "AbilityPanelDisplay"
 local SHOP_NAME = "AbilityShop"
@@ -172,9 +174,8 @@ local function paint(panel: BasePart, slots: Slots)
 		end
 	end
 	if slots.buy then
-		-- Always pressable now that a press opens the garage rather than charging: an ability you already
-		-- own is still worth walking up to (skins, equipping), and a panel with no product behind it is
-		-- exactly the one a player most needs taken somewhere they can read about it.
+		-- Always pressable: the presses that can't charge go to the garage instead, and an ability you
+		-- already own is still worth walking up to (skins, equipping).
 		slots.buy.Visible = true
 		slots.buy.Active = true
 	end
@@ -272,13 +273,19 @@ local function bind(panel: BasePart)
 				return -- a press already in flight when a menu opened
 			end
 			local abilityId = panel:GetAttribute("AbilityId")
-			if typeof(abilityId) == "string" then
-				UiSound.play(UiSound.TICK, 0.3, 1.35)
-				-- The panel advertises; the garage sells. A Robux prompt straight off a wall gave the player
-				-- no way to see what they were buying, so the press deep-links to the ability's own rail
-				-- entry instead -- where the description, the skins and both prices live.
-				KartShowcaseController.OpenTo("abilities", abilityId)
+			if typeof(abilityId) ~= "string" then
+				return
 			end
+			UiSound.play(UiSound.TICK, 0.3, 1.35)
+			-- The panel IS the offer -- it carries the price, so pressing it buys. Only the two cases with
+			-- nothing to charge for fall through to the garage rail: already owned (skins and equipping live
+			-- there), or no product behind it, where a prompt would open on nothing.
+			if GarageData.owns("Abilities", abilityId) or not Monetization.robuxFor("Abilities", abilityId) then
+				KartShowcaseController.OpenTo("abilities", abilityId)
+				return
+			end
+			Telemetry.step("Purchase", "ItemViewed", { itemId = abilityId })
+			Monetization:PromptCatalog("Abilities", abilityId)
 		end)
 	end
 	repaint()

@@ -26,6 +26,7 @@ local Network = require(Shared.Network)
 local Enums = require(Shared.Enums)
 local MatchLayer = require(Shared.MatchLayer)
 local IconConfig = require(ReplicatedStorage.Config.IconConfig)
+local LobbyGuideConfig = require(ReplicatedStorage.Config.LobbyGuideConfig)
 
 local Controllers = script:FindFirstAncestor("Controllers")
 local SharedUI = Controllers:WaitForChild("Shared")
@@ -49,6 +50,9 @@ local STACK_LAG = 0.06
 local STATS_DROP = 40 -- px the player card falls from
 local STACK_RISE = 55 -- px the button bar rises from; it sits BELOW the cards, so it comes up, not in
 
+-- How long PLAY AGAIN waits for the match exit to clear MatchId before queueing (see doPlayAgain).
+local QUEUE_WAIT = 5
+
 local RematchBarController = {}
 
 local player = Players.LocalPlayer
@@ -65,11 +69,20 @@ local statsFrame: Frame?
 local flatBar = false
 
 local holdingResults = false
+-- Do WE want Actions on screen? Read by UI's exclusive restore, which otherwise hands a node it blanked
+-- back ON — PLAY AGAIN queues the moment the end screen starts fading, so the search banner's context
+-- caught this bar mid-exit and closing that banner put it back over the lobby.
+local barUp = false
 
 -- The server's rematch vote for the match we're in (RematchService). `active` is what decides which
 -- button variant the win screen shows: with a session we offer the real rematch, without one there is
 -- nothing to play again and the screen falls back to opening the Play menu.
 local session = { active = false, count = 0, total = 0, mine = false }
+
+-- Was the race that just ended the first one? Then the same slot carries PLAY AGAIN instead: there is
+-- no rematch session for a scripted one-off, and "again" for a first-timer means a REAL race, which is
+-- the whole thing onboarding is walking them towards.
+local tutorialEnd = false
 
 local function pathTo(root: Instance?, ...): any
 	local node: any = root
@@ -98,10 +111,9 @@ local function buttonIn(frame: Instance?, name: string): GuiButton?
 	return pathTo(node, "Main") :: GuiButton?
 end
 
--- Rematch is the half of the bar a race can withdraw (the tutorial has nothing to play again). Hidden,
--- not disabled: the list layout centres what is left, so Leave lands under the card on its own. Every
--- shape is touched, and it is re-asserted on each Scoreboard — one tutorial must not cost the button
--- for the rest of the session.
+-- Re-asserted on each Scoreboard, every shape touched: nothing withdraws this half any more (the
+-- tutorial relabels it rather than dropping it), but a session that hid it once must not be left
+-- without the button for the rest of the session.
 local function setRematchShown(shown: boolean)
 	for _, frame in { postScreen, rematchFrame, unavailableFrame } do
 		local node = frame and frame:FindFirstChild("Rematch")
@@ -135,6 +147,7 @@ local function hidePost()
 		return
 	end
 	exitToken += 1
+	barUp = false
 	local token = exitToken
 	-- Flat: the bar IS the section, so it is the only thing to fade. Otherwise fade the nodes the
 	-- entrance flew in rather than the Actions frame above them — two fades rooted at different
@@ -151,10 +164,29 @@ local function hidePost()
 	end)
 end
 
+-- The lobby PLAY button, which is ours to raise but not always ours to show: it sits inside LobbyHUD,
+-- the one HUD the `matchmaking` whitelist keeps up, so PLAY is the single piece of lobby chrome that
+-- CAN come back under the queue. The old match's Intermission lands after PLAY AGAIN has already put us
+-- in the search, and that is what put PLAY over the search banner. Re-asserted on every UI pass so a
+-- context that swallowed it can't leave the lobby with no way to play.
+local playWanted = false
+
+local function applyPlayButton()
+	if playFrame then
+		playFrame.Visible = playWanted and not UI.exclusiveActive()
+	end
+end
+
+local function setPlayWanted(want: boolean)
+	playWanted = want
+	applyPlayButton()
+end
+
 local function showLobby()
 	-- Leaving the end screen: drop the exclusive `results` blanking so the lobby/kart UI comes back.
 	UI.setContext("results", false, "RematchBar")
 	holdingResults = false
+	tutorialEnd = false -- belongs to the screen that is leaving; the next Scoreboard answers again
 	-- Close the WHOLE win screen, not just our buttons. Rematch/Leave fire on the click, which can beat
 	-- the phase packet the other two sections hide on — without this the banner + stat cards sit over
 	-- the lobby until the next RoundPhase lands.
@@ -173,7 +205,7 @@ local function showLobby()
 			end
 		end
 	end
-	if playFrame then playFrame.Visible = true end
+	setPlayWanted(true)
 end
 
 local function fillStats()
@@ -211,8 +243,9 @@ local function refreshRematchLabel()
 	if not button then
 		return
 	end
-	local text = if session.active and session.total > 0
-		then ("Rematch %d/%d"):format(session.count, session.total)
+	local text = if tutorialEnd
+		then "Play Again"
+		elseif session.active and session.total > 0 then ("Rematch %d/%d"):format(session.count, session.total)
 		else "Rematch"
 	ShadowText.set(button, text)
 end
@@ -280,10 +313,10 @@ local function onScoreboard(results: any)
 		skip("spectating (ViewMatchId set, MatchId empty)")
 		return
 	end
-	-- A first race ends on ONE button. The tutorial is a scripted one-off — the beginners mode is not a
-	-- queueable match, so Rematch has nothing to play again — and Leave is the way back to the lobby the
-	-- new player is being sent to anyway.
-	local inTutorial = player:GetAttribute("InTutorial") == true
+	-- A first race ends on PLAY AGAIN. There is no rematch session for it (the beginners mode is a
+	-- scripted one-off and MatchManager opens none), so the slot carries the offer that actually makes
+	-- sense to a first-timer: a real match, now, without walking the lobby beats first.
+	tutorialEnd = player:GetAttribute("InTutorial") == true
 	-- Also raised on the PostRace phase packet; doing it here too means the chrome blanks even when the
 	-- screen is driven by a bare Scoreboard (the /testwin dev command). Idempotent either way.
 	UI.setContext("results", true, "RematchBar")
@@ -292,17 +325,19 @@ local function onScoreboard(results: any)
 
 	fillStats()
 	refreshRematchLabel()
-	setRematchShown(not inTutorial)
+	setRematchShown(true)
 
 	if flatBar then
 		postScreen.Visible = false
-		if playFrame then playFrame.Visible = false end
+		barUp = false
+		setPlayWanted(false)
 		local token = exitToken
 		task.delay(WinStatsController.revealTime(results), function()
 			if token ~= exitToken or not postScreen then
 				skip("the end screen left before the bar's entrance")
 				return
 			end
+			barUp = true
 			postScreen.Visible = true
 			UIAnim.slideIn(postScreen, Vector2.new(0, STACK_RISE))
 			UiSound.play(UiSound.OPEN, 0.4)
@@ -333,7 +368,8 @@ local function onScoreboard(results: any)
 			node.Visible = false
 		end
 	end
-	if playFrame then playFrame.Visible = false end
+	setPlayWanted(false)
+	barUp = true
 	postScreen.Visible = true
 
 	-- Last beat of the screen: the winner's card lands and its reward finishes counting, THEN the way
@@ -373,11 +409,46 @@ local function onRoundPhase(payload: any)
 	end
 end
 
+-- PLAY AGAIN, the first race's version of this button. It gives up the lobby beats on the way: those
+-- beats exist to walk a new player to a real race, and one who has just asked for one would otherwise
+-- land back in the lobby under an arrow pointing at a shelf. Told to the SERVER, which owns the guide
+-- -- the arrows are drawn off a player attribute this side cannot write.
+local function doPlayAgain()
+	Network:FireServer("LobbyGuideSkip")
+	-- The same exit Leave takes. It is also what the queue below is waiting on: PostRace holds MatchId
+	-- until it runs out, and a player who still holds one is refused as "already in a match".
+	Network:FireServer("MatchmakeRequest", { action = "leave" })
+	Network:FireServer("MatchExit")
+	showLobby()
+	-- NO PICKER. Same answer the guide's play beat gives: one race in is too early to be handed nine
+	-- modes, so the press queues LobbyGuideConfig.QueueMode and the search banner is the reply.
+	--
+	-- Waited out rather than fired blind, because MatchId clears a tick or two after the exit above and
+	-- the request would land on the wrong side of it. Bounded: if it never clears, the press falls back
+	-- to the picker rather than going nowhere.
+	task.spawn(function()
+		local deadline = os.clock() + QUEUE_WAIT
+		while os.clock() < deadline do
+			if not MatchLayer.isMatch(player:GetAttribute("MatchId")) then
+				PlayMenuController.Queue(LobbyGuideConfig.QueueMode)
+				return
+			end
+			task.wait(0.1)
+		end
+		PlayMenuController.Open()
+	end)
+end
+
 -- A VOTE, not a queue request, and deliberately does NOT leave the screen: the count is the whole
 -- point, and you can only watch it fill from here. The server relaunches the match once everyone
 -- still in it has accepted. Firing MatchmakeRequest here instead was the old behaviour and could
 -- never work — MatchId is still set all through PostRace, and the queue rejects a player who holds one.
+-- The first race is the exception above: it has no session to vote in and a real match to get to.
 local function doRematch()
+	if tutorialEnd then
+		doPlayAgain()
+		return
+	end
 	if not session.active then
 		PlayMenuController.Open() -- nothing to play again (a bare /testwin, or the session already closed)
 		showLobby()
@@ -423,9 +494,10 @@ local function bindVariant(frame: Frame?, onRematch: () -> ())
 end
 
 -- The lobby's one call to action, lit the way the garage art is: the plate's ramp slides along its own
--- angle (shine) and a light crosses the word (gleam, because sliding the word's own ramp would move its
--- pink tip instead of lighting it). Two Backgrounds ship under Play and only one carries a gradient, so
--- the plate is found by its gradient rather than by name. Never stopped -- the frame only toggles Visible.
+-- angle (shine) and swings across it (swirl). The WORD is deliberately left out of both -- it carries no
+-- ramp of its own and nothing crosses it. Two Backgrounds ship under Play and only one carries a
+-- gradient, so the plate is found by its gradient rather than by name. Never stopped -- the frame only
+-- toggles Visible.
 local function litPlayButton()
 	if not playFrame then
 		return
@@ -442,9 +514,6 @@ local function litPlayButton()
 	-- settles into a visible loop.
 	UIAnim.shine(plate, { amount = 0.12, period = 3.2 })
 	UIAnim.swirl(plate, { arc = 34, period = 5.3 })
-	if title and title:IsA("TextLabel") then
-		UIAnim.gleam(title, { gap = 3.2 })
-	end
 end
 
 -- The Play frame replaces the lobby HUD's old play button; hide it so the old one never lingers.
@@ -470,6 +539,9 @@ function RematchBarController:Init()
 	postScreen = (winPanel and winPanel:FindFirstChild("Actions")) :: Frame?
 	if postScreen then
 		postScreen.Visible = false -- sits above the stat cards via ZIndex inside WinPanel
+		UI.own(postScreen, function()
+			return barUp
+		end)
 		rematchFrame = postScreen:FindFirstChild("RematchAndLeave") :: Frame?
 		unavailableFrame = postScreen:FindFirstChild("UnavailableAndLeave") :: Frame?
 		statsFrame = postScreen:FindFirstChild("Stats") :: Frame?
@@ -491,6 +563,7 @@ end
 
 function RematchBarController:Start()
 	litPlayButton()
+	UI.onChanged(applyPlayButton)
 
 	local playBtn = pathTo(playFrame, "Main") :: GuiButton?
 	if playBtn then
@@ -511,9 +584,9 @@ function RematchBarController:Start()
 		bindVariant(postScreen, doRematch)
 	else
 		bindVariant(rematchFrame, doRematch)
-		bindVariant(unavailableFrame, function()
-			PlayMenuController.Open() -- no last mode to re-queue; let the player pick one
-		end)
+		-- Also doRematch: with no session it already falls through to the picker, and it is the one
+		-- place that knows a first race ends on PLAY AGAIN rather than on a dead Rematch.
+		bindVariant(unavailableFrame, doRematch)
 	end
 
 	-- Backstop for the exclusive `results` context, which blanks the lobby chrome. Match.teardown does

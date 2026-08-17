@@ -16,6 +16,7 @@ local Types = Import("Scripts/Kart/Types")
 local DataController = Import("DataController")
 local Keybinds = Import("Keybinds")
 local KeybindConfig = Import("Config/KeybindConfig")
+local NoticeConfig = Import("Config/NoticeConfig")
 local InputGather = Import("InputGather")
 local SlotState = require(script.Parent:WaitForChild("AbilitySlotState"))
 local RemoteKartView = Import("RemoteKartView")
@@ -26,15 +27,7 @@ local IconConfig = Import("Config/IconConfig")
 -- no-target) is ordinary play and stays silent — a toast on every early key press would be noise.
 -- Before this the reason was received and dropped on the floor, so "my abilities don't work" came
 -- with no way to tell which gate said no.
-local BLOCKED_REASON: { [string]: string } = {
-	["not-racing"] = "Abilities only work in a match or the training area",
-	["race-over"] = "The race is over",
-	["parked"] = "Wait for the green light",
-	["not-equipped"] = "That ability isn't in your loadout",
-	["not-owned"] = "You don't own that ability",
-	["admin-only"] = "That ability is admin-only",
-	["disabled"] = "That ability is switched off",
-}
+local BLOCKED_REASON = NoticeConfig.Reason.Ability
 
 -- A press can die in five places before the server ever hears it, and every one of them used to be a
 -- bare `return` — which is why "my abilities don't work" came with an empty output window. Rate-limited
@@ -205,7 +198,7 @@ function AbilityClient.attach(state: Types.KartState): Handle
 				local told = BLOCKED_REASON[why]
 				if told then
 					local blocked = AbilityConfigs.get(abilityId)
-					Notice.fail("Can't cast", told, { icon = (blocked and blocked.Image) or IconConfig.ABILITY })
+					Notice.fail(told, { icon = (blocked and blocked.Image) or IconConfig.ABILITY })
 					-- Named in the log too, so a silent "my abilities stopped working" is always
 					-- traceable to the gate that said no. Only the blocked class: cooldown and
 					-- no-target fire on ordinary presses and would bury the log.

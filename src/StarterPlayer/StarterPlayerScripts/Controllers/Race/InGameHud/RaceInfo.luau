@@ -1,9 +1,10 @@
 --@title: InGameHud.RaceInfo
 --[[@description:
 	The status-readout sections of the InGameHUD: the top "Tier and Lap" block (lap counter + race
-	clock) and the right-side "Mini Leaderboard" — the podium (Top1/Top2/Top3) plus a "You" row that
-	always carries the racer you're watching. Fed by RoundPhase / LapUpdated / RacePositions, scoped to
-	the local player's match; live speed comes off each kart rather than off a broadcast.
+	clock) and the right-side "Mini Leaderboard", which is two boards — the per-racer `FFA` podium
+	(Top1/Top2/Top3 plus a "You" row) and a `Team` board of one row per side, picked by the karts' own
+	TeamId. Fed by RoundPhase / LapUpdated / RacePositions, scoped to the local player's match; live
+	speed comes off each kart rather than off a broadcast.
 ]]
 
 local GuiService = game:GetService("GuiService")
@@ -17,14 +18,15 @@ local RoundConfig = require(ReplicatedStorage.Config.RoundConfig)
 local MatchScene = Import("Scripts/MatchScene")
 local MatchLayer = require(ReplicatedStorage.Scripts.MatchLayer)
 local UIAnim = Import("UIAnim")
+local HudScale = Import("HudScale")
 local LapDisplay = Import("LapDisplay")
 local DisplayName = Import("Scripts/DisplayName")
+local TeamBoard = require(script.Parent.TeamBoard)
 
 local RaceInfo = {}
 
 local GOLD = Color3.fromRGB(240, 200, 80)
 local WHITE = Color3.fromRGB(255, 255, 255)
-local DIM = Color3.fromRGB(150, 156, 168)
 -- THE CLOCK'S HEAT RAMP, and it has three stops rather than two on purpose. A straight lerp from the
 -- resting colour to red passes through pink (from white) or through grey (from the old cyan), and both
 -- read as a UI fault rather than as time running out. Amber in the middle is what makes it read as
@@ -55,8 +57,6 @@ local overtimeGradient: UIGradient? = nil
 local lapStrokeBase, timerStrokeBase = WHITE, WHITE
 local sweepLap: () -> () = function() end
 local sweepTimer: () -> () = function() end
-local globalBtn: GuiButton? = nil
-local teamBtn: GuiButton? = nil
 
 local phase: string? = nil
 local racingStartedAt: number? = nil
@@ -69,7 +69,6 @@ local phaseEndsAt: number? = nil
 local raceDuration = RoundConfig.RaceDuration
 local overtime = false
 local lastOrder: { any } = {}
-local mode = "global" -- "global" | "team"
 
 local myLap = 0 -- kept so the panel can repaint itself without waiting for the next LapUpdated
 local lastShownSecond: number? = nil
@@ -271,7 +270,9 @@ end
 -- The avatar id is NOT the row's userId: an AI racer owns a negative one, and the account its name and
 -- face come from is stamped on its kart. nil = draw no avatar at all (see paintSlot — a slot is
 -- reused, so "no avatar" has to be said explicitly).
-local SELF_NAME = "YOU" -- your own row is never worth a name — you know who you are
+local function selfName(display: string): string
+	return `{display} (You)`
+end
 
 local function identityFor(entry: any): (number?, string)
 	local userId = tonumber(entry.userId)
@@ -285,32 +286,11 @@ local function identityFor(entry: any): (number?, string)
 	return (if avatarId > 0 then avatarId else nil), display or tostring(entry.name or "?")
 end
 
-local function myTeamId(): any
-	local kart = MatchScene.findByOwner(player.UserId)
-	return kart and kart:GetAttribute("TeamId")
-end
-
-local function filteredOrder(): { any }
-	if mode ~= "team" then
-		return lastOrder
-	end
-	local team = myTeamId()
-	if team == nil then
-		return lastOrder -- no teams in this mode: fall back to the full field
-	end
-	local out: { any } = {}
-	for _, entry in lastOrder do
-		local kart = MatchScene.findByOwner(tonumber(entry.userId) or -1)
-		if kart and kart:GetAttribute("TeamId") == team then
-			table.insert(out, entry)
-		end
-	end
-	return out
-end
-
--- The board is four AUTHORED slots, not a generated list: the podium (Top1..Top3), plus a "You" row that
--- always carries the racer being watched — on the podium or not, and pinned last by its LayoutOrder.
--- Slots are bound once and repainted in place; nothing here creates or destroys a row.
+-- The art ships TWO boards under MiniLeaderboard and the match picks one: `FFA` is the per-racer board
+-- below, `Team` is one row per side (see the team section). Nothing here creates or destroys a row.
+--
+-- The FFA board is four AUTHORED slots, not a generated list: the podium (Top1..Top3), plus a "You" row
+-- that always carries the racer being watched — on the podium or not, and pinned last by its LayoutOrder.
 type Slot = {
 	row: Frame,
 	background: ImageLabel?,
@@ -329,6 +309,8 @@ type Slot = {
 
 local podium: { Slot } = {}
 local youSlot: Slot? = nil
+local ffaRoot: GuiObject? = nil
+local teamRoot: GuiObject? = nil
 
 local GAIN = Color3.fromRGB(120, 255, 160)
 local LOSS = Color3.fromRGB(255, 120, 120)
@@ -404,7 +386,6 @@ local function playSwap(slot: Slot, climbed: boolean)
 
 	local bg = slot.background
 	if bg then
-		UIAnim.flash(bg, color)
 		bg.ImageColor3 = slot.tint:Lerp(color, 0.65)
 		task.delay(WASH_HOLD, function()
 			if bg.Parent then
@@ -438,14 +419,21 @@ local function playAppear(slot: Slot, delay: number)
 end
 
 -- Same occupant, new rank: nothing changed hands, so the panel stays put and only reacts — a kick and
--- a rim flash. Kept to the watched racer's row; every row reacting to every shuffle is just noise.
+-- a colour wash. Kept to the watched racer's row; every row reacting to every shuffle is just noise.
 local function reactToRank(slot: Slot, climbed: boolean)
+	local color = if climbed then GAIN else LOSS
 	UIAnim.punch(slot.row, 1.06)
 	if slot.holder then
 		UIAnim.punch(slot.holder, 1.22)
 	end
-	if slot.background then
-		UIAnim.flash(slot.background, if climbed then GAIN else LOSS)
+	local bg = slot.background
+	if bg then
+		bg.ImageColor3 = slot.tint:Lerp(color, 0.5)
+		task.delay(WASH_HOLD, function()
+			if bg.Parent then
+				UIAnim.springTo(bg, { ImageColor3 = slot.tint }, { 1, 2.6 })
+			end
+		end)
 	end
 	local badge = slot.placement
 	if badge then
@@ -484,7 +472,7 @@ local function paintSlot(slot: Slot, entry: any?, rank: number, appearDelay: num
 	local changedHands = slot.userId ~= nil and slot.userId ~= userId
 
 	if slot.name then
-		slot.name.Text = if userId == player.UserId then SELF_NAME else display
+		slot.name.Text = if userId == player.UserId then selfName(display) else display
 	end
 	if slot.laps then
 		slot.laps.Text = `{LapDisplay.count(entry.lap)} Laps`
@@ -516,8 +504,7 @@ end
 
 local PODIUM_STAGGER = 0.07
 
-local function renderLeaderboard()
-	local order = filteredOrder()
+local function renderFFA(order: { any })
 	local you: any, youRank = nil, 0
 	for i, entry in order do
 		if tonumber(entry.userId) == highlightId then
@@ -533,6 +520,23 @@ local function renderLeaderboard()
 		-- The You row is the answer to "where am I", so it only exists while that isn't already on the
 		-- board: on the podium you ARE one of the top three, and a second copy of your own row is noise.
 		paintSlot(youSlot, if youRank > #podium then you else nil, youRank, #podium * PODIUM_STAGGER)
+	end
+end
+
+local function renderLeaderboard()
+	local order = lastOrder
+	local useTeams = TeamBoard.wanted(order)
+	if ffaRoot then
+		ffaRoot.Visible = not useTeams
+	end
+	if teamRoot then
+		teamRoot.Visible = useTeams
+	end
+
+	if useTeams then
+		TeamBoard.render(order, highlightId)
+	else
+		renderFFA(order)
 	end
 
 	-- Ranks are remembered for the WHOLE field, not just the four on show: a racer climbing from 7th to
@@ -560,6 +564,7 @@ local function spectateOrder(matchId: string): { any }
 				userId = uid,
 				name = DisplayName.forKart(k) or "Racer",
 				lap = k:GetAttribute("Lap"),
+				team = k:GetAttribute("TeamId"),
 				place = tonumber(k:GetAttribute("Place")),
 			})
 		end
@@ -600,22 +605,6 @@ local function spectateRepaint()
 		lastOrder = order
 		renderLeaderboard()
 	end
-end
-
-local function setModeButtons()
-	local function tint(btn: GuiButton?, on: boolean)
-		if not btn then return end
-		local title = btn:FindFirstChild("Title")
-		if title then
-			for _, d in title:GetDescendants() do
-				if d:IsA("TextLabel") and d.Name ~= "Shadow" then
-					d.TextColor3 = if on then GOLD else DIM
-				end
-			end
-		end
-	end
-	tint(globalBtn, mode == "global")
-	tint(teamBtn, mode == "team")
 end
 
 -- EVENTS --------------------------------------------------------------------
@@ -675,6 +664,7 @@ local function onRoundPhase(payload: any)
 	-- Any phase edge clears the reaction memory, so a fresh race can't flash an "overtake" off ranks
 	-- carried over from the last one.
 	lastRankOf = {}
+	TeamBoard.reset()
 	overtime = false
 	-- EVERY phase before Racing, not just Selection: Loading and Countdown have no lap to show either,
 	-- and their own clocks are what is actually happening. Selection is the one that matters -- it is
@@ -749,6 +739,7 @@ local function onRacePositions(payload: any)
 			userId = userId,
 			name = DisplayName.forKart(kart),
 			lap = kart and kart:GetAttribute("Lap"),
+			team = kart and kart:GetAttribute("TeamId"),
 		})
 	end
 	lastOrder = out
@@ -785,10 +776,21 @@ function RaceInfo.mount(context: any)
 	end
 
 	local mini = ctx.find("MiniLeaderboard")
-	local content = mini and mini:FindFirstChild("Content")
-	if content then
+	if mini and mini:IsA("GuiObject") then
+		-- Both boards live under this frame, so one binding covers the FFA podium and the team rows. The
+		-- fit is pinned to 1 — this is NOT the viewport fit the section comment in init.luau rules out;
+		-- it is the touch multiplier and the "hud" slider, and nothing else. Released first because
+		-- UI.autoScale already has this frame in the "hud" cluster, which would otherwise keep writing
+		-- its scale underneath us.
+		HudScale.releaseAutoAncestors(mini)
+		HudScale.attach(mini, { min = 1, max = 1, group = "hud", touch = 1.3 })
+	end
+	ffaRoot = mini and mini:FindFirstChild("FFA") :: GuiObject?
+	teamRoot = mini and mini:FindFirstChild("Team") :: GuiObject?
+	local ffa = ffaRoot
+	if ffa then
 		local function bind(name: string): Slot?
-			local row = content:FindFirstChild(name)
+			local row = ffa:FindFirstChild(name)
 			if not (row and row:IsA("Frame")) then
 				return nil
 			end
@@ -817,26 +819,9 @@ function RaceInfo.mount(context: any)
 		end
 		youSlot = bind("You")
 	end
-	local bottom = mini and mini:FindFirstChild("BottomButtons")
-	globalBtn = bottom and bottom:FindFirstChild("GlobalButton") :: GuiButton?
-	teamBtn = bottom and bottom:FindFirstChild("TeamButton") :: GuiButton?
-	if globalBtn then
-		UIAnim.bindButton(globalBtn)
-		globalBtn.Activated:Connect(function()
-			mode = "global"
-			setModeButtons()
-			renderLeaderboard()
-		end)
-	end
-	if teamBtn then
-		UIAnim.bindButton(teamBtn)
-		teamBtn.Activated:Connect(function()
-			mode = "team"
-			setModeButtons()
-			renderLeaderboard()
-		end)
-	end
-	setModeButtons()
+
+	TeamBoard.bind(teamRoot)
+
 	RaceInfo.reset()
 end
 

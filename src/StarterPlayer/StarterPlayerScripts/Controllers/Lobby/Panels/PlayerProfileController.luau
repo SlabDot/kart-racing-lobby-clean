@@ -476,6 +476,8 @@ local function findCard(pg: Instance): boolean
 	local top = stats:WaitForChild("Top") :: Frame
 	nameLabel = top.DisplayName
 	userLabel = stats.Username
+	DisplayName.fit(nameLabel)
+	DisplayName.fit(userLabel)
 	winsLabel = top.Wins.Title
 	rateLabel = top.Title
 	local icon = base:WaitForChild("PlayerIcon")
@@ -572,8 +574,8 @@ end
 
 local function fillCard(data: any)
 	setMapBackdrop(data.topMap, true)
-	nameLabel.Text = DisplayName.clip(data.displayName)
-	userLabel.Text = DisplayName.clipUser(data.username)
+	nameLabel.Text = DisplayName.text(data.displayName)
+	userLabel.Text = DisplayName.user(data.username)
 	winsLabel.Text = `{Format.comma(tonumber(data.wins) or 0)} Wins`
 	rateLabel.Text = `{data.winRate}% Win Rate`
 	levelLabel.Text = tostring(data.level)
@@ -693,8 +695,8 @@ local function reveal(userId: number, displayName: string?, username: string?)
 	end
 	UiSound.play(UiSound.OPEN, 0.5)
 	avatarIcon.Image = `rbxthumb://type=AvatarHeadShot&id={userId}&w=150&h=150`
-	nameLabel.Text = DisplayName.clip(displayName)
-	userLabel.Text = if username then DisplayName.clipUser(username) else ""
+	nameLabel.Text = DisplayName.text(displayName)
+	userLabel.Text = if username then DisplayName.user(username) else ""
 
 	task.spawn(function()
 		local data = Network:InvokeServer("ProfileRequest", userId)

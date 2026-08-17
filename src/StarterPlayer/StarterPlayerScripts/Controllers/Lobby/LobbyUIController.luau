@@ -13,6 +13,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Shared = ReplicatedStorage.Scripts
 local Config = ReplicatedStorage.Config
+local NoticeConfig = require(Config.NoticeConfig)
 local Network = require(Shared.Network)
 local Format = require(Shared.Format)
 local QuestConfig = require(Config.QuestConfig)
@@ -40,14 +41,7 @@ local LobbyUIController = {}
 local player = Players.LocalPlayer
 
 -- Why InventoryService refused, in words. Keys are its `reason` codes.
-local INVENTORY_REFUSAL = {
-	["not-a-crate"] = "That isn't a pack",
-	["none-owned"] = "You don't have one of those",
-	["player-left"] = "They left the server",
-	["not-giftable"] = "That item can't be gifted",
-	["recipient-full"] = "They can't hold any more of those",
-	["not-yourself"] = "Pick someone else",
-}
+local INVENTORY_REFUSAL = NoticeConfig.Reason.Inventory
 
 local revealLayer: ScreenGui -- top-most layer so crate rewards float above the shop/backpack panels
 local tasksFrame: Frame
@@ -849,7 +843,7 @@ function LobbyUIController:Start()
 			Log.printf("[LobbyUI] inventory %s failed: %s", tostring(action), tostring(reason))
 			-- The player pressed Use/Open/Sell and, until now, a refusal reached only the console.
 			local icon = if action == "gift" then IconConfig.GIFT elseif action == "open" then IconConfig.CRATE else IconConfig.BACKPACK
-			Notice.fail(`Couldn't {tostring(action)} that`, INVENTORY_REFUSAL[reason], { icon = icon })
+			Notice.fail(INVENTORY_REFUSAL[reason] or `Couldn't {tostring(action)} that`, { icon = icon })
 		end
 		if ok and action == "open" and type(extra) == "table" then
 			reveal(extra)

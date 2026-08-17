@@ -242,10 +242,13 @@ local EXCLUSIVE = {
 	-- nothing calls Controls:Disable). Blanking it left the thumbstick live-but-invisible: it moves the
 	-- character off a ContextAction binding, but a disabled ScreenGui sinks nothing, so every drag ALSO
 	-- reached the touch camera — walking on a phone panned the view with you.
+	-- ModalBackgrounds for the same reason `stockShop` lists it: it is MenuManager's backdrop art at
+	-- DisplayOrder -1000, not a HUD, so blanking it opened the picker over the bare world.
 	matchmaking = {
 		LobbyHUD = true,
 		SearchingForPlayer = true,
 		GamemodeHolder = true,
+		ModalBackgrounds = true,
 		InviteFriends = true,
 		InviteScrim = true,
 		TouchGui = true,
@@ -327,6 +330,7 @@ local HUD_GROUP = {
 	ScoreboardSolo = true,
 	ActionFeed = true,
 	GunnerFire = true, -- the back-seat rider's fire button: gameplay control, not chrome
+	Cue = true, -- the tutorial key prompt (Tutorial/CueCard): read over the road while driving
 }
 
 local pg: Instance? = nil
@@ -383,12 +387,43 @@ local reportedMissing: { [string]: boolean } = {}
 -- sufficient liveness test; `hoist` drops the whole cache so a re-copied screen wins over the old one.
 local hudCache: { [string]: Instance? } = {}
 
+-- NEAREST WINS. Roblox's recursive FindFirstChild is DEPTH-first: it commits to the first branch and
+-- hands back whatever namesake it meets down there, so which of two same-named frames you get depends
+-- on sibling order in the Explorer. Every unit this module addresses is a ScreenGui or one of its
+-- top-level Frames, and an incidental namesake -- the `Countdown` label inside a shop panel, the
+-- `AbilityBar` copy inside MobileControls, the wrapper that shares its child's name -- is always
+-- DEEPER than the one meant. Breadth-first makes that the rule instead of a coincidence, and leaves
+-- only a TIE unanswerable; UI.audit reports those.
+-- Past the depth any unit lives at there is nothing left to arbitrate, so the C search finishes the
+-- job -- a miss otherwise walks the whole tree in Luau, and UI.wait polls it ten times a second.
+local NEAREST_DEPTH = 4
+
+local function nearest(root: Instance, name: string): Instance?
+	local frontier = { root }
+	for _ = 1, NEAREST_DEPTH do
+		local below = {}
+		for _, node in frontier do
+			for _, child in node:GetChildren() do
+				if child.Name == name then
+					return child
+				end
+				table.insert(below, child)
+			end
+		end
+		if #below == 0 then
+			return nil
+		end
+		frontier = below
+	end
+	return root:FindFirstChild(name, true)
+end
+
 local function resolveHud(g: Instance, name: string): Instance?
 	local cached = hudCache[name]
 	if cached and cached:IsDescendantOf(g) then
 		return cached
 	end
-	local found = g:FindFirstChild(name, true)
+	local found = nearest(g, name)
 	hudCache[name] = found
 	return found
 end
@@ -397,13 +432,13 @@ end
 
 function UI.get(name: string): Instance?
 	local g = gui()
-	return g and g:FindFirstChild(name, true)
+	return g and nearest(g, name)
 end
 
 function UI.wait(name: string, timeout: number?): Instance?
 	local g = pg or player:WaitForChild("PlayerGui")
 	pg = g
-	local found = g:FindFirstChild(name, true)
+	local found = nearest(g, name)
 	if found then
 		return found
 	end
@@ -412,7 +447,7 @@ function UI.wait(name: string, timeout: number?): Instance?
 	local deadline = os.clock() + (timeout or 10)
 	while os.clock() < deadline do
 		task.wait(0.1)
-		found = g:FindFirstChild(name, true)
+		found = nearest(g, name)
 		if found then
 			return found
 		end
@@ -468,7 +503,7 @@ local function refreshObserver(entry: Observer)
 	if entry.node then
 		return
 	end
-	local found = g:FindFirstChild(entry.name, true)
+	local found = nearest(g, entry.name)
 	if not found then
 		return
 	end
@@ -1058,11 +1093,11 @@ end
 -- that no longer matches blanks the very thing it was meant to spare. One pass, once the batch has
 -- landed, turns both into a line in Output.
 --
--- The AMBIGUOUS half is the one that keeps costing time. `UI.get` is a recursive name search and makes
--- no promise about which namesake it hands back, so three controllers already carry hand-written
--- "resolve through my container instead" workarounds (CountdownController, InviteFriendsController,
--- RematchBarController). This names the next collision the moment it is authored rather than after
--- someone spends an evening on a panel that binds the wrong frame.
+-- The AMBIGUOUS half is what `nearest` cannot answer. A name repeating at DIFFERENT depths is normal
+-- and resolved (shallowest wins); what nothing can arbitrate is two namesakes at the SAME depth, where
+-- the answer is sibling order in the Explorer. That is the collision worth a line in Output, and
+-- reporting it the moment it is authored beats someone spending an evening on a panel that binds the
+-- wrong frame.
 local audited = false
 
 function UI.audit()
@@ -1075,22 +1110,34 @@ function UI.audit()
 	end
 	audited = true
 
-	local counts: { [string]: number } = {}
-	for _, d in g:GetDescendants() do
-		if d:IsA("GuiObject") or d:IsA("ScreenGui") then
-			counts[d.Name] = (counts[d.Name] or 0) + 1
+	-- How many candidates sit at the SHALLOWEST depth the name occurs at — the population `nearest`
+	-- actually chooses between. Anything deeper is already resolved past and is not worth reporting.
+	local depth: { [string]: number } = {}
+	local atDepth: { [string]: number } = {}
+	local function walk(node: Instance, d: number)
+		for _, child in node:GetChildren() do
+			if child:IsA("GuiObject") or child:IsA("ScreenGui") then
+				local best = depth[child.Name]
+				if best == nil or d < best then
+					depth[child.Name], atDepth[child.Name] = d, 1
+				elseif d == best then
+					atDepth[child.Name] += 1
+				end
+			end
+			walk(child, d + 1)
 		end
 	end
+	walk(g, 1)
 
 	local orphans, ambiguous = {}, {}
 	for name in addressedNames() do
-		local n = counts[name] or 0
-		if n == 0 then
+		local tied = atDepth[name]
+		if tied == nil then
 			if not RUNTIME_BUILT[name] and not isRuntimeScreen(name) then
 				table.insert(orphans, name)
 			end
-		elseif n > 1 then
-			table.insert(ambiguous, `{name} x{n}`)
+		elseif tied > 1 then
+			table.insert(ambiguous, `{name} x{tied}`)
 		end
 	end
 	table.sort(orphans)
@@ -1101,8 +1148,8 @@ function UI.audit()
 			.. table.concat(orphans, ", "))
 	end
 	if #ambiguous > 0 then
-		warn(`[UI audit] name is not unique, so UI.get may return the wrong one — resolve through the `
-			.. `container instead: ` .. table.concat(ambiguous, ", "))
+		warn(`[UI audit] same name at the same depth, so which one UI.get returns is Explorer order — `
+			.. `rename one or resolve through its container: ` .. table.concat(ambiguous, ", "))
 	end
 end
 

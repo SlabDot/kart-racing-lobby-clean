@@ -759,11 +759,11 @@ function BalloonRig.onActivated(ownerId: number, _abilityId: string, kartModel: 
 				end
 			end
 		end
-		Assets.playSound("BalloonBoost", "Liftoff", body, 0.7, skinId)
+		Assets.playSound("BalloonBoost", "Liftoff", body, 0.35, skinId)
 
 		-- Wind streaks for the whole float (authored; nil if absent, or if the prop has its own).
 		local stopWind = if place.ownVfx then nil else mountSustainedVfx(VFX_WIND, body, skinId)
-		local stopWindBed = mountSustainedSound("Wind", body, 0.6, skinId)
+		local stopWindBed = mountSustainedSound("Wind", body, 0.3, skinId)
 
 		local mountCF = balloonMountCFrame(kart, body, place)
 		local deadline = os.clock() + FLOAT_DURATION
@@ -858,7 +858,7 @@ function BalloonRig.onActivated(ownerId: number, _abilityId: string, kartModel: 
 					popBurst(head.Position, head.Color)
 				end
 				spawnAuthoredBurst(VFX_POP_SMOKE, at, skinId)
-				Assets.playSound("BalloonBoost", "Pop", body, 0.6, skinId)
+				Assets.playSound("BalloonBoost", "Pop", body, 0.3, skinId)
 			end
 			-- Remove the whole balloon (head + string) so nothing — and no leftover
 			-- Highlight outline — lingers. Keep the tie hub (root); just hide it,

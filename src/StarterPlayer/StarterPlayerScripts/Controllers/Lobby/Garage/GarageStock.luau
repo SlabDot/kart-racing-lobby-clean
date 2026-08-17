@@ -119,6 +119,14 @@ function GarageStock.skinOffer(kind: string, id: string?): any?
 	return nil
 end
 
+-- Is the hourly shelf CARRYING this skin right now, parent ownership aside. `offered` below is the
+-- stricter question -- can this player buy it -- and it is the wrong one to ask about what the podium
+-- SHOWS: a card that sent the player to the garage to look at a skin has to show them the skin, even
+-- when the kart or ability under it is not theirs yet. That is the whole point of the trip.
+function GarageStock.skinOnShelf(kind: string, id: string?): boolean
+	return id ~= nil and id ~= "Default" and GarageStock.skinOffer(kind, id) ~= nil
+end
+
 -- WHY a skin cannot be bought right now, or nil when it can. One answer, asked by both the button's
 -- label and the press behind it, so the two can never say different things.
 --
@@ -163,7 +171,12 @@ function GarageStock.offered(kind: string, id: string?): boolean
 	elseif kind == "Paints" then
 		return GarageStock.sprayOffer(id) ~= nil
 	end
-	return GarageStock.skinBlocked(kind, id) == nil
+	-- Every other kind is a SKIN, and the hourly shelf is the only place one is sold -- so it has to be
+	-- ON that shelf, not merely unblocked. skinBlocked alone was too generous in both directions: it
+	-- passes while the shelf is still in flight (deliberately, so a BUY button isn't greyed for a round
+	-- trip), and it says nothing about the PARENT's shelf, which is where this went wrong -- an ability
+	-- being in stock this cycle is not an offer on any of its skins.
+	return GarageStock.skinOffer(kind, id) ~= nil and GarageStock.skinBlocked(kind, id) == nil
 end
 
 -- Lazy: GarageRefresh requires this module for the stock readout, so a top-level require would cycle.

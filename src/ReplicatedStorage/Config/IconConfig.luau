@@ -32,10 +32,9 @@ IconConfig.GEAR = "rbxassetid://123740137636907" -- settings + admin
 -- LIGHTNING on purpose: named for the MEANING so an ability icon can be uploaded without a sweep.
 IconConfig.ABILITY = "rbxassetid://137193378703612"
 
--- TOAST BADGES. The tick is the authored GreenNoti badge, named here so a notice that genuinely means
--- "that worked" can ask for it rather than relying on the template default. The padlock is what a red
--- toast wears when nothing more specific fits — it replaced the exclamation mark, which said only
--- "something happened" on a card whose colour had already said that.
+-- The tick and the padlock: "that worked" / "you can't". Toasts no longer draw a badge (Notice is one
+-- text label), but both are still worn by panels, buttons and prompts, and the ~50 toast call sites
+-- keep passing them against a template that may grow the slot back.
 IconConfig.CHECK = "rbxassetid://94689538790836"
 IconConfig.LOCK = "rbxassetid://90600435489947"
 

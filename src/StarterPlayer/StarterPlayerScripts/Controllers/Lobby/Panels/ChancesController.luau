@@ -21,7 +21,6 @@ local SharedUI = Controllers:WaitForChild("Shared")
 local UI = require(SharedUI:WaitForChild("UI"))
 local UIAnim = require(SharedUI:WaitForChild("UIAnim"))
 local RarityPaint = require(SharedUI:WaitForChild("RarityPaint"))
-local UiSound = require(SharedUI:WaitForChild("UiSound"))
 local ShadowText = require(SharedUI:WaitForChild("ShadowText"))
 local MenuManager = require(SharedUI:WaitForChild("MenuManager"))
 local PrizeModel = require(Controllers:WaitForChild("Rewards"):WaitForChild("PrizeModel"))
@@ -326,9 +325,6 @@ function ChancesController:Init()
 				if currentId then
 					paint(currentId)
 				end
-				-- A touch above the item card's own cue: this opens ON TOP of that one, and the pitch is
-				-- what says the screen went deeper rather than sideways.
-				UiSound.play(UiSound.OPEN, 0.42, 1.08)
 				if scrim then
 					scrim.Visible = true
 					UIAnim.fadeTree(scrim, 1, 0)
@@ -337,7 +333,9 @@ function ChancesController:Init()
 				p.Visible = true
 				UIAnim.riseIn(p)
 			else
-				UiSound.close()
+				-- Cue-less on both edges, like the card underneath it: MenuManager plays them, and it is
+				-- the only one that knows a close was the GAME's (a crate open clearing the screen) rather
+				-- than the player's.
 				if scrim then
 					local s = scrim
 					UIAnim.fadeTree(s, 1, 0.15, function()

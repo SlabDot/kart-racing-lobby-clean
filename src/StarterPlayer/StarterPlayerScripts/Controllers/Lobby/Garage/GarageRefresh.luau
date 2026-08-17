@@ -12,7 +12,6 @@ local Shared = ReplicatedStorage.Scripts
 local Config = ReplicatedStorage.Config
 local Controllers = script:FindFirstAncestor("Controllers")
 local AbilityConfigs = require(Shared.Abilities)
-local Log = require(Shared.Log)
 local AbilityShopConfig = require(Config.AbilityShopConfig)
 local AbilitySkinConfig = require(Config.AbilitySkinConfig)
 local KartShopConfig = require(Config.KartShopConfig)
@@ -239,6 +238,10 @@ local function setCta(opts: {
 	-- Off the rotating kart / ability shelf. Same split as offShelf, but the Volts half states the
 	-- refusal rather than naming a screen: the rotation brings these back on its own.
 	noStock: boolean?,
+	-- A locked SKIN or SPRAY, as a CatalogKinds kind + id. Skins are bought in the shop now, so the whole
+	-- CTA collapses to the authored "Go to shop" button and the press works out which section carries
+	-- this one (GarageActions.toShop). Karts and abilities never pass it -- they are still sold here.
+	shop: { kind: string, id: string }?,
 })
 	local forSale = not opts.owned
 	local toBundle = forSale and opts.bundle ~= nil
@@ -253,6 +256,24 @@ local function setCta(opts: {
 			widget.Visible = on
 		end
 	end
+	-- A locked skin is not sold here at all any more, so its CTA is ONE button and the rest of the
+	-- cluster stands down -- a price beside a button that leaves the garage is two answers to the same
+	-- question. No exceptions, not even a skin whose kart or ability you don't own: the shop is where
+	-- every one of them is bought, and the panel already names what it goes on.
+	local toShop = forSale and opts.shop ~= nil
+	S.shopTarget = if toShop then opts.shop else nil
+	if toShop then
+		S.robuxTarget = nil
+		show(S.shopWidget, true)
+		show(S.buyWidget, false)
+		show(S.buyRobuxWidget, false)
+		show(S.equipWidget, false)
+		show(S.previewWidget, false)
+		show(S.ownedWidget, false)
+		show(S.stockLabel, true)
+		return
+	end
+	show(S.shopWidget, false)
 	-- nil = no developer product for it, in Studio and live alike, and the button hides rather than
 	-- advertising a price nothing can charge. Never fall back to PriceConfig's converted number here:
 	-- what the storefront returns is what the player is charged, and a number the prompt can't honour
@@ -273,6 +294,7 @@ local function setCta(opts: {
 	-- Catalog uses -- "sellable means PRICED" -- which is what keeps crate-only items off the shelf.
 	local voltsBuyable = forSale and not toWheels and not toBundle and not blocked and not toShelf
 		and not soldOut and (opts.volts or 0) > 0
+	S.buyVolts = if voltsBuyable then opts.volts else nil
 	show(S.buyWidget, voltsBuyable or toWheels or toBundle or toShelf or soldOut or blocked ~= nil)
 	-- Words only. These send the player somewhere, and the button says where; the SUBTITLE above
 	-- already names the exact bundle, so repeating it here read as shouting.
@@ -637,11 +659,13 @@ local function refreshAbilitySkinCTA()
 	-- Not owning the ability underneath is a different answer ("Buy Power"), and that one collapses the
 	-- pair: there is nothing to sell here until you have the thing it goes on.
 	local block = if skinId then GarageStock.skinBlocked("AbilitySkins", skinId) else nil
+	local target = if skinId then { kind = "AbilitySkins", id = skinId } else nil
 	setCta({
 		owned = st.owned == true,
 		equipped = st.equipped == true,
 		preview = true,
-		robux = if skinId then { kind = "AbilitySkins", id = skinId } else nil,
+		robux = target,
+		shop = target,
 		volts = if skinId then PriceConfig.voltsOr("AbilitySkins", skinId) else nil,
 		blocked = if block and block.reason == "parent" then block else nil,
 		offShelf = block ~= nil and block.reason == "stock",
@@ -669,7 +693,8 @@ end
 -- rarity line is re-hued onto that instead of a tier ramp.
 local function refreshSkinBuy(name: string, subtitle: string, rarity: string?, accent: Color3, price: number,
 	robux: { kind: string, id: string }, wheels: boolean?, bundle: string?, blocked: GarageStock.SkinBlock?)
-	setCta({ owned = false, robux = robux, volts = price, wheels = wheels, bundle = bundle, blocked = blocked })
+	setCta({ owned = false, robux = robux, volts = price, wheels = wheels, bundle = bundle, blocked = blocked,
+		shop = robux })
 	setDual(S.nameLabel, S.nameShadow, name)
 	setDual(S.rarityText, S.rarityShadow, subtitle)
 	-- A locked skin is the one you most need described: this is the view that asks for money, and the
@@ -1049,30 +1074,9 @@ local function dot(host: GuiObject?, count: number)
 	set(count)
 end
 
--- The last line printed, so a refresh that changes nothing stays quiet. refresh() runs several times
--- per navigation and this would otherwise bury the log it exists to make readable.
-local lastDotTrace: string? = nil
-
 local function styleNewDots()
-	local kartsTab = GarageNewMap.kartsTab(S.roster)
-	local abilitiesTab = GarageNewMap.abilitiesTab(S.abilityRoster)
-	local skinsBtn = if S.mode == "abilities"
-		then GarageNewMap.abilitySkins(S.currentAbility())
-		else GarageNewMap.kartSkins(S.currentKart() and S.currentKart().Id)
-	local spraysBtn = GarageNewMap.sprays()
-	local trace = string.format(
-		"[NewDots] surfaces: KARTS=%d ABILITIES=%d SKINS=%d SPRAYS=%d (mode=%s focus=%s bound: tabs=%s/%s rail=%s/%s)",
-		kartsTab, abilitiesTab, skinsBtn, spraysBtn,
-		tostring(S.mode), tostring(S.currentKart() and S.currentKart().Id),
-		tostring(S.tabKarts ~= nil), tostring(S.tabAbilities ~= nil),
-		tostring(S.railSkins ~= nil), tostring(S.railPaint ~= nil))
-	if trace ~= lastDotTrace then
-		lastDotTrace = trace
-		Log.print(trace)
-	end
-
-	dot(S.tabKarts, kartsTab)
-	dot(S.tabAbilities, abilitiesTab)
+	dot(S.tabKarts, GarageNewMap.kartsTab(S.roster))
+	dot(S.tabAbilities, GarageNewMap.abilitiesTab(S.abilityRoster))
 	-- SKINS is context-sensitive (it opens kart skins on the KARTS tab and ability skins on the other),
 	-- so it answers for whichever strip it would actually open — scoped to the FOCUSED item, since that
 	-- is the only one its press can reach.
@@ -1305,6 +1309,9 @@ function GarageRefresh.refresh()
 	-- Lazy require: GarageNav builds the tiles and requires this module, so taking GarageTiles at the
 	-- top would close that loop.
 	require(script.Parent:WaitForChild("GarageTiles")).repaintLocks()
+	-- The LAST word on what is on screen: everything above paints the browsing chrome, and in preview-only
+	-- mode none of it is meant to be there.
+	GarageHud.applyPreviewChrome()
 	scrollToSelected()
 	if swapped then
 		playFocusSwap(dir, strong, isKart)

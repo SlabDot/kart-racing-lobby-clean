@@ -90,7 +90,8 @@ function AdminTargets.attach(opts: Opts): { refresh: () -> () }
 			end
 			local name = AdminKit.title(slot, "DisplayName")
 			if name then
-				name.Text = DisplayName.clip(p.DisplayName)
+				DisplayName.fit(name)
+				name.Text = p.DisplayName
 			end
 			opts.motion(AdminKit.clicker(slot))
 			bindRow(slot, p.UserId)

@@ -1,8 +1,8 @@
 --!strict
 --@title: LobbyNpcLook
 --[[@description:
-	Turns the ability shop merchant's head toward the local player's character, so every client sees
-	Armin looking at THEM rather than at whoever the server picked.
+	Turns the lobby NPCs' heads toward the local player's character, so every client sees them
+	looking at THEM rather than at whoever the server picked.
 
 	The rig is a modern constraint-driven avatar (AnimationConstraint joints, no Motor6Ds) owned by
 	the server, so a client-side write to the neck's Transform is discarded by replication -- the
@@ -17,8 +17,8 @@ local Workspace = game:GetService("Workspace")
 
 local LobbyNpcLook = {}
 
-local NPC_NAME = "Armin"
-local BIND_NAME = "LobbyNpcLook"
+local NPC_NAMES = { "Armin", "DenisAnim" }
+local BIND_PREFIX = "LobbyNpcLook_"
 
 local MAX_YAW = math.rad(30)
 local MAX_PITCH = math.rad(13)
@@ -94,8 +94,9 @@ local function release(pieces: { Piece }, holder: Folder)
 end
 
 local function bind(npc: Model, head: BasePart, torso: BasePart, neckOffset: Vector3, onLost: () -> ())
+	local bindName = BIND_PREFIX .. npc.Name
 	local holder = Instance.new("Folder")
-	holder.Name = BIND_NAME
+	holder.Name = bindName
 	holder.Parent = Workspace
 	local pieces = piecesOf(npc, head, holder)
 	local yaw, pitch = 0, 0
@@ -130,9 +131,9 @@ local function bind(npc: Model, head: BasePart, torso: BasePart, neckOffset: Vec
 		return knownTarget
 	end
 
-	RunService:BindToRenderStep(BIND_NAME, Enum.RenderPriority.Character.Value + 1, function(dt)
+	RunService:BindToRenderStep(bindName, Enum.RenderPriority.Character.Value + 1, function(dt)
 		if not (head.Parent and torso.Parent) then
-			RunService:UnbindFromRenderStep(BIND_NAME)
+			RunService:UnbindFromRenderStep(bindName)
 			release(pieces, holder)
 			onLost()
 			return
@@ -198,9 +199,9 @@ end
 
 -- Streaming replaces the whole rig, so losing the head means waiting for the next one rather than
 -- staying dead for the session.
-local function resolve()
+local function resolve(name: string)
 	while true do
-		local npc = Workspace:FindFirstChild(NPC_NAME, true)
+		local npc = Workspace:FindFirstChild(name, true)
 		local head = npc and npc:FindFirstChild("Head")
 		local torso = npc and (npc:FindFirstChild("UpperTorso") or npc:FindFirstChild("Torso"))
 		if npc and npc:IsA("Model") and head and head:IsA("BasePart") and torso and torso:IsA("BasePart") then
@@ -226,7 +227,9 @@ end
 function LobbyNpcLook:Init() end
 
 function LobbyNpcLook:Start()
-	task.spawn(resolve)
+	for _, name in NPC_NAMES do
+		task.spawn(resolve, name)
+	end
 end
 
 return LobbyNpcLook

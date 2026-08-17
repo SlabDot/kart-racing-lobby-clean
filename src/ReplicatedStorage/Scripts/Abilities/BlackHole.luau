@@ -191,9 +191,6 @@ return Runtime.compile({
 	-- IdleScale on top of PreviewScale because a resting piece has to be quieter than a played one:
 	-- this art is 79 emitters and it sits on screen the whole time you browse, not for one 4s clip.
 	ShowPiece = {
-		-- The rig is already black, so the standard locked blackout erases it entirely. Lift the lock
-		-- tone far enough that the swirl still reads as a hole against the garage.
-		lockShade = Color3.fromRGB(126, 120, 146),
 		build = function(kart: Model, kit: any): Instance?
 			local vfxFolder = Assets.getFolder(ABILITY_ID, "VFX", Karts.getSkin(kart, ABILITY_ID))
 			local grounded = vfxFolder ~= nil and vfxFolder:GetAttribute("Grounded") == true

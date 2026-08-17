@@ -65,6 +65,7 @@ local isAdmin = AdminAuth.isAdmin
 -- Same reason as Match's RaceOvertime: the client connects to this at boot, long before any
 -- /banner is typed, and a remote that doesn't exist yet parks the listener on a WaitForChild.
 Network.getRemoteEvent("ShowBanner")
+Network.getRemoteEvent("NavArrowPreview")
 Network.getRemoteEvent("AdminNotice")
 Network.getRemoteEvent("WheelReveal")
 Network.getRemoteEvent("ZoneCover")
@@ -661,6 +662,39 @@ local function cmdBanner(_deps: Deps, player: Player, args: { string })
 	end
 	Network:FireClient("ShowBanner", player, { kind = match })
 	print(string.format("%s /banner %s", tag(player), match))
+end
+
+-- /navarrow <wrongway|offroad|stopped|stalled|off> — hold one lost-driver state down on YOUR screen.
+-- Each reason drives a different set of surfaces, which is the whole point of being able to pick one:
+-- wrongway is the flashing banner + red wash + arrows, offroad is the OFF THE ROAD panel + arrows,
+-- and stopped/stalled are the wordless ones (arrows only). Earning any of them for real means driving
+-- backwards for a couple of seconds or parking 100 studs off the line, which is not a thing you can do
+-- while looking at the art. The client runs its REAL tick under this, so what shows up is the feature.
+--
+-- The road arrows still need a map, so in the lobby you get the panels and nothing on the ground.
+local NAV_REASONS = {
+	wrongway = "wrongWay", wrong = "wrongWay", ww = "wrongWay",
+	offroad = "offLine", offline = "offLine", road = "offLine", line = "offLine",
+	stopped = "stopped", afk = "stopped",
+	stalled = "stalled", stuck = "stalled",
+}
+
+local function cmdNavArrow(_deps: Deps, player: Player, args: { string })
+	local raw = string.lower(args[1] or "")
+	if raw == "" or raw == "off" or raw == "clear" or raw == "none" then
+		Network:FireClient("NavArrowPreview", player, { reason = "" })
+		print(string.format("%s /navarrow off: real detector back", tag(player)))
+		return
+	end
+	local wanted = NAV_REASONS[raw]
+	if not wanted then
+		-- Every line here is mirrored onto the caller's screen, which fits 42 characters on one line,
+		-- so the usage names the SHORT aliases rather than the canonical spellings.
+		warn(string.format("%s /navarrow wrong|road|stopped|stalled|off", tag(player)))
+		return
+	end
+	Network:FireClient("NavArrowPreview", player, { reason = wanted })
+	print(string.format("%s /navarrow %s held; off to clear", tag(player), wanted))
 end
 
 -- /overtime [off] — put YOUR OWN client in sudden death without racing one: the OVERTIME banner
@@ -2264,6 +2298,7 @@ local HELP: { { title: string, lines: { string } } } = {
 	{ title = "SHOW", lines = {
 		"/testwin [n] [lose] [team] [cam] [karts [map]] [off]   fake the win screen on your client",
 		"/banner <overtime|victory|defeat|lap1|off>   ·   /overtime [off]",
+		"/navarrow <wrongway|offroad|stopped|stalled|off>   hold a lost-driver state: banner, panel, road arrows",
 		"/day  /night  /lighting <day|night|auto>     server-wide lobby lighting",
 		"/mothership   ·   /football [1|2|off|start|gather|team|shuffle|reset|stop|status]",
 		"/wheel [crateId|Kind:id|gold] [xN] [player]   throw prize wheels on their screen (shows, grants nothing)",
@@ -2493,6 +2528,8 @@ handlers = {
 		cmdGunner(deps, player, { "off" })
 	end,
 	banner = cmdBanner,
+	navarrow = cmdNavArrow,
+	navarrows = cmdNavArrow,
 	overtime = cmdOvertime,
 	testwin = cmdTestWin,
 	winscreen = cmdTestWin,

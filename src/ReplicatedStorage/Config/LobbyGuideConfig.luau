@@ -63,25 +63,40 @@ LobbyGuideConfig.LockSeconds = 180
 -- this server, so nothing can outlive the run that raised it.
 LobbyGuideConfig.HoldLobby = true
 
--- ...except these. The guided shelf has to open or the beat it is running cannot be answered.
-LobbyGuideConfig.AllowedMenus = { StockShop = true }
+-- WHAT PRESSING PLAY QUEUES. A first-timer answering the last beat is put straight into this mode
+-- instead of being handed the mode picker: nine tiles is a decision, and the beat is teaching a
+-- control. 1v1 because it is the smallest match in the game and so the one that fills fastest -- the
+-- worst possible answer to "press Play" is a search that never finds anybody.
+--
+-- Read twice: by the queue beat below, and by the end screen's PLAY AGAIN (RematchBarController).
+LobbyGuideConfig.QueueMode = "1v1"
 
--- What the refusal says. Kept here because it is the one sentence the player reads twice.
-LobbyGuideConfig.HoldTitle = "Finish the tutorial first"
-LobbyGuideConfig.HoldBody = "Follow the arrow"
+-- ...except the ONE menu the live beat is asking for, named per step below: the guided shelf has to
+-- open or the merchant beat cannot be answered, and the picker has to open or the play beat cannot.
+-- Per step rather than one global list, so a beat only unlocks the screen it is pointing at.
 
 export type Step = {
 	id: string,
-	-- Resolved with Workspace:FindFirstChild(landmark, true). `part` names the descendant BasePart to
-	-- aim at; where several carry that name the CLOSEST is taken, which is what makes one queue step
-	-- cover eight stations.
-	landmark: string,
+	-- A WORLD beat: resolved with Workspace:FindFirstChild(landmark, true), and the beam ends on it.
+	-- `part` names the descendant BasePart to aim at; where several carry that name the CLOSEST is
+	-- taken, which is what makes one step cover eight queue stations.
+	landmark: string?,
 	part: string?,
+	-- A UI beat instead, and the two are exclusive. "Press Play" has nothing in the world to point at,
+	-- so there is no beam at all: the click icon is parked on the HUD node itself. `screen` is a UI
+	-- registry name, `node` a descendant of it found by name (its `Main` hit target where it has one).
+	ui: { screen: string, node: string }?,
 	label: string,
 	-- Set where the beat ends in a purchase: while the ability wall is open the guide parks its click
 	-- icon on this item's buy button, because a beam that stops at the shelf has nothing to say once
 	-- the player is looking at a wall of twenty cards.
 	shopItem: string?,
+	-- The one menu this beat is about, while the lobby is held shut: opening it is allowed, everything
+	-- else refused.
+	allowMenu: string?,
+	-- ...unless the beat answers that menu itself. Set here, `allowMenu` is INTERCEPTED rather than
+	-- allowed: the open is refused and this mode is queued instead, so the panel never appears.
+	queueMode: string?,
 }
 
 LobbyGuideConfig.Steps = {
@@ -93,10 +108,21 @@ LobbyGuideConfig.Steps = {
 		part = "GroupRing",
 		label = "Buy Mini Mode",
 		shopItem = LobbyGuideConfig.ShopItem,
+		allowMenu = "StockShop",
 	},
-	-- A Teleporter volume is the artist saying "a player stands here" (see Scripts/QueueLayout), so
-	-- the pads are aimed at through those rather than through the station's art.
-	{ id = "queue", landmark = "QUEUE 1", part = "Teleporter", label = "Race here" },
+	-- THE PLAY BUTTON, not a queue pad. The pads are a ~100-stud walk across the lobby to one of eight
+	-- stations, and the button beside them does the same thing from where the player is already
+	-- standing -- so the last thing onboarding teaches is the one control every later session starts
+	-- with. The press queues QueueMode outright; the picker it normally opens never appears. Answered
+	-- by holding a matchmaking ticket (LobbyGuideService.satisfied), which a pad also produces: a
+	-- player who wanders onto one instead has still done the thing.
+	{
+		id = "queue",
+		ui = { screen = "LobbyHUD", node = "Play" },
+		label = "Press Play to race",
+		allowMenu = "PlayMenu",
+		queueMode = LobbyGuideConfig.QueueMode,
+	},
 } :: { Step }
 
 LobbyGuideConfig.Beam = {

@@ -163,8 +163,8 @@ local function queueBlock(player: Player): string?
 		return "training"
 	end
 	-- ONBOARDING OWNS THEM UNTIL THE LAST BEAT. Lazy Import, like the ones below: this is a service
-	-- that loads well after us. holdingRace, not holding -- the guide's final beat is standing on a
-	-- queue pad, so the gate has to be open by the time it points at one, or it would refuse the very
+	-- that loads well after us. holdingRace, not holding -- the guide's final beat is pressing PLAY,
+	-- so the gate has to be open by the time it points at that button, or it would refuse the very
 	-- thing it is asking for.
 	if Import("LobbyGuideService").holdingRace(player) then
 		return "tutorial"

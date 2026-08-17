@@ -12,13 +12,14 @@
 	A purchase made for ROBUX cannot be composed here: only the server knows what a receipt granted.
 	Those arrive on the RewardGranted remote (MonetizationController) and land in the same door.
 
-	`shortOnVolts` is the other half of the same job: what the game says when the answer is no because
-	of the price -- and where it sends the player next.
+	`shortOnVolts` is the other half of the same job: what the game says -- and now offers -- when the
+	answer is no because of the price.
 ]]
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Config = ReplicatedStorage.Config
+local NoticeConfig = require(Config.NoticeConfig)
 local CatalogKinds = require(Config.CatalogKinds)
 local IconConfig = require(Config.IconConfig)
 local ItemConfig = require(Config.ItemConfig)
@@ -26,20 +27,16 @@ local RarityConfig = require(Config.RarityConfig)
 
 local Notice = require(script.Parent:WaitForChild("Notice"))
 local Money = require(script.Parent:WaitForChild("Money"))
+local VoltTopUp = require(script.Parent:WaitForChild("VoltTopUp"))
 
 local RewardNotice = {}
 
 type Reward = CatalogKinds.Reward
 
--- Where the thing IS now, in the words on the hotbar button that opens it. A player who just paid for
--- something and cannot find it has been sold a disappointment, and "it's in your inventory" names no
--- button in this game.
-local BACKPACK, GARAGE = "Backpack", "Garage"
-
 -- An item or a Volts payout is only ever handed over by a till, so its heading can say so. An UNLOCK
 -- can arrive from a purchase, a wheel, a gift or a code, and "Purchase Complete" over a crate drop is
 -- a lie -- so the catalogue kinds lead with what happened to the thing instead of how it was paid for.
-local BOUGHT_TITLE, UNLOCK_TITLE = "Purchase Complete", "Unlocked!"
+local BOUGHT_TITLE, UNLOCK_TITLE = NoticeConfig.Reward.Bought, NoticeConfig.Reward.Unlocked
 -- From here up the TIER leads the line: pulling a Mythic is the moment the whole shop exists for, and
 -- neither of the headings above is a sentence to celebrate it with.
 local HEADLINE_RARITY = "Epic"
@@ -98,25 +95,27 @@ local function kartName(kartId: string): string
 	return CatalogKinds.look({ kind = "Karts", id = kartId }).name
 end
 
--- One reward as the sentence it deserves: what landed, and where it went.
+-- One reward in as few words as carry it: WHAT landed, and nothing else. A toast is one line of about
+-- forty characters, and the verb in front of this already spends six of them -- so the sentences this
+-- used to write ("Basic Skin Wheel ×3 added to your Backpack!") came out at half size over two lines.
+-- The destination is gone with them: a player who just bought from the shop does not need a third of
+-- the line spent telling them the Backpack is where the Backpack button leads.
 local function sentence(reward: Reward): string
 	if reward.kind == "Volts" then
-		return `{Money.comma(reward.qty or 0)} Volts added to your balance!`
+		return NoticeConfig.fill(NoticeConfig.Reward.Volts, { amount = Money.comma(reward.qty or 0) })
 	end
 	local name = nameOf(reward)
 	local qty = reward.qty or 1
 	if reward.kind == "Items" then
-		local count = if qty > 1 then `×{qty} ` else ""
-		return `{count}{name} added to your {BACKPACK}!`
+		return NoticeConfig.fill(NoticeConfig.Reward.Item,
+			{ name = name, count = if qty > 1 then ` ×{qty}` else "" })
 	end
 	-- A spray from a wheel unlocks on ONE kart, and saying which is the difference between a player
 	-- finding it and a player deciding the game ate it.
 	if reward.kart then
-		return `{name} unlocked for your {kartName(reward.kart)} in the {GARAGE}!`
+		return NoticeConfig.fill(NoticeConfig.Reward.ForKart, { name = name, kart = kartName(reward.kart) })
 	end
-	-- No second "unlocked": the heading above already said that, and a card that says it twice in two
-	-- lines reads as filler rather than as news.
-	return `{name} is waiting in your {GARAGE}!`
+	return NoticeConfig.fill(NoticeConfig.Reward.Unlock, { name = name })
 end
 
 -- The rarest thing in the grant is what the toast is ABOUT: a bundle that pays Volts and a Mythic skin
@@ -156,21 +155,23 @@ function RewardNotice.granted(rewards: { Reward }, opts: Opts?)
 	if not hero then
 		return
 	end
-	local body = sentence(hero)
+	local what = sentence(hero)
 	if #fresh > 1 then
 		-- The rest are counted, not listed: four sentences in a card that is on screen for three
 		-- seconds is a card nobody finishes reading.
-		local rest = #fresh - 1
-		body = `{body} +{rest} more {if rest == 1 then "reward" else "rewards"}.`
+		what = NoticeConfig.fill(NoticeConfig.Reward.AndMore, { line = what, count = #fresh - 1 })
 	end
 	local tier = rarityOf(hero)
-	local heading: string
+	local verb: string
 	if tier and rank >= RarityConfig.rank(HEADLINE_RARITY) then
-		heading = `{tier} Unlocked!`
+		verb = NoticeConfig.fill(NoticeConfig.Reward.Tier, { tier = tier })
 	else
-		heading = if tier then UNLOCK_TITLE else BOUGHT_TITLE
+		verb = if tier then UNLOCK_TITLE else BOUGHT_TITLE
 	end
-	Notice.ok(o.title or heading, body, { icon = iconFor(hero), duration = o.duration })
+	-- The verb LEADS the sentence rather than heading it: "Bought Nitro Wheel ×3" is one message, where
+	-- the "Bought: ..." it replaced spent a colon announcing the half that mattered.
+	Notice.ok(NoticeConfig.fill(NoticeConfig.Reward.Line, { verb = o.title or verb, what = what }),
+		{ icon = iconFor(hero), duration = o.duration })
 end
 
 -- Shorthand for the common single-reward call, so a caller with a (kind, id) in hand does not have to
@@ -189,22 +190,23 @@ function RewardNotice.claim(kind: string, id: string)
 	end
 end
 
--- "No" is only half an answer; the other half is where Volts come from. A refusal for PRICE takes the
--- player to the packs instead of leaving them to go and find them -- which is the whole reason the
--- Volts shelf exists, and the one thing a player who just failed to buy something is in the mood for.
+-- The refusal, and the way out of it in one press. Given what the thing cost, the smallest pack that
+-- covers the shortfall is prompted on the spot (VoltTopUp) -- the answer to "you need 320 more" is the
+-- pack that hands over 525, not a shelf the player has to go and read. The panel they were on stays
+-- where it was, which is what the trip to the Volts tab used to cost them.
 --
--- After a beat, not on the same frame: the toast is what explains the jump, and a shop that opens
--- itself the instant a button is pressed reads as a misclick rather than as an answer.
-local JUMP_DELAY = 0.5
-
-function RewardNotice.shortOnVolts()
-	Notice.fail("Not enough Volts", "Opening the Volts packs…", { icon = IconConfig.VOLTS })
-	task.delay(JUMP_DELAY, function()
-		-- Lazily, and it has to be: the shop's own shelves require the garage, which requires this --
-		-- a require at the top of this file would close that ring.
-		local Import = require(script.Parent:WaitForChild("Import")) :: any
-		Import("ExclusiveShopController").OpenTo("Volts")
-	end)
+-- `cost` is optional and a refusal that cannot name one still works: no price to size a pack against
+-- means the toast alone, exactly as before. Returns the pack prompted, so a caller with somewhere
+-- else to send the player can tell the offer from the toast.
+function RewardNotice.shortOnVolts(cost: number?): VoltTopUp.Pack?
+	local short = VoltTopUp.shortfall(cost)
+	Notice.fail(
+		if short > 0
+			then NoticeConfig.fill(NoticeConfig.Say.NeedMoreVolts, { amount = Money.comma(short) })
+			else NoticeConfig.Text.NotEnoughVolts,
+		{ icon = IconConfig.VOLTS }
+	)
+	return VoltTopUp.prompt(cost)
 end
 
 -- A developer product is CONSUMABLE: Roblox will sell the same kart twice, and the second one is paid
@@ -212,8 +214,7 @@ end
 -- news however fairly it was settled -- and until now the only trace of it was a server warning.
 function RewardNotice.duplicate(kind: string, id: string, volts: number)
 	local reward = { kind = kind, id = id }
-	local name = nameOf(reward)
-	Notice.fail("Already Owned", `Refunded {Money.comma(volts)} Volts for {name}.`, { icon = iconFor(reward) })
+	Notice.fail(NoticeConfig.fill(NoticeConfig.Say.RefundedDuplicate, { volts = Money.comma(volts) }), { icon = iconFor(reward) })
 end
 
 return RewardNotice

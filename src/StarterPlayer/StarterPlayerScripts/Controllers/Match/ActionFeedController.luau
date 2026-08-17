@@ -326,7 +326,9 @@ function ActionFeedController:Init()
 		warn("[ActionFeedController] Actions.ActionFeed missing; action feed disabled")
 		return
 	end
-	HudScale.attach(feed)
+	-- Three stacked lines of two headshots and a verb, read at a glance while driving: on a phone the
+	-- authored fraction of the screen is too small to take in before the row recycles.
+	HudScale.attach(feed, { touch = 1.4 })
 
 	-- The authored frame ships mock lines, one per rarity; the first is the template and the rest are
 	-- dropped, so the tier art is repainted per line rather than inherited from whichever came first.

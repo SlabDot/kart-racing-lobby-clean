@@ -10,7 +10,9 @@
 	Past that the banner gives way to Start — it fires QueueStartRequest and ONE press sends the station
 	into its countdown, however short-handed it is. Leaving is walking off the pad.
 	The card sizes ITSELF (applySize): every authored width inside it resolves off the card's height, so
-	a 5v5 or a 2v2v2 station is a wider card rather than tiles spilling out of the art. ]]
+	a 5v5 or a 2v2v2 station is a wider card rather than tiles spilling out of the art. That size takes
+	the CARD_SCALE knob, a touch-device boost and the menu scale slider — the card owns its own size, so
+	it drops UI.autoScale's binding rather than take the slider twice. ]]
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -21,12 +23,15 @@ local Import = require(Shared:WaitForChild("Import"))
 local UI = require(Shared:WaitForChild("UI"))
 local MatchLayer = require(game:GetService("ReplicatedStorage"):WaitForChild("Scripts"):WaitForChild("MatchLayer"))
 local UIAnim = require(Shared:WaitForChild("UIAnim"))
+local HudScale = require(Shared:WaitForChild("HudScale"))
+local InputMode = require(Shared:WaitForChild("InputMode"))
 local UiSound = require(Shared:WaitForChild("UiSound"))
 local Notice = require(Shared:WaitForChild("Notice"))
 local ShadowText = require(Shared:WaitForChild("ShadowText"))
 local Network = require(ReplicatedStorage.Scripts.Network)
 local PlayerCard = require(ReplicatedStorage.Scripts.PlayerCard)
 local IconConfig = require(ReplicatedStorage.Config.IconConfig)
+local NoticeConfig = require(ReplicatedStorage.Config.NoticeConfig)
 
 local VsHudController = {}
 
@@ -43,7 +48,17 @@ local VS_W = 0.65 -- VS label width / TopFrame height
 -- device, so it read a third of a phone and a postage stamp on a tablet -- AbsoluteSize is raw pixels
 -- (docs/responsive-ui.md). As a fraction of viewport height it holds the same physical size instead.
 local DESIGN_H = 198 / 1080
-local MAX_VIEW_W, MAX_VIEW_H = 0.92, 0.3
+-- A width-driven floor for the same 198 px card at 16:9, so nothing moves on a monitor. The card is
+-- drawn entirely in fractions of its own HEIGHT, so on a 20:9 phone a height fraction alone left it a
+-- sliver of a very wide screen; the wider the aspect, the more this one wins.
+local DESIGN_W = 198 / 1920
+-- Design knob on top of the fit, for tuning the card everywhere at once. 1 = the authored size.
+local CARD_SCALE = 1
+-- Phones read the card at arm's length on the smallest screen we ship, and a finger has to land on
+-- Start. Device, not aspect: a 16:9 tablet needs this as much as a wide phone does.
+local TOUCH_SCALE = 1.5
+local SCALE_GROUP = "menu" -- lobby chrome, so it follows the menu slider rather than the HUD one
+local MAX_VIEW_W, MAX_VIEW_H = 0.92, 0.36
 
 local CUE_JOIN, CUE_JOIN_VOL, CUE_JOIN_PITCH = "Hop", 0.4, 1.1
 local CUE_FULL = "Countdown"
@@ -110,7 +125,13 @@ end
 local function applySize(tiles: number, seps: number)
 	local ratio = TOP_H * (TILE_W * tiles + VS_W * seps)
 	local view = workspace.CurrentCamera.ViewportSize
-	local h = math.min(view.Y * DESIGN_H, view.X * MAX_VIEW_W / ratio, view.Y * MAX_VIEW_H)
+	local want = math.max(view.Y * DESIGN_H, view.X * DESIGN_W)
+		* CARD_SCALE
+		* (if InputMode.isTouchDevice() then TOUCH_SCALE else 1)
+		* HudScale.groupScale(SCALE_GROUP)
+	-- The caps stay outside the multipliers: a wide station or a slider at 2x may not run the card off
+	-- the screen, and it may not eat the lobby behind it.
+	local h = math.min(want, view.X * MAX_VIEW_W / ratio, view.Y * MAX_VIEW_H)
 	card.Size = UDim2.fromOffset(math.round(ratio * h), math.round(h))
 	if aspect then
 		aspect.AspectRatio = ratio -- the constraint is FitWithinMaxSize; leaving it at the 1v1 ratio would clamp a wider card back to two tiles
@@ -489,6 +510,9 @@ function VsHudController:Init()
 	topFrame = top :: Frame
 	aspect = card:FindFirstChildOfClass("UIAspectRatioConstraint")
 	card.Visible = false
+	-- The card sizes ITSELF and folds the slider into that size, so UI.autoScale's binding on it would
+	-- apply the same multiplier a second time (and re-home a frame riseIn is moving).
+	HudScale.releaseAutoAncestors(card)
 
 	local mine = topFrame:FindFirstChild("YourTeamHolder")
 	local other = topFrame:FindFirstChild("OtherTeamHolder")
@@ -589,6 +613,9 @@ function VsHudController:Start()
 			resize()
 		end
 	end)
+	-- Unconditional, unlike the viewport: a slider moved while the card is down has to be in the size it
+	-- comes back up at, and the next show() does not re-measure on its own.
+	HudScale.onGroupChanged(resize)
 
 	-- QueueSnapshot is created lazily by LobbyQueueService, which only runs on the hub. On a reserved
 	-- match server it never appears, so this is bounded AND off the Start thread: the loader runs every
@@ -608,7 +635,7 @@ function VsHudController:Start()
 		local padFull = events:FindFirstChild("QueuePadFull")
 		if padFull and padFull:IsA("RemoteEvent") then
 			padFull.OnClientEvent:Connect(function()
-				Notice.fail("Pad's full", "Step onto another one", { icon = IconConfig.LOCK })
+				Notice.fail(NoticeConfig.Text.PadFull, { icon = IconConfig.LOCK })
 			end)
 		end
 	end)

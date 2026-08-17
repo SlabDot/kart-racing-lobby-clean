@@ -38,9 +38,16 @@ local PERF_HEAVY_FX = {
 	DepthOfFieldEffect = true,
 }
 
--- The garage is a lit room full of glossy bodywork, and the lobby's bloom blows the highlights out on
--- it. It rides the same preset as the lobby, so this is a per-zone override rather than a preset of
--- its own -- and it has to be applied separately, because applyPreset no-ops when the name is unchanged.
+-- The showroom's own look, used from whichever door the player came through -- the lobby, training, or
+-- a shop card deep-linking into it. Presets are DATA: capture one into Assets.Lightning as "Garage"
+-- and the room lights itself with it. There is none in the place today, which is why the garage has
+-- only ever been the lobby at night with the bloom pulled down.
+local GARAGE_PRESET = "Garage"
+
+-- The fallback, for as long as no Garage preset exists. The garage is a lit room full of glossy
+-- bodywork and the lobby's bloom blows the highlights out on it, so the lobby preset is reused with
+-- this one value overridden -- applied separately, because applyPreset no-ops on an unchanged name.
+-- A real preset carries its own bloom and this stands down.
 local GARAGE_BLOOM = 0.1
 
 -- Bloom is per-pixel fill rate, which is exactly what a phone has none of, and the map presets' 1.0
@@ -229,12 +236,20 @@ local function garageOpen(): boolean
 	return Players.LocalPlayer:GetAttribute(Zones.GARAGE_ATTR) == true
 end
 
+-- nil when the place ships no Garage preset, which is what puts the room back on the lobby's.
+local function garagePreset(): string?
+	return if presets and presets:FindFirstChild(GARAGE_PRESET) then GARAGE_PRESET else nil
+end
+
 local function applyGarageBloom()
 	local bloom = Lighting:FindFirstChildOfClass("BloomEffect")
 	if not bloom then
 		return
 	end
-	local target = bloomTarget(if garageOpen() then GARAGE_BLOOM else presetBloom)
+	-- Only while the garage is borrowing the lobby's preset. A Garage preset was captured with the
+	-- bloom its author wanted, and overriding that would be this file arguing with the art.
+	local override = garageOpen() and not garagePreset()
+	local target = bloomTarget(if override then GARAGE_BLOOM else presetBloom)
 	if not target or math.abs(bloom.Intensity - target) < 0.001 then
 		return
 	end
@@ -277,7 +292,7 @@ local function resolve(): string
 	-- from training this used to fall through to OnKart: the arena look on the podium, and the garage's
 	-- bloom override applied on top of a preset it was never measured against.
 	if garageOpen() then
-		return lobbyPreset()
+		return garagePreset() or lobbyPreset()
 	end
 	if (PlayerState.isLobby() or isCruising()) and not matchActive and not spectateActive then
 		return lobbyPreset()

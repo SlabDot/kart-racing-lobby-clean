@@ -27,6 +27,7 @@ local DisplayName = require(ReplicatedStorage.Scripts.DisplayName)
 local PlayerCard = require(ReplicatedStorage.Scripts.PlayerCard)
 local Log = require(ReplicatedStorage.Scripts.Log)
 local IconConfig = require(ReplicatedStorage.Config.IconConfig)
+local NoticeConfig = require(ReplicatedStorage.Config.NoticeConfig)
 
 local Controllers = script:FindFirstAncestor("Controllers")
 local SharedUI = Controllers:WaitForChild("Shared")
@@ -332,10 +333,12 @@ local function setNames(info: Instance?, displayName: string, username: string)
 	local shown = info:FindFirstChild("DisplayName", true)
 	local handle = info:FindFirstChild("Username", true)
 	if shown and shown:IsA("TextLabel") then
-		shown.Text = DisplayName.clip(displayName)
+		DisplayName.fit(shown)
+		shown.Text = displayName
 	end
 	if handle and handle:IsA("TextLabel") then
-		handle.Text = if username ~= "" then DisplayName.clipUser(username) else ""
+		DisplayName.fit(handle)
+		handle.Text = if username ~= "" then DisplayName.user(username) else ""
 	end
 end
 
@@ -432,7 +435,7 @@ local function bindCard(card: Frame)
 			-- the server — "your party is full" is its answer to give, and it knows the real seat count.
 			local why = if partyFull then nil else PartyController.busyWhy(entry.userId)
 			if why then
-				Notice.fail("Party", `{DisplayName.clip(entry.displayName)} is {PartyController.busyLine(why)}`, {
+				Notice.fail(NoticeConfig.fill(NoticeConfig.Say.PlayerBusy, { who = entry.displayName, why = PartyController.busyLine(why) }), {
 					icon = `rbxthumb://type=AvatarHeadShot&id={entry.userId}&w=150&h=150`,
 				})
 				return
@@ -1090,7 +1093,7 @@ function InviteFriendsController:Start()
 
 	Network.OnClientEvent("DuelChallengeResult"):Connect(function(payload)
 		if type(payload) == "table" and payload.state == "declined" and MenuManager.isOpen(MENU_ID) then
-			Notice.fail("1v1 declined", `{payload.name or "They"} turned it down`, { icon = IconConfig.FLAG })
+			Notice.fail(NoticeConfig.fill(NoticeConfig.Say.DuelDeclined, { who = payload.name or "They" }), { icon = IconConfig.FLAG })
 		end
 	end)
 end

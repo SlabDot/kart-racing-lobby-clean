@@ -26,6 +26,7 @@
 ]]
 
 local Debris = game:GetService("Debris")
+local PhysicsService = game:GetService("PhysicsService")
 local RunService = game:GetService("RunService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Players = game:GetService("Players")
@@ -1004,6 +1005,10 @@ local function isJointed(rig: Model): boolean
 		or rig:FindFirstChildWhichIsA("AnimationConstraint", true) ~= nil
 end
 
+-- The kart-passthrough group (KartCollisionGroups.Groups.BounceBall): collides with the world so the
+-- body flops on the road, invisible to every kart group so a driver can't be stopped dead by it.
+local RAGDOLL_COLLISION_GROUP = "BounceBall"
+
 -- Turn the rig floppy: swap every Motor6D for a BallSocketConstraint, let the limbs
 -- collide, and kick the assembly along `launchVel`. Cosmetic + client-local, so plain
 -- local physics — no network ownership to manage.
@@ -1050,6 +1055,9 @@ local function ragdollRig(rig: Model, launchVel: Vector3)
 			p.CanCollide = p ~= root -- root stays non-colliding so it can't snag the kart
 			p.CanQuery = false
 			p.CanTouch = false
+			if PhysicsService:IsCollisionGroupRegistered(RAGDOLL_COLLISION_GROUP) then
+				p.CollisionGroup = RAGDOLL_COLLISION_GROUP
+			end
 			p.AssemblyLinearVelocity = launchVel
 		end
 	end

@@ -27,6 +27,7 @@ local LightingController = Import("LightingController")
 local CameraKit = Import("CameraKit")
 local Notice = Import("Notice")
 local IconConfig = Import("Config/IconConfig")
+local NoticeConfig = Import("Config/NoticeConfig")
 
 local MatchSpectateController = {}
 
@@ -112,19 +113,18 @@ local function anyMatchScene(): boolean
 end
 
 local function nothingToWatch()
-	Notice.fail("Nothing to spectate", "No matches are running right now.", { icon = IconConfig.FLAG })
+	Notice.fail(NoticeConfig.Text.NoMatches, { icon = IconConfig.FLAG })
 end
 
 local function setName(display: string, user: string?)
-	local clipped = DisplayName.clip(display)
 	if nameLabel then
-		nameLabel.Text = clipped
+		nameLabel.Text = display
 	end
 	if nameShadow then
-		nameShadow.Text = clipped -- keep the drop-shadow in sync with the name
+		nameShadow.Text = display -- keep the drop-shadow in sync with the name
 	end
 	if userLabel then
-		userLabel.Text = if user then DisplayName.clipUser(user) else ""
+		userLabel.Text = if user then DisplayName.user(user) else ""
 	end
 end
 
@@ -378,9 +378,12 @@ local function bindGui()
 		local dn = nameTab:FindFirstChild("DisplayName")
 		nameLabel = (dn and dn:FindFirstChild("DisplayName")) :: TextLabel?
 		nameShadow = (dn and dn:FindFirstChild("Shadow")) :: TextLabel?
+		DisplayName.fit(nameLabel)
+		DisplayName.fit(nameShadow)
 		local main = nameTab:FindFirstChild("Main")
 		if main then
 			userLabel = main:FindFirstChild("Username") :: TextLabel?
+			DisplayName.fit(userLabel)
 			local prev = main:FindFirstChild("PreviousPlayer")
 			local nxt = main:FindFirstChild("NextPlayer")
 			if prev then

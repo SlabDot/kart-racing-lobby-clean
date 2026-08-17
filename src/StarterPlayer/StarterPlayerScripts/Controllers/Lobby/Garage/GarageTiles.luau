@@ -19,7 +19,6 @@ local AbilityConfigs = require(Shared.Abilities)
 local KartShopConfig = require(Config.KartShopConfig)
 local KartSkinConfig = require(Config.KartSkinConfig)
 local RarityConfig = require(Config.RarityConfig)
-local Log = require(Shared.Log)
 local Cfg = require(script.Parent:WaitForChild("KartShowcaseConfig"))
 local Data = require(script.Parent:WaitForChild("GarageData"))
 local Stock = require(script.Parent:WaitForChild("GarageStock"))
@@ -163,25 +162,7 @@ end
 -- Re-ask every tile whether it is still locked. This is what a purchase runs instead of rebuilding the
 -- rail: the tiles, their order and the scroll position all stay exactly where they were, and only the
 -- badge and the art tint move.
-local lastTileTrace: string? = nil
-
 function GarageTiles.repaintLocks()
-	local nTiles, nDotted, nNoArt = 0, 0, 0
-	for _, t in ctx.tiles do
-		nTiles += 1
-		if t.stillNew and t.stillNew() > 0 then
-			nDotted += 1
-		end
-		if not t.hasBadgeArt then
-			nNoArt += 1
-		end
-	end
-	-- Quiet unless it changes: repaintLocks runs at the end of every refresh().
-	local trace = string.format("[NewDots] rail: %d tiles, %d dotted, %d with no badge art", nTiles, nDotted, nNoArt)
-	if trace ~= lastTileTrace then
-		lastTileTrace = trace
-		Log.print(trace)
-	end
 	for _, t in ctx.tiles do
 		if t.showLock and t.paintLock then
 			t.paintLock(t.showLock() == true)
@@ -332,14 +313,11 @@ function GarageTiles.makeTile(order: number, title: string, sub: string, opts: {
 	local setNewArt: ((number) -> ())? = nil
 	if authored and authored:IsA("GuiObject") then
 		local shadow = authored:FindFirstChildOfClass("UIShadow")
-		local authoredAmount = authored:FindFirstChild("Amount")
+		NewBadge.fitAuthored(authored) -- writes the mark, and cuts it to phone size on touch
 		setNewArt = function(n: number)
 			local on = n > 0
 			if on and not authored.Visible then
 				UIAnim.punch(authored, 1.35) -- only on the way IN; a repaint pass must not re-pop it
-			end
-			if authoredAmount and authoredAmount:IsA("TextLabel") then
-				authoredAmount.Text = tostring(n)
 			end
 			authored.Visible = on
 			if shadow then
@@ -453,7 +431,7 @@ function GarageTiles.makeTile(order: number, title: string, sub: string, opts: {
 		end
 	end)
 	tile.Parent = ctx.scroll()
-	ctx.tiles[order] = { btn = tile, slot = slot, icon = icon, selectEffect = selectEffect, hoverBlur = hoverBlur, rarity = opts.accent, keepBg = opts.keepBg, locked = opts.locked, isSelected = opts.selected, activate = opts.activate, showLock = opts.showLock, paintLock = paintLock, isEquipped = opts.equipped, paintEquipped = paintEquipped, newEntry = opts.newEntry, paintNew = paintNew, stillNew = stillNew, hasBadgeArt = setNewArt ~= nil }
+	ctx.tiles[order] = { btn = tile, slot = slot, icon = icon, selectEffect = selectEffect, hoverBlur = hoverBlur, rarity = opts.accent, keepBg = opts.keepBg, locked = opts.locked, isSelected = opts.selected, activate = opts.activate, showLock = opts.showLock, paintLock = paintLock, isEquipped = opts.equipped, paintEquipped = paintEquipped, newEntry = opts.newEntry, paintNew = paintNew, stillNew = stillNew }
 end
 
 function GarageTiles.buildKartTiles()

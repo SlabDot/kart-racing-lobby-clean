@@ -14,6 +14,7 @@ local RunService = game:GetService("RunService")
 
 local Shared = ReplicatedStorage.Scripts
 local Config = ReplicatedStorage.Config
+local NoticeConfig = require(Config.NoticeConfig)
 local Network = require(Shared.Network)
 local Log = require(Shared.Log)
 local ItemConfig = require(Config.ItemConfig)
@@ -54,13 +55,7 @@ local MOCK = {
 	{ userId = 262, name = "Matt Dusek", user = "Matt_Dusek" },
 }
 
-local REFUSAL = {
-	["not-giftable"] = "That item can't be gifted",
-	["none-owned"] = "You don't have one to give",
-	["recipient-full"] = "They can't hold any more of those",
-	["player-left"] = "They left the server",
-	["not-yourself"] = "Pick someone else",
-}
+local REFUSAL = NoticeConfig.Reason.Gift
 
 local player = Players.LocalPlayer
 
@@ -156,8 +151,10 @@ local function fill()
 		slot.Name = "Slot"
 		slot.Visible = true
 		slot.LayoutOrder = i
-		setText(slot:FindFirstChild("DisplayName", true), DisplayName.clip(other.name))
-		setText(slot:FindFirstChild("Username", true), DisplayName.clipUser(other.user))
+		DisplayName.fit(slot:FindFirstChild("DisplayName", true))
+		DisplayName.fit(slot:FindFirstChild("Username", true))
+		setText(slot:FindFirstChild("DisplayName", true), DisplayName.text(other.name))
+		setText(slot:FindFirstChild("Username", true), DisplayName.user(other.user))
 		local avatar = slot:FindFirstChild("Avatar", true)
 		if avatar and avatar:IsA("ImageLabel") then
 			avatar.Image = avatarUrl(other.userId)
@@ -210,10 +207,10 @@ function GiftPickerController.Choose(title: string, onPick: (number, string) -> 
 	-- dead button, and the two causes (panel missing, nobody to give to) need different fixes.
 	if not panel then
 		warn("[GiftPicker] Choose called but the picker never initialised — ModalUI.GiftPicker missing?")
-		return Notice.fail("Can't gift", "Gifting is unavailable right now", { icon = IconConfig.GIFT })
+		return Notice.fail(NoticeConfig.Text.GiftingOff, { icon = IconConfig.GIFT })
 	end
 	if #others() == 0 then
-		return Notice.fail("No one to gift", "Nobody else is in this server yet", { icon = IconConfig.GIFT })
+		return Notice.fail(NoticeConfig.Text.NobodyHere, { icon = IconConfig.GIFT })
 	end
 	pending = { title = title, pick = onPick }
 	setText(titleLabel, title)
@@ -330,15 +327,15 @@ function GiftPickerController:Start()
 		if action == "gift" then
 			local item = if type(extra) == "table" then ItemConfig.get(extra.itemId) else nil
 			if ok then
-				Notice.ok("Gift sent", `{if item then item.name else "It"} went to {extra.to}`, { icon = item and item.image or IconConfig.GIFT })
+				Notice.ok(NoticeConfig.fill(NoticeConfig.Say.GiftSent, { item = if item then item.name else "It", who = extra.to }), { icon = item and item.image or IconConfig.GIFT })
 			else
-				Notice.fail("Gift failed", REFUSAL[reason], { icon = item and item.image or IconConfig.GIFT })
+				Notice.fail(REFUSAL[reason] or NoticeConfig.Text.GiftFailed, { icon = item and item.image or IconConfig.GIFT })
 			end
 		elseif action == "gifted" and type(extra) == "table" then
 			local item = ItemConfig.get(extra.itemId)
 			-- `ambient`: somebody ELSE's action, landing on a clock this player is not watching. It waits
 			-- in the backpack either way, so a race is not the moment to interrupt for it.
-			Notice.ok("You got a gift", `{extra.from} sent you {if item then item.name else "an item"}`, { icon = item and item.image or IconConfig.GIFT, ambient = true })
+			Notice.ok(NoticeConfig.fill(NoticeConfig.Say.GiftReceived, { who = extra.from, item = if item then item.name else "an item" }), { icon = item and item.image or IconConfig.GIFT, ambient = true })
 			UiSound.play(UiSound.OPEN, 0.5)
 		end
 	end)
@@ -351,11 +348,11 @@ function GiftPickerController:Start()
 	-- time the player can see it.
 	Monetization.OnGiftSent:Connect(function(recipientName, itemName)
 		task.delay(Monetization.promptSettle(), function()
-			Notice.ok("Gift sent", `{itemName} went to {recipientName}`, { icon = IconConfig.GIFT })
+			Notice.ok(NoticeConfig.fill(NoticeConfig.Say.GiftSent, { item = itemName, who = recipientName }), { icon = IconConfig.GIFT })
 		end)
 	end)
 	Monetization.OnGiftReceived:Connect(function(gifterName, _itemType, itemName)
-		Notice.ok("You got a gift", `{gifterName} sent you {itemName}`, { icon = IconConfig.GIFT, ambient = true })
+		Notice.ok(NoticeConfig.fill(NoticeConfig.Say.GiftReceived, { who = gifterName, item = itemName }), { icon = IconConfig.GIFT, ambient = true })
 		UiSound.play(UiSound.OPEN, 0.5)
 	end)
 	-- Only ever "Purchase cancelled" — the player closed the Robux dialog. RED: the gift did not happen,
@@ -363,7 +360,7 @@ function GiftPickerController:Start()
 	Monetization.OnGiftFailed:Connect(function(recipientName, itemName, reason)
 		Log.print(`[GiftPicker] gift of {itemName} to {recipientName} failed: {reason}`)
 		task.delay(Monetization.promptSettle(), function()
-			Notice.fail("Gift cancelled", `Nothing was sent to {recipientName}`, { icon = IconConfig.GIFT })
+			Notice.fail(NoticeConfig.fill(NoticeConfig.Say.GiftCancelled, { who = recipientName }), { icon = IconConfig.GIFT })
 		end)
 	end)
 	-- Unlike the inventory path above, this `reason` IS a sentence written for the player ("X already
@@ -371,7 +368,7 @@ function GiftPickerController:Start()
 	-- them pressing the same dead button.
 	Monetization.OnGiftValidationFailed:Connect(function(itemName, reason)
 		Log.print(`[GiftPicker] can't gift {itemName}: {reason}`)
-		Notice.fail("Can't gift that", reason, { icon = IconConfig.GIFT })
+		Notice.fail(reason or NoticeConfig.Text.CantGiftThat, { icon = IconConfig.GIFT })
 	end)
 end
 

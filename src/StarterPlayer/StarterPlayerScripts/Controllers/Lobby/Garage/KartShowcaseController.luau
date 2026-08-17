@@ -25,6 +25,7 @@ local Players = game:GetService("Players")
 
 local Shared = ReplicatedStorage.Scripts
 local Config = ReplicatedStorage.Config
+local NoticeConfig = require(Config.NoticeConfig)
 local Network = require(Shared.Network)
 local KartConfigs = require(Shared.Kart.Config.KartConfigs)
 local DriverSeat = require(Shared.Kart.Util.DriverSeat)
@@ -52,7 +53,6 @@ local GarageHud = require(script.Parent:WaitForChild("GarageHud"))
 local GarageRefresh = require(script.Parent:WaitForChild("GarageRefresh"))
 local GarageNav = require(script.Parent:WaitForChild("GarageNav"))
 local GarageTiles = require(script.Parent:WaitForChild("GarageTiles"))
-local GarageNew = require(script.Parent:WaitForChild("GarageNew"))
 local Log = require(Shared.Log)
 local GarageActions = require(script.Parent:WaitForChild("GarageActions"))
 local GarageUnlock = require(script.Parent:WaitForChild("GarageUnlock"))
@@ -144,6 +144,40 @@ local function prewarmAbilityArt()
 	end
 	local lp = Players.LocalPlayer
 	RocketLauncher.prewarmWingman(lp and lp.UserId)
+end
+
+-- Move the focus onto a named kart, for a deep link that knows which one it wants. Silent when the id
+-- is nil or names nothing in the roster: the caller's other half (the strip, the skin) is still worth
+-- landing on, on whichever kart the garage opened with.
+local function focusKart(kartId: string?)
+	if not kartId then
+		return
+	end
+	for i, desc in S.roster do
+		if desc.Id == kartId then
+			GarageNav.show(i, true)
+			return
+		end
+	end
+end
+
+-- The two "land selected" halves, applied AFTER their strip is entered: entering one re-syncs the
+-- selection to whatever is equipped, so anything set before this is thrown away.
+local function selectModelSkin(skinId: string?)
+	local kart = S.currentKart()
+	if not (skinId and kart) then
+		return
+	end
+	GarageActions.selectModelSkin(kart.Id, skinId, Data.owns("Karts", kart.Id), Data.owns("ModelSkins", skinId))
+end
+
+local function selectAbilitySkin(skinId: string?)
+	if not skinId then
+		return
+	end
+	AbilitySkins.selected = skinId
+	GarageRefresh.styleTiles()
+	GarageRefresh.refresh()
 end
 
 -- Put a deep-linked spray on the focused kart. The strip previews rather than equips, so this lands
@@ -259,14 +293,6 @@ function KartShowcaseController.Open()
 	-- Before anything reads a roster: awaitResolved sizes the podium ring against it, and the tiles and
 	-- the focus index are both built off it further down.
 	buildRosters()
-	do
-		local n = 0
-		for _ in GarageNew.unseen() do
-			n += 1
-		end
-		Log.printf("[NewDots] ===== GARAGE OPEN ===== %d unseen cosmetic(s); karts=%d abilities=%d",
-			n, #S.roster, #S.abilityRoster)
-	end
 	-- Read BEFORE the GarageState fire below: that is what moves the zone, and after it the answer is
 	-- whatever the showroom itself caused.
 	openedInTraining = PlayerState.isTraining()
@@ -390,17 +416,19 @@ function KartShowcaseController.Open()
 				end
 				if target.tab == "abilitySkins" then
 					GarageNav.enterSub("abilitySkins")
+					selectAbilitySkin(target.skin)
 				end
 			else
 				GarageNav.applyStageUI() -- browse chrome: CUSTOMISE button, rail + tabs hidden
 				GarageNav.setMode("karts")
 				S.index = S.defaultIndex()
-				-- A sprays link's id names a PAINT, not a kart, so it never matches here; it is applied
-				-- below, on whichever kart the garage opened on.
-				if target and target.id and target.tab ~= "sprays" then
+				-- A sprays link's id names a PAINT, not a kart, so it carries the kart separately; every
+				-- other link's id IS the kart.
+				local wantKart = if target then (if target.tab == "sprays" then target.kart else target.id) else nil
+				if wantKart then
 					-- Deep-link to a specific kart (world shop pads) wins over the equipped default.
 					for i, desc in S.roster do
-						if desc.Id == target.id then
+						if desc.Id == wantKart then
 							S.index = i
 							break
 						end
@@ -410,6 +438,9 @@ function KartShowcaseController.Open()
 				if target and target.tab == "sprays" then
 					GarageNav.enterSub("paint")
 					previewSpray(target.id)
+				elseif target and target.tab == "skins" then
+					GarageNav.enterSub("skins")
+					selectModelSkin(target.skin)
 				end
 			end
 			-- The LAST word, and the one the wedge needed: every claim above (the showcase context, the
@@ -436,10 +467,19 @@ end
 --   "abilities"       -- targetId is an ability id
 --   "abilitySkins"    -- targetId is the ability id whose skins strip to open
 --   "sprays"          -- targetId is a PAINT id, previewed on whichever kart is focused
-function KartShowcaseController.OpenTo(tab: string?, targetId: string?)
+--   "skins"           -- targetId is a kart id; extra.skin is the model skin to preview on it
+-- `extra.kart` pins a sprays link to a PARTICULAR kart (the shop knows which one the offer is for);
+-- `extra.skin` is the skin to land selected, applied after the strip is built because entering one
+-- re-syncs the selection to whatever is equipped.
+function KartShowcaseController.OpenTo(tab: string?, targetId: string?, extra: { kart: string?, skin: string? }?)
 	if open then
 		-- Already open: navigate in place, no re-fade.
-		if tab == "abilities" or tab == "abilitySkins" then
+		if tab == "skins" then
+			GarageNav.setStage("customise")
+			focusKart(targetId)
+			GarageNav.enterSub("skins")
+			selectModelSkin(extra and extra.skin)
+		elseif tab == "abilities" or tab == "abilitySkins" then
 			GarageNav.setStage("customise") -- abilities live on the customise-stage rail
 			GarageNav.setMode("abilities")
 			if targetId then
@@ -452,9 +492,11 @@ function KartShowcaseController.OpenTo(tab: string?, targetId: string?)
 			end
 			if tab == "abilitySkins" then
 				GarageNav.enterSub("abilitySkins")
+				selectAbilitySkin(extra and extra.skin)
 			end
 		elseif tab == "sprays" then
 			GarageNav.setStage("customise")
+			focusKart(extra and extra.kart)
 			GarageNav.enterSub("paint")
 			previewSpray(targetId)
 		else
@@ -470,13 +512,39 @@ function KartShowcaseController.OpenTo(tab: string?, targetId: string?)
 		end
 		return
 	end
-	S.card.pendingTarget = { tab = tab, id = targetId }
+	S.card.pendingTarget = { tab = tab, id = targetId, kart = extra and extra.kart, skin = extra and extra.skin }
 	MenuManager.open("Garage") -- closes the other panels first; its setOpen calls Open()
+end
+
+-- Open the garage on ONE item and nothing else: the shop's cards press through here. What the item IS
+-- decides only which door it goes through -- the chrome is stripped the same way for all three
+-- (GarageHud.applyPreviewChrome), and `previewOnly` is cleared by Close.
+-- `parentId` is the thing the item goes ON: the kart for a spray or a kart skin, the ability for an
+-- ability skin. Without it a spray would land on whichever kart happened to be focused.
+function KartShowcaseController.PreviewItem(kind: string, id: string, parentId: string?)
+	S.previewOnly = true
+	-- Applied HERE and not left to the refresh at the end of the trip: every navigation below can
+	-- legitimately no-op (setStage on the stage it is already on, enterSub on the strip it is already
+	-- showing, previewSpray with no kart focused), and a trip that changes nothing runs no refresh -- so
+	-- the second visit to the same item arrived with the whole browsing chrome still up.
+	GarageHud.applyPreviewChrome()
+	if kind == "AbilitySkins" then
+		KartShowcaseController.OpenTo("abilitySkins", parentId, { skin = id })
+	elseif kind == "ModelSkins" then
+		KartShowcaseController.OpenTo("skins", parentId, { skin = id })
+	else
+		KartShowcaseController.OpenTo("sprays", id, { kart = parentId })
+	end
 end
 
 -- onDone fires once the teardown + reveal has finished (the Panels registry waits on it before it
 -- opens the next panel, so nothing rises under our fade).
 function KartShowcaseController.Close(onDone: (() -> ())?)
+	-- The stripped chrome belongs to THIS visit only, and it is cleared ABOVE the bail below: a close
+	-- that finds nothing to tear down still ends the visit, and leaving the flag set there is what sent
+	-- the next ordinary open into a garage with no rail, no tabs and no buttons.
+	S.previewOnly = false
+	GarageHud.applyPreviewChrome() -- puts the frames back now, under the cover, rather than owing it to a later refresh
 	-- `S.card.held` and not `open` alone: a close that lands while Open is still setting up finds the
 	-- intent already false but the room's resources — the camera above all — very much taken. Bailing
 	-- there is what let the next panel open with the showroom camera still on screen.
@@ -617,22 +685,7 @@ function KartShowcaseController:Start()
 	-- Every reason both economy services can send. A refusal with no words used to pass silently, which
 	-- is indistinguishable from a button that does nothing at all — the state a broken equip guard sat in
 	-- unnoticed. Anything not listed still speaks, via the fallback.
-	local REFUSAL = {
-		["not-on-shelf"] = "Not stocked right now. Check back after the restock",
-		-- Reachable on EQUIP now that skins sell without the kart under them: owning the look and not the
-		-- kart is a normal state, and a tap that does nothing has to say which of the two is missing.
-		["need-kart"] = "Buy the kart first to put this skin on it",
-		["need-ability"] = "Unlock the ability first to wear its skin",
-		["not-enough"] = "Not enough Volts",
-		["not-enough-volts"] = "Not enough Volts",
-		["not-for-sale"] = "That one isn't for sale",
-		["not-owned"] = "You don't own that yet",
-		["owned"] = "You already own that",
-		["admin-only"] = "That one isn't obtainable",
-		["unknown"] = "That item no longer exists",
-		["unknown-ability"] = "That ability no longer exists",
-		["no-profile"] = "Still loading your data. Try again",
-	}
+	local REFUSAL = NoticeConfig.Reason.Garage
 	-- Unlisted reasons take the red card's padlock, which is already what "you can't have this" looks like.
 	local REFUSAL_ICON = {
 		["not-on-shelf"] = IconConfig.HOURGLASS,
@@ -659,13 +712,13 @@ function KartShowcaseController:Start()
 		["not-owned"] = flinchBuy,
 	}
 	local function refused(action, id, reason)
-		-- Priced out is the one refusal with somewhere to GO: the price flinches here and the shop opens
-		-- on the Volts packs a beat later. It closes the garage on the way, which is the point -- the
-		-- answer to "you can't afford this" is the shelf that fixes it, not a red card and a dead end.
+		-- Priced out gets its own wording (the price flinches alongside it), not the generic refusal card.
 		if reason == "not-enough" or reason == "not-enough-volts" then
-			RewardNotice.shortOnVolts()
+			-- Sized off the price the buy button is showing: that is the number the press was answering,
+			-- and the refusal only reaches here when the server disagreed with the client's own check.
+			RewardNotice.shortOnVolts(S.buyVolts)
 		else
-			Notice.fail("Can't do that", REFUSAL[reason] or "That didn't go through", { icon = REFUSAL_ICON[reason] })
+			Notice.fail(REFUSAL[reason] or NoticeConfig.Text.GarageRefused, { icon = REFUSAL_ICON[reason] })
 		end
 		local flinch = FLINCH[reason]
 		if flinch then

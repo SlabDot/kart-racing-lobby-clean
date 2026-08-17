@@ -13,8 +13,9 @@
 	readable over a bright map is its outline, not a background.
 
 	AUTHORED where the art exists: ReplicatedStorage.Assets.Templates.PrizePlate is a BillboardGui, and
-	it is cloned per reveal. Only its SIZE and AlwaysOnTop are written here (the plate is a fixed height
-	in studs, so a template authored at any size still lands the same); everything else is the designer's.
+	it is cloned per reveal. Its SIZE, AlwaysOnTop and the two lines' SHARE of it are written here (see
+	`layout`: the plate is a fixed height in studs and the tier line has a loud state, so a template
+	authored at any size still lands the same); the look itself is the designer's.
 
 	ALWAYS ON TOP is not a taste setting, which is why it is not left to the template. The plate hangs
 	PLATE_UP over the prize and the prize fills a PRIZE_SPAN sphere -- the two OVERLAP by design, and the
@@ -63,8 +64,10 @@ local TITLE_STROKE, KIND_STROKE = 6, 3
 -- one you already own, so what you actually got is the Volts). It takes a third of the plate and the
 -- heavy face, and the name gives up the room -- which is the point, since the name is the part you
 -- are not getting.
-local TITLE_Y, KIND_Y, KIND_H = 0.72, 0.74, 0.24
-local LOUD_TITLE_Y, LOUD_KIND_Y, LOUD_KIND_H = 0.66, 0.665, 0.33
+local TITLE_Y, TITLE_H = 0.7, 0.62
+local KIND_Y, KIND_H = 0.7, 0.3
+local LOUD_TITLE_Y, LOUD_TITLE_H = 0.64, 0.5
+local LOUD_KIND_Y, LOUD_KIND_H = 0.645, 0.36
 
 -- THE ENTRANCE. The plate arrives from under the prize with a little weight rather than fading up in
 -- place: the prize has just risen out of the wheel, and a name that materialises where it already is
@@ -118,7 +121,7 @@ local function buildFallback(anchor: BasePart, height: number, loud: boolean?): 
 		BackgroundTransparency = 1,
 		AnchorPoint = Vector2.new(0.5, 1),
 		Position = UDim2.fromScale(0.5, if loud then LOUD_TITLE_Y else TITLE_Y),
-		Size = UDim2.fromScale(1, if loud then 0.5 else 0.62),
+		Size = UDim2.fromScale(1, if loud then LOUD_TITLE_H else TITLE_H),
 		Font = Enum.Font.GothamBlack,
 		TextScaled = true,
 		TextColor3 = Color3.new(1, 1, 1),
@@ -187,6 +190,25 @@ local function tierLine(state: GuiObject): TextLabel?
 	return if label and label:IsA("TextLabel") then label else nil
 end
 
+-- HOW THE TWO LINES SHARE THE PLATE. Written onto the authored art as well as the built-in look,
+-- because the template ships ONE state: without this the tier line keeps whatever share the art gave
+-- it (a fifth of the plate, read from where the wheel landed), and a refund's Volts -- the line the
+-- whole reveal is about when the prize is one you already own -- get the same fifth.
+local function layout(state: GuiObject, loud: boolean?)
+	local title = state:FindFirstChild("Title", true)
+	if title and title:IsA("TextLabel") then
+		title.AnchorPoint = Vector2.new(0.5, 1)
+		title.Position = UDim2.fromScale(0.5, if loud then LOUD_TITLE_Y else TITLE_Y)
+		title.Size = UDim2.fromScale(1, if loud then LOUD_TITLE_H else TITLE_H)
+	end
+	local tier = tierLine(state)
+	if tier then
+		tier.AnchorPoint = Vector2.new(0.5, 0)
+		tier.Position = UDim2.fromScale(0.5, if loud then LOUD_KIND_Y else KIND_Y)
+		tier.Size = UDim2.fromScale(if loud then 1 else 0.9, if loud then LOUD_KIND_H else KIND_H)
+	end
+end
+
 local function fill(state: GuiObject, name: string, sub: string, accent: Color3)
 	-- The item's OWN casing, not shouted: "Blue Flame" is how the paint is named in config and how the
 	-- garage, the toasts and the chat announce all print it, and a plate that alone says "BLUE FLAME"
@@ -233,6 +255,7 @@ function PrizePlate.build(parent: Instance, height: number, name: string, sub: s
 	gui.AlwaysOnTop = true
 	gui.Parent = anchor
 	local state = stateOf(gui, loud)
+	layout(state, loud)
 	fill(state, name, sub, accent)
 	return anchor, { state }
 end

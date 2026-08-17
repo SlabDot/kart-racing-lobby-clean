@@ -8,6 +8,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Network = require(ReplicatedStorage.Scripts.Network)
 local Format = require(ReplicatedStorage.Scripts.Format)
 local CatalogKinds = require(ReplicatedStorage.Config.CatalogKinds)
+local NoticeConfig = require(ReplicatedStorage.Config.NoticeConfig)
 local ItemConfig = require(ReplicatedStorage.Config.ItemConfig)
 local IconConfig = require(ReplicatedStorage.Config.IconConfig)
 
@@ -46,13 +47,17 @@ function QuestsController:Start()
 		-- A LIFETIME step says so. Both tiers arrive on this one remote, and announcing them in the same
 		-- words sent players to the daily block looking for a task that was never there: a ladder row
 		-- shows only its NEXT step, so the one that just completed has already been replaced by a bigger
-		-- number. "Achievement" names the thing that actually happened — the same word the panel section
-		-- carries — and the title carries the target.
-		if data.achievement then
-			Notice.ok(`Achievement: {title}`, rewardLine(data), { icon = IconConfig.QUEST })
-		else
-			Notice.ok(`{title} complete!`, rewardLine(data), { icon = IconConfig.QUEST })
-		end
+		-- number. "achieved" names the thing that actually happened, against the daily block's "complete".
+		-- The reward rides in the same sentence rather than under it: a toast is one message, and the
+		-- payout is the half a player reads it for.
+		local done = NoticeConfig.fill(
+			if data.achievement then NoticeConfig.Say.QuestAchieved else NoticeConfig.Say.QuestDone,
+			{ name = title })
+		local reward = rewardLine(data)
+		local line = if reward ~= ""
+			then NoticeConfig.fill(NoticeConfig.Say.QuestWithReward, { done = done, reward = reward })
+			else done
+		Notice.ok(line, { icon = IconConfig.QUEST })
 	end)
 end
 

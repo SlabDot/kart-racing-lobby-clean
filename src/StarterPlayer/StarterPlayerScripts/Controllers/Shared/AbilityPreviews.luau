@@ -35,6 +35,17 @@ end
 
 local AbilityPreviews = {}
 
+-- Flatten a spawn while the blackout is on, BEFORE it is parented. The watcher can't carry this on its
+-- own: it fires a frame late, by which time a one-shot burst has already gone off in full colour, and
+-- it only ever sees the parents it was handed — a trap parked in the scene's Props folder or a
+-- projectile flown into the workspace never reached it at all. No-op when nothing is locked.
+local function shade(inst: Instance?): Instance?
+	if inst and Blackout.active() then
+		Blackout.paintTree(inst)
+	end
+	return inst
+end
+
 local function anchorCF(kart: Model, name: string?, yoff: number?): CFrame
 	local cf, size = kart:GetBoundingBox()
 	local pos = cf.Position + Vector3.new(0, yoff or 0, 0)
@@ -61,6 +72,7 @@ end
 -- can hand it back to clearShowpiece. Callers that only care whether it played still just test truth.
 local function emitClone(clone: Instance, cf: CFrame, parentTo: Instance, life: number?, scale: number?, id: string?): Instance?
 	local label = clone.Name
+	shade(clone)
 	if parentTo == workspace then
 		parentTo = k.fxParent(id)
 	end
@@ -510,6 +522,7 @@ local function anchorPiece(id: string, kart: Model, vfxName: string, anchorName:
 end
 
 local function scrubModel(m: Instance)
+	shade(m)
 	for _, d in m:GetDescendants() do
 		if d:IsA("BasePart") then
 			d.Anchored = true
@@ -733,6 +746,7 @@ local function spawnGunner(id: string, kart: Model, opts): Model?
 		mcf = mcf - Vector3.new(0, opts.down, 0)
 	end
 	local rig, torso = Mockups.r6Gunner(mcf)
+	shade(rig)
 	for _, d in rig:GetDescendants() do
 		if d:IsA("BasePart") then
 			d.Anchored = true
@@ -1494,14 +1508,41 @@ function AbilityPreviews.skinOf(kart: Model?, id: string): string?
 	return skinOf(kart, id)
 end
 
+-- The ability's own VFX at a POINT, for a caller with no kart and no podium -- the prize wheel, which
+-- opens onto a coin for everything with no prop to hand you. Half the roster is a spell rather than an
+-- object (BlackHole, the Tornado skin over it), and a coin alone never shows what you actually won.
+--
+-- Trimmed to the same idle a resting showpiece wears, so a 79-emitter cast plays as a hint of itself
+-- rather than a full cast going off in the lobby. `parent` owns the rig, which is how the reveal takes
+-- it down with the wheel.
+function AbilityPreviews.playAt(id: string, cf: CFrame, life: number, scale: number?, parent: Instance?, skinId: string?): boolean
+	local folder = (if skinId then Assets.getFolder(id, "VFX", skinId) else nil) or Assets.getFolder(id, "VFX")
+	if not folder then
+		return false
+	end
+	-- ONE effect, not the folder: the whole pack at once is a cast. A skin names its art for itself
+	-- (BlackHole's Tornado ships "Tornado"), hence the first-child fallback.
+	local pick = folder:FindFirstChild(id) or folder:GetChildren()[1]
+	if not pick then
+		return false
+	end
+	-- On top of `PreviewScale`, the art's own showroom size: a pack already tuned for the garage needs
+	-- nothing extra here.
+	local authored = folder:GetAttribute("PreviewScale")
+	local size = (if typeof(authored) == "number" then authored else 1) * (scale or 1)
+	local clone = pick:Clone()
+	trimForIdle(clone)
+	return emitClone(clone, cf, parent or workspace, life, size, id) and true or false
+end
+
 -- SHOWPIECE — the ability's gear worn on the podium kart at REST, so browsing the roster shows what
 -- you get before anything is played. An ability opts in by exporting a `ShowPiece` table:
 --
 --   ShowPiece = { asset = "Models/Balloon", mount = "BackMount", lift = 0.20, ahead = 0.10 },
 --
 -- `asset` resolves through the normal skin chain, so an equipped skin swaps the displayed prop with
--- no extra wiring. `lift`/`ahead`/`clear` are the garagePose fractions. `lockShade` (Color3) replaces
--- the flat black an UNOWNED piece wears, for art dark enough to vanish into it.
+-- no extra wiring. `lift`/`ahead`/`clear` are the garagePose fractions. An UNOWNED piece is flat
+-- black, with no per-ability opt-out: art that vanishes into it is the lock working.
 --
 -- A piece that has to MOVE (hover, spin, pulse) or that needs the kit's spawners can instead supply
 -- `build = function(kart, kit) -> Instance?` and construct its own. The kit is the same one a
@@ -1565,14 +1606,13 @@ function AbilityPreviews.showpiece(id: string, kart: Model?, ctx: any?): boolean
 	if ctx and (ctx :: any).locked then
 		-- The Highlight only covers the piece's SURFACES; its emitters, beams and lights would keep
 		-- glowing in colour through the silhouette, so those are painted out directly.
-		-- `lockShade` is for a piece whose own art is dark: black-on-black shows nothing at all, so it
-		-- picks the flat tone the lock uses instead.
-		local shade = if typeof(piece.lockShade) == "Color3" then piece.lockShade else nil
-		Blackout.paintTree(prop, shade)
+		-- HELD, not painted once: a piece that cycles its own colours (Disco's ball) or finishes building
+		-- a frame later would paint the look straight back in.
+		Blackout.hold(prop)
 		local hl = Instance.new("Highlight")
 		hl.Name = "GarageLockedTint"
 		hl.DepthMode = Enum.HighlightDepthMode.Occluded
-		hl.FillColor = shade or Color3.new(0, 0, 0)
+		hl.FillColor = Color3.new(0, 0, 0)
 		hl.FillTransparency = 0
 		hl.OutlineTransparency = 1
 		hl.Adornee = prop
@@ -1635,14 +1675,26 @@ function AbilityPreviews.play(id: string, kart: Model?, ctx): boolean
 	lastId, lastAt = id, now
 	lastGap = math.max(AbilityPreviews.duration(id, skinOf(kart, id)), RETRIGGER_GAP)
 
-	-- Unowned gear plays its clip as a silhouette (see showpiece): started here, straight after the
-	-- teardown, so the spawn folders hold nothing but this preview's own VFX.
-	if ctx.locked then
-		Blackout.start({ k.fxParent(), MatchScene.localVfxParent() }, k.TAG)
-	end
-
+	-- The selection flash goes on BEFORE the blackout: it adorns the kart, which is one of the roots
+	-- below, and a blacked-out one would darken the (owned) kart for its whole fade.
 	local color = ctx.color or Color3.fromRGB(120, 170, 255)
 	k.highlight(kart, color)
+
+	-- Unowned gear plays its clip as a silhouette (see showpiece): started here, straight after the
+	-- teardown, so the spawn folders hold nothing but this preview's own VFX.
+	-- The roots are every parent a preview spawn can land in: the preview's own FX folder, the scene's
+	-- VFX folder (Assets.burstVFX / Util.VFX), its PROPS folder (traps, decoys, BEWARE's rig), and the
+	-- KART -- auras, mounted props and hand props parent onto it rather than into a folder, and the ones
+	-- whose lifetime the caller owns never carry the tag. Only what arrives from here on is touched, so
+	-- the kart's own bodywork is left alone.
+	if ctx.locked then
+		Blackout.start({
+			k.fxParent(),
+			MatchScene.localVfxParent(),
+			MatchScene.localPropsParent(),
+			kart,
+		}, k.TAG)
+	end
 
 	local skinId = skinOf(kart, id)
 

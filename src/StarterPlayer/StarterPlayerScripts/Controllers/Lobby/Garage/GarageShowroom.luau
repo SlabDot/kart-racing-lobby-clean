@@ -532,18 +532,26 @@ local LOCKED_FILL = Color3.fromRGB(0, 0, 0)
 -- all in silhouette, so an unowned one previews in full colour on the kart you own. "Default" is the
 -- kart's own look, so it is always yours.
 -- Lazy: GarageStock reaches back here through GarageState, so a top-level require closes that loop.
-local function offered(kind: string, id: string?): boolean
-	return require(script.Parent:WaitForChild("GarageStock")).offered(kind, id)
+local function stock(): any
+	return require(script.Parent:WaitForChild("GarageStock"))
 end
 
 function GarageShowroom.lockedFor(kartId: string, modelSkinId: string?): boolean
-	-- ...unless a shelf is carrying it right now. The silhouette is for what you cannot get today; what
-	-- the garage is actually SELLING this cycle is meant to be looked at, so it stands there in full.
-	if Data.ownedKartSet()[kartId] ~= true and not offered("Karts", kartId) then
+	-- ON THE HOURLY SHELF WINS OVER EVERYTHING BELOW. The shop's cards deep-link into this room to SHOW
+	-- a skin, and a skin renders the whole body -- so whether the kart underneath is owned decides
+	-- nothing about what is on screen. Silhouetting it here is how a player pressed a picture of a skin
+	-- and arrived at a black shape. `offered` is not the question: it also asks whether they may buy it,
+	-- which the parent-owned rule can refuse for something they are only looking at.
+	if stock().skinOnShelf("ModelSkins", modelSkinId) then
+		return false
+	end
+	-- ...and the same exception for the kart itself. The silhouette is for what you cannot get today;
+	-- what the garage is actually SELLING this cycle is meant to be looked at, so it stands there in full.
+	if Data.ownedKartSet()[kartId] ~= true and not stock().offered("Karts", kartId) then
 		return true
 	end
 	return modelSkinId ~= nil and modelSkinId ~= "Default" and not Data.ownsModelSkin(modelSkinId)
-		and not offered("ModelSkins", modelSkinId)
+		and not stock().offered("ModelSkins", modelSkinId)
 end
 local function applyShadow(model: Model)
 	for _, d in model:GetDescendants() do

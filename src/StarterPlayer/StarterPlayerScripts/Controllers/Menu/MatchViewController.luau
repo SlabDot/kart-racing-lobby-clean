@@ -21,6 +21,7 @@ local Workspace = game:GetService("Workspace")
 local Shared = ReplicatedStorage:WaitForChild("Scripts")
 local Network = require(Shared:WaitForChild("Network"))
 local Enums = require(Shared:WaitForChild("Enums"))
+local MatchScene = require(Shared:WaitForChild("MatchScene"))
 local Log = require(Shared:WaitForChild("Log"))
 
 local Scripts = script.Parent.Parent:WaitForChild("Shared")
@@ -70,6 +71,16 @@ local MAP_STREAM_TIMEOUT = 10
 local ORBIT_ARC = math.rad(18) -- total sweep, centred on the server's pose
 local ORBIT_HIGH, ORBIT_LOW = 1.08, 0.94 -- height multipliers at the two ends of the arc
 local ORBIT_FALLBACK_TIME = 20 -- when the phase ships no duration
+-- YOUR OWN KART is what Selection actually frames, whenever it has spawned: a slow full circle around
+-- it, close in and slightly above. You are picking YOUR loadout, so the thing on screen should be the
+-- kart the loadout goes on -- the wide grid shot spent the phase looking at other people's karts (and
+-- at whoever happened to be parked in front of yours), which is not a decision you can make anything
+-- from. The two orbits below are the fallbacks, in order: the grid arc, then a sway in place.
+local OWN_RADIUS = 21
+local OWN_HEIGHT = 7.5
+local OWN_YAW_RATE = math.rad(13) -- a lap of the kart in ~28s: it must read as drifting, not spinning
+local OWN_AIM_LIFT = 2.5 -- aim at the driver's head height, not at the floor pan
+
 -- Fallback when there's no grid centre to arc around: the old gentle sway in place.
 local SWAY_DEG = 4
 local SWAY_RATE = 0.5
@@ -84,6 +95,9 @@ local anchor: CFrame? = nil
 local skyBase: Vector3? = nil
 type Orbit = { centre: Vector3, radius: number, height: number, yaw: number, past: number, dur: number }
 local orbit: Orbit? = nil
+-- Where the own-kart circle started, so it picks up from the camera's current angle instead of
+-- snapping to a fixed side. nil = not started (or the kart went away).
+local ownYaw: number? = nil
 -- Bumped on every phase event so a pending "wait for the map, then swing onto it" task from a
 -- stale Selection cancels itself instead of yanking the camera during the next phase.
 local selectionToken = 0
@@ -149,11 +163,99 @@ local function orbitDesired(t: number): CFrame
 	return CFrame.lookAt(eye, o.centre - dir * o.past)
 end
 
+-- The kart is spawned on the grid at Selection, but not necessarily by the frame this view opens, so
+-- it is looked up every frame rather than captured: it simply takes over from the grid arc the moment
+-- it exists.
+local function ownKartPivot(): CFrame?
+	local kart = MatchScene.findByOwner(player.UserId)
+	return if kart and kart.Parent then kart:GetPivot() else nil
+end
+
+local function ownDesired(t: number, pivot: CFrame): CFrame
+	local centre = pivot.Position + Vector3.new(0, OWN_AIM_LIFT, 0)
+	-- Starts from wherever the camera already was, so picking the kart up out of the grid shot is a
+	-- continuation of that drift rather than a swing to a fixed side of the kart.
+	if not ownYaw then
+		local c = camera()
+		local flat = if c then Vector3.new(c.CFrame.Position.X - centre.X, 0, c.CFrame.Position.Z - centre.Z) else Vector3.zero
+		-- Minus the elapsed sweep, or a kart that spawns ten seconds in starts its orbit ten seconds
+		-- around from where the camera is standing.
+		ownYaw = (if flat.Magnitude > 1 then math.atan2(flat.X, flat.Z) else 0) - t * OWN_YAW_RATE
+	end
+	local yaw = (ownYaw :: number) + t * OWN_YAW_RATE
+	local dir = Vector3.new(math.sin(yaw), 0, math.cos(yaw))
+	return CFrame.lookAt(centre + dir * OWN_RADIUS + Vector3.new(0, OWN_HEIGHT, 0), centre)
+end
+
 local function spawnDesired(t: number): CFrame
+	local pivot = ownKartPivot()
+	if pivot then
+		return ownDesired(t, pivot)
+	end
+	ownYaw = nil -- the kart went away; the next one re-enters from wherever the camera is then
 	if orbit then
 		return orbitDesired(t)
 	end
 	return (anchor :: CFrame) * CFrame.Angles(0, math.rad(SWAY_DEG) * math.sin(t * SWAY_RATE), 0)
+end
+
+-- A Highlight rim is drawn after the post-process pass, so it stays razor sharp over a blurred world:
+-- every kart on the grid ends up wearing a hard outline on a soft image. They are muted for the length
+-- of this view and put back exactly as they were at the handoff into the race.
+local hlStash: { [Highlight]: boolean } = (setmetatable({}, { __mode = "k" }) :: any)
+local hlConns: { [Model]: RBXScriptConnection } = {}
+local hlStop: (() -> ())? = nil
+
+local function muteHighlight(h: Highlight)
+	if hlStash[h] == nil then
+		hlStash[h] = h.Enabled
+	end
+	h.Enabled = false
+end
+
+local function muteKart(kart: Model)
+	for _, d in kart:GetDescendants() do
+		if d:IsA("Highlight") then
+			muteHighlight(d)
+		end
+	end
+	if not hlConns[kart] then
+		hlConns[kart] = kart.DescendantAdded:Connect(function(d)
+			if d:IsA("Highlight") then
+				muteHighlight(d)
+			end
+		end)
+	end
+end
+
+local function unwatchKart(kart: Model)
+	local c = hlConns[kart]
+	if c then
+		c:Disconnect()
+		hlConns[kart] = nil
+	end
+end
+
+local function setHighlightsMuted(muted: boolean)
+	if muted then
+		if not hlStop then
+			hlStop = MatchScene.observeKarts(muteKart, unwatchKart)
+		end
+		return
+	end
+	if hlStop then
+		hlStop()
+		hlStop = nil
+	end
+	for kart in hlConns do
+		unwatchKart(kart)
+	end
+	for h, was in hlStash do
+		if h.Parent then
+			h.Enabled = was
+		end
+	end
+	table.clear(hlStash)
 end
 
 local function enter(nextMode: string, nextAnchor: CFrame?, centre: Vector3?, dur: number?)
@@ -163,6 +265,7 @@ local function enter(nextMode: string, nextAnchor: CFrame?, centre: Vector3?, du
 		CameraKit.claim(CAM_OWNER)
 		CameraKit.push()
 		Blur.show(BLUR_SIZE)
+		setHighlightsMuted(true)
 		active = true
 		startedAt = os.clock()
 	end
@@ -192,8 +295,10 @@ local function leave()
 	mode = nil
 	anchor = nil
 	orbit = nil
+	ownYaw = nil
 	skyBase = nil
 	setHold(false)
+	setHighlightsMuted(false)
 	Blur.hide()
 	CameraKit.pop()
 	CameraKit.unclaim(CAM_OWNER)
@@ -210,11 +315,18 @@ local function handoff()
 	mode = nil
 	anchor = nil
 	orbit = nil
+	ownYaw = nil
 	skyBase = nil
 	setHold(false)
 	-- Ramp it out rather than cutting: the picker is sinking away over the grid at the same moment, and
 	-- the world sharpening into the race is the transition.
 	Blur.hide(BLUR_FADE_OUT)
+	-- The rims come back with the last of the blur, not ahead of it.
+	task.delay(BLUR_FADE_OUT, function()
+		if not active then
+			setHighlightsMuted(false)
+		end
+	end)
 	CameraKit.drop()
 	-- The kart camera takes over from here, but on a slow client the kart can be seconds from binding
 	-- (identity replication + a Body that's still streaming). Hold the watchdog off long enough to

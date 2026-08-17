@@ -23,6 +23,7 @@ local RunService = game:GetService("RunService")
 
 local Shared = ReplicatedStorage.Scripts
 local Config = ReplicatedStorage.Config
+local NoticeConfig = require(Config.NoticeConfig)
 local Network = require(Shared.Network)
 local Format = require(Shared.Format)
 local AbilityConfigs = require(Shared.Abilities)
@@ -87,13 +88,7 @@ local BODY_BASE = "BodyBaseColor"
 
 -- Why the server refused, in words. A repaint alone made a refusal look like a success minus the
 -- balance change.
-local REFUSAL = {
-	["not-enough-volts"] = "Not enough Volts",
-	["already-owned"] = "You already own that ability",
-	["not-on-shelf"] = "The shelf just changed. Take another look",
-	["no-profile"] = "Still loading your data",
-	["unavailable"] = "That ability isn't for sale",
-}
+local REFUSAL = NoticeConfig.Reason.Stock
 
 local panel: Frame?
 local scroll: ScrollingFrame?
@@ -395,7 +390,7 @@ local function paintCard(offer: any)
 	if robux and robux:IsA("GuiObject") then
 		robux.Visible = not owned and price ~= nil and not giftTo
 		if price then
-			setLabel(robux:FindFirstChild("Price"), Money.robux(price))
+			setLabel(robux:FindFirstChild("Price"), Money.robuxSpaced(price))
 		end
 	end
 	-- A gift is a Robux purchase of the SAME product the buy button uses, so it lives and dies with the
@@ -406,7 +401,7 @@ local function paintCard(offer: any)
 	if gift and gift:IsA("GuiObject") then
 		gift.Visible = price ~= nil
 		if giftTo and price then
-			setLabel(gift:FindFirstChild("Price"), Money.robux(price))
+			setLabel(gift:FindFirstChild("Price"), Money.robuxSpaced(price))
 		end
 	end
 
@@ -645,7 +640,7 @@ local function build(ordered: { any })
 				Telemetry.step("Purchase", "ItemViewed", { itemId = abilityId })
 				if GarageData.coins() < now.volts then
 					UiSound.play(DENY_CUE, 0.35, 0.9)
-					return RewardNotice.shortOnVolts()
+					return RewardNotice.shortOnVolts(now.volts)
 				end
 				UiSound.play(UiSound.TICK, 0.3, 1.35)
 				Network:FireServer("StockBuyRequest", now.slot)
@@ -914,7 +909,7 @@ function StockShopController.OpenForGift(userId: number, name: string)
 				return
 			end
 		end
-		Notice.fail("Nothing to send", `{name} already owns every ability`, { icon = IconConfig.GIFT })
+		Notice.fail(NoticeConfig.fill(NoticeConfig.Say.OwnsEverything, { who = name }), { icon = IconConfig.GIFT })
 		MenuManager.close("StockShop")
 	end)
 	if StockShopController.IsOpen() then
@@ -1131,9 +1126,10 @@ function StockShopController:Start()
 			-- below triggers once the profile lands.
 			UiSound.play(BUY_CUE, 0.55)
 		elseif reason == "not-enough-volts" then
-			RewardNotice.shortOnVolts()
+			local offer = live[abilityId]
+			RewardNotice.shortOnVolts(offer and offer.volts)
 		else
-			Notice.fail("Purchase failed", REFUSAL[reason], { icon = IconConfig.ABILITY })
+			Notice.fail(REFUSAL[reason] or NoticeConfig.Text.PurchaseFailed, { icon = IconConfig.ABILITY })
 			UiSound.play(DENY_CUE, 0.35, 0.9)
 			warn(`[StockShop] {tostring(abilityId)} refused: {tostring(reason)}`)
 		end

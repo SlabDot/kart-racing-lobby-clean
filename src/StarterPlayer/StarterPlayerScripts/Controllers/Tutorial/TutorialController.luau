@@ -11,7 +11,7 @@
 	  COMBO       two keys held together (the machinery is there; no lesson currently sends one).
 
 	THREE DEVICES, ONE ROW. A key cue is drawn by whichever channel can be honest on this device:
-	Tutorial/CueCard (the authored TutorialUI.Cue panel) on a keyboard, Shared/KeyHint on a pad — where
+	Tutorial/CueCard (the authored MatchUI.Cue panel) on a keyboard, Shared/KeyHint on a pad — where
 	a cap has to wear the engine's own button artwork, since "R2" names a DualSense trigger and nothing
 	on an Xbox pad — and on touch a Pointer sat on the on-screen control, because a phone has no key to
 	draw. Combos go straight to KeyHint, the only channel that can draw two keys at once.

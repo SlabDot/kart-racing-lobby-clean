@@ -365,11 +365,11 @@ TutorialConfig.Cues = {
 	--
 	-- The duration is a SAFETY CAP: it holds through the countdown and the GO cue below retires it.
 	{ id = "launch", trigger = "grid", once = true, duration = 30,
-		actions = { "throttle" }, text = "to move forward" },
+		actions = { "throttle" }, text = "to drive forward" },
 	-- Same single key at GO, with a short timer — the row does not change, it just stops. This is what
 	-- takes the grid cue down; without it the safety cap above would leave the cap up for half a lap.
 	{ id = "launchGo", trigger = "go", once = true, duration = 2, actions = { "throttle" },
-		text = "to move forward" },
+		text = "to drive forward" },
 	-- A player who has STOPPED has one problem and it is not the one the lesson plan is on. Shown
 	-- whatever else is happening, because nothing else matters until they are moving again.
 	{ id = "stopped", trigger = "stopped", once = false, duration = 6, action = "throttle",

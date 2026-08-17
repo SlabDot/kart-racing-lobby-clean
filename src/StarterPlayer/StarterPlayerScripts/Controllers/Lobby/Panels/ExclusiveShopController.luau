@@ -16,8 +16,10 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 
 local ShopConfig = require(ReplicatedStorage.Config.ShopConfig)
+local NoticeConfig = require(ReplicatedStorage.Config.NoticeConfig)
 local IconConfig = require(ReplicatedStorage.Config.IconConfig)
 local PolicyConfig = require(ReplicatedStorage.Config.PolicyConfig)
+local ItemShopConfig = require(ReplicatedStorage.Config.ItemShopConfig)
 local Network = require(ReplicatedStorage.Scripts.Network)
 
 local Controllers = script:FindFirstAncestor("Controllers")
@@ -339,20 +341,34 @@ local function stopGlows()
 	table.clear(glowStops)
 end
 
+-- Sections whose `Glow` is NOT a glow and must never be scaled. This sweep breathes anything named
+-- Glow anywhere on the page, so a card whose art uses the name for something else has to say so here
+-- -- there is nothing at the card's own end that can opt out of a descendant walk.
+--   Volts   -- a full-card wash, not a halo behind an item; breathing it reads as the row flickering.
+--   Bundle  -- the card's own silhouette one size up, sitting behind it, so only a thin ring shows.
+--             Pulsing it just thickens and thins that ring.
+local STILL_GLOWS = { "Volts", BUNDLE_SECTION }
+
+local function glowIsStill(node: Instance): boolean
+	for _, name in STILL_GLOWS do
+		local section = sections[name]
+		if section and node:IsDescendantOf(section) then
+			return true
+		end
+	end
+	return false
+end
+
 -- pulse() runs a loop per node, so the whole set is started on open and dropped on close: leaving them
 -- running would stack another set on every open.
---
--- The Volt packs sit this out: their Glow is a full-card wash rather than a halo behind an item, so
--- breathing it reads as the row flickering instead of as five cards catching the light.
 local function startGlows()
 	stopGlows()
 	local scroll = body
 	if not scroll then
 		return
 	end
-	local still = sections.Volts
 	for _, d in scroll:GetDescendants() do
-		if d:IsA("ImageLabel") and d.Name == "Glow" and not (still and d:IsDescendantOf(still)) then
+		if d:IsA("ImageLabel") and d.Name == "Glow" and not glowIsStill(d) then
 			table.insert(glowStops, UIAnim.pulse(d, GLOW_PULSE, GLOW_PERIOD))
 		end
 	end
@@ -973,14 +989,9 @@ function ExclusiveShopController:Init()
 			end
 		end
 		if sections.Wheels then
-			-- The crate previews deep-link into the garage on their own; Volts is the one drop with no
-			-- home out there, so it comes back to the packs further down this same page.
-			ShopWheels.bind(sections.Wheels, {
-				toVolts = function()
-					selectTab("Volts")
-				end,
-				armReturn = ExclusiveShopController.armReturn,
-			})
+			-- No hooks: the drop pips are a readout of what is inside the wheel and lead nowhere, so
+			-- there is no jump for this page to answer for.
+			ShopWheels.bind(sections.Wheels)
 		end
 		if sections[BUNDLE_SECTION] then
 			ShopBundles.bind(sections[BUNDLE_SECTION])
@@ -1164,13 +1175,15 @@ function ExclusiveShopController:Start()
 			ShopAudio.denied()
 			-- Its own toast, not "Can't buy <thing>": the answer is about the account, not the item, and
 			-- naming the crate reads as "try a different one".
-			Notice.fail(PolicyConfig.REFUSAL_TITLE, PolicyConfig.REFUSAL_BODY, { icon = IconConfig.LOCK })
+			Notice.fail(NoticeConfig.Text.PolicyBlocked, { icon = IconConfig.LOCK })
 		elseif reason == "not-enough-volts" then
 			ShopAudio.denied()
-			RewardNotice.shortOnVolts() -- and down the page to the packs
+			-- The bulk TOTAL, which is what the press would have been charged and so what a pack has to
+			-- cover: three wheels are discounted, and sizing off one of them offers a pack that is short.
+			RewardNotice.shortOnVolts(ItemShopConfig.totalCostOf(itemId, tonumber(qty)))
 		else
 			ShopAudio.denied()
-			Notice.fail("Can't buy", label, { icon = IconConfig.CRATE })
+			Notice.fail(NoticeConfig.fill(NoticeConfig.Say.CantBuyItem, { name = label }), { icon = IconConfig.CRATE })
 		end
 	end)
 end

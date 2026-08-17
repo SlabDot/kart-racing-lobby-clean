@@ -13,6 +13,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Shared = ReplicatedStorage.Scripts
 local Config = ReplicatedStorage.Config
+local NoticeConfig = require(Config.NoticeConfig)
 local Network = require(Shared.Network)
 local IconConfig = require(Config.IconConfig)
 local ItemConfig = require(Config.ItemConfig)
@@ -210,7 +211,7 @@ function BackpackController.OpenForGift(userId: number, name: string)
 	end
 	if #entries() == 0 then
 		giftTo = nil
-		Notice.fail("Nothing to gift yet", "Crates, consumables and materials can be sent", { icon = IconConfig.GIFT })
+		Notice.fail(NoticeConfig.Text.NothingToGift, { icon = IconConfig.GIFT })
 		return
 	end
 	if BackpackController.IsOpen() then

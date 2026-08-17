@@ -1,9 +1,13 @@
 --!strict
 --@title: LobbyGuideController
 --[[@description:
-	Draws the arrow beam for whichever lobby beat the server put on the player (the LobbyGuide
-	attribute, written by Services/Round/Tutorial/LobbyGuideService): chevrons running from the player
-	to Armin's shelf ring, then to the nearest queue pad.
+	Draws whichever lobby beat the server put on the player (the LobbyGuide attribute, written by
+	Services/Round/Tutorial/LobbyGuideService): chevrons running from the player to Armin's shelf
+	ring, then the click icon on the HUD's PLAY button.
+
+	TWO KINDS OF BEAT, and the step says which. A WORLD beat (`landmark`) is the beam below. A UI beat
+	(`ui`) is a button on a screen the player is already looking at, so it draws no beam at all -- the
+	icon goes on the node itself, the way the shelf's own card is pointed at once the wall is open.
 
 	ONE STRAIGHT BEAM, deliberately. It points at the thing; it does not walk you there. A
 	PathfindingService version of this existed and was worse -- a route is a chain of beams, every
@@ -23,11 +27,13 @@ local Workspace = game:GetService("Workspace")
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 -- By path, not Import(): the Step type below is read off this module, and Import() hands back `any`.
 local LobbyGuideConfig = require(game:GetService("ReplicatedStorage").Config:WaitForChild("LobbyGuideConfig"))
+local NoticeConfig = Import("Config/NoticeConfig")
 local Notice = Import("Notice")
 local Network = Import("Scripts/Network")
 local IconConfig = Import("Config/IconConfig")
 local Pointer = Import("Pointer")
 local MenuManager = Import("MenuManager")
+local UI = Import("UI")
 local GarageData = Import("GarageData")
 local DataController = Import("DataController")
 local Log = Import("Scripts/Log")
@@ -51,6 +57,9 @@ local stopAttention: (() -> ())? = nil
 -- The item the live beat sent them to buy, HELD past the beat itself: the server advances to the queue
 -- step the moment they own it, and the player is still standing in front of the open wall.
 local shopItem: string? = nil
+-- ...and the menu it lives in, held for the same reason. Asked whether the shelf is still up: the
+-- panel's own Visible outlives its close animation, and MenuManager flips on the press.
+local shopMenu: string? = nil
 local closingAt: number? = nil
 -- THE HOLD. `lockedAt` is when it started (LobbyGuideConfig.LockSeconds is measured off it) and
 -- `lockSpent` is set when that ran out, so a beat that has already been let go is never re-locked.
@@ -68,11 +77,36 @@ local function rootPart(): BasePart?
 	return character and character:FindFirstChild("HumanoidRootPart") :: BasePart?
 end
 
+local function liveStepDef(): LobbyGuideConfig.Step?
+	return if liveStep then LobbyGuideConfig.stepById(liveStep) else nil
+end
+
+-- A UI BEAT HAS NO BEAM. "Press Play" is a button on the HUD, not a place in the lobby, so the icon
+-- goes straight on it and nothing is drawn in the world. `Main` where the art wraps a hit target in a
+-- frame (the lobby PLAY plate does), and nil while the screen is hidden -- the button is blanked under
+-- the results screen, and an icon parked on it there points at nothing.
+local function resolveUiNode(step: LobbyGuideConfig.Step): GuiObject?
+	local ui = step.ui
+	if not ui then
+		return nil
+	end
+	local screen = UI.get(ui.screen)
+	local found = screen and screen:FindFirstChild(ui.node, true)
+	if not found then
+		return nil
+	end
+	if not (found:IsA("GuiObject") and found.Visible) then
+		return nil
+	end
+	local main = found:FindFirstChild("Main")
+	return if main and main:IsA("GuiObject") and main.Visible then main else found
+end
+
 -- The part to aim at: the CLOSEST descendant carrying the step's part name, because a landmark like
 -- "QUEUE 1" is a folder of eight stations and the useful one is the one they are standing nearest.
 -- Returns nil while the lobby chunk is still streaming in.
 local function resolveTarget(step: LobbyGuideConfig.Step, root: BasePart): BasePart?
-	local landmark = Workspace:FindFirstChild(step.landmark, true)
+	local landmark = if step.landmark then Workspace:FindFirstChild(step.landmark, true) else nil
 	if not landmark then
 		return nil
 	end
@@ -123,7 +157,7 @@ local function refused(what: string?)
 		return
 	end
 	lastRefusalAt = os.clock()
-	Notice.fail(LobbyGuideConfig.HoldTitle, LobbyGuideConfig.HoldBody, { icon = IconConfig.FLAG })
+	Notice.fail(NoticeConfig.Text.TutorialFirst, { icon = IconConfig.FLAG })
 	Log.printf("[LobbyGuide] refused %s: a beat is still live", tostring(what))
 end
 
@@ -135,8 +169,19 @@ local function holdMenus(on: boolean)
 		MenuManager.setOpenGuard(nil)
 		return
 	end
+	-- The live beat's own menu, read at call time rather than captured: the guard outlives the step
+	-- that raised it, and the shelf and the picker are unlocked by different beats.
 	MenuManager.setOpenGuard(function(id: string): boolean
-		if LobbyGuideConfig.AllowedMenus[id] then
+		local step = liveStepDef()
+		if step and step.allowMenu == id then
+			-- THE BEAT ANSWERS THE PANEL ITSELF where it names a mode: pressing PLAY on a first race
+			-- queues it outright rather than handing a player who has raced once a wall of nine modes.
+			-- Done in the guard, not on the button, because it is the only door every way in goes
+			-- through -- the press, and the pad's ButtonX, which opens the picker directly.
+			if step.queueMode then
+				Import("PlayMenuController").Queue(step.queueMode)
+				return false
+			end
 			return true
 		end
 		refused(id)
@@ -216,7 +261,7 @@ local function expireLock()
 	setLock(false)
 	Log.printf("[LobbyGuide] purchase hold timed out after %ds; letting the player go",
 		LobbyGuideConfig.LockSeconds)
-	Notice.ok("Take your time", "Come back to the shop whenever", { icon = IconConfig.SHOP })
+	Notice.ok(NoticeConfig.Text.ShopAlwaysOpen, { icon = IconConfig.SHOP })
 end
 
 -- THE BEAM ENDS AT THE SHELF; the click icon carries it the rest of the way. Once the wall is open the
@@ -226,13 +271,22 @@ end
 -- Pointer is a SINGLETON shared with the ability picker and the tutorial's touch cues. Every icon this
 -- raises is taken down through its own stop(), so the pulse can never outlive the beat that asked for
 -- it; a system that took the icon over meanwhile re-points it on its own sweep.
-local function updateShopPointer()
-	local step = liveStep and LobbyGuideConfig.stepById(liveStep)
+local function updatePointer()
+	local step = liveStepDef()
 	local liveItem = step and step.shopItem
+	if liveItem then
+		shopMenu = step and step.allowMenu
+	end
 	-- Lazily: the ability wall is a lobby panel that loads well after this controller, and requiring it
 	-- at the top would pull the whole shop into this module's boot.
 	local StockShop = if liveItem or shopItem then Import("StockShopController") else nil
-	local open = StockShop ~= nil and StockShop.IsOpen()
+	-- BOTH, because the two disagree for a beat at each end of a close: the panel stays Visible through
+	-- its exit animation while MenuManager flips on the press itself. Waiting on Visible alone left the
+	-- click icon sitting on the X for a second after it was clicked, which reads as a button that did
+	-- not take -- and the player presses it again.
+	local open = StockShop ~= nil
+		and StockShop.IsOpen()
+		and (shopMenu == nil or MenuManager.isOpen(shopMenu))
 	if not open then
 		shopItem, closingAt = liveItem, nil
 	else
@@ -241,6 +295,9 @@ local function updateShopPointer()
 
 	local node: GuiObject? = nil
 	local item = shopItem
+	-- Spotlight the SHELF's card and nothing else: dimming the lobby around the PLAY button would put
+	-- a full-screen wash over a world the player can walk around in.
+	local inShelf = open and item ~= nil
 	-- The hold is exactly "the guided shelf is open and the thing is not bought yet". Both halves are
 	-- already computed here, so it can never disagree with what the icon is pointing at.
 	setLock(open and item ~= nil and not GarageData.owns("Abilities", item))
@@ -259,6 +316,11 @@ local function updateShopPointer()
 			node = StockShop.reveal(item)
 		end
 	end
+	-- A UI beat, once nothing louder wants the icon. Dropped while ANY menu is up: the picker opens
+	-- over the button, and an icon still tapping away underneath it is pointing through a panel.
+	if not node and step and step.ui and not MenuManager.anyOpen() then
+		node = resolveUiNode(step)
+	end
 	if node and node == pointedNode and Pointer.isOn(node) then
 		return
 	end
@@ -267,9 +329,9 @@ local function updateShopPointer()
 		stopAttention, pointedNode = nil, nil
 	end
 	if node then
-		-- Spotlit: the wall is twenty cards and a first-timer has no way to tell which one the beat
-		-- meant. Legal here where it is not in a race -- the player is stood still in a menu.
-		stopAttention = Pointer.attention(node, { spotlight = true })
+		-- Spotlit in the shelf, where the wall is twenty cards and a first-timer has no way to tell
+		-- which one the beat meant. Legal there because they are stood still in a menu.
+		stopAttention = Pointer.attention(node, { spotlight = inShelf })
 		pointedNode = node
 	end
 end
@@ -348,8 +410,9 @@ local function ensureLoop()
 	task.spawn(function()
 		while liveStep do
 			local root = rootPart()
-			local step = liveStep and LobbyGuideConfig.stepById(liveStep)
-			if root and step then
+			local step = liveStepDef()
+			-- A UI beat draws no beam; refresh() already took the previous beat's down.
+			if root and step and not step.ui then
 				local target = resolveTarget(step, root)
 				local stale = beam == nil
 					or (liveTarget ~= nil and liveTarget.Parent == nil)
@@ -360,14 +423,14 @@ local function ensureLoop()
 			end
 			-- Here as well as off MenuManager: the wall rebuilds its cards on a shelf rotation, so the
 			-- node the icon is parked on can be destroyed under it while the panel stays open.
-			updateShopPointer()
+			updatePointer()
 			expireLock()
 			task.wait(RECHECK)
 		end
 		looping = false
 		liveTarget = nil
 		clearVisuals()
-		updateShopPointer()
+		updatePointer()
 	end)
 end
 
@@ -378,7 +441,7 @@ local function refresh()
 		-- Dropped with the beat, which the server also clears whenever the player is not lobby-side --
 		-- so a race or the garage lifts this on its own rather than needing to know about it.
 		holdMenus(false)
-		updateShopPointer()
+		updatePointer()
 		return
 	end
 	holdMenus(true)
@@ -391,7 +454,7 @@ local function refresh()
 		liveStep = stepId
 		liveTarget = nil
 		clearVisuals()
-		Notice.ok("Follow the arrows", step.label, { icon = if step.shopItem then IconConfig.SHOP else IconConfig.FLAG, ambient = true })
+		Notice.ok(step.label, { icon = if step.shopItem then IconConfig.SHOP else IconConfig.FLAG, ambient = true })
 	end
 	ensureLoop()
 end
@@ -409,11 +472,11 @@ function LobbyGuideController:Start()
 	-- Immediate, where the loop below is only the safety net: the icon has to be on the card by the
 	-- time the open animation settles, not up to a second later.
 	MenuManager.observe(function()
-		updateShopPointer()
+		updatePointer()
 	end)
 	-- Same reason: the icon has to leave the card the instant the purchase lands, not on the next sweep.
 	DataController:OnReady(function()
-		DataController:OnChange("OwnedAbilities", updateShopPointer)
+		DataController:OnChange("OwnedAbilities", updatePointer)
 	end)
 	player.CharacterAdded:Connect(function()
 		task.wait(0.5)

@@ -52,15 +52,15 @@ return {
 			-- ⚠ "Cartoon Jump Boing" in the dump carries the SAME id as "TNT Explosion"
 			-- (122187423860473) — almost certainly a copy-paste slip. Swap in the real
 			-- boing id when you have it.
-			Boing = { id = "rbxassetid://121239947807350", volume = 0.5 },
+			Boing = { id = "rbxassetid://121239947807350", volume = 0.3 },
 		},
 		Rocket = {
 			Launch = { id = "rbxassetid://134234282750006", volume = 0.7 }, -- "RPG Launch"
 			Boom = { id = "rbxassetid://96662759315985", volume = 1.0 }, -- "RPG Impact"
 		},
 		BalloonBoost = {
-			Liftoff = { id = "rbxassetid://94819162884405", volume = 0.7 }, -- "Balloon Inflate" -- assumed
-			Pop = { id = "rbxassetid://106443240427474", volume = 0.6 },
+			Liftoff = { id = "rbxassetid://94819162884405", volume = 0.35 }, -- "Balloon Inflate" -- assumed
+			Pop = { id = "rbxassetid://106443240427474", volume = 0.3 },
 		},
 		Shockwave = {
 			Boom = { id = "rbxassetid://76684529375710", volume = 1.0 },
@@ -82,8 +82,8 @@ return {
 		},
 		NitroBoost = {
 			-- Ability kick; the kart's sustained boost loop (BoostAudio) layers on top.
-			Turbo = { id = "rbxassetid://72099079273730", volume = 0.9 },
-			["Turbo Fizz"] = { id = "rbxassetid://106793382382005", volume = 0.5, looped = true },
+			Turbo = { id = "rbxassetid://72099079273730", volume = 0.5 },
+			["Turbo Fizz"] = { id = "rbxassetid://106793382382005", volume = 0.3, looped = true },
 		},
 		BEWARE = {
 			Spawn = { id = "rbxassetid://132909565415882", volume = 0.85 }, -- shares CloneCar/Spawn's id (placeholder)
@@ -139,7 +139,7 @@ return {
 		},
 		BalloonBoost = {
 			BalloonBoost_Paraglider = {
-				Wind = { id = "rbxassetid://110473577428559", volume = 0.6, looped = true }, -- held for the whole glide
+				Wind = { id = "rbxassetid://110473577428559", volume = 0.3, looped = true }, -- held for the whole glide
 			},
 		},
 	},

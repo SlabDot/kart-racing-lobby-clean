@@ -192,6 +192,8 @@ local function cacheOf(row: Frame): RowCache
 			text[name] = labels
 		end
 	end
+	DisplayName.fit(text.Displayname and text.Displayname[1])
+	DisplayName.fit(text.Username and text.Username[1])
 	local gradients: { UIGradient } = {}
 	local gradRest: { [UIGradient]: ColorSequence } = {}
 	for _, d in row:GetDescendants() do
@@ -432,8 +434,8 @@ local function paint()
 			row:SetAttribute("Username", entry.user)
 			applyRankTier(cache, rank)
 			setStacked(cache, "Place", ordinal(rank))
-			setStacked(cache, "Displayname", DisplayName.clip(entry.display))
-			setStacked(cache, "Username", DisplayName.clipUser(entry.user))
+			setStacked(cache, "Displayname", DisplayName.text(entry.display))
+			setStacked(cache, "Username", DisplayName.user(entry.user))
 			setStacked(cache, SLOT_VALUE, entry.text)
 			paintIcon(cache.badge, board)
 			bindRow(row)

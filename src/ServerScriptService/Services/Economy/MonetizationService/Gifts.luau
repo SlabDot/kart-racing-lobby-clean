@@ -309,7 +309,7 @@ function Gifts.GiftProduct(gifter: Player, recipient: Player, name: string): num
 	-- and isRandomGamepass would answer for it if one ever did.
 	if PolicyConfig.isRandomProduct(name) then
 		if PolicyConfig.restricted(gifter) then
-			tryFail(gifter, name, PolicyConfig.REFUSAL_BODY)
+			tryFail(gifter, name, PolicyConfig.REFUSAL_LINE)
 			return nil
 		end
 		if PolicyConfig.restricted(recipient) then
@@ -394,7 +394,7 @@ function Gifts.GiftCatalog(gifter: Player, recipient: Player, kind: string, id: 
 	-- never matched one — which is how a paid random item could be gifted past this gate.
 	if PolicyConfig.isRandomProduct(productName) then
 		if PolicyConfig.restricted(gifter) then
-			tryFail(gifter, label, PolicyConfig.REFUSAL_BODY)
+			tryFail(gifter, label, PolicyConfig.REFUSAL_LINE)
 			return nil
 		end
 		if PolicyConfig.restricted(recipient) then

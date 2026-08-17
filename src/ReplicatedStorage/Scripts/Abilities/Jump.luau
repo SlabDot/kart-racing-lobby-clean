@@ -617,6 +617,6 @@ return Runtime.compile({
 		local vfxParent = MatchScene.localVfxParent()
 		Assets.spawnVFX("Jump", "Air Up Effect", vfxParent, CFrame.new(groundPos), 1.0, skinId)
 		Assets.spawnVFX("Jump", "Wind Effects", vfxParent, CFrame.new(groundPos), 1.0, skinId)
-		Assets.playSound("Jump", "Boing", body, 0.8, skinId)
+		Assets.playSound("Jump", "Boing", body, 0.4, skinId)
 	end,
 })

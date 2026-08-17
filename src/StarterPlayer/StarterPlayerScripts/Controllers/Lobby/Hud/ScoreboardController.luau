@@ -248,8 +248,10 @@ local function fillRow(row: Frame, e: Entry)
 	-- avatarId, not userId: an AI racer's owner id is negative, but when its name came off a real
 	-- account that account's avatar is what belongs in the circle. 0 = draw nothing.
 	ensureHeadshot(row).Image = if e.avatarId > 0 then headshot(e.avatarId) else ""
-	setText(base.Users.DisplayName, "DisplayName", DisplayName.clip(e.name))
-	;(base.Users.User :: TextLabel).Text = if e.user then DisplayName.clipUser(e.user) else ""
+	DisplayName.fit(base.Users.DisplayName)
+	DisplayName.fit(base.Users.User)
+	setText(base.Users.DisplayName, "DisplayName", DisplayName.text(e.name))
+	;(base.Users.User :: TextLabel).Text = if e.user then DisplayName.user(e.user) else ""
 	setText(base.Stats.Place, "Title", if e.place then "#" .. e.place else "—")
 	setText(base.Stats.Laps, "Title", if e.lapGoal then `{e.lap}/{e.lapGoal}` else tostring(e.lap))
 	setPing(base.Stats.Ping, e.ping)

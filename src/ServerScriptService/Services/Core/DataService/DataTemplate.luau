@@ -58,6 +58,12 @@ return {
 	-- second redemption by anyone who had it.
 	RedeemedCodes = {},
 
+	-- The lobby TV's group reward (Economy.SocialRewardService). Claimed is the one-time gate;
+	-- LikeAsked is the "are you sure you liked the game?" beat, which fires once and then lets the
+	-- next press through -- a like cannot be verified from a server.
+	GroupRewardClaimed = false,
+	GroupRewardLikeAsked = false,
+
 	-- Current consecutive-win streak: +1 per won round, reset to 0 on a non-win. Feeds the
 	-- "Win Streaks" leaderboard + the streak fire-flame.
 	WinStreak = 0,
