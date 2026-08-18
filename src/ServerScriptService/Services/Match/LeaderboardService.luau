@@ -21,6 +21,7 @@ local UserService = game:GetService("UserService")
 
 local Config = require(ReplicatedStorage.Config.LeaderboardConfig)
 local MatchScene = require(ReplicatedStorage.Scripts.MatchScene)
+local MatchLayer = require(ReplicatedStorage.Scripts.MatchLayer)
 local Network = require(ReplicatedStorage.Scripts.Network)
 local RateLimit = require(ReplicatedStorage.Scripts.RateLimit)
 local Zones = require(ReplicatedStorage.Scripts.Zones)
@@ -192,7 +193,6 @@ local function ensureSurface(boardModelName: string): Frame?
 	local model = lb and lb:FindFirstChild(boardModelName)
 	local surf = model and displaySurfaceOf(model)
 	if not surf then
-		warn("[LeaderboardService] no Screen part for board " .. boardModelName)
 		return nil
 	end
 	for _, existing in surf:GetChildren() do
@@ -351,8 +351,8 @@ local function matchesSnapshot(): { MatchSnap }
 	local root = workspace:FindFirstChild(MatchScene.MATCHES_ROOT)
 	if root then
 		for _, scene in root:GetChildren() do
-			if scene.Name == MatchScene.LOBBY_SCENE then
-				continue
+			if not MatchLayer.isMatch(scene.Name) then
+				continue -- Lobby and the training area are scenes, not matches
 			end
 			local kf = scene:FindFirstChild("Karts")
 			local players: { number } = {}
@@ -704,8 +704,16 @@ function LeaderboardService:Start()
 		return -- no boards in this place (e.g. a match server)
 	end
 
-	DataService.ProfileLoaded:Connect(pushFor)
-	Players.PlayerRemoving:Connect(pushFor)
+	-- Mirrored on the profile's own save, not on PlayerRemoving: DataService loads first, so it ends
+	-- the session before a PlayerRemoving listener here can run and pushFor finds no profile to read --
+	-- which left a leaver's final numbers unranked until they next came back. OnSave fires before every
+	-- save, autosave and closing alike, so what ranks is what persists.
+	DataService.ProfileLoaded:Connect(function(player: Player, profile)
+		pushFor(player)
+		profile.OnSave:Connect(function()
+			pushFor(player)
+		end)
+	end)
 	for _, p in Players:GetPlayers() do
 		if DataService:GetProfile(p) then
 			task.spawn(pushFor, p)

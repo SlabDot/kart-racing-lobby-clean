@@ -1,7 +1,7 @@
 --!strict
 --@title: MatchSpectateController
 --[[@description:
-	Lobby / multi-match spectator. With no kart of your own, press V to watch live matches; the
+	Lobby / multi-match spectator. With no kart of your own, the Matches board starts a watch; the
 	camera follows a racer and ◀/▶ cycle through them. Each pick tells the server (Spectate remote)
 	to set our ViewMatchId to that kart's match layer, so we see/hear ONLY that match — visibility +
 	server-side VFX scoping follow. Drives the authored SpectateUI (StarterGui.Match.SpectateUI),
@@ -18,7 +18,9 @@ local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local DisplayName = Import("Scripts/DisplayName")
 local Network = Import("Scripts/Network")
 local MatchScene = Import("Scripts/MatchScene")
+local MatchLayer = Import("Scripts/MatchLayer")
 local UI = Import("UI")
+local UIAnim = Import("UIAnim")
 local KartController = Import("KartController")
 local TransitionCover = Import("TransitionCoverController")
 local PlayMenu = Import("PlayMenuController")
@@ -105,7 +107,7 @@ local function anyMatchScene(): boolean
 		return false
 	end
 	for _, scene in root:GetChildren() do
-		if scene.Name ~= MatchScene.LOBBY_SCENE then
+		if MatchLayer.isMatch(scene.Name) then
 			return true
 		end
 	end
@@ -312,14 +314,6 @@ local function beginSpectate(matchId: string?, action: string?)
 	end)
 end
 
-function MatchSpectateController.Toggle()
-	if spectating then
-		stop()
-	else
-		beginSpectate(nil)
-	end
-end
-
 -- Spectate bar buttons (also K for Leave). Leave → lobby; Play → lobby + open matchmaking; Switch →
 -- hop to another live match.
 function MatchSpectateController.Leave()
@@ -338,7 +332,7 @@ function MatchSpectateController.SwitchMatch()
 	beginSpectate(nil, "watchNext")
 end
 
--- Spectate whichever match is live — the world board's "anywhere but a row" click, same as V.
+-- Spectate whichever match is live — the world board's "anywhere but a row" click.
 function MatchSpectateController.WatchAny()
 	beginSpectate(nil)
 end
@@ -351,9 +345,11 @@ function MatchSpectateController.WatchMatch(matchId: string)
 	beginSpectate(matchId)
 end
 
+local ARROW_MOTION = { hover = 1.14, press = 0.88, wobble = 6 }
+
 -- The authored ◀/▶/exit controls are display Frames (Active=false), not GuiButtons, so we lay a
 -- transparent TextButton over each to capture clicks without editing the authored layout.
-local function overlayButton(frame: Instance, onClick: () -> ())
+local function overlayButton(frame: Instance, onClick: () -> (), motion: { hover: number?, press: number?, wobble: number? }?)
 	local b = Instance.new("TextButton")
 	b.Name = "ClickCapture"
 	b.BackgroundTransparency = 1
@@ -365,6 +361,13 @@ local function overlayButton(frame: Instance, onClick: () -> ())
 	b.Selectable = true
 	b.Parent = frame
 	b.Activated:Connect(onClick)
+	-- The capture is invisible, so the authored art is what has to move.
+	UIAnim.bindButton(b, {
+		target = frame :: GuiObject,
+		hover = motion and motion.hover,
+		press = motion and motion.press,
+		wobble = motion and motion.wobble,
+	})
 end
 
 local function bindGui()
@@ -389,12 +392,12 @@ local function bindGui()
 			if prev then
 				overlayButton(prev, function()
 					cycle(-1)
-				end)
+				end, ARROW_MOTION)
 			end
 			if nxt then
 				overlayButton(nxt, function()
 					cycle(1)
-				end)
+				end, ARROW_MOTION)
 			end
 		end
 	end
@@ -425,13 +428,6 @@ function MatchSpectateController:Init()
 end
 
 function MatchSpectateController:Start()
-	ContextActionService:BindAction("MatchSpectateToggle", function(_, state)
-		if state == Enum.UserInputState.Begin then
-			MatchSpectateController.Toggle()
-		end
-		return Enum.ContextActionResult.Pass
-	end, false, Enum.KeyCode.V)
-
 	-- The server refuses a spectate request with nothing behind it (dead board row, match emptied out
 	-- between the click and the request). Drop straight back to the lobby instead of sitting in an
 	-- empty spectate view until the 8s stream-in wait gives up.

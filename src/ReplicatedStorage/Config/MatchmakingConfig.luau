@@ -41,12 +41,105 @@ local MatchmakingConfig = {
 	-- 0 = no separate tutorial place; tutorials go wherever ordinary matches go.
 	TutorialPlaceId = 86810949236587,
 
-	-- BOT FILL, OFF. Nonzero = once the longest-waiting group in a queue has waited this many seconds
-	-- the match starts with AI racers in the empty slots, counted from when that group JOINED.
+	-- WHAT A TUTORIAL PLACE DOES NOT LOAD. A tutorial server exists to run one first race and send the
+	-- player home, so it never grows a lobby: no shelves, no pads, no training area, no NPCs. The
+	-- modules below are skipped there exactly like MatchOnly is skipped on a lobby server -- still
+	-- require()-able, they simply get no Init/Start -- which is also what stops CodeService reading a
+	-- `codes` experience config that place has no use for.
 	--
-	-- 0 means no queue ever launches against bots: a pad station needs two occupied pads (a real
-	-- opponent) before its timer starts counting at all, and the Play-menu queue waits for humans.
-	BotFillSeconds = 0,
+	-- BY MODULE NAME, matched anywhere in the tree. Anything a RACE touches must stay off this list:
+	-- the tutorial runs the same round loop as every other match (VoltDropService, QuestService,
+	-- TrainingService and DummyRider are all reached from inside one, which is why they are absent).
+	TutorialSkip = {
+		Services = {
+			"CodeService",
+			"ShopService",
+			"HourlyShopService",
+			"StockShopService",
+			"KartStockService",
+			"KartStandService",
+			"SocialRewardService",
+			"AbilityShopDisplay",
+			"LobbyNpcIdle",
+			"GarageStreaming",
+			"DuelService",
+			"DuoService",
+			"TrainingDummyService",
+			"TrainingDisplay",
+			"BounceBallService",
+			"InteractiblePropService",
+			"FootballService",
+			"FootballBall",
+			"FootballDisplay",
+		},
+		Controllers = {
+			"ShopController",
+			"ShopAudio",
+			"ShopBundles",
+			"ShopCodes",
+			"ShopHourly",
+			"ShopWheels",
+			"StockShopController",
+			"ExclusiveShopController",
+			"ChancesController",
+			"QuestsController",
+			"TasksPanelController",
+			"GiftPickerController",
+			"InviteFriendsController",
+			"AbilityShopDisplay",
+			"GoldenWheelDisplay",
+			"KartStandDisplay",
+			"LikeRewardsBoard",
+			"LobbyNpcLook",
+			"LobbyTrackAnimator",
+			"SpotlightWatcher",
+			"LeaderboardTabsController",
+			"JumpPadController",
+			"TrainingDummyRider",
+			"BounceBallController",
+			"ExplosiveBarrelController",
+			"FootballBallView",
+			"TrainingButtonController",
+			"AbilitySwitchPanel",
+		},
+	},
+
+	-- BOT FILL. Once the longest-waiting group in a queue has waited this many seconds the match starts
+	-- with AI racers in the empty slots, counted from when that group JOINED. Nobody stares at a
+	-- spinner for longer than this.
+	--
+	-- 0 = the Play-menu queue never launches against bots and simply waits for humans.
+	--
+	-- MENU QUEUE ONLY. The pad stations count their own wait off PadBotFillSeconds below.
+	BotFillSeconds = 30,
+
+	-- THE PAD STATIONS' own bot fill (LobbyQueueService), kept as a separate number so the two waits
+	-- can be tuned against each other. Nonzero = one occupied pad is enough to start a countdown, the
+	-- empty seats become AI racers when it fires, and this is the station's wait in seconds; 0 = a
+	-- station needs two occupied pads (a real opponent) before its timer counts at all, and it always
+	-- launches human-only.
+	PadBotFillSeconds = 45,
+
+	-- ONBOARDING. A player's first few trips through the Play menu skip the wait entirely: the match
+	-- forms the moment they press it, with AI racers in every other seat.
+	--
+	-- WHY. The first thirty seconds of a queue is the worst thing a new player can be shown — an empty
+	-- server reads as a dead game, and it reads that way before they have driven a metre. The field
+	-- they get instead is drawn around them (BotConfig.Skill), so it is a race rather than a demo.
+	--
+	-- Counted per profile as MatchmadeRaces (the Play menu queue only — pad races and the tutorial
+	-- don't spend the window), and it applies only when EVERY member of a queuing party is inside it:
+	-- a newcomer who pressed Play with a friend already has the human this exists to replace.
+	OnboardingMatches = 2,
+	-- What an onboarding group waits for real humans first. 0 = start now. Raise it to give a busy
+	-- server a chance to pair two newcomers with each other before either one gets the AI grid.
+	OnboardingBotFillSeconds = 0,
+	-- The channel an onboarding queue is forced onto whichever tile was pressed, and whether the match
+	-- it forms is allowed to stay in this server. "global" + false = the same trip a normal global
+	-- match takes: its own reserved server, the party alone on it (see MatchLaunch). Falls back to an
+	-- in-lobby arena on its own when MatchPlaceId is 0 or in Studio, so this is safe to leave armed.
+	OnboardingChannel = "global",
+	OnboardingRunsHere = false,
 
 	-- Keep bot-filled matches in THIS server even when MatchPlaceId is armed. On by default because
 	-- reserving a whole server for one human and three bots costs an instance and ~10s of teleport to
@@ -90,6 +183,15 @@ function MatchmakingConfig.TutorialTargetPlaceId(): number
 		return MatchmakingConfig.TutorialPlaceId
 	end
 	return MatchmakingConfig.MatchPlaceId
+end
+
+-- Name set for one half of TutorialSkip, for the two boot scripts to test against.
+function MatchmakingConfig.tutorialSkipSet(kind: "Services" | "Controllers"): { [string]: boolean }
+	local set = {}
+	for _, name in MatchmakingConfig.TutorialSkip[kind] do
+		set[name] = true
+	end
+	return set
 end
 
 -- The place a finished match server returns players to.

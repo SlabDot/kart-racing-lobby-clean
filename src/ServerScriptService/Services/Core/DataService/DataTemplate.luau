@@ -38,6 +38,17 @@ return {
 	Laps = 0,
 	RobuxSpent = 0,
 
+	-- Matches STARTED through matchmaking (the Play menu queue), which is what decides whether a
+	-- player is still inside the onboarding window — see MatchmakingConfig.OnboardingMatches. Counted
+	-- separately from Races because Races includes the tutorial and any pad race, and the window is
+	-- about the queue: the first couple of times someone presses Play, nobody should be made to wait.
+	MatchmadeRaces = 0,
+
+	-- ADAPTIVE DIFFICULTY, 0..1 (Round/Bots/BotSkill). How well this player races, moved a little by
+	-- where they finish each race; the AI grid built for their next one is drawn around it. An
+	-- estimate, never a rank -- it is not shown anywhere and nothing else reads it.
+	BotSkill = 0.40,
+
 	-- Lifetime SECONDS connected, credited by PlaytimeService — time in the lobby counts, not just
 	-- time racing. Feeds the "Time Played" leaderboard.
 	Playtime = 0,
@@ -176,7 +187,7 @@ return {
 	-- Cosmetic MODEL skin per kart (a full model swap, e.g. Kart5's premium skin is the Kart8 model).
 	-- Missing = the kart's own model. Config: RS.Config.KartSkinConfig. Cosmetic only (stats unchanged).
 	EquippedKartModelSkins = {} :: { [string]: string },
-	OwnedKartModelSkins = { "Kart5_HotShot" } :: { string },  -- global model-skin ids unlocked/granted. TEMP: seeded with the demo skin so it's testable; gate behind a real unlock later.
+	OwnedKartModelSkins = {} :: { string },
 
 	-- Cosmetics the player has actually LOOKED AT in the garage, as "<OwnedListKey>:<id>" entries
 	-- (Scripts.CosmeticNew). The garage badges owned-minus-this, so a spray from a crate keeps its dot

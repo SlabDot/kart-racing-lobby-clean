@@ -277,7 +277,7 @@ end
 local function cornerSpeed(bend: number, topSpeed: number, tier: BotConfig.Tier, brakeAccel: number): number
 	local flat = topSpeed * tier.pace
 	local turn = math.abs(bend)
-	if turn < 0.06 then
+	if turn < 0.06 or flat <= MIN_CORNER_SPEED then
 		return flat
 	end
 	local radius = BEND_STUDS / turn

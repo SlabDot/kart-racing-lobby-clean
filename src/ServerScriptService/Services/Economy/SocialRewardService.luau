@@ -54,15 +54,18 @@ function SocialRewardService.claim(player: Player): Result
 		return { ok = false, state = Config.State.Error, reason = "Your data is still loading." }
 	end
 
+	-- Ahead of the rate limit, which costs nothing to skip here (a table read, no group call): a press
+	-- inside the window is the same player's second click, and answering it with an error stacks a
+	-- "couldn't claim" card under the "already claimed" one that press had just earned.
+	if DataService:Get(player, Config.ClaimedField) == true then
+		return { ok = false, state = Config.State.Claimed, reason = "You have already claimed this." }
+	end
+
 	local now = os.clock()
 	if now - (lastAttempt[player.UserId] or -math.huge) < Config.RateSeconds then
 		return { ok = false, state = Config.State.Error, reason = "Slow down a second." }
 	end
 	lastAttempt[player.UserId] = now
-
-	if DataService:Get(player, Config.ClaimedField) == true then
-		return { ok = false, state = Config.State.Claimed, reason = "You have already claimed this." }
-	end
 
 	if not inGroup(player) then
 		return { ok = false, state = Config.State.Group, reason = "Join the group, then press Claim again." }

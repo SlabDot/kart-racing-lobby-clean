@@ -276,6 +276,12 @@ function InventoryService:OpenCrate(player: Player, crateId: string, qty: number
 	if not self:RemoveItem(player, crateId, count) then
 		return false, "none-owned"
 	end
+	-- A crate carried in from an earlier session was never obtained on this server, so step 1 never
+	-- opened a session -- and a step above 1 without one is dropped, taking RewardShown with it. Opening
+	-- one here lets Roblox backfill the obtain it didn't see.
+	if not Analytics.sessionId(player, "Crate") then
+		Analytics.beginSession(player, "Crate")
+	end
 	Analytics.funnel(player, "Crate", "OpenPressed", { crateId = crateId, qty = count })
 
 	local opens = {}

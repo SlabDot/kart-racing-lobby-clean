@@ -110,6 +110,18 @@ function AdminGifts.ids(kind: string): { string }
 	return CatalogKinds.adminIds(kind)
 end
 
+-- Minted Volts are still Volts: without this the one source that can print any amount was the one
+-- source the ledger never saw. AdminGrant is excluded from the earn/spend dailies (AnalyticsConfig).
+local function logVolts(target: Player, amount: number)
+	local Analytics = Import("Analytics")
+	local txn = AnalyticsConfig.Transaction.AdminGrant
+	if amount > 0 then
+		Analytics.earnedVolts(target, amount, txn)
+	elseif amount < 0 then
+		Analytics.spentVolts(target, -amount, txn)
+	end
+end
+
 -- One gift to one player. The reason is shown to the admin, so it distinguishes "already owned" from
 -- an outright refusal (a personal kart skin they aren't on the allowlist for, a parked ability).
 function AdminGifts.give(target: Player, kind: string, id: string?, qty: number?): (boolean, string)
@@ -124,6 +136,7 @@ function AdminGifts.give(target: Player, kind: string, id: string?, qty: number?
 			return false, "amount is 0"
 		end
 		DataService:Increment(target, "Coins", amount)
+		logVolts(target, amount)
 		return true, string.format("%+d Volts", amount)
 	end
 
@@ -183,6 +196,7 @@ function AdminGifts.take(target: Player, kind: string, id: string?, qty: number?
 			return false, "wallet already empty"
 		end
 		DataService:Increment(target, "Coins", -taken)
+		logVolts(target, -taken)
 		return true, string.format("-%d Volts", taken)
 	end
 

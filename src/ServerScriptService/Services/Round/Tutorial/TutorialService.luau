@@ -26,6 +26,8 @@ local Shared = ReplicatedStorage.Scripts
 local Network = require(Shared.Network)
 local MatchLayer = require(Shared.MatchLayer)
 local TutorialConfig = require(ReplicatedStorage.Config.TutorialConfig)
+local LobbyGuideConfig = require(ReplicatedStorage.Config.LobbyGuideConfig)
+local RateLimit = require(Shared.RateLimit)
 local Log = require(ReplicatedStorage.Scripts.Log)
 local MatchModes = require(ReplicatedStorage.Config.MatchModes)
 local AbilityConfigs = require(ReplicatedStorage.Scripts.Abilities)
@@ -37,6 +39,7 @@ local MatchService = Import("MatchService")
 local Karts = require(Shared.Abilities.Util.Karts)
 local Effects = require(Shared.Abilities.Util.Effects)
 local MatchScene = require(Shared.MatchScene)
+local Enums = require(Shared.Enums)
 local KartRegistry = require(game:GetService("ServerScriptService").Services.KartService.Registry)
 -- By path, NOT Import("KartService"): "KartService" is a FOLDER, and Import indexes modules by name,
 -- so that call threw on every poll of a stopped player — taking the whole coach tick with it (lessons,
@@ -54,6 +57,8 @@ local BEWARE_SPAWN_BEHIND = 14
 -- Dev: pretend this session is the tutorial place (see onPlayer). ServerInit reads the same attribute
 -- to stamp Workspace.RaceServer, so the boot screen takes the arrival path too.
 local SIM_ATTR = "Kart_ForceTutorialPlace"
+-- The first race's end screen, both buttons (see TutorialService.leaveFirstRace).
+local RETURN_REMOTE = "TutorialReturn"
 local PROFILE_KEY = "Tutorial"
 -- A profile can take a moment; without a ceiling this would sit on a player who never loads one.
 local PROFILE_WAIT = 20
@@ -120,9 +125,127 @@ type Coach = {
 	movedLogged: boolean?, -- the FirstMove funnel step has been reported
 	stoppedSince: number?,
 	stuckRescued: boolean?,
+	-- Last match phase reported to the audit log, so the 2Hz poll says each one once.
+	phaseSeen: string?,
+	pickedLogged: boolean?, -- the loadout lock, said once however many times the client fires it
 	stop: boolean,
 }
 local coaches: { [Player]: Coach } = {}
+
+-- THE FIRST RACE, SAID OUT LOUD IN THE SERVER LOG. Plain print/warn rather than Log.printf: these are
+-- the lines someone reads off a LIVE tutorial server to answer "did this player finish, and if not,
+-- where did they stop" — and Log is muted outside Studio. One line per milestone, one on the way out.
+type Audit = {
+	player: Player,
+	joinedAt: number,
+	step: string,
+	stepIndex: number,
+	stepAt: number,
+	completed: boolean,
+}
+local audits: { [Player]: Audit } = {}
+
+-- How far a player got, for the one line that matters: the leave. The SPINE IS THE MATCH PHASE, not
+-- the kart: karts are spawned onto the grid DURING Selection (parked, so they can be looked at while
+-- picking), so "they have a kart" and "they are on the grid" both happen before the player has chosen
+-- anything. Kart/Grid are reported with order 0 — they print, they never move the player forwards.
+local STEP_ORDER: { [string]: number } = {
+	Joined = 1,
+	Voting = 2,
+	Selection = 3,
+	Picked = 4,
+	Loading = 5,
+	Countdown = 6,
+	Go = 7,
+	Moved = 8,
+	Lesson = 9,
+	Lap = 10,
+	PostRace = 11,
+	Finished = 12,
+}
+-- What LEAVING at each step actually means, since that is the question anyone reading this log has.
+local STEP_MEANING: { [string]: string } = {
+	Joined = "never reached the ability picker",
+	Voting = "left during the map vote",
+	Selection = "left WITHOUT choosing abilities",
+	Picked = "chose abilities, then left before the map loaded",
+	Loading = "left while the map was loading",
+	Countdown = "left on the start grid, before the lights",
+	Go = "left at the lights, never drove",
+	Moved = "drove, then quit before the first lesson",
+	Lesson = "quit part-way through the lessons",
+	Lap = "quit after a lap, before the finish",
+	PostRace = "left from the results screen",
+}
+-- Below this they never actually raced, which reads differently from a quit.
+local STEP_RACING = STEP_ORDER.Go
+-- At or past this the first race is effectively over, so leaving is not a failure at all.
+local STEP_DONE = STEP_ORDER.PostRace
+
+-- Match phase -> step. Countdown is the last one worth a line of its own: Racing, PostRace and the
+-- rest are reported by what the player DOES (Go / Moved / Lap / Finished), and a phase line beside
+-- each would be the same beat said twice.
+local PHASE_STEP: { [string]: string } = {
+	[Enums.Phase.Voting] = "Voting",
+	[Enums.Phase.Selection] = "Selection",
+	[Enums.Phase.Loading] = "Loading",
+	[Enums.Phase.Countdown] = "Countdown",
+	[Enums.Phase.PostRace] = "PostRace",
+}
+
+local function auditOf(player: Player): Audit
+	local a = audits[player]
+	if not a then
+		local now = os.clock()
+		a = { player = player, joinedAt = now, step = "Joined", stepIndex = 1, stepAt = now, completed = false }
+		audits[player] = a
+	end
+	return a
+end
+
+local function who(player: Player): string
+	return string.format("%s (%d)", player.Name, player.UserId)
+end
+
+local function auditJoin(player: Player)
+	local a = auditOf(player)
+	a.joinedAt = os.clock()
+	print(string.format("[Tutorial] JOIN %s | %s | job=%s", who(player),
+		if MatchService:IsHubServer() then "in-lobby first race" else "reserved tutorial server", game.JobId))
+end
+
+local function mark(player: Player, step: string, detail: string?)
+	local a = auditOf(player)
+	local now = os.clock()
+	a.stepAt = now
+	local order = STEP_ORDER[step] or 0
+	if order > a.stepIndex then
+		a.step, a.stepIndex = step, order
+	end
+	print(string.format("[Tutorial] %s %s%s | %.1fs in",
+		who(player), step, if detail then " " .. detail else "", now - a.joinedAt))
+end
+
+local function auditLeave(player: Player)
+	local a = audits[player]
+	if not a then
+		return
+	end
+	audits[player] = nil
+	local secs = os.clock() - a.joinedAt
+	local where = string.format("%s: %s", a.step, STEP_MEANING[a.step] or a.step)
+	if a.completed then
+		print(string.format("[Tutorial] LEAVE %s after finishing | %.0fs on this server", who(player), secs))
+	elseif a.stepIndex >= STEP_DONE then
+		print(string.format("[Tutorial] LEAVE %s | %s | %.0fs on this server", who(player), where, secs))
+	elseif a.stepIndex >= STEP_RACING then
+		warn(string.format("[Tutorial] EARLY LEAVE %s | %s | %.0fs at that step, %.0fs on this server",
+			who(player), where, os.clock() - a.stepAt, secs))
+	else
+		warn(string.format("[Tutorial] ABANDONED %s | %s | %.0fs at that step, %.0fs on this server",
+			who(player), where, os.clock() - a.stepAt, secs))
+	end
+end
 
 local function profile(player: Player, field: string): any
 	return DataService:Get(player, { PROFILE_KEY, field })
@@ -772,6 +895,8 @@ local function runLessons(coach: Coach, kart: Instance)
 	-- to line up.
 	Analytics.custom(coach.player, if used then "TutorialLessonTaught" else "TutorialLessonStalled",
 		coach.lesson)
+	mark(coach.player, "Lesson", string.format("%d/%d %s (%s)", coach.lesson, #TutorialConfig.Lessons,
+		if used then "answered" else "STALLED", tostring(lesson.ability)))
 	-- A stall leaves the slow running with nothing left to answer; a cast has usually ended it already
 	-- (the onCast snap-back) and this is idempotent. The watcher token retires any approach still
 	-- walking toward a threat this lesson no longer owns.
@@ -1048,8 +1173,32 @@ local function runReactions(coach: Coach, kart: Instance)
 	end
 end
 
+-- The phase the player's match is in, off the scene folder Match stamps. Read rather than hooked: the
+-- coach knows nothing about the round loop by design, and this must keep working before there is a
+-- kart to look at — a player who quits during the ability picker has never had one.
+local function watchPhase(coach: Coach)
+	local layer = coach.player:GetAttribute(MatchLayer.KART_ATTR)
+	if not MatchLayer.isMatch(layer) then
+		return
+	end
+	-- FIND-only. MatchScene.scene() is create-or-get on the server, and a reader has no business
+	-- building a scene folder for a match that has not made one yet.
+	local root = workspace:FindFirstChild(MatchScene.MATCHES_ROOT)
+	local scene = root and root:FindFirstChild(MatchScene.sceneId(layer))
+	local name = scene and scene:GetAttribute("Phase")
+	if type(name) ~= "string" or name == coach.phaseSeen then
+		return
+	end
+	coach.phaseSeen = name
+	local step = PHASE_STEP[name]
+	if step then
+		mark(coach.player, step)
+	end
+end
+
 local function poll(coach: Coach)
 	local player = coach.player
+	watchPhase(coach)
 	local kart = matchKartOf(player)
 	if not kart then
 		-- A missing kart is NOT the end of the race: a beginner who wipes out has theirs destroyed and
@@ -1066,6 +1215,7 @@ local function poll(coach: Coach)
 		coach.sawKart = true
 		coach.sawKartAt = os.clock()
 		Analytics.funnel(player, "Tutorial", "Started")
+		mark(player, "Kart", string.format("(%s)", tostring(kart:GetAttribute("KartId"))))
 	end
 
 	if not coach.raceStarted then
@@ -1083,6 +1233,7 @@ local function poll(coach: Coach)
 			holdUntaught(coach)
 			fire(coach, "grid")
 			Analytics.funnel(player, "Tutorial", "Countdown")
+			mark(player, "Grid", "kart parked on the grid")
 		end
 		coach.sawParked = coach.sawParked or parked
 		-- Parked is stamped just AFTER the kart is parented (the driver mount yields in between), so
@@ -1098,6 +1249,7 @@ local function poll(coach: Coach)
 			holdUntaught(coach)
 			fire(coach, "go")
 			Analytics.funnel(player, "Tutorial", "Go")
+			mark(player, "Go", "lights out")
 		end
 		return -- nothing below means anything while the grid is still held
 	end
@@ -1108,6 +1260,7 @@ local function poll(coach: Coach)
 		if lap >= 1 then
 			fire(coach, "lap")
 			complete(coach, "lap")
+			mark(player, "Lap", string.format("%d", lap))
 		end
 	end
 
@@ -1131,6 +1284,7 @@ local function poll(coach: Coach)
 		if type(vel) == "number" and vel > TutorialConfig.StuckSpeed then
 			coach.movedLogged = true
 			Analytics.funnel(player, "Tutorial", "FirstMove")
+			mark(player, "Moved", "first time they drove")
 		end
 	end
 	runStuck(coach, kart, st)
@@ -1182,6 +1336,7 @@ function TutorialService.coach(player: Player)
 	coaches[player] = coach
 	player:SetAttribute(IN_TUTORIAL_ATTR, true)
 	Analytics.funnel(player, "Tutorial", "Arrived")
+	auditJoin(player)
 
 	task.spawn(function()
 		while not coach.stop and player.Parent == Players do
@@ -1204,6 +1359,16 @@ function TutorialService.complete(player: Player)
 		return
 	end
 	setProfile(player, "Completed", true)
+	-- Only for a race that ran HERE: complete() also fires for a player the hub is merely marking off,
+	-- and there is no audit to time that against.
+	local a = audits[player]
+	if a then
+		local coach = coaches[player]
+		a.completed = true
+		mark(player, "Finished", string.format("lessons answered %d/%d",
+			if coach then coach.taught else 0, #TutorialConfig.Lessons))
+		print(string.format("[Tutorial] COMPLETE %s | first race done in %.0fs", who(player), os.clock() - a.joinedAt))
+	end
 	Analytics.funnel(player, "Tutorial", "Finished")
 	Analytics.onboarding(player, "FirstRaceFinish")
 	Import("BadgeService").evaluate(player)
@@ -1211,6 +1376,50 @@ function TutorialService.complete(player: Player)
 	-- in-lobby tutorial never teleports: the player is already standing in the lobby it guides them
 	-- around, and PlayerAdded fired long before they were Completed.
 	Import("LobbyGuideService").start(player)
+end
+
+-- THE WAY OFF THE FIRST RACE'S END SCREEN, both buttons. PLAY AGAIN is `queue = true`, Leave is
+-- `queue = false`, and the only difference between them is whether a match is waiting on the other
+-- side; both mean "take me to the real game".
+--
+-- Server-side because only the server knows WHICH of two servers the race ran on, and the answer is
+-- completely different on each. The press used to be handled on the client — exit the match, then
+-- queue — which is right for an in-lobby tutorial and can never work on the reserved one: that place
+-- refuses every queue (MatchmakingConfig.IsTutorialPlace), so PLAY AGAIN did nothing at all and the
+-- player sat there until MatchHost's idle sweep sent them home by itself.
+--
+-- Home is a PUBLIC server of the launching place, never another reserved one (MatchHost.sendHome
+-- carries no access code), which is the other half of what the button promises.
+function TutorialService.leaveFirstRace(player: Player, queue: boolean)
+	if queue then
+		-- PLAY AGAIN gives up the lobby beats: they have just asked for a real race, and an arrow
+		-- pointing at a shelf afterwards sends them back out of the thing they asked for. Leave keeps
+		-- them — that press is "show me the lobby", which is exactly what the beats are about.
+		--
+		-- BEFORE complete(), which hands straight over to the guide: skipping afterwards would start one
+		-- and stop it a moment later, spending the funnel's Returned step on a beat nobody saw.
+		Import("LobbyGuideService").skip(player)
+	end
+	-- The first race is finished either way, and this is the last moment anyone can say so: on a
+	-- teleport the coach's 0.5s poll loses the race against the return, and a player who raced but is
+	-- never marked Completed is offered the tutorial again on their next join.
+	TutorialService.complete(player)
+	local match = Import("MatchManager"):MatchOf(player)
+	if match and match.releasePlayer then
+		match.releasePlayer(player)
+	end
+
+	local mode = LobbyGuideConfig.PlayAgainMode
+	if MatchService:IsHubServer() then
+		-- The in-lobby tutorial (MatchPlaceId 0, and always Studio). They are already standing in the
+		-- lobby this would teleport them to, so there is nothing to travel to and the queue forms here.
+		if queue then
+			Import("MatchmakingService").EnqueueGroup({ player }, mode)
+		end
+		return
+	end
+	Log.printf("[Tutorial] %s is leaving the first race (queue=%s) — going home", player.Name, tostring(queue))
+	Import("MatchHost").sendHome({ player }, if queue then { autoQueue = mode } else nil)
 end
 
 -- Put `player` in their first race. Returns false if there was nothing to launch.
@@ -1223,6 +1432,12 @@ function TutorialService.launch(player: Player, simulate: boolean?): boolean
 	if not simulate then
 		setProfile(player, "Done", true) -- before the launch: a failure must not re-offer forever
 		setProfile(player, "Attempts", (tonumber(profile(player, "Attempts")) or 0) + 1)
+	end
+	-- `/tutorial` and the Studio walk-through skip the offer and enter here at step 2, where no session
+	-- exists and every step from Launched on is dropped -- including in Studio, the only place the step
+	-- order can be read at all. A real first-timer already has one from `Offered`, so this is a no-op.
+	if not Analytics.sessionId(player, "Tutorial") then
+		Analytics.beginSession(player, "Tutorial")
 	end
 	Analytics.funnel(player, "Tutorial", "Launched")
 	-- Here rather than in coach(): the grid resolves the forced kart and the plain look off this
@@ -1331,6 +1546,10 @@ local function onPlayer(player: Player)
 			task.wait(0.5)
 		end
 		if player.Parent ~= Players or not DataService:GetProfile(player) then
+			if tutorialArrival then
+				warn(string.format("[Tutorial] NO COACH for %s: %s", who(player),
+					if player.Parent ~= Players then "left during the profile wait" else "profile never loaded"))
+			end
 			return
 		end
 
@@ -1379,6 +1598,7 @@ end
 
 function TutorialService:Init()
 	Network.getRemoteEvent("TutorialCue")
+	Network.getRemoteEvent(RETURN_REMOTE)
 end
 
 -- CONFIG THAT CANNOT WORK, said out loud at boot. Every one of these fails SILENTLY at runtime — a
@@ -1525,6 +1745,16 @@ function TutorialService:Start()
 		return
 	end
 	validateConfig()
+	-- THE ABILITY PICK, as the player's own act. A second listener on Match's own remote (the picker
+	-- locking in), so the log can tell "left without ever choosing" from "chose, then left": Selection
+	-- times out on its own, and plenty of players race having never pressed it.
+	Network.OnServerEvent("SelectionReady"):Connect(function(player: Player)
+		local coach = coaches[player]
+		if coach and not coach.pickedLogged then
+			coach.pickedLogged = true
+			mark(player, "Picked", "locked in their loadout")
+		end
+	end)
 	-- THE SNAP BACK. onCast fires for a real player cast only — bots and the staged force-casts never
 	-- reach it — so this is the player answering the beat, and time comes back on the keystroke rather
 	-- than half a poll later. Gated on the LIVE lesson's ability so nothing else can end the window;
@@ -1549,6 +1779,22 @@ function TutorialService:Start()
 			clearCue(coach)
 		end
 	end)
+	-- Gated on the player actually being in a first race, so nothing else can teleport itself out of a
+	-- match with it. On a reserved tutorial server the PLAN answers even after the coach has let go,
+	-- which is where the press lands: the win screen outlives the coaching by a whole PostRace.
+	local returnLimit = RateLimit.New(2)
+	Network.OnServerEvent(RETURN_REMOTE):Connect(function(player: Player, payload: any)
+		if not returnLimit:CheckRate(player) then
+			return
+		end
+		local inTutorial = player:GetAttribute(IN_TUTORIAL_ATTR) == true
+			or MatchService:GetTeleportPlan().tutorial == true
+		if not inTutorial then
+			return
+		end
+		TutorialService.leaveFirstRace(player, type(payload) == "table" and payload.queue == true)
+	end)
+
 	for _, p in Players:GetPlayers() do
 		onPlayer(p)
 	end
@@ -1559,6 +1805,7 @@ function TutorialService:Start()
 			coach.stop = true
 			coaches[player] = nil
 		end
+		auditLeave(player)
 	end)
 end
 

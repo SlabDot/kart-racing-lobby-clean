@@ -56,6 +56,31 @@ VoltDropConfig.Rush = table.freeze({
 	Dates = {} :: { string }, -- "MM-DD", UTC
 })
 
+-- THE FINALE. The closing stretch of a race, and every second of sudden death, lays bolts on the road
+-- AHEAD of each driver: the last lap becomes a scramble worth driving instead of a procession behind
+-- whoever led at the buzzer. Nothing is laid at the flag -- the whole point is that they arrive when
+-- the race is already decided-looking. Kept THIN: a handful on the road at once, a line to chase and
+-- not a carpet, and what a racer can bank from them is capped (Rewards.TrackVoltsPerRace).
+VoltDropConfig.Finale = table.freeze({
+	Seconds = 30, -- opens this long before the buzzer
+	PerRacer = 1, -- laid per human racer, per beat
+	Refresh = 6,
+	AheadMin = 110, -- studs down the racing line from the driver; far enough that nobody is handed one
+	AheadMax = 320,
+	Spread = 10, -- studs either side of the line (tighter than a scatter: these have to be drivable)
+	MinGap = 45, -- never laid this close to a live bolt, so a pack doesn't stack a pile on one corner
+	LiveCap = 10, -- live finale bolts per match, whatever the field size
+	Volts = 1,
+	OvertimeVolts = 2, -- sudden death pays double: it is the reason to want the tie
+	RushLiveCap = 20, -- volt day (rushActive) is a busier finale, NOT a scatter at the start line
+	RushVolts = 2,
+	Zone = "finale",
+})
+
+-- Written on the PLAYER by RaceVolts: Volts they can still bank off the road this race. The client
+-- reads it to hide bolts it can no longer collect -- a maxed-out racer drives a clean track.
+VoltDropConfig.LeftAttr = "TrackVoltsLeft"
+
 -- WHERE a drop lands. An anchor place scatters in a ring around a part authored in Studio; a map
 -- place follows the racing line of every live map, narrowed to one map when MapName is set. Every
 -- map name in MapConfig is a place of its own ("desert"), and `all` is the lot at once.

@@ -474,9 +474,9 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 	end
 
 	local function printStuckDiagnostic(input: Types.Input)
-		local CollectionService = game:GetService("CollectionService")
-		warn("[StuckDiag] ===== Kart stuck despite input, dumping state =====")
 		if not Log.isVerbose() then return end
+		local CollectionService = game:GetService("CollectionService")
+		Log.print("[StuckDiag] ===== Kart stuck despite input, dumping state =====")
 		Log.printf(
 			"[StuckDiag] tick=%d pos=(%.2f, %.2f, %.2f) yaw=%.3f",
 			input.tick, state.position.X, state.position.Y, state.position.Z, state.yaw)
@@ -553,7 +553,7 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 					classification, nY)
 			end
 		end
-		warn("[StuckDiag] ===== end =====")
+		Log.print("[StuckDiag] ===== end =====")
 	end
 
 	local function fixedStep()
@@ -740,13 +740,15 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 	end
 	local lastDebugOn = false
 	local lastHitboxOn = false
-	local debugRodsOn = workspace:GetAttribute("Kart_GroundY") == true
-	local hitboxVizOn = workspace:GetAttribute("Kart_HitboxViz") == true
+	-- Through DebugFlags, not the raw attribute: a flag left on in Studio is saved into the place, and
+	-- read raw it would ship — rods and a green hitbox box on a live player's kart.
+	local debugRodsOn = DebugFlags.read("GroundY")
+	local hitboxVizOn = DebugFlags.read("HitboxViz")
 	viewTrove:Connect(workspace:GetAttributeChangedSignal("Kart_GroundY"), function()
-		debugRodsOn = workspace:GetAttribute("Kart_GroundY") == true
+		debugRodsOn = DebugFlags.read("GroundY")
 	end)
 	viewTrove:Connect(workspace:GetAttributeChangedSignal("Kart_HitboxViz"), function()
-		hitboxVizOn = workspace:GetAttribute("Kart_HitboxViz") == true
+		hitboxVizOn = DebugFlags.read("HitboxViz")
 	end)
 	viewTrove:Add(destroyTiltRods)
 	viewTrove:BindToRenderStep(poseBindName, Enum.RenderPriority.Camera.Value - 2, function(dt)

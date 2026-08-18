@@ -246,7 +246,7 @@ function switchToSet(setName: string?)
 	end
 end
 
--- Resolve which set a phase should play. Race phases (Countdown/Racing) prefer the
+-- Resolve which set a phase should play. Race phases (Countdown/Racing/PostRace) prefer the
 -- map-specific set keyed off payload.data.mapName, falling back to the plain PhaseSets
 -- entry when the map has no dedicated music.
 local function setForPhase(phase: string, data: any): string?

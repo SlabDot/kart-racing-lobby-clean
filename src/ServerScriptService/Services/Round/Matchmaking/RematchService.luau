@@ -246,8 +246,22 @@ function RematchService.open(matchId: string, players: { Player }, opts: {
 	-- is waiting on) before it draws the button, or it falls back to the "nothing to replay" variant —
 	-- which is the static "Rematch 0/1" that showed up in every mode.
 	broadcast(session)
-	for _, p in players do
-		Import("Analytics").funnel(p, "Match", "RematchOffered")
+end
+
+-- Step 13 belongs to the moment the offer REACHES the player, which is the win screen -- not `open`,
+-- which runs at launch. Logged there it landed before steps 5-12, and Roblox auto-completes earlier
+-- steps, so every queued match reported 100% conversion through RaceFinish. Called from Match's phase
+-- chokepoint on PostRace; a match with no session (the tutorial) offers nothing and logs nothing.
+function RematchService.offer(matchId: string)
+	local session = sessions[matchId]
+	if not session then
+		return
+	end
+	for _, uid in session.userIds do
+		local player = isHere(uid)
+		if player then
+			Import("Analytics").funnel(player, "Match", "RematchOffered")
+		end
 	end
 end
 

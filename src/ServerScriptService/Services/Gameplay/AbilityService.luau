@@ -96,11 +96,9 @@ local function getCooldownScale(player: Player): number
 	return cooldownScale[player] or 1
 end
 
--- THE TUTORIAL RUNS AT FULL PRICE. Two dev knobs shorten cooldowns everywhere else: AbilityConfigs
--- clamps every cfg.Cooldown to ~0.5s in Studio (BaseCooldown keeps the declared value), and an admin
--- can scale them to zero. Either one turns the first race into a different game from the one it is
--- teaching -- lessons hand the bar back before the player has read the cue, and "you used it" is
--- indistinguishable from "it recharged".
+-- THE TUTORIAL RUNS AT FULL PRICE. An admin can scale cooldowns to zero everywhere else, which turns
+-- the first race into a different game from the one it is teaching -- lessons hand the bar back before
+-- the player has read the cue, and "you used it" is indistinguishable from "it recharged".
 local function cooldownFor(player: Player, cfg: any): number
 	if player:GetAttribute("InTutorial") == true then
 		-- A tutorial-only override wins where one is given (TutorialConfig.AbilityCooldowns). The first

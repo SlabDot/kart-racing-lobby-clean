@@ -10,8 +10,13 @@
 	Prices are the dashboard's and stay that way: the catalog is re-read on a timer and, when a price
 	actually moved, the rebuilt payload is pushed over StorefrontUpdated. A reprice reaches live
 	servers without a shutdown. Wired up by MonetizationService; do not require directly.
+
+	Every Robux number leaves here scaled to the ASKING PLAYER's region (PriceLevels), because that is
+	what the purchase prompt will charge. The payload is therefore built once and handed out per
+	player -- never FireAllClients, which is how the whole game came to quote one region's prices.
 ]]
 
+local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Shared = ReplicatedStorage.Scripts
@@ -24,6 +29,7 @@ local CatalogKinds = require(Config.CatalogKinds)
 local AnalyticsConfig = require(Config.AnalyticsConfig)
 local Log = require(Shared.Log)
 local Catalog = require(script.Parent.Catalog)
+local PriceLevels = require(script.Parent.PriceLevels)
 
 local Storefront = {}
 
@@ -40,6 +46,10 @@ local gamepasses: any
 local payload: any = nil
 local building = false
 local built = Signal.New()
+
+-- One scaled copy per distinct price level rather than per player: a full server is a handful of
+-- regions, not fifty payloads. Dropped whenever the base payload is rebuilt.
+local scaledByLevel: { [number]: any } = {}
 
 local function cardOf(row: any, robux: number): any
 	return {
@@ -124,6 +134,49 @@ local function getPayload(): any
 	return payload
 end
 
+local function scaleCards(rows: { any }, level: number): { any }
+	local out = table.create(#rows)
+	for i, card in rows do
+		local copy = table.clone(card)
+		copy.robux = PriceLevels.scale(card.robux, level)
+		out[i] = copy
+	end
+	return out
+end
+
+-- What one player is allowed to see: the same payload with every Robux number moved to their region.
+local function payloadFor(player: Player): any
+	local base = getPayload()
+	local level = PriceLevels.levelOf(player)
+	local cached = scaledByLevel[level]
+	if cached then
+		return cached
+	end
+	local out = {
+		catalog = {} :: { [string]: { [string]: number } },
+		products = scaleCards(base.products, level),
+		passes = scaleCards(base.passes, level),
+	}
+	for kind, byId in base.catalog do
+		local scaled = {}
+		for id, price in byId do
+			scaled[id] = PriceLevels.scale(price, level)
+		end
+		out.catalog[kind] = scaled
+	end
+	scaledByLevel[level] = out
+	return out
+end
+
+local function publishTo(player: Player)
+	local ok, result = pcall(payloadFor, player)
+	if ok then
+		Network:FireClient("StorefrontUpdated", player, result)
+	else
+		warn(`[Storefront] could not publish to {player.Name}: {result}`)
+	end
+end
+
 function Storefront.Init(productsModule: any, gamepassesModule: any)
 	products = productsModule
 	gamepasses = gamepassesModule
@@ -145,7 +198,10 @@ local function refreshLoop()
 			local rebuilt, result = pcall(buildPayload)
 			if rebuilt then
 				payload = result
-				Network:FireAllClients("StorefrontUpdated", result)
+				table.clear(scaledByLevel)
+				for _, player in Players:GetPlayers() do
+					publishTo(player)
+				end
 			else
 				warn(`[Storefront] refresh rebuild failed: {result}`)
 			end
@@ -158,9 +214,12 @@ end
 function Storefront.Start(analytics: any)
 	local promptLimit = RateLimit.New(PROMPT_RATE)
 
-	Network.getRemoteFunction("Storefront").OnServerInvoke = function()
-		return getPayload()
+	Network.getRemoteFunction("Storefront").OnServerInvoke = function(player)
+		return payloadFor(player)
 	end
+	-- A level that lands after the player already has their payload has to re-publish it, and that is
+	-- the ORDINARY case: the fetch is a web call and the client asks the moment it boots.
+	PriceLevels.Start(publishTo)
 	-- Every client asks for this the moment it boots; building it now means the first join is served
 	-- from cache instead of paying for the gamepass price lookups itself.
 	task.spawn(getPayload)

@@ -67,9 +67,13 @@ LobbyGuideConfig.HoldLobby = true
 -- instead of being handed the mode picker: nine tiles is a decision, and the beat is teaching a
 -- control. 1v1 because it is the smallest match in the game and so the one that fills fastest -- the
 -- worst possible answer to "press Play" is a search that never finds anybody.
---
--- Read twice: by the queue beat below, and by the end screen's PLAY AGAIN (RematchBarController).
 LobbyGuideConfig.QueueMode = "1v1"
+
+-- ...and what PLAY AGAIN queues, which is NOT the same answer. That press is somebody who has just
+-- raced a 2v2 with a partner and asked for another one, so it gives them the mode they actually
+-- played; the beat above is teaching a control to somebody who has not asked for anything yet, and
+-- wants the fastest fill in the game instead.
+LobbyGuideConfig.PlayAgainMode = "2v2"
 
 -- ...except the ONE menu the live beat is asking for, named per step below: the guided shelf has to
 -- open or the merchant beat cannot be answered, and the picker has to open or the play beat cannot.

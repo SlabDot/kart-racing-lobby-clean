@@ -25,15 +25,30 @@ local function one(key: string, id: string?): number
 	return if GarageNew.isNew(key, id) then 1 else 0
 end
 
--- Sprays are a GLOBAL list — every kart's strip shows the same cans — so this same number appears on
--- the SPRAYS button, in the KARTS tab total, and behind every kart tile. It is only ever ADDED once per
--- surface; see kartsTab for the one place that matters.
-function GarageNewMap.sprays(): number
-	local n = 0
+-- Every kart's strip lists the same cans, but OWNERSHIP is per kart, so this has to be asked per kart:
+-- a paint bought on Kart3 is unread on Kart3 alone. A paint owned outright is unread on all of them,
+-- which is why kartsTab unions the entries instead of summing the counts.
+local function addPaints(kartId: string?, out: { [string]: boolean })
 	for _, skin in KartShopConfig.Skins do
-		n += one("OwnedKartSkins", skin.Id)
+		local entry = GarageNew.entryFor("OwnedKartSkins", skin.Id, kartId)
+		if entry then
+			out[entry] = true
+		end
+	end
+end
+
+local function size(set: { [string]: boolean }): number
+	local n = 0
+	for _ in set do
+		n += 1
 	end
 	return n
+end
+
+function GarageNewMap.sprays(kartId: string?): number
+	local out = {}
+	addPaints(kartId, out)
+	return size(out)
 end
 
 -- Only the skins the strip would actually list: a personal skin you have no claim on is invisible
@@ -73,16 +88,13 @@ local function kartOwn(kartId: string): number
 end
 
 -- A TILE's count is everything new BEHIND it, not just the item itself — the kart is the door to its
--- own skins AND to the sprays, and a new one the player never opens the kart to see would otherwise be
--- counted nowhere above the strip it is buried in.
---
--- Sprays are the same global list under every kart, so this deliberately says the same thing on all of
--- them: the badge answers "is there anything new through here", and through every kart there is.
+-- own skins AND to the paints it can wear, and a new one the player never opens the kart to see would
+-- otherwise be counted nowhere above the strip it is buried in.
 function GarageNewMap.kart(kartId: string?): number
 	if not kartId then
 		return 0
 	end
-	return kartOwn(kartId) + GarageNewMap.sprays()
+	return kartOwn(kartId) + GarageNewMap.sprays(kartId)
 end
 
 function GarageNewMap.ability(abilityId: string?): number
@@ -94,14 +106,16 @@ end
 
 -- The rosters are passed in rather than read off GarageState: this stays a pure helper that the state
 -- module could itself depend on, and the caller already holds them.
--- kartOwn, NOT kart: the sprays are counted once for the whole tab, and going through the tile's answer
--- would add the same list again for every kart in the roster.
+-- kartOwn, NOT kart: paints are unioned across the roster so one owned outright — unread on every kart
+-- — is still a single unread can in the tab's total.
 function GarageNewMap.kartsTab(roster: { any }): number
-	local n = GarageNewMap.sprays()
+	local paints = {}
+	local n = 0
 	for _, desc in roster do
 		n += kartOwn(desc.Id)
+		addPaints(desc.Id, paints)
 	end
-	return n
+	return n + size(paints)
 end
 
 function GarageNewMap.abilitiesTab(roster: { string }): number

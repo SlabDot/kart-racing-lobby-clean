@@ -17,6 +17,7 @@ local Shared = ReplicatedStorage:WaitForChild("Scripts")
 local Kart = Shared:WaitForChild("Kart")
 local Types = require(Kart:WaitForChild("Types"))
 local MathUtil = require(Kart:WaitForChild("Util"):WaitForChild("MathUtil"))
+local DebugFlags = require(Kart:WaitForChild("Util"):WaitForChild("DebugFlags"))
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local HudScale = Import("HudScale")
 local Log = Import("Scripts/Log")
@@ -104,8 +105,7 @@ function DebugHUD.update(state: Types.KartState)
 	if not rowLabels.Speed then return end
 
 	-- Gated on a debug flag so it's off during normal play; format only while visible.
-	local show = workspace:GetAttribute("Kart_Viz") == true
-		or workspace:GetAttribute("Kart_GroundY") == true
+	local show = DebugFlags.read("Viz") or DebugFlags.read("GroundY")
 	-- Normal play (hidden): nothing to do once the rows are already hidden — skip the
 	-- per-tick Visible writes entirely.
 	if not show then
@@ -128,7 +128,7 @@ function DebugHUD.update(state: Types.KartState)
 		end
 	end
 
-	local on = workspace:GetAttribute("Kart_GroundY") == true
+	local on = DebugFlags.read("GroundY")
 	if on ~= groundShown then
 		groundShown = on
 		Log.printf("[KartDebug] Ground HUD %s", if on then "shown" else "hidden")

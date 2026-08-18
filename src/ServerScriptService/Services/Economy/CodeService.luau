@@ -259,23 +259,25 @@ function CodeService:Start()
 	-- ConfigService is server-only and yields, so the snapshot is taken off the Start thread. Until it
 	-- lands the built-ins are already live, so a code typed in the first second still works.
 	rebuild(nil)
-	task.spawn(function()
-		local ok, snap = pcall(function()
-			return ConfigService:GetConfigAsync()
-		end)
-		if not ok or not snap then
-			warn("[CodeService] no config snapshot; running on the built-in codes only:", snap)
-			return
-		end
-		snapshot = snap
-		CodeService.refresh()
-		-- Pushed, not polled: the snapshot tells us when it has gone stale.
-		if snap.UpdateAvailable then
-			snap.UpdateAvailable:Connect(function()
-				CodeService.refresh()
+	if CodeConfig.UseLiveConfig then
+		task.spawn(function()
+			local ok, snap = pcall(function()
+				return ConfigService:GetConfigAsync()
 			end)
-		end
-	end)
+			if not ok or not snap then
+				warn("[CodeService] no config snapshot; running on the built-in codes only:", snap)
+				return
+			end
+			snapshot = snap
+			CodeService.refresh()
+			-- Pushed, not polled: the snapshot tells us when it has gone stale.
+			if snap.UpdateAvailable then
+				snap.UpdateAvailable:Connect(function()
+					CodeService.refresh()
+				end)
+			end
+		end)
+	end
 
 	Players.PlayerRemoving:Connect(function(player)
 		lastAttempt[player.UserId] = nil

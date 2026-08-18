@@ -7,8 +7,8 @@
 	nothing is cloned or destroyed, and layout/art/copy are the designer's. Widget prototypes that have
 	no row to live on (switch on/off endpoints, dropdown popup) sit in SettingsPanel.Templates.
 	Prefs persist as LocalPlayer attributes (Setting_*, no server API) and drive
-	real effects: audio (MusicController + SFX/Music SoundGroups), video (FPS counter; the lighting
-	rows are LightingController's), camera (CameraFov / CameraShake / KartCamera read their own
+	real effects: audio (MusicController + SFX/Music SoundGroups), video (FPS readout on the left of
+	the topbar; the lighting rows are LightingController's), camera (CameraFov / CameraShake / KartCamera read their own
 	attributes), interface (control hints, stock notifications). Opened by a
 	gear icon on the Roblox topbar (TopbarPlus); closed by Header.Close.
 ]]
@@ -35,6 +35,7 @@ local UiSound = require(SharedUI:WaitForChild("UiSound"))
 local DataController = require(Controllers.DataController)
 local Import = require(SharedUI:WaitForChild("Import"))
 local SlotState = Import("AbilitySlotState")
+local PlayerState = Import("PlayerState")
 local CameraFov = Import("CameraFov")
 local InputMode = Import("InputMode")
 local KartTuning = Import("KartTuning")
@@ -54,6 +55,11 @@ local GEAR_ICON = "rbxassetid://123740137636907"
 local GEAR_ICON_SCALE = 0.7
 local GEAR_ICON_SIZE = 44 -- stock widget size; larger overlapped neighbouring topbar icons
 local GEAR_ORDER = 2 -- keeps the screen corner; NetInfoController's readout takes 1, to its left
+-- Left-aligned icons order left to right, so a high order parks the readout past Roblox's own chat /
+-- player-list buttons instead of fighting them for the corner.
+local FPS_ORDER = 100
+local FPS_TEXT_SIZE = 14
+local FPS_COLOR = Color3.fromRGB(140, 240, 150)
 -- (The HUD/menu size sliders that used to consume a 0.5..1.5 range are disabled — see applyAll.)
 -- Half, so the slider has room to go UP as well as down. Read in TWO places (the row below and
 -- applyAll's fallback); a mismatch shows up as the panel disagreeing with what you hear.
@@ -190,7 +196,7 @@ local activeTab = 1
 -- In-panel cues (open/close belong to MenuManager) go through Shared/UiSound like every other panel:
 -- it owns the throttle that keeps a dragged slider from stacking into a buzz. Volumes stay low on
 -- purpose -- settings is a place you sit and read.
-local fpsGui: ScreenGui?
+local fpsIcon: any
 local fpsConn: RBXScriptConnection?
 
 local function pathTo(node: Instance?, ...): any
@@ -401,44 +407,40 @@ end
 
 -- ── effects ───────────────────────────────────────────────────────────────
 local function setFpsVisible(on: boolean)
-	if on and not fpsGui then
-		local gui = Instance.new("ScreenGui")
-		gui.Name = "FpsCounter"
-		gui.ResetOnSpawn = false
-		gui.DisplayOrder = 200
-		gui.IgnoreGuiInset = false
-		local label = Instance.new("TextLabel")
-		label.Name = "Fps"
-		label.AnchorPoint = Vector2.new(0, 0)
-		label.Position = UDim2.fromOffset(12, 84)
-		label.Size = UDim2.fromOffset(120, 26)
-		label.BackgroundTransparency = 0.4
-		label.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
-		label.TextColor3 = Color3.fromRGB(140, 240, 150)
-		label.Font = Enum.Font.GothamBold
-		label.TextScaled = true
-		label.Text = "-- FPS"
-		Instance.new("UICorner").Parent = label
-		label.Parent = gui
-		gui.Parent = player:WaitForChild("PlayerGui")
-		fpsGui = gui
+	if on and not fpsIcon then
+		local icon = Icon.new()
+		icon:align("Left")
+		icon:setOrder(FPS_ORDER)
+		icon:setTextSize(FPS_TEXT_SIZE)
+		icon:setLabel("-- FPS")
+		icon:modifyTheme({
+			{ "IconButton", "BackgroundTransparency", 1 },
+			{ "IconOverlay", "BackgroundTransparency", 1 },
+			{ "IconLabel", "TextColor3", FPS_COLOR },
+			{ "IconLabel", "TextTransparency", 0 },
+		})
+		icon:lock() -- a readout, not a button
+		fpsIcon = icon
 	end
-	if fpsGui then
-		fpsGui.Enabled = on
+	if fpsIcon then
+		fpsIcon:setEnabled(on)
 	end
 	if on and not fpsConn then
 		local ema = 60
-		local acc, frames = 0, 0
+		local acc = 0
+		local shown = ""
 		fpsConn = RunService.RenderStepped:Connect(function(dt)
 			ema = ema + ((1 / math.max(dt, 1e-4)) - ema) * 0.1
 			acc += dt
-			frames += 1
-			if acc >= 0.25 and fpsGui then
-				local lbl = fpsGui:FindFirstChild("Fps") :: TextLabel?
-				if lbl then
-					lbl.Text = math.floor(ema + 0.5) .. " FPS"
+			if acc >= 0.25 and fpsIcon then
+				acc = 0
+				local text = math.floor(ema + 0.5) .. " FPS"
+				-- setLabel, not a raw IconLabel.Text write: the widget resizes off the label, so a raw
+				-- write leaves the pill sized for the first reading.
+				if text ~= shown then
+					shown = text
+					fpsIcon:setLabel(text)
 				end
-				acc, frames = 0, 0
 			end
 		end)
 	elseif not on and fpsConn then
@@ -1205,7 +1207,9 @@ local function syncGear()
 	if not gearIcon then
 		return
 	end
-	local hide = false
+	-- The match owns the top-right corner: the standings board starts at the top of the screen there
+	-- now, and the topbar icons sat on top of it.
+	local hide = PlayerState.isMatch()
 	for _, ctx in HIDE_GEAR_CONTEXTS do
 		hide = hide or UI.contextActive(ctx)
 	end
@@ -1252,6 +1256,7 @@ local function registerGearButton()
 	bindGearMotion(icon)
 	gearIcon = icon
 	UI.onChanged(syncGear)
+	PlayerState.observe(syncGear) -- entering/leaving a match moves no context, only the zone
 	syncGear()
 end
 

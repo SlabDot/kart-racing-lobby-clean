@@ -24,6 +24,7 @@ local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local ModuleLoader = require(ReplicatedStorage.ModuleLoader)
+local MatchmakingConfig = require(ReplicatedStorage.Config.MatchmakingConfig)
 local Log = require(ReplicatedStorage.Scripts.Log)
 
 -- WHICH BUILD AM I ACTUALLY RUNNING. Studio does not re-run a module when its source syncs, and Argon
@@ -63,6 +64,17 @@ local isMatchServer = workspace:GetAttribute("RaceServer") == true
 if not isMatchServer then
 	for _, m in script.Parent.Controllers:GetDescendants() do
 		if m:IsA("ModuleScript") and m:GetAttribute("MatchOnly") then
+			m:SetAttribute("IgnoreLoader", true)
+		end
+	end
+end
+
+-- Same idea one place further: on a tutorial server there is no lobby to open, so its shop panels
+-- and world displays are skipped too (MatchmakingConfig.TutorialSkip). ServerInit stamps the flag.
+if workspace:GetAttribute("TutorialPlace") == true then
+	local skip = MatchmakingConfig.tutorialSkipSet("Controllers")
+	for _, m in script.Parent.Controllers:GetDescendants() do
+		if m:IsA("ModuleScript") and skip[m.Name] then
 			m:SetAttribute("IgnoreLoader", true)
 		end
 	end

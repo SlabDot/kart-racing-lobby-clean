@@ -8,6 +8,7 @@
 ]]
 
 local UserInputService = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
@@ -34,7 +35,19 @@ local BLOCKED_REASON = NoticeConfig.Reason.Ability
 -- per reason so a held key logs once, not once a frame.
 local DROP_GAP = 2
 local lastDrop: { [string]: number } = {}
+-- Pressing a key on cooldown, with a panel up, or on an empty slot is ordinary play rather than a
+-- fault -- the HUD answers each one already. Kept in Studio, silent live, where these drowned out the
+-- drops that ARE faults.
+local ROUTINE_DROP: { [string]: boolean } = {
+	["local-cooldown"] = true,
+	["menu-open"] = true,
+	["ui-locked"] = true,
+	["empty-slot"] = true,
+}
 local function logDrop(reason: string, detail: string?)
+	if ROUTINE_DROP[reason] and not RunService:IsStudio() then
+		return
+	end
 	local now = os.clock()
 	if now - (lastDrop[reason] or -math.huge) < DROP_GAP then
 		return

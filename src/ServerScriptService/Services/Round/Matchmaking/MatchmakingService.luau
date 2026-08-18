@@ -20,6 +20,11 @@
 	passes MatchmakingConfig.BotFillSeconds, everyone still queued starts NOW with AI racers in the
 	empty seats (see docs/bots.md) — a 2v2 on a quiet server is a race, not a spinner.
 
+	ONBOARDING: a player's first MatchmakingConfig.OnboardingMatches presses of Play don't wait at all.
+	The group is forced onto the global channel and its bot-fill deadline is OnboardingBotFillSeconds
+	(0 = now), so a newcomer's first races form instantly on their own reserved server against a field
+	rolled to their rating rather than in front of an empty queue counter.
+
 	Remotes:
 		MatchmakeRequest (C->S)  { action = "join"|"leave", modeId, channel = "lobby"|"global" }
 		MatchmakeStatus  (S->C)  { inQueue, modeId, channel, count, needed, state, botFillAt }
@@ -39,6 +44,7 @@ local Config = ReplicatedStorage.Config
 local Network = require(Shared.Network)
 local RateLimit = require(Shared.RateLimit)
 local MatchLayer = require(Shared.MatchLayer)
+local Zones = require(Shared.Zones)
 local MatchModes = require(Config.MatchModes)
 local MatchmakingConfig = require(Config.MatchmakingConfig)
 local Log = require(game:GetService("ReplicatedStorage").Scripts.Log)
@@ -46,12 +52,22 @@ local Import = require(script:FindFirstAncestor("Services").Import)
 local MatchService = Import("MatchService")
 local MatchLaunch = Import("MatchLaunch")
 local PartyService = Import("PartyService")
+local ZoneService = Import("ZoneService")
+local DataService = Import("DataService")
 
 local MatchmakingService = {}
 
 -- `since` is when this group joined (workspace:GetServerTimeNow), which is what the bot-fill deadline
 -- is measured from — the wait a player actually feels, not the wait since the queue last changed.
-type Group = { members: { number }, since: number }
+type Group = {
+	members: { number },
+	since: number,
+	-- Seconds this group waits before it is filled with bots, and whether it is one of the onboarding
+	-- groups above. Per GROUP rather than global because the two kinds queue side by side: a newcomer
+	-- starting now must not drag a veteran's 30s wait forward with them, and vice versa.
+	fillAfter: number,
+	onboarding: boolean?,
+}
 type Ticket = { channel: string, modeId: string }
 
 -- queues[channel.."|"..modeId] = ordered groups (parties or solos); ticket[userId] = one ticket.
@@ -91,14 +107,40 @@ end
 -- never (bot fill switched off, or nobody is waiting). Sent to the client so it can run the countdown
 -- itself off one number instead of us pushing a status every second.
 local function botFillAt(q: { Group }): number?
-	if MatchmakingConfig.BotFillSeconds <= 0 or #q == 0 then
-		return nil
-	end
-	local oldest = math.huge
+	local soonest: number? = nil
 	for _, g in q do
-		oldest = math.min(oldest, g.since)
+		if g.fillAfter >= 0 then
+			local at = g.since + g.fillAfter
+			if not soonest or at < soonest then
+				soonest = at
+			end
+		end
 	end
-	return oldest + MatchmakingConfig.BotFillSeconds
+	return soonest
+end
+
+-- How long a group of these players waits before the queue gives up on humans. Negative = never.
+-- Onboarding wins when the WHOLE roster is inside its window: one member who has raced before is a
+-- player the newcomer can be matched with, which is better than anything this can hand them.
+local function fillDelayFor(roster: { number }): (number, boolean)
+	if MatchmakingConfig.OnboardingMatches > 0 then
+		local allNew = true
+		for _, uid in roster do
+			local p = Players:GetPlayerByUserId(uid)
+			local played = if p then tonumber(DataService:Get(p, "MatchmadeRaces")) or 0 else math.huge
+			if played >= MatchmakingConfig.OnboardingMatches then
+				allNew = false
+				break
+			end
+		end
+		if allNew then
+			return math.max(MatchmakingConfig.OnboardingBotFillSeconds, 0), true
+		end
+	end
+	if MatchmakingConfig.BotFillSeconds <= 0 then
+		return -1, false
+	end
+	return MatchmakingConfig.BotFillSeconds, false
 end
 
 local function broadcastQueue(channel: string, modeId: string)
@@ -218,9 +260,17 @@ end
 
 -- `channel` is the player's CHOICE of where to play, not a capability: "lobby" always runs here,
 -- "global" reserves a server when one is configured (MatchLaunch falls back to here when it isn't).
-local function startMatch(party: { number }, teams: { { number } }, mode: MatchModes.Mode, channel: string, botTeamIds: { string }?)
+local function startMatch(party: { number }, teams: { { number } }, mode: MatchModes.Mode, channel: string, botTeamIds: { string }?, onboarding: boolean?)
 	notifyStarting(party, mode, channel)
 	local bots = if botTeamIds then #botTeamIds else 0
+	-- Spends one of this player's onboarding matches. Counted on the LAUNCH rather than on the finish:
+	-- the window is about not being made to wait for a queue, and they have stopped waiting here.
+	for _, uid in party do
+		local p = Players:GetPlayerByUserId(uid)
+		if p then
+			DataService:Increment(p, "MatchmadeRaces", 1)
+		end
+	end
 	MatchLaunch.start({
 		players = playersFrom(party),
 		teams = teams,
@@ -229,7 +279,12 @@ local function startMatch(party: { number }, teams: { { number } }, mode: MatchM
 		-- The AI fill travels either way now (MatchHost rebuilds it on a reserved server), so this is a
 		-- POLICY not a limitation: reserving a whole server for one human and three bots costs an
 		-- instance and a teleport to gain nothing. Flip BotFillRunsHere to push them out too.
-		runHere = channel == "lobby" or (bots > 0 and MatchmakingConfig.BotFillRunsHere),
+		-- An ONBOARDING match ignores BotFillRunsHere: its whole promise is the trip a global match
+		-- takes, which is a reserved server of its own rather than a slot on the busy hub. MatchLaunch
+		-- still falls back to an in-lobby arena when no match place is armed.
+		runHere = channel == "lobby"
+			or (bots > 0 and MatchmakingConfig.BotFillRunsHere and not onboarding)
+			or (onboarding == true and MatchmakingConfig.OnboardingRunsHere),
 		bots = if bots > 0 then bots else nil,
 		botTeamIds = botTeamIds,
 	}, function(ok, reason)
@@ -310,11 +365,16 @@ local function tryLaunch(channel: string, modeId: string)
 					table.insert(remainder, uid)
 				end
 			end
-			picked[#picked] = { members = kept, since = last.since }
+			picked[#picked] = { members = kept, since = last.since, fillAfter = last.fillAfter, onboarding = last.onboarding }
 			if #remainder > 0 then
 				-- The remainder keeps the ORIGINAL join time: they have been waiting the whole time and
 				-- being split off a launching group is not a reason to restart their bot-fill clock.
-				table.insert(q, 1, { members = remainder, since = last.since })
+				table.insert(q, 1, {
+					members = remainder,
+					since = last.since,
+					fillAfter = last.fillAfter,
+					onboarding = last.onboarding,
+				})
 			end
 		end
 
@@ -330,9 +390,11 @@ local function tryLaunch(channel: string, modeId: string)
 	broadcastQueue(channel, modeId)
 end
 
--- Everyone still waiting on this queue starts NOW, with AI racers in every empty slot. Called when
--- the longest wait passes MatchmakingConfig.BotFillSeconds — a player who queued for a 2v2 on a
--- quiet server gets a race instead of a spinner.
+-- Everyone still waiting on this queue starts NOW, with AI racers in every empty slot. Called when the
+-- FIRST group's own deadline passes — a player who queued for a 2v2 on a quiet server gets a race
+-- instead of a spinner. Groups that are not ripe yet come along rather than being left behind: what
+-- they are handed is the same match with one more human in it, sooner. That is also what puts a
+-- veteran into an onboarding group's instant launch, which is the right trade in both directions.
 local function fillWithBots(channel: string, modeId: string)
 	local mode = MatchModes.byId(modeId)
 	if not mode then
@@ -351,7 +413,9 @@ local function fillWithBots(channel: string, modeId: string)
 	table.clear(q)
 
 	local party: { number } = {}
+	local onboarding = false
 	for _, g in picked do
+		onboarding = onboarding or g.onboarding == true
 		for _, uid in g.members do
 			table.insert(party, uid)
 			ticket[uid] = nil
@@ -380,9 +444,9 @@ local function fillWithBots(channel: string, modeId: string)
 		return
 	end
 
-	Log.printf("[MatchmakingService] %s %s waited %ds — starting with %d human(s) + %d bot(s)",
-		channel, modeId, MatchmakingConfig.BotFillSeconds, #party, #botTeamIds)
-	startMatch(party, teams, mode, channel, botTeamIds)
+	Log.printf("[MatchmakingService] %s %s filling%s — starting with %d human(s) + %d bot(s)",
+		channel, modeId, if onboarding then " (onboarding)" else "", #party, #botTeamIds)
+	startMatch(party, teams, mode, channel, botTeamIds, onboarding)
 	broadcastQueue(channel, modeId)
 end
 
@@ -390,7 +454,7 @@ end
 -- second, and stopping/restarting it is a race against the next player pressing Play.
 local ticking = false
 local function ensureTicker()
-	if ticking or MatchmakingConfig.BotFillSeconds <= 0 then
+	if ticking then
 		return
 	end
 	ticking = true
@@ -418,6 +482,13 @@ end
 -- who is coming along, so nobody in the group is told they were displaced), then insert, ticket and
 -- evaluate. Shared by the join request and the rematch fallback below.
 local function enqueue(roster: { number }, seen: { [number]: boolean }, channel: string, mode: MatchModes.Mode)
+	local fillAfter, onboarding = fillDelayFor(roster)
+	-- An onboarding group is moved onto its own channel whichever tile was pressed, so it never shares
+	-- a queue (or a launch) with players who are waiting for humans. The status broadcast below carries
+	-- the channel back, so the client's banner follows it rather than sitting on the one it asked for.
+	if onboarding then
+		channel = MatchmakingConfig.OnboardingChannel
+	end
 	local affectedQueues: { [string]: boolean } = {}
 	for _, uid in roster do
 		if ticket[uid] then
@@ -434,7 +505,12 @@ local function enqueue(roster: { number }, seen: { [number]: boolean }, channel:
 	end
 
 	local q = queueFor(channel, mode.id)
-	table.insert(q, { members = roster, since = workspace:GetServerTimeNow() })
+	table.insert(q, {
+		members = roster,
+		since = workspace:GetServerTimeNow(),
+		fillAfter = fillAfter,
+		onboarding = onboarding,
+	})
 	for _, uid in roster do
 		ticket[uid] = { channel = channel, modeId = mode.id }
 	end
@@ -628,6 +704,16 @@ function MatchmakingService:Start()
 	Network.OnServerEvent("MatchmakeRequest"):Connect(function(player, payload)
 		if requestLimit:CheckRate(player) then
 			onRequest(player, payload)
+		end
+	end)
+	-- A ticket can be pulled into a match at any moment, so it only survives while the player is still
+	-- standing around the lobby: training is somewhere they went instead. Walking in drops the group —
+	-- the search is no longer something the client has to be stood still for, so this is the one place
+	-- it ends by itself. Stepping onto a pad ends it too, but LobbyQueueService does that where the pad
+	-- is taken, before the zone has moved.
+	ZoneService.Changed:Connect(function(player: Player, zone: string)
+		if zone == Zones.Zone.Training and ticket[player.UserId] then
+			MatchmakingService.DropQueuedGroup(player.UserId)
 		end
 	end)
 	Players.PlayerRemoving:Connect(function(player)

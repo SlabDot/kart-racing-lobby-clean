@@ -1,8 +1,19 @@
 --@title: InGameHud.TeamBoard
 --[[@description:
-	The Mini Leaderboard's `Team` board: one authored row per side, the members' faces in it, and the
-	side's lap total. Painted by RaceInfo from the same standings the FFA board reads; a pure helper,
-	no lifecycle.
+	The Mini Leaderboard's `Team` board: one row per side — its name, the members' faces and the side's
+	lap total. Painted by RaceInfo from the same standings the FFA board reads; a pure helper, no
+	lifecycle.
+
+	A ROW IS TWO AUTHORED THINGS CROSSED AT RUNTIME, both children of the `Team` frame:
+
+	  *_<N>Players  the PREFAB for a side of N — N seats, the plate sized to them, the lap label. A 3v3
+	                takes the _3Players row whole; nothing here resizes a seat or a bar.
+	  Top1/2/3      the PALETTE for 1st / 2nd / 3rd place, taken off Background.Main's gradient.
+
+	So what you see is a clone of the prefab for the field size wearing the palette for the place it
+	stands in — the colour is the standing, never the team. Neither authored row is ever shown itself.
+	IT NEVER WRITES GEOMETRY: size, position and shape stay in Studio, where they can be seen
+	(docs/responsive-ui). This file writes text, colour, Visible, LayoutOrder and the overtake beat.
 ]]
 
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
@@ -18,6 +29,7 @@ local WHITE = Color3.fromRGB(255, 255, 255)
 local DIM = Color3.fromRGB(150, 156, 168)
 local MISSING = "x" -- the badge a seat wears once its racer is gone
 local SWAP_SCALE = 1.07
+local SWAP_HOLD = 1.2 -- seconds a side keeps its overtake beat to itself
 local ROW_TILT = 2.5
 local ROW_PRESET = { 0.68, 3.9 }
 
@@ -32,26 +44,34 @@ type Seat = {
 
 type Row = {
 	row: Frame,
-	pictures: Frame,
-	list: UIListLayout?,
 	laps: TextLabel?,
+	lapsWord: string, -- the authored wording around the number ("5 Laps" -> "Laps"), "" for a bare count
+	teamName: TextLabel?,
 	seats: { Seat },
-	bar: Frame?, -- the plate behind the faces, resized to what is on it
-	barRight: number, -- authored right edge, in row scale: the one edge that never moves
-	barMargin: number, -- authored slack around the faces, kept whatever the bar shrinks to
-	barMax: number,
-	place: number?,
 }
+
+type Member = { userId: number, rank: number?, laps: number? }
 
 type Side = {
 	id: string,
 	laps: number,
 	best: number, -- best member rank, the tiebreak the server scores a team win on
-	members: { { userId: number, rank: number? } },
+	members: { Member },
 }
 
-local rows: { Row } = {}
-local boardList: UIListLayout? = nil
+local board: Instance? = nil -- the `Team` frame the prefabs and the live rows live in
+local prefabs: { [number]: Frame } = {} -- side size -> authored row
+-- place -> the whole look of Top<place>'s ramp. Rotation rides along with the colour: the podium
+-- gradients are not all wound the same way (gold runs 90, silver 270), so copying the stops alone
+-- lands the right colour upside down.
+type Palette = { color: ColorSequence, rotation: number }
+local palettes: { [number]: Palette } = {}
+local rows: { Row } = {} -- what is on screen, one per place, rebuilt when the field size changes
+local rowsFor = 0 -- the size `rows` were cloned for
+-- Where each side stood on the last render, by side id rather than by row: the rows are place slots, so
+-- this is the only record of a team actually moving. See the overtake beat in paintRow.
+local placeOf: { [string]: number } = {}
+local beatAt: { [string]: number } = {} -- when each side last played its overtake beat
 -- Every member ever seen on a side this race, in arrival order. A racer who leaves keeps their seat and
 -- wears the X: a side quietly going from three faces to two reads as a UI fault, not as a player gone.
 local roster: { [string]: { number } } = {}
@@ -95,9 +115,10 @@ local function sides(order: { any }): { Side }
 			side = { id = id, laps = 0, best = math.huge, members = {} }
 			byId[id], list[#list + 1] = side, side
 		end
-		side.laps += LapDisplay.count(entry.lap)
+		local laps = LapDisplay.count(entry.lap)
+		side.laps += laps
 		side.best = math.min(side.best, rank)
-		table.insert(side.members, { userId = userId, rank = rank })
+		table.insert(side.members, { userId = userId, rank = rank, laps = laps })
 	end
 	for id, seen in roster do
 		local side = byId[id]
@@ -126,7 +147,7 @@ end
 -- Gone is said in COLOUR, never in transparency: the section entrance fades this subtree off a base it
 -- captures once, so a hand-written transparency is either wiped by the next fade or baked in as the
 -- authored value if it lands first.
-local function paintSeat(seat: Seat, member: { userId: number, rank: number? }?, highlightId: number)
+local function paintSeat(seat: Seat, member: Member?, highlightId: number)
 	seat.holder.Visible = member ~= nil
 	if not member then
 		return
@@ -144,8 +165,10 @@ local function paintSeat(seat: Seat, member: { userId: number, rank: number? }?,
 		avatar.Image = if avatarId > 0 then `rbxthumb://type=AvatarHeadShot&id={avatarId}&w=150&h=150` else ""
 		avatar.ImageColor3 = if missing then DIM else WHITE
 	end
+	-- The badge is that racer's LAP COUNT, not their position. Inside a side the standing is noise — what
+	-- the side is scored on is laps, and the row's total is the sum of exactly these numbers.
 	if seat.badge then
-		seat.badge.Text = if missing then MISSING else tostring(member.rank)
+		seat.badge.Text = if missing then MISSING else tostring(member.laps or 0)
 		seat.badge.TextColor3 = if missing then DIM else seat.badgeBase
 	end
 	if seat.stroke then
@@ -156,152 +179,151 @@ local function paintSeat(seat: Seat, member: { userId: number, rank: number? }?,
 	end
 end
 
--- SIZE FOLLOWS THE FIELD. The art is drawn as a 5v5 — three rows of five, using less than half the
--- board's height — so a 2v2 read as three short bars with holes in them. Here the sides on show and the
--- faces in them set the size: a seat is as big as its share of the row's width, the row is as tall as
--- that seat needs, and both are capped by the board's own height split between the rows.
---
--- Only the ROW's height is written. Each seat is a square held by an aspect constraint (bind adds one
--- where the art has none), so the faces follow the row and the list re-packs them on its own — which is
--- also what makes hiding a seat in Studio look right without running the game.
-local SEAT_HEIGHT = 0.9 -- of the row, the proportion the art was drawn at
-
-local function fitRow(entry: Row, seats: number, shareHeight: number)
-	local width = entry.pictures.AbsoluteSize.X -- fixed by the row's X scale, so no feedback with the height
-	local pictureShare = entry.pictures.Size.Y.Scale
-	if seats <= 0 or width <= 0 or pictureShare <= 0 or shareHeight <= 0 then
-		return -- unrendered; the next repaint sizes it
+-- The number is ours, the wording is the art's: one row may be drawn as a bare "5" and the next as
+-- "5 Laps", and writing tostring(laps) over the second one silently deletes the word.
+local function lapsText(entry: Row, laps: number): string
+	if entry.lapsWord == "" then
+		return tostring(laps)
 	end
-	local padding = if entry.list then entry.list.Padding else UDim.new()
-	local gap = padding.Scale * width + padding.Offset
-	local laps = if entry.laps then entry.laps.Size.X.Scale * width + entry.laps.Size.X.Offset else 0
-	local side = math.max((width - laps - gap * (seats + 1)) / seats, 0)
-	local height = math.min(side / (SEAT_HEIGHT * pictureShare), shareHeight)
-	local board = entry.row.Parent :: GuiObject
-	entry.row.Size = UDim2.new(entry.row.Size.X.Scale, entry.row.Size.X.Offset, height / board.AbsoluteSize.Y, 0)
-	for _, seat in entry.seats do
-		seat.holder.Size = UDim2.fromScale(1, SEAT_HEIGHT) -- the constraint squares it off the row
-	end
-
-	-- The bar behind them is the last thing to follow. Once the height cap bites, the seats no longer
-	-- fill the row and a full-width bar leaves a long empty tail, so it is sized to what is actually on
-	-- it — the authored margins kept, its RIGHT edge pinned where the art put it.
-	local bar = entry.bar
-	if not bar then
-		return
-	end
-	local content = laps + gap * (seats + 1) + height * SEAT_HEIGHT * pictureShare * seats
-	local rowWidth = entry.row.AbsoluteSize.X
-	local wide = math.min(content / rowWidth + entry.barMargin, entry.barMax)
-	bar.Size = UDim2.new(wide, 0, bar.Size.Y.Scale, bar.Size.Y.Offset)
-	bar.Position = UDim2.new(entry.barRight - wide * (1 - bar.AnchorPoint.X), 0, bar.Position.Y.Scale, bar.Position.Y.Offset)
+	local word = if laps == 1 then (entry.lapsWord:gsub("s$", "")) else entry.lapsWord
+	return `{laps} {word}`
 end
 
-local function paintRow(entry: Row, side: Side?, place: number, highlightId: number, shareHeight: number)
+-- "Team 2", and "(You)" on the one the watched racer is in — this board has no You row, so without it
+-- the only mark of which side is yours is the gold stroke on a single face.
+local function teamTitle(side: Side, mine: boolean): string
+	local n = side.id:match("^T(%d+)$")
+	local name = if n then `Team {n}` else side.id
+	return if mine then `{name} (You)` else name
+end
+
+local function paintRow(entry: Row, side: Side?, place: number, highlightId: number)
 	local row = entry.row
 	if not side then
 		row.Visible = false
-		entry.place = nil
 		return
 	end
 	local appearing = not row.Visible
 	row.Visible = true
 	row.LayoutOrder = place
 	if entry.laps then
-		entry.laps.Text = tostring(side.laps)
+		entry.laps.Text = lapsText(entry, side.laps)
+	end
+	if entry.teamName then
+		local mine = false
+		for _, m in side.members do
+			mine = mine or m.userId == highlightId
+		end
+		entry.teamName.Text = teamTitle(side, mine)
 	end
 	table.sort(side.members, function(a, b)
 		return (a.rank or math.huge) < (b.rank or math.huge)
 	end)
-	fitRow(entry, math.min(#side.members, #entry.seats), shareHeight)
 	for i, seat in entry.seats do
 		paintSeat(seat, side.members[i], highlightId)
 	end
-	if not appearing and entry.place and entry.place ~= place then
-		local climbed = place < entry.place
+	-- THE OVERTAKE, and it is asked of the SIDE, never of the row. The rows are place SLOTS — rows[1] is
+	-- always first place — so a row's own place never changes and the beat this used to compare could
+	-- not fire once. What moves is the team: it is passing when the side now in this slot was standing
+	-- lower a moment ago.
+	-- Held down between beats: two sides level on laps are ordered by their best member's position, which
+	-- trades every time those two karts do — without this a tie reads as a row kicking on every poll.
+	local was = placeOf[side.id]
+	local now = os.clock()
+	if not appearing and was and was ~= place and now - (beatAt[side.id] or 0) > SWAP_HOLD then
+		beatAt[side.id] = now
+		local climbed = place < was
 		UIAnim.punch(row, if climbed then SWAP_SCALE else 1 / SWAP_SCALE, ROW_PRESET)
 		UIAnim.reseat(row, "Rotation")
 		row.Rotation = if climbed then -ROW_TILT else ROW_TILT
 		UIAnim.springTo(row, { Rotation = 0 }, ROW_PRESET)
 	end
-	entry.place = place
+	placeOf[side.id] = place
 end
 
--- The bar's authored geometry, stamped on the instance the first time it is read: a re-bind happens
--- after a render has already resized it, and re-measuring then would take the shrunken bar for the art.
-local function barBase(bar: Frame?, key: string, measured: number): number
-	if not bar then
-		return 0
+local function bindRow(row: Frame): Row?
+	local pictures = row:FindFirstChild("PlayerPictures")
+	if not pictures then
+		return nil
 	end
-	local stored = bar:GetAttribute(key)
-	if type(stored) == "number" then
-		return stored
+	local seats: { Seat } = {}
+	for _, holder in pictures:GetChildren() do
+		if holder:IsA("Frame") and holder.Name == "PlayerHolder" then
+			holder.LayoutOrder = #seats + 1 -- authored 0 across the board; Laps sits at -99 and stays first
+			local strokes = holder:FindFirstChild("Strokes")
+			local stroke = strokes and strokes:FindFirstChildOfClass("UIStroke") :: UIStroke?
+			local badge = holder:FindFirstChild("Placement") :: TextLabel?
+			table.insert(seats, {
+				holder = holder,
+				avatar = holder:FindFirstChild("Avatar") :: ImageLabel?,
+				badge = badge,
+				stroke = stroke,
+				badgeBase = if badge then badge.TextColor3 else WHITE,
+				strokeBase = if stroke then stroke.Color else WHITE,
+			})
+		end
 	end
-	bar:SetAttribute(key, measured)
-	return measured
+	local laps = pictures:FindFirstChild("Laps") :: TextLabel?
+	return {
+		row = row,
+		laps = laps,
+		-- Read once, off the placeholder the designer left in: idempotent, since every write past this
+		-- puts the number back in front of the same word.
+		lapsWord = if laps then (laps.Text:match("^%s*%d+%s*(.-)%s*$") or "") else "",
+		-- Recursive, so where the designer puts the label is their business: above the row, or inside
+		-- PlayerPictures as a list item on the row's own line.
+		teamName = row:FindFirstChild("TeamName", true) :: TextLabel?,
+		seats = seats,
+	}
 end
 
---- The rows are clones of one another, name included, so they are taken in child order and their
---- standing is written back as LayoutOrder. Same for the seats inside a row.
+local function gradientOf(row: Frame): UIGradient?
+	local bg = row:FindFirstChild("Background")
+	local main = bg and bg:FindFirstChild("Main")
+	return if main then main:FindFirstChildOfClass("UIGradient") else nil
+end
+
+--- Sorts the `Team` frame's children into prefabs (by side size) and palettes (by place), and hides
+--- every one of them: both are art to be COPIED FROM, never shown. A name carrying both — Top2_3Players
+--- — is read for its size; its own colour is the designer's preview and is overwritten per place.
 function TeamBoard.bind(root: Instance?)
 	table.clear(rows)
-	boardList = if root then root:FindFirstChildOfClass("UIListLayout") else nil
+	table.clear(prefabs)
+	table.clear(palettes)
+	rowsFor = 0
+	board = root
 	if not root then
 		return
 	end
 	for _, row in root:GetChildren() do
-		local pictures = row:FindFirstChild("PlayerPictures")
-		if not (row:IsA("Frame") and pictures) then
+		if not row:IsA("Frame") then
 			continue
 		end
-		local seats: { Seat } = {}
-		for _, holder in pictures:GetChildren() do
-			if holder:IsA("Frame") and holder.Name == "PlayerHolder" then
-				holder.LayoutOrder = #seats + 1 -- authored 0 across the board; Laps sits at -99 and stays first
-				local square = holder:FindFirstChildOfClass("UIAspectRatioConstraint")
-				if not square then
-					square = Instance.new("UIAspectRatioConstraint")
-					square.Parent = holder
-				end
-				square.AspectRatio = 1
-				square.DominantAxis = Enum.DominantAxis.Height -- fitRow writes the height; the width follows
-				square.AspectType = Enum.AspectType.FitWithinMaxSize
-				local strokes = holder:FindFirstChild("Strokes")
-				local stroke = strokes and strokes:FindFirstChildOfClass("UIStroke") :: UIStroke?
-				local badge = holder:FindFirstChild("Placement") :: TextLabel?
-				table.insert(seats, {
-					holder = holder,
-					avatar = holder:FindFirstChild("Avatar") :: ImageLabel?,
-					badge = badge,
-					stroke = stroke,
-					badgeBase = if badge then badge.TextColor3 else WHITE,
-					strokeBase = if stroke then stroke.Color else WHITE,
-				})
-			end
-		end
 		row.Visible = false
-		local bar = row:FindFirstChild("Background") :: Frame?
-		table.insert(rows, {
-			row = row,
-			pictures = pictures :: Frame,
-			list = pictures:FindFirstChildOfClass("UIListLayout"),
-			laps = pictures:FindFirstChild("Laps") :: TextLabel?,
-			seats = seats,
-			bar = bar,
-			barRight = barBase(bar, "BarRight", if bar then bar.Position.X.Scale + bar.Size.X.Scale * (1 - bar.AnchorPoint.X) else 0),
-			barMargin = barBase(bar, "BarMargin", if bar then math.max(bar.Size.X.Scale - (pictures :: Frame).Size.X.Scale, 0) else 0),
-			barMax = barBase(bar, "BarWidth", if bar then bar.Size.X.Scale else 0),
-		})
+		local size = tonumber(row.Name:match("_(%d+)[Pp]layers$"))
+		if size then
+			if not prefabs[size] then
+				prefabs[size] = row
+			end
+			continue
+		end
+		local place = tonumber(row.Name:match("^Top(%d+)$"))
+		local gradient = if place then gradientOf(row) else nil
+		if place and gradient and not palettes[place] then
+			palettes[place] = { color = gradient.Color, rotation = gradient.Rotation }
+		end
 	end
 end
 
 --- A side's line-up is this race's; last race's leavers must not arrive already marked missing.
 function TeamBoard.reset()
 	roster = {}
+	placeOf = {} -- or the first render of the next race reads as an overtake
+	beatAt = {}
 end
 
 function TeamBoard.wanted(order: { any }): boolean
-	if #rows == 0 then
+	if not next(prefabs) then
 		return false
 	end
 	for _, entry in order do
@@ -312,15 +334,71 @@ function TeamBoard.wanted(order: { any }): boolean
 	return false
 end
 
+-- The prefab for a side of `size`, or the nearest one authored: the biggest that still fits it, else
+-- the smallest that is bigger. A 4v4 in a place that only drew 2 and 5 is better served by the 5 (four
+-- faces in it, one seat hidden) than by nothing at all.
+local function prefabFor(size: number): Frame?
+	local fit, fitN, over, overN = nil, nil, nil, nil
+	for n, row in prefabs do
+		if n <= size then
+			if not fitN or n > fitN then
+				fit, fitN = row, n
+			end
+		elseif not overN or n < overN then
+			over, overN = row, n
+		end
+	end
+	return fit or over
+end
+
+-- Rebuilt only when the shape of the field changes, so a race spends its life repainting the same
+-- instances rather than cloning per snapshot.
+local function buildRows(size: number, count: number)
+	if rowsFor == size and #rows == count then
+		return
+	end
+	for _, entry in rows do
+		entry.row:Destroy()
+	end
+	table.clear(rows)
+	rowsFor = 0
+	local prefab = prefabFor(size)
+	if not (prefab and board) then
+		return
+	end
+	for place = 1, count do
+		local clone = prefab:Clone()
+		clone.Name = `Place{place}`
+		clone.LayoutOrder = place
+		clone.Visible = false
+		-- Place 1 wears Top1, place 2 Top2, place 3 Top3. The prefab's own ramp is the designer's
+		-- preview and is overwritten here; a place with no Top<n> authored keeps it and warns.
+		local gradient = gradientOf(clone)
+		local palette = palettes[place]
+		if gradient and palette then
+			gradient.Color = palette.color
+			gradient.Rotation = palette.rotation
+		elseif gradient then
+			warn(`[TeamBoard] no Top{place} row in the Team frame; place {place} keeps the prefab's colour`)
+		end
+		clone.Parent = board
+		local entry = bindRow(clone)
+		if entry then
+			table.insert(rows, entry)
+		end
+	end
+	rowsFor = size
+end
+
 function TeamBoard.render(order: { any }, highlightId: number)
 	local list = sides(order)
-	local board = if rows[1] then rows[1].row.Parent :: GuiObject else nil
-	local padding = if boardList then boardList.Padding else UDim.new()
-	local height = if board then board.AbsoluteSize.Y else 0
-	local gap = padding.Scale * height + padding.Offset
-	local share = if #list > 0 then (height - gap * (#list - 1)) / #list else 0
+	local size = 0
+	for _, side in list do
+		size = math.max(size, #side.members)
+	end
+	buildRows(size, #list)
 	for i, entry in rows do
-		paintRow(entry, list[i], i, highlightId, share)
+		paintRow(entry, list[i], i, highlightId)
 	end
 end
 

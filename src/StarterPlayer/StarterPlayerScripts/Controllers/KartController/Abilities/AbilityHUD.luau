@@ -413,15 +413,19 @@ function AbilityHUD.attach(): Handle
 	end)
 
 	-- Managed menu: MenuManager owns the K hotkey, X-to-close, and the
-	-- one-panel-open-at-a-time group.
-	MenuManager.register("AbilityLoadout", {
-		key = DEV_PANEL_KEY,
-		group = "panel",
-		roots = { panel :: Instance },
-		setOpen = function(open)
-			panel.Visible = open
-		end,
-	})
+	-- one-panel-open-at-a-time group. Studio only — AbilityDevSetEquipped is refused on a live
+	-- server anyway, so binding K there just hands players a panel that does nothing.
+	panel.Visible = false
+	if RunService:IsStudio() then
+		MenuManager.register("AbilityLoadout", {
+			key = DEV_PANEL_KEY,
+			group = "panel",
+			roots = { panel :: Instance },
+			setOpen = function(open)
+				panel.Visible = open
+			end,
+		})
+	end
 
 	-- Per-frame per-slot cooldown overlay.
 	table.insert(conns, RunService.RenderStepped:Connect(function()

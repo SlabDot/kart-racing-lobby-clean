@@ -317,6 +317,14 @@ function RemoteKartNet.stats(): { [number]: Stat }
 	return stats
 end
 
+-- os.clock() of the last pose accepted for an owner, for the "this kart is attached but nothing is
+-- driving it" audit. Kept here rather than on the handle because the audit asks about owners it may
+-- have no handle for -- a kart with no view at all is the case it exists to name.
+local lastPoseAt: { [number]: number } = {}
+function RemoteKartNet.lastPoseAt(ownerUserId: number): number?
+	return lastPoseAt[ownerUserId]
+end
+
 local driverBound = false
 local driverHolders = 0
 
@@ -513,6 +521,7 @@ function RemoteKartNet.attach(poseSlot: number, ownerUserId: number, origin: Vec
 			smoothVelTurn = if smoothVelTurn then smoothVelTurn + (segTurn - smoothVelTurn) * blend else segTurn
 		end
 
+		lastPoseAt[ownerUserId] = os.clock()
 		table.insert(snapshots, { t = sendTime, pos = pos, vel = vel, yaw = yaw })
 		while #snapshots > SNAPSHOT_BUFFER_MAX do
 			table.remove(snapshots, 1)
@@ -758,6 +767,7 @@ function RemoteKartNet.attach(poseSlot: number, ownerUserId: number, origin: Vec
 		liveStale[id] = nil
 		liveDelay[id] = nil
 		stats[ownerUserId] = nil
+		lastPoseAt[ownerUserId] = nil
 		releaseDriver()
 	end
 

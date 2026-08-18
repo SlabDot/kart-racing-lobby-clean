@@ -11,8 +11,8 @@
 return {
 	-- Rows fetched per tab. Past ~5 the list is taller than the board's window, which is the point:
 	-- the authored holder is a ScrollingFrame (AutomaticCanvasSize Y), so the overflow scrolls under
-	-- the cursor rather than being clipped away.
-	TopN = 10,
+	-- the cursor rather than being clipped away. 100 is the ceiling — GetSortedAsync's page size.
+	TopN = 100,
 	RefreshSeconds = 60, -- re-fetch the global top N this often
 	PushSeconds = 120, -- push present players' stats to the stores this often
 	DisplaySeconds = 6, -- auto-rotate to the next tab this often

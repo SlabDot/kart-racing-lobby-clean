@@ -28,7 +28,7 @@
 local KART_IDLE_DEFAULT = "rbxassetid://102934372423077" -- "Car Idle"
 local KART_DRIVE_DEFAULT = "rbxassetid://130230011783464" -- "Drive Forward"
 local KART_REVERSE_DEFAULT = "rbxassetid://130318476827216" -- "Reverse Engine"
-local KART_POP_DEFAULT = "rbxassetid://93235786973883" -- "Turbo 1" (turbo/exhaust pop)
+local KART_POP_DEFAULT = "rbxassetid://84460135523378" -- "Turbo 1" (turbo/exhaust pop)
 
 return {
 	-- ── ability sounds (resolve via Assets.playSound) ────────────────────────
@@ -78,7 +78,7 @@ return {
 		},
 		Invisibility = {
 			Vanish = { id = "rbxassetid://103870210580091", volume = 0.6 }, -- "Invisability On"
-			Reappear = { id = "rbxassetid://128832437224710", volume = 0.7 }, -- "Invisability Off"
+			Reappear = { id = "rbxassetid://130821183412989", volume = 0.7 }, -- "Invisability Off"
 		},
 		NitroBoost = {
 			-- Ability kick; the kart's sustained boost loop (BoostAudio) layers on top.
@@ -160,7 +160,7 @@ return {
 		{ name = "Reverse Loop", id = "rbxassetid://123675018458924", looped = true, folder = "Engine" },
 
 		-- ── Boost / turbo (BoostAudio plays "Turbo N" AND "Turbo N v2" layered) ──
-		{ name = "Turbo 1", id = "rbxassetid://93235786973883", folder = "Boost" },
+		{ name = "Turbo 1", id = "rbxassetid://84460135523378", folder = "Boost" },
 		{ name = "Turbo 1 v2", id = "rbxassetid://106793382382005", folder = "Boost" },
 		{ name = "Turbo 2", id = "rbxassetid://129612274235248", folder = "Boost" },
 		{ name = "Turbo 2 v2", id = "rbxassetid://82356661571852", folder = "Boost" },

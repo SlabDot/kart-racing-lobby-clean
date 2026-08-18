@@ -36,6 +36,7 @@ local MathUtil = require(Kart.Util.MathUtil)
 local Effects = require(ReplicatedStorage.Scripts.Abilities.Util.Effects)
 local AbilityConfigs = require(ReplicatedStorage.Scripts.Abilities)
 local MatchScene = require(ReplicatedStorage.Scripts.MatchScene)
+local MatchLayer = require(ReplicatedStorage.Scripts.MatchLayer)
 
 local KartService = require(ServerScriptService.Services.KartService.Main)
 local Import = require(script:FindFirstAncestor("Services").Import)
@@ -69,6 +70,12 @@ local MAX_TICKS_PER_FRAME = 2
 -- stream had a ragged cadence that no amount of client smoothing can undo. Enqueuing every frame
 -- costs nothing extra on the wire (the flush drops all but the newest) and makes every batch carry
 -- the newest pose that exists.
+-- How far under the NEAREST ROAD NODE a bot has to be to count as fallen. Measured against the node
+-- it is on rather than one plane per map: Underwater's road spans 169 studs of height and its
+-- seabed sits ~400 under the lowest road, so a single plane is either above track a bot legally
+-- drives (constant false rescues) or below the scenery a fallen bot lands on (never rescued).
+local FALL_BELOW_NODE = 150
+local ROAD_SAMPLE_TICKS = 15 -- fixed steps between grounded-pose samples (see Bot.lastRoadCF)
 local STUCK_TICKS = 60 -- fixed steps (~1s) nose-in-a-wall before we reverse to peel off (no teleport)
 local FALL_BELOW = 150 -- studs under the track before a genuinely-fallen bot is set back on its pad
 -- Seconds between one bot's rider being built and the next's. Spreads the avatar work over frames
@@ -142,7 +149,11 @@ type Bot = {
 	effectCount: number,
 	effectAttrs: { [string]: boolean },
 	effectConn: RBXScriptConnection?,
-	spawnCF: CFrame?, -- start pose; a genuinely-fallen bot is set back here
+	spawnCF: CFrame?, -- start pose; the fallback when there is no track to put a fallen bot back on
+	-- Last pose sampled while grounded. The fall recovery searches the road path from HERE, not
+	-- from where the bot ended up, so a fling forward can't pay it the track it skipped.
+	lastRoadCF: CFrame?,
+	fellOnce: boolean?, -- has the fall recovery already been logged for this bot
 	home: CFrame?, -- set for permanently-parked training dummies; resetDummy snaps back to it
 	lastBcastPos: Vector3?, -- dummies only: last streamed pose, to stream just while moving
 	lastBcastYaw: number?,
@@ -156,6 +167,9 @@ local accumulator = 0
 local waypointsByLayer: { [string]: { Vector3 } } = {}
 local nodePathByLayer: { [string]: RoadPath.Path } = {}
 local fallYByLayer: { [string]: number } = {}
+-- The map instance's own rescue plane (KillPlane, else its bounding box), as handed to KartService
+-- for the players on this layer. Bots are caught no later than a player would be.
+local mapFallYByLayer: { [string]: number } = {}
 -- Per-layer "the race is live" gate for bot ability casts: true from release() (GO) until the race ends
 -- (stopCasting). Bots keep driving/posing for the podium, but stop casting the instant the race is over.
 local castLiveByLayer: { [string]: boolean } = {}
@@ -167,6 +181,12 @@ local withheldByLayer: { [string]: { [string]: boolean } } = {}
 -- Pacing profile per layer, from the match's mode (Config/BotConfig.Profiles). The beginners mode
 -- runs the tight leash; everything else gets the loose one.
 local profileByLayer: { [string]: BotConfig.Profile } = {}
+-- The 0..1 rating (BotSkill) the tiers on this layer are drawn around. nil = roll them flat, which is
+-- what a bot-only sim and a pinned roster get.
+local skillByLayer: { [string]: number? } = {}
+-- Personas rolled BEFORE the grid exists, in spawn order — see BotDriver.reserveGrid. addBot takes
+-- from here first, so the names that voted on the map are the names that turn up to race it.
+local reservedByLayer: { [string]: { BotPersona.Persona } } = {}
 -- The profile a CONCEDING layer paces off instead (see BotDriver.concede) — the mode's own, with its
 -- `overtime` band folded in. Built once when the band is raised, not per poll.
 local concededByLayer: { [string]: BotConfig.Profile } = {}
@@ -211,7 +231,12 @@ local function buildWaypoints(base: Vector3, checkpoints: { Vector3 }?): { Vecto
 			table.insert(pts, c)
 		end
 	end
-	if #pts < 2 then
+	-- `checkpoints == nil` means the caller has no map of its own to point at (the bot-only sim), so
+	-- the server's current map is the right one to read. A caller that DID pass a list is running on an
+	-- arena instance, and borrowing the global map's checkpoints there reads another arena's geometry
+	-- at another slot's offset — which lands the fall plane above this arena's track and snaps every
+	-- bot back to the grid a few studs after GO.
+	if #pts < 2 and checkpoints == nil then
 		pts = {}
 		local _, _, gameLogic = MapService:GetCurrent()
 		local folder = gameLogic and gameLogic:FindFirstChild("Checkpoints")
@@ -251,8 +276,16 @@ local function ensureWaypoints(layer: string, basePos: Vector3, checkpoints: { V
 	end
 	local wps = buildWaypoints(basePos, checkpoints)
 	waypointsByLayer[layer] = wps
-	local minY = math.huge
-	for _, p in wps do
+	-- THE FALL PLANE comes off the ROAD PATH wherever the map has one: the nodes ARE the track, laid
+	-- along it at ground level and in this arena's own space. Checkpoint parts are volumes whose
+	-- Position is a centre floating above the road, and on a map that descends after the last one the
+	-- lowest of them can sit well above track a bot legitimately drives on — every dip then reads as a
+	-- fall and the bot is set back on its start pad. The grid is folded in too, in case the pads sit
+	-- below the lowest node.
+	local path = nodePathByLayer[layer]
+	local source = if path and #path.positions >= 2 then path.positions else wps
+	local minY = basePos.Y
+	for _, p in source do
 		if p.Y < minY then
 			minY = p.Y
 		end
@@ -317,7 +350,12 @@ local function addBot(layer: string, cf: CFrame, locked: boolean, teamId: string
 	local ownerId = -(100000 + ownerCounter) -- stable negative id, never a real UserId
 	local profile = profileByLayer[layer] or BotConfig.profileFor(nil)
 	-- Dummies are scenery on a fixed kart; only a racer gets a persona (name / skin / skill).
-	local persona = if home == nil then BotPersona.roll(profile.tiers, profile.abilities) else nil
+	-- A reserved one (rolled at the map vote, so it could vote) is used before a fresh roll.
+	local queued = reservedByLayer[layer]
+	local persona = if home == nil then (queued and table.remove(queued, 1)) else nil
+	if home == nil and not persona then
+		persona = BotPersona.roll(profile.tiers, profile.abilities, skillByLayer[layer])
+	end
 	-- A pinned roster (the tutorial's) overrides what the roll chose for anything that affects HOW
 	-- this bot races. Indexed by spawn order within this layer, which is pad order.
 	if persona and #profile.roster > 0 then
@@ -492,6 +530,60 @@ local function addBot(layer: string, cf: CFrame, locked: boolean, teamId: string
 	return bot
 end
 
+-- The Y below which this bot counts as fallen: mostly relative to the road node it is on (see
+-- FALL_BELOW_NODE), never below the plane the players on this layer are rescued at.
+local function fallYFor(b: Bot): number
+	local y = fallYByLayer[b.layer] or -math.huge
+	local mind = b.mind
+	local path = nodePathByLayer[b.layer]
+	if mind and path then
+		local node = path.positions[mind.nodeIdx]
+		if node then
+			y = math.max(y, node.Y - FALL_BELOW_NODE)
+		end
+	end
+	local mapY = mapFallYByLayer[b.layer]
+	if mapY then
+		y = math.max(y, mapY)
+	end
+	return y
+end
+
+-- Put a fallen bot back on the track, the same shape as the player recovery (KartService's
+-- respawnNearestTrack): the road node nearest where it was LAST GROUNDED, facing down-track. Anchored
+-- to the grounded sample rather than to where it ended up, or a ramp-fling forward would pay the bot
+-- the track it skipped. A map with no road path has no known-good pose but the start pad.
+local function recoverToTrack(b: Bot)
+	local state = b.inst.state
+	local anchor = b.lastRoadCF or b.spawnCF
+	local path = nodePathByLayer[b.layer]
+	local target: CFrame? = nil
+	if anchor and path and #path.positions >= 2 then
+		local idx = RoadPath.nearestIndex(path, anchor.Position)
+		local node = path.positions[idx]
+		local heading = RoadPath.headingAt(path, node)
+		local _, anchorYaw = anchor:ToOrientation()
+		local yaw = if heading then math.atan2(heading.Z, -heading.X) else anchorYaw
+		target = CFrame.new(node) * CFrame.fromOrientation(0, yaw, 0)
+		if b.mind then
+			b.mind.nodeIdx = idx
+		end
+	end
+	target = target or anchor
+	if not target then
+		return
+	end
+	local cf = target :: CFrame
+	local _, yaw = cf:ToOrientation()
+	state.position = cf.Position + Vector3.new(0, (b.inst.stats and b.inst.stats.RestingYOffset or 2) + 2, 0)
+	state.yaw = yaw
+	state.velDirAngle = yaw
+	state.velocity = 0
+	state.verticalVel = 0
+	state.airHorizontalVel = nil
+	b.stuck = 0
+end
+
 -- One fixed sim step for one bot: real Tick.run only — pose write + streaming happen once per
 -- Heartbeat in writeBot. A locked bot runs the sim with braked input so it ground-snaps and SITS on
 -- its pad like a held player (revving, so GO pays it a launch). A racing bot drives BotPilot's input;
@@ -503,18 +595,19 @@ local function stepBot(b: Bot)
 	end
 	local state = inst.state
 
-	-- Genuine fall off the map (usually an ability fling) — set it back on its start pad. Rare: the
-	-- pilot keeps bots on the track, so this is a safety net, not per-tick recovery.
-	if not b.locked and b.spawnCF and state.position.Y < (fallYByLayer[b.layer] or -math.huge) then
-		local cf = b.spawnCF :: CFrame
-		local _, yaw = cf:ToOrientation()
-		state.position = cf.Position + Vector3.new(0, 4, 0)
-		state.yaw = yaw
-		state.velDirAngle = yaw
-		state.velocity = 0
-		state.verticalVel = 0
-		state.airHorizontalVel = nil
-		b.stuck = 0
+	-- Genuine fall off the map (usually an ability fling). Rare: the pilot keeps bots on the track, so
+	-- this is a safety net, not per-tick recovery.
+	local fallY = fallYFor(b)
+	if not b.locked and b.spawnCF and state.position.Y < fallY then
+		-- Once per bot. This is a safety net that should almost never fire, and when it fires wrongly
+		-- (a fall plane above the track) it is invisible from the outside: the bot simply keeps
+		-- reappearing. One line in the log is the difference between that and a mystery.
+		if not b.fellOnce then
+			b.fellOnce = true
+			warn(string.format("[BotDriver] %s fell below the layer plane (y=%.0f < %.0f) — put back on the track",
+				tostring(b.persona and b.persona.user or b.ownerId), state.position.Y, fallY))
+		end
+		recoverToTrack(b)
 	end
 
 	b.tick += 1
@@ -597,6 +690,12 @@ local function stepBot(b: Bot)
 	-- ~50 attribute reads per bot per tick.
 	if b.effectCount > 0 then
 		Effects.apply(state, inst.kartModel, inst.stats)
+	end
+
+	-- Grounded sample for the fall recovery. Every quarter second: it only has to be a place the bot
+	-- was legitimately driving, and a CFrame per bot per tick is allocation for nothing.
+	if b.mind and state.onGround and (b.tick % ROAD_SAMPLE_TICKS) == 0 then
+		b.lastRoadCF = CFrame.new(state.position) * CFrame.fromOrientation(0, state.yaw, 0)
 	end
 end
 
@@ -868,9 +967,7 @@ local function ensureRunning()
 				end
 				local pickCast = chosen :: { id: string, targeted: boolean, readyAt: number }
 				-- Respect the ability's DECLARED cooldown (BotConfig.CastFloor is just a floor), so bots
-				-- don't spam abilities with effectively no cooldown. BaseCooldown, not Cooldown: the latter
-				-- is clamped to 0.5s in Studio for spam-testing, which had every bot recasting on the floor
-				-- and burying the action feed under casts that could never happen live.
+				-- don't spam abilities with effectively no cooldown.
 				local cfg = AbilityConfigs.get(pickCast.id)
 				local declared = (cfg and (cfg.BaseCooldown or cfg.Cooldown)) or BotConfig.CastFloor
 				-- A mode may cap what it will wait for: see Profile.castCooldownCap. The floor still
@@ -1038,6 +1135,59 @@ end
 -- Start filling the real-identity pool. Call as EARLY as a match knows it will have bots (Match.new,
 -- which is minutes of voting + selection before the grid): the pool is web-backed, spawning never
 -- waits on it, and a bot that spawns before it is warm silently falls back to a generated name.
+-- Yield until the identity pool can name `count` bots, or `timeout` seconds pass. Only worth calling
+-- off the critical path: a grid never waits for this (BotPersona falls back to a generated handle),
+-- but anything that shows the field BEFORE it spawns — the map vote — would rather have real accounts
+-- than be a second earlier.
+function BotDriver.awaitIdentities(count: number, timeout: number)
+	local deadline = os.clock() + timeout
+	BotIdentity.refill()
+	while BotIdentity.poolSize() < count and os.clock() < deadline do
+		task.wait(0.2)
+	end
+end
+
+-- The rating the next grid on this layer is built for (Round/Bots/BotSkill). Set BEFORE the personas
+-- are rolled -- reserveGrid or spawnOnPads, whichever comes first -- because the tier is drawn around
+-- it at roll time and never revisited: a bot's skill is what it turned up with.
+function BotDriver.setSkill(layer: string, skill: number?)
+	skillByLayer[layer] = skill
+end
+
+-- Roll this layer's field EARLY and hold it, returning one row per bot for whoever wants to show the
+-- grid before it exists. That caller is the map vote (VoteSession): a bot that is going to race gets
+-- to vote, and it can only do that if it already has the name and face it will wear. addBot takes
+-- these in spawn order, so the ballot and the grid are the same racers rather than two rolls that
+-- happen to be the same size.
+--
+-- Idempotent per layer: calling it again with the same count returns what is already held.
+function BotDriver.reserveGrid(layer: string, count: number, modeId: string?, skill: number?): { { user: string, display: string, userId: number? } }
+	local profile = BotConfig.profileFor(modeId)
+	profileByLayer[layer] = profile
+	skillByLayer[layer] = skill
+	local queued = reservedByLayer[layer]
+	if not queued then
+		queued = {}
+		reservedByLayer[layer] = queued
+	end
+	for _ = #queued + 1, count do
+		table.insert(queued, BotPersona.roll(profile.tiers, profile.abilities, skill))
+	end
+	local out: { { user: string, display: string, userId: number? } } = {}
+	for _, persona in queued do
+		table.insert(out, { user = persona.user, display = persona.display, userId = persona.realUserId })
+	end
+	return out
+end
+
+-- The rescue plane this layer's map hands its players (Match, off MapInstance.getFallRescueY). Bots
+-- read the same one so a map with an authored KillPlane catches them where it catches a player.
+function BotDriver.setMapFallY(layer: string, y: number?)
+	if typeof(layer) == "string" and layer ~= "" then
+		mapFallYByLayer[layer] = y
+	end
+end
+
 function BotDriver.prewarm()
 	BotIdentity.refill()
 end
@@ -1186,14 +1336,19 @@ end
 
 -- Training test DUMMIES: permanently-locked bots that hold a HOME pose. A locked bot already runs
 -- the sim + Effects.apply every step, so it sits still yet reacts to abilities cast on it
--- (knockback/fling/slow/…); it never drives, casts, or releases. TrainingDummyService places them
--- (layer "" = the free-roam Lobby scene, so training players share their layer and can target them)
--- and calls resetDummy once a dummy's been knocked around or abandoned. Returns the kart Models.
+-- (knockback/fling/slow/…); it never drives, casts, or releases. TrainingDummyService places them and
+-- calls resetDummy once a dummy's been knocked around or abandoned. Returns the kart Models.
+--
+-- On MatchLayer.TRAINING, the layer the training player is on -- NOT the lobby's "". A kart is
+-- PersistentPerPlayer, so MatchStreaming only guarantees it reaches the players on its own layer;
+-- dummies on "" were pinned to nobody and reached the training area on distance streaming alone.
+-- Sharing the layer also makes them collide (MatchLayer.collides is exact) and puts the casts aimed
+-- at them on the layer that hears them (MatchLayer.hears likewise).
 function BotDriver.spawnDummies(specs: { { cf: CFrame, kartId: string? } }): { { model: Model, home: CFrame } }
 	ensureRunning()
 	local out: { { model: Model, home: CFrame } } = {}
 	for _, s in specs do
-		local bot = addBot("", s.cf, true, "FFA", s.cf, s.kartId)
+		local bot = addBot(MatchLayer.TRAINING, s.cf, true, "FFA", s.cf, s.kartId)
 		if bot then
 			-- Locked (neutral input, no driving) but NOT parked: clear the contact-ignore flag so
 			-- players physically collide with the dummies instead of driving through them.
@@ -1343,9 +1498,17 @@ function BotDriver.clearLayer(layer: string)
 	waypointsByLayer[layer] = nil
 	nodePathByLayer[layer] = nil
 	fallYByLayer[layer] = nil
+	mapFallYByLayer[layer] = nil
 	castLiveByLayer[layer] = nil
 	withheldByLayer[layer] = nil
 	profileByLayer[layer] = nil
+	skillByLayer[layer] = nil
+	-- Personas reserved for a grid that never spawned (a match called off during the vote) hold an
+	-- account out of the identity pool until they are handed back.
+	for _, persona in reservedByLayer[layer] or {} do
+		BotPersona.release(persona)
+	end
+	reservedByLayer[layer] = nil
 	concededByLayer[layer] = nil
 	concedeStepByLayer[layer] = nil
 	lastPaceAt[layer] = nil
@@ -1365,8 +1528,16 @@ function BotDriver.clearAll()
 	table.clear(waypointsByLayer)
 	table.clear(nodePathByLayer)
 	table.clear(fallYByLayer)
+	table.clear(mapFallYByLayer)
 	table.clear(castLiveByLayer)
 	table.clear(profileByLayer)
+	table.clear(skillByLayer)
+	for _, queued in reservedByLayer do
+		for _, persona in queued do
+			BotPersona.release(persona)
+		end
+	end
+	table.clear(reservedByLayer)
 	table.clear(concededByLayer)
 	table.clear(concedeStepByLayer)
 	table.clear(lastPaceAt)

@@ -9,6 +9,7 @@
 local Workspace = game:GetService("Workspace")
 
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
+local Transitions = Import("Transitions")
 local WheelTrails = Import("WheelTrails")
 
 local TRACK_ANIMS: { [string]: string } = {
@@ -18,56 +19,117 @@ local TRACK_ANIMS: { [string]: string } = {
 	Kart7 = "rbxassetid://125268877488388",
 }
 
+-- These props have no kart state to read, and the clip never stops, so they trail unconditionally.
+local DRIVING_STATE = { onGround = true, velocity = 100 }
+
+-- The karts sit ~200 studs from LobbySpawn, past the guaranteed streaming radius, so their parts
+-- arrive minutes after the model does -- and go again whenever the client is short on memory. There
+-- is no frame on which binding once is correct; the loop is the mechanism, not a workaround for one.
+local POLL = 1
+
+type Bound = {
+	kart: Model,
+	animator: Animator,
+	track: AnimationTrack,
+	trail: { detach: () -> () },
+}
+
 local LobbyTrackAnimator = {}
 
-local function play(kart: Model, animId: string)
-	local controller = kart:FindFirstChildOfClass("AnimationController")
-	local animator = controller and controller:FindFirstChildOfClass("Animator")
-	if not animator then
-		warn("[LobbyTrackAnimator] " .. kart.Name .. " has no Animator; skipping")
+local bound: { [string]: Bound } = {}
+local running = false
+
+local function trackFolder(): Instance?
+	local lobby = Workspace:FindFirstChild("Lobby")
+	return lobby and lobby:FindFirstChild("Lobby Animations")
+end
+
+local function alive(b: Bound): boolean
+	return b.kart.Parent ~= nil and b.animator.Parent ~= nil and WheelTrails.ready(b.kart)
+end
+
+local function release(kartId: string)
+	local b = bound[kartId]
+	if not b then
 		return
 	end
+	bound[kartId] = nil
+	b.trail.detach()
+	if b.animator.Parent then
+		b.track:Stop()
+	end
+	b.track:Destroy()
+end
+
+local function tryBind(folder: Instance, kartId: string, animId: string)
+	local kart = folder:FindFirstChild(kartId)
+	if not (kart and kart:IsA("Model")) then
+		return
+	end
+	local controller = kart:FindFirstChildOfClass("AnimationController")
+	local animator = controller and controller:FindFirstChildOfClass("Animator")
+	if not (animator and WheelTrails.ready(kart :: Model)) then
+		return
+	end
+
 	local anim = Instance.new("Animation")
 	anim.AnimationId = animId
 	local track = (animator :: Animator):LoadAnimation(anim)
 	track.Looped = true
 	track:Play()
+
+	bound[kartId] = {
+		kart = kart :: Model,
+		animator = animator :: Animator,
+		track = track,
+		trail = WheelTrails.attach(kart :: Model, DRIVING_STATE :: any, kartId, true),
+	}
 end
 
--- These props have no kart state to read, and the clip never stops, so they trail unconditionally.
-local DRIVING_STATE = { onGround = true, velocity = 100 }
-
-local STREAM_TIMEOUT = 30
-
--- The karts sit far enough from spawn that streaming delivers the model (and its AnimationController)
--- before the VFX parts the trail hangs off, so attaching on the Start frame silently gets nothing.
-local function trailWhenStreamedIn(kart: Model, kartId: string)
+local function watch()
+	if running then
+		return
+	end
+	running = true
 	task.spawn(function()
-		local deadline = os.clock() + STREAM_TIMEOUT
-		while not WheelTrails.ready(kart) do
-			if not kart.Parent or os.clock() > deadline then
-				warn("[LobbyTrackAnimator] " .. kartId .. " never streamed its trail anchors; no trail")
-				return
+		while running do
+			local folder = trackFolder()
+			if folder then
+				for kartId, animId in TRACK_ANIMS do
+					local b = bound[kartId]
+					if b and not alive(b) then
+						release(kartId)
+						b = nil
+					end
+					if not b then
+						tryBind(folder, kartId, animId)
+					end
+				end
 			end
-			task.wait(0.25)
+			task.wait(POLL)
 		end
-		WheelTrails.attach(kart, DRIVING_STATE :: any, kartId, true)
 	end)
 end
 
+local function stop()
+	running = false
+	for kartId in TRACK_ANIMS do
+		release(kartId)
+	end
+end
+
 function LobbyTrackAnimator:Start()
-	local lobby = Workspace:FindFirstChild("Lobby")
-	local folder = lobby and lobby:FindFirstChild("Lobby Animations")
-	if not folder then
+	if not trackFolder() then
 		return
 	end
-	for name, animId in TRACK_ANIMS do
-		local kart = folder:FindFirstChild(name)
-		if kart and kart:IsA("Model") then
-			play(kart, animId)
-			trailWhenStreamedIn(kart, name)
-		end
-	end
+	Transitions.register("LobbyTrackAnimator", {
+		zones = { Transitions.Zone.Lobby, Transitions.Zone.Queue, Transitions.Zone.Garage },
+		enter = watch,
+		exit = stop,
+		audit = function()
+			return if next(bound) then "showcase karts still animating" else nil
+		end,
+	})
 end
 
 return LobbyTrackAnimator

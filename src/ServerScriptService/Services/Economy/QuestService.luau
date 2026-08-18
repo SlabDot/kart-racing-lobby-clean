@@ -183,20 +183,11 @@ local function bumpLifetime(player: Player, gains: { [string]: number })
 	end
 end
 
--- A spray won here belongs to ONE kart: the entry is "<kart>:<spray>", which the ownership checks read
--- as kart-scoped, rather than the bare id a crate or the shop hands out for every kart at once.
+-- A spray won here belongs to ONE kart, which is the `kartId` scope KartShopService.GrantSkin takes.
+-- Writing OwnedKartSkins here instead was a second grant path, and the one that never logged where
+-- the spray came from.
 local function grantSpray(player: Player, kartId: string, sprayId: string): boolean
-	local owned = DataService:Get(player, "OwnedKartSkins")
-	local list = if type(owned) == "table" then table.clone(owned) else {}
-	local entry = `{kartId}:{sprayId}`
-	for _, held in list do
-		if held == entry or held == sprayId then
-			return false -- already theirs, per-kart or outright
-		end
-	end
-	table.insert(list, entry)
-	DataService:Set(player, "OwnedKartSkins", list)
-	return true
+	return Import("KartShopService").GrantSkin(player, sprayId, AnalyticsConfig.RewardSource.Quest, kartId)
 end
 
 -- Pay one ladder step. Deliberately NOT streak-scaled: the streak exists to reward showing up daily and

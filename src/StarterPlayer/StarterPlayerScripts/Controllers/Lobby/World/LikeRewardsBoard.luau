@@ -51,16 +51,35 @@ local player = Players.LocalPlayer
 local claim: GuiButton? = nil
 local label: TextLabel? = nil
 local busy = false
+local done = false
+
+-- The flow WANTS several presses (join, the like prompt, the payout) and toasts STACK rather than
+-- replace, so every extra click left another card on screen saying the same thing. One card per
+-- answer per window.
+local REPEAT_GAP = 3
+local lastState, lastStateAt = "", -math.huge
+
+local function fresh(state: string): boolean
+	local now = os.clock()
+	local repeated = state == lastState and now - lastStateAt < REPEAT_GAP
+	lastState, lastStateAt = state, now
+	return not repeated
+end
 
 -- The button ships BOTH looks as named gradients on its plate AND its word, so "already claimed" is a
 -- switch rather than a recolour. The grey is the garage's Equipped ramp: a reward you have taken is
 -- the same state as a kart you are already wearing, and a second grey mixed here would read as a
 -- different one.
 local function paint(claimed: boolean)
+	done = claimed
 	if label then
 		label.Text = if claimed then CLAIMED_LABEL else CLAIM_LABEL
 	end
 	StateArt.toggle(claim, not claimed, ART_LIVE, ART_DONE)
+	-- A taken reward stops being a button: the only answer a press could still earn is a refusal.
+	if claim then
+		claim.Interactable = not claimed
+	end
 end
 
 -- Named off the grant rather than written out, so retuning the reward retunes the toast with it. Says
@@ -93,6 +112,13 @@ local function answer(result: any)
 		return
 	end
 
+	if result.state == Config.State.Claimed then
+		paint(true)
+	end
+	if not fresh(result.state) then
+		return
+	end
+
 	UiSound.play(UiSound.DENIED, 0.35)
 	if result.state == Config.State.Group then
 		Notice.fail(NoticeConfig.Text.JoinGroup, { icon = IconConfig.GIFT })
@@ -105,14 +131,13 @@ local function answer(result: any)
 		Notice.fail(NoticeConfig.Text.LikeFirst, { icon = IconConfig.GIFT })
 	elseif result.state == Config.State.Claimed then
 		Notice.fail(NoticeConfig.Text.AlreadyClaimed, { icon = IconConfig.GIFT })
-		paint(true)
 	else
 		Notice.fail(NoticeConfig.Text.ClaimFailed, { icon = IconConfig.HOURGLASS })
 	end
 end
 
 local function press()
-	if busy or WorldPanelInput.blocked() then
+	if done or busy or WorldPanelInput.blocked() then
 		return
 	end
 	busy = true
@@ -124,7 +149,9 @@ local function press()
 		end)
 		busy = false
 		if not ok or type(result) ~= "table" then
-			Notice.fail(NoticeConfig.Text.Unreachable, { icon = IconConfig.HOURGLASS })
+			if fresh("unreachable") then
+				Notice.fail(NoticeConfig.Text.Unreachable, { icon = IconConfig.HOURGLASS })
+			end
 			return
 		end
 		answer(result)

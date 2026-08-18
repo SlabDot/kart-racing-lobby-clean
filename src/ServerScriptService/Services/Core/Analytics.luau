@@ -269,17 +269,17 @@ end
 -- daily quest — a hook at each buy path would silently miss the next sink someone adds. Required
 -- lazily because QuestService requires this module at the top.
 function Analytics.spentVolts(player: Player, amount: number, transaction: string, sku: string?, fields: { any }?)
-	if amount > 0 then
+	if amount > 0 and not AnalyticsConfig.UncreditedTransactions[transaction] then
 		Import("QuestService").AddProgress(player, "spend", amount)
 	end
 	local balance = if DataService then tonumber(DataService:Get(player, "Coins")) or 0 else 0
 	Analytics.economy(player, AnalyticsConfig.Flow.Sink, AnalyticsConfig.CURRENCY_SOFT, amount, balance, transaction, sku, fields)
 end
 
--- Same deal for the sources and the "earn" quest, with one exclusion: a quest payout is itself an
--- earn, so counting it would let an earn quest finish itself and cascade into the next one.
+-- Same deal for the sources and the "earn" quest, minus AnalyticsConfig.UncreditedTransactions --
+-- Volts the player didn't work for must not move a daily.
 function Analytics.earnedVolts(player: Player, amount: number, transaction: string, sku: string?, fields: { any }?)
-	if amount > 0 and transaction ~= AnalyticsConfig.Transaction.QuestReward then
+	if amount > 0 and not AnalyticsConfig.UncreditedTransactions[transaction] then
 		Import("QuestService").AddProgress(player, "earn", amount)
 	end
 	local balance = if DataService then tonumber(DataService:Get(player, "Coins")) or 0 else 0

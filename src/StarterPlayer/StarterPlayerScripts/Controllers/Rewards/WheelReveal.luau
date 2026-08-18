@@ -96,6 +96,12 @@ local REVEAL_STING = 1
 -- drop was, and it has to come through the lid and the card chime landing just before it — on a
 -- SoundGroup already at half, anything level with those two is heard as part of them.
 local REVEAL_STING_VOL = 1.5
+local SPIN_VOL = 0.4
+-- How far a wheel's cues may be ducked once several are open at once (see `crowdGain`), how close two
+-- of the same cue have to be to count as one sound, and how long a tier sting owns the reveal.
+local CROWD_FLOOR = 0.4
+local STACK_WINDOW = 0.07
+local STING_GAP = 0.9
 local HOLD = 2.4 -- how long it hangs there
 local FLY = 0.75 -- and how long it takes to reach you
 local GRAVITY = Vector3.new(0, -55, 0) -- what the thrown lid falls under; not the world's, it is debris
@@ -241,24 +247,6 @@ local function make(class: string, parent: Instance, props: { [string]: any }): 
 	return inst
 end
 
--- `from` turns the cue into a sound in the world instead of one in your head: it is how someone
--- else's reveal stays theirs — you hear it from over there, and only if you are near enough.
-local function cue(name: string, volume: number, speed: number?, from: BasePart?): Sound?
-	local sound = SoundKit.get(name)
-	if not sound then
-		return nil
-	end
-	sound.Volume = volume
-	sound.PlaybackSpeed = speed or 1
-	if from then
-		sound.RollOffMaxDistance = WATCH_HEAR
-	end
-	sound.Parent = from or SoundService
-	sound:Play()
-	Debris:AddItem(sound, 8)
-	return sound
-end
-
 -- A paint has no tier — it IS a colour, so everything here wears the swatch where a tiered item wears
 -- its ramp (same rule as the garage's unlock card).
 local function accentFor(reward, rarity: string): Color3
@@ -311,6 +299,64 @@ type Live = {
 }
 
 local live: { Live } = {}
+
+-- ── how a crowd of wheels sounds ────────────────────────────────────────────
+-- A 4- or 10-open is not one reveal, it is ten of them half a second apart, and every one fires the
+-- same cues at the volume it would use alone. Levels chosen for a single wheel are the wrong levels
+-- for a crowd of them: ten copies of a sound is both far louder than anything else in the lobby and
+-- mush, because identical samples a few frames apart smear rather than layer.
+--
+-- Incoherent sources sum as the square root of their count, so each wheel giving up 1/sqrt(n) holds
+-- the TOTAL where a single wheel used to sit — the batch gets louder by as much as ten things
+-- happening is louder than one, rather than by ten times. Floored, because past a handful the answer
+-- stops being "quieter" and starts being "inaudible".
+local function crowdGain(): number
+	return math.max(CROWD_FLOOR, 1 / math.sqrt(math.max(#live, 1)))
+end
+
+-- The same cue twice inside a frame or two is one sound arriving twice as loud, never two events the
+-- ear can separate. Keyed by name across every wheel on the ground, so ten wheels landing together
+-- read as one clatter of wheels landing.
+local lastCue: { [string]: number } = {}
+-- The tier sting is held apart from that: each tier is its OWN cue name, so name alone would let four
+-- tiers stack — and this is the loudest thing in the reveal, at a volume picked for being heard alone.
+local lastSting = { at = -math.huge, rank = 0 }
+
+-- `from` turns the cue into a sound in the world instead of one in your head: it is how someone
+-- else's reveal stays theirs — you hear it from over there, and only if you are near enough.
+local function cue(name: string, volume: number, speed: number?, from: BasePart?): Sound?
+	local now = os.clock()
+	if now - (lastCue[name] or -math.huge) < STACK_WINDOW then
+		return nil
+	end
+	lastCue[name] = now
+	local sound = SoundKit.get(name)
+	if not sound then
+		return nil
+	end
+	sound.Volume = volume * crowdGain()
+	sound.PlaybackSpeed = speed or 1
+	if from then
+		sound.RollOffMaxDistance = WATCH_HEAR
+	end
+	sound.Parent = from or SoundService
+	sound:Play()
+	Debris:AddItem(sound, 8)
+	return sound
+end
+
+-- ONE tier sting at a time, and it is the best pull that gets to ring out: a better one may cut in
+-- over a lesser one still playing, while anything equal or worse inside the gap is dropped outright.
+-- Ten of these a beat apart is the single worst thing a bulk open does to the mix, and nine of them
+-- are saying what a tenth already said.
+local function sting(rank: number, from: BasePart?)
+	local now = os.clock()
+	if now - lastSting.at < STING_GAP and rank <= lastSting.rank then
+		return
+	end
+	lastSting.at, lastSting.rank = now, rank
+	cue(`Summon Rarity {rank}`, REVEAL_STING_VOL, nil, from)
+end
 
 local function retire(entry: Live)
 	entry.alive = false
@@ -694,7 +740,7 @@ function WheelReveal.play(reward, owner: Player?, info: Info?): boolean
 	end
 	local function buzz(strength: number)
 		if mine then
-			Haptics.impulse(strength)
+			Haptics.impulse(strength * crowdGain())
 		end
 	end
 
@@ -703,7 +749,7 @@ function WheelReveal.play(reward, owner: Player?, info: Info?): boolean
 	entry.spinner = spinner
 	if spinner then
 		spinner.Looped = true
-		spinner.Volume = 0.4
+		spinner.Volume = SPIN_VOL * crowdGain()
 		if speaker then
 			spinner.RollOffMaxDistance = WATCH_HEAR
 		end
@@ -828,6 +874,10 @@ function WheelReveal.play(reward, owner: Player?, info: Info?): boolean
 		end
 		if spinner then
 			spinner.PlaybackSpeed = if seq < 0 then 1.5 elseif seq < FALL then 1.2 else 0.5 + (1 - settling) * 0.6
+			-- Alone among the cues this one is HELD, through a stretch in which the rest of a batch is
+			-- still arriving, so it re-reads the crowd rather than keeping the level it started at: ten
+			-- spins pinned at their solo volume is a constant whine under everything else.
+			spinner.Volume = SPIN_VOL * crowdGain()
 		end
 
 		if seq < burstAt then
@@ -926,7 +976,7 @@ function WheelReveal.play(reward, owner: Player?, info: Info?): boolean
 		-- the timeline drifts. HOLD is what it plays over: the stings run ~1.2-1.4s.
 		if out >= REVEAL_STING and not revealed then
 			revealed = true
-			cue(`Summon Rarity {math.clamp(RarityConfig.rank(look.rarity), 1, 4)}`, REVEAL_STING_VOL, nil, speaker)
+			sting(math.clamp(RarityConfig.rank(look.rarity), 1, 4), speaker)
 		end
 		local flight = clamp01((seq - flyAt) / FLY)
 		local home = rootOf(subject)

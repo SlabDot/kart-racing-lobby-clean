@@ -1,9 +1,8 @@
 --@title: InteractionController
---[[@description: Lobby "press E" proximity prompts. Raises the card each pad carries in the world
-	(pad > PadHolder > JumpPadPrompt) for parts tagged "LobbyInteract" (attrs Title/Prompt/Action/Range)
-	and opens the panel a controller registered via registerPanel(action, fn). The card is also a button,
-	which is the whole interaction on touch — where it reads "TAP" and there is no key to arm.
-	Code-driven contexts
+--[[@description: Lobby "press E" proximity prompts. Raises one card, drawn in PlayerGui.WorldPrompts and
+	tracking the nearest part tagged "LobbyInteract" (attrs Title/Prompt/Action/Range), and opens the panel
+	a controller registered via registerPanel(action, fn). The whole card is a button, which is the whole
+	interaction on touch — where it reads "TAP" and there is no key to arm. Code-driven contexts
 	(setContext, e.g. training kart switch on M) arm the key silently — no on-screen hint. ]]
 
 local Players = game:GetService("Players")
@@ -11,7 +10,6 @@ local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
 local CollectionService = game:GetService("CollectionService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local GuiService = game:GetService("GuiService")
 local Workspace = game:GetService("Workspace")
 
 local Templates = ReplicatedStorage:WaitForChild("Assets"):WaitForChild("Templates")
@@ -23,7 +21,7 @@ local InputMode = require(Shared:WaitForChild("InputMode"))
 local Keybinds = require(Shared:WaitForChild("Keybinds"))
 
 local TAG = "LobbyInteract"
-local PROMPT_NAME = "JumpPadPrompt" -- the authored billboard, one under each tagged pad
+local PROMPT_NAME = "JumpPadPrompt" -- the art: a Templates billboard whose Template frame IS the card
 local DEFAULT_RANGE = 14
 local KEY = Enum.KeyCode.E
 -- Per-action key overrides; anything not listed uses KEY. The kart switch (training)
@@ -83,30 +81,49 @@ function InteractionController.hasPrompt(): boolean
 	return activeAction ~= nil and not isSuppressed()
 end
 
--- Each pad gets its OWN card, hung off the `PadHolder` part inside it: drag the holder, that's where the
--- card floats — the Studio view IS the game view. The card itself is cloned from
--- ReplicatedStorage.Assets.Templates.JumpPadPrompt (BillboardGui > Template > Background / JumpPad / View /
--- Point > Point), so a new pad needs a holder and nothing else. Code only writes the three strings,
--- switches one on and animates it: never Size, and Position only as the entry offset off `rest`.
-type Prompt = {
-	gui: BillboardGui,
+-- ONE card, in the PLAYER'S GUI (PlayerGui.WorldPrompts.InteractPrompt), tracking the pad you are stood
+-- at rather than hanging off it. A BillboardGui is reached through a RAYCAST at the part it is parented
+-- to, so the button on a world card is blocked by whatever art stands in front of it -- which for the
+-- shop pads is the prop the card is advertising. In the player's gui the card is an ordinary button: the
+-- WHOLE card is pressable, on touch and on mouse, with nothing in the world able to eat the press.
+--
+-- Only ever one prompt is armed, so one card serves every pad. It is cloned from
+-- ReplicatedStorage.Assets.Templates.JumpPadPrompt.Template (Background / JumpPad / View / Point > Point):
+-- a new pad needs a tag and its attributes, and no art at all.
+type Card = {
+	screen: ScreenGui,
+	anchor: Frame, -- moved to the pad's screen point every frame; the card animates INSIDE it
 	card: Frame,
 	title: TextLabel,
 	verb: TextLabel,
 	key: TextLabel,
-	rest: UDim2,
 }
 
--- The card rises into its authored position from DROP pixels below as it pops in.
-local DROP = 22
+local FOLDER_NAME = "WorldPrompts"
+local SCREEN_NAME = "InteractPrompt"
+-- Over the lobby HUD (LobbyUI is -1), under the panels it opens (ModalUI 41, Notice 150). Input follows
+-- the same order: below the HUD, any lobby widget the card happens to sit behind eats the press instead,
+-- which is the bug this whole card exists to fix.
+local DISPLAY_ORDER = 6
 
-local prompts: { [BasePart]: Prompt } = {}
-local active: Prompt? = nil
-local exiting: Prompt? = nil -- still playing its pop-out; must not be switched off under it
+-- The card rises into place from DROP pixels below as it pops in.
+local DROP = 22
+-- Slack around the card, in pixels. A thumb is not a cursor: a press that lands just off the card reads
+-- as a press on it.
+local TAP_PAD = Vector2.new(28, 22)
+-- Width-dominant footprint (docs/responsive-ui): a share of the screen, clamped so it stays readable on a
+-- tablet and thumb-sized on a phone. Height follows the art's own aspect.
+local WIDTH_SCALE = 0.2
+local MIN_WIDTH, MAX_WIDTH = 250, 360
+local ASPECT = 3.5556
+
+local card: Card? = nil
+local shownPad: BasePart? = nil -- which pad the card is currently up for; nil = down
+local targetPart: BasePart? = nil -- the point it tracks: the pad's PadHolder where there is one
 local stopPulse: (() -> ())? = nil
 
--- Two paths can open the same card (its own button, and the screen-rect hit test below), and a touch
--- that satisfies both must still open one panel.
+-- The button and the key can both answer the same press (a tap that a mouse-emulating device also
+-- reports), and a double must still open one panel.
 local lastPress = 0
 local function pressOpen(action: string, part: BasePart?)
 	if os.clock() - lastPress < 0.3 then
@@ -116,156 +133,195 @@ local function pressOpen(action: string, part: BasePart?)
 	InteractionController.open(action, part)
 end
 
--- Client-side only: the card is decoration, so it is built where it is read rather than replicated from
--- the server. A pad with no `PadHolder` hangs its card off the pad itself.
-local function spawnPrompt(pad: BasePart): BillboardGui?
-	local template = Templates:FindFirstChild(PROMPT_NAME)
-	if not (template and template:IsA("BillboardGui")) then
-		warn(`[InteractionController] ReplicatedStorage.Assets.Templates.{PROMPT_NAME} missing — no interact prompts`)
-		return nil
-	end
-	local gui = template:Clone()
-	gui.Enabled = false
-	gui.Parent = pad:FindFirstChild("PadHolder") or pad
-	return gui
+local function sizeCard(c: Card)
+	local camera = Workspace.CurrentCamera
+	local viewport = if camera then camera.ViewportSize.X else 1280
+	local width = math.clamp(viewport * WIDTH_SCALE, MIN_WIDTH, MAX_WIDTH)
+	c.card.Size = UDim2.fromOffset(width, width / ASPECT)
 end
 
--- Re-resolved rather than cached forever: the lobby streams, and a pad that has been out and back carries
--- a NEW billboard.
-local function resolve(pad: BasePart): Prompt?
-	local cached = prompts[pad]
-	if cached and cached.gui:IsDescendantOf(pad) then
-		return cached
+-- Built on first use rather than at Start: the PlayerGui is there long before the lobby is, and a card
+-- nobody has walked up to yet is one the boot has no reason to pay for.
+local function ensureCard(): Card?
+	local held = card
+	if held and held.screen.Parent then
+		return held
 	end
-	prompts[pad] = nil
-	local gui = pad:FindFirstChild(PROMPT_NAME, true)
-	if not (gui and gui:IsA("BillboardGui")) then
-		gui = spawnPrompt(pad)
-	end
-	if not (gui and gui:IsA("BillboardGui")) then
+	local playerGui = player:FindFirstChildOfClass("PlayerGui")
+	local template = Templates:FindFirstChild(PROMPT_NAME)
+	local art = template and template:FindFirstChild("Template")
+	if not (playerGui and art and art:IsA("Frame")) then
+		if playerGui then
+			warn(`[InteractionController] ReplicatedStorage.Assets.Templates.{PROMPT_NAME}.Template missing — no interact prompts`)
+		end
 		return nil
 	end
-	-- Three gates stand between a press and a billboard, and the art ships all three shut: the gui hands
-	-- input to its buttons only while Active is on, and a world gui is hit through a RAYCAST at the part
-	-- it hangs off -- the transparent PadHolder, which has CanQuery disabled. Miss either and the button
-	-- below is present, visible and simply never fires. Same trap WorldPanelInput documents for the
-	-- surface panels; re-applied per resolve because a streamed-back pad is a new part.
-	gui.Active = true
-	if gui.Parent and gui.Parent:IsA("BasePart") then
-		(gui.Parent :: BasePart).CanQuery = true
+	local folder = playerGui:FindFirstChild(FOLDER_NAME)
+	if not folder then
+		folder = Instance.new("Folder")
+		folder.Name = FOLDER_NAME
+		folder.Parent = playerGui
 	end
-	local card = gui:FindFirstChild("Template")
-	local title = card and card:FindFirstChild("JumpPad")
-	local verb = card and card:FindFirstChild("View")
-	local point = card and card:FindFirstChild("Point")
+	local screen = Instance.new("ScreenGui")
+	screen.Name = SCREEN_NAME
+	-- A card destroyed by a respawn is one the player walks back to a dead pad (docs: the same trap every
+	-- controller-owned screen has).
+	screen.ResetOnSpawn = false
+	-- The projection below comes from WorldToScreenPoint, which counts the topbar inset, so the overlay
+	-- counts it too: one coordinate space, no inset arithmetic anywhere.
+	screen.IgnoreGuiInset = false
+	screen.DisplayOrder = DISPLAY_ORDER
+	screen.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+	screen.Parent = folder
+
+	local anchor = Instance.new("Frame")
+	anchor.Name = "Anchor"
+	anchor.BackgroundTransparency = 1
+	anchor.Size = UDim2.fromOffset(0, 0)
+	anchor.AnchorPoint = Vector2.new(0.5, 0.5)
+	anchor.Visible = false
+	anchor.Parent = screen
+
+	local shown = art:Clone()
+	shown.Name = "Card"
+	-- The art ships Interactable OFF, and that flag disables input for the WHOLE subtree: the button below
+	-- is present, on top and hit-testable, and still never fires. Cleared here rather than in Studio so a
+	-- re-import of the card cannot switch the shop off again.
+	shown.Interactable = true
+	shown.AnchorPoint = Vector2.new(0.5, 0.5)
+	-- Its rest position is the anchor itself, so the pop-in offset and the spring below are the only
+	-- things that ever write Position -- the pad's own movement is the ANCHOR's job.
+	shown.Position = UDim2.fromOffset(0, 0)
+	shown.Visible = true
+	shown.Parent = anchor
+
+	local point = shown:FindFirstChild("Point")
+	local title = shown:FindFirstChild("JumpPad")
+	local verb = shown:FindFirstChild("View")
 	local key = point and point:FindFirstChild("Point")
-	if not (card and title and verb and key) then
-		warn(`[InteractionController] {gui:GetFullName()} needs Template > JumpPad / View / Point.Point`)
+	if not (title and verb and key) then
+		warn(`[InteractionController] {art:GetFullName()} needs JumpPad / View / Point.Point`)
+		screen:Destroy()
 		return nil
 	end
-	-- The press target: a transparent overlay over the authored card, above everything so a label can't
-	-- eat it. Live on EVERY device rather than only on touch -- device detection is a moving target
-	-- (Studio's emulator still reports a mouse, so it reads keyboard), and a card gating its own hit area
-	-- on it spends that session untappable. A click does what E does; only the badge differs.
-	local hit = card:FindFirstChild("TapHit") :: TextButton
-	if not hit then
-		hit = Instance.new("TextButton")
-		hit.Name = "TapHit"
-		hit.Size = UDim2.fromScale(1, 1)
-		hit.BackgroundTransparency = 1
-		hit.Text = ""
-		hit.ZIndex = 50
-		hit.Parent = card
-	end
-	-- A re-resolve of a card that is still the same instance must not stack a second opener on it.
-	if not hit:GetAttribute("Bound") then
-		hit:SetAttribute("Bound", true)
-		hit.Activated:Connect(function()
-			if isSuppressed() or prompts[pad] ~= active then
-				return
-			end
-			local action = pad:GetAttribute("Action")
-			if type(action) == "string" then
-				pressOpen(action, pad)
-			end
-		end)
-	end
-	local prompt: Prompt = {
-		gui = gui,
-		card = card :: Frame,
+
+	-- The press target: a transparent overlay over the whole card, above everything so a label cannot eat
+	-- it, and padded past the art on every side.
+	local hit = Instance.new("TextButton")
+	hit.Name = "TapHit"
+	hit.AnchorPoint = Vector2.new(0.5, 0.5)
+	hit.Position = UDim2.fromScale(0.5, 0.5)
+	hit.Size = UDim2.new(1, TAP_PAD.X * 2, 1, TAP_PAD.Y * 2)
+	hit.BackgroundTransparency = 1
+	hit.Text = ""
+	hit.ZIndex = 50
+	hit.Parent = shown
+	hit.Activated:Connect(function()
+		local pad = shownPad
+		if isSuppressed() or not pad then
+			return
+		end
+		local action = pad:GetAttribute("Action")
+		if type(action) == "string" then
+			pressOpen(action, pad)
+		end
+	end)
+
+	local built: Card = {
+		screen = screen,
+		anchor = anchor,
+		card = shown :: Frame,
 		title = title :: TextLabel,
 		verb = verb :: TextLabel,
 		key = key :: TextLabel,
-		rest = (card :: Frame).Position,
 	}
-	gui.Enabled = false
-	prompt.card.Visible = false
-	prompts[pad] = prompt
-	return prompt
+	sizeCard(built)
+	local camera = Workspace.CurrentCamera
+	if camera then
+		camera:GetPropertyChangedSignal("ViewportSize"):Connect(function()
+			sizeCard(built)
+		end)
+	end
+	card = built
+	return built
+end
+
+-- Follows the pad's screen point. Run every frame, not on the prompt poll: at 0.15s the card would drag
+-- behind the player's own walk.
+local function track()
+	local c = card
+	local part = targetPart
+	if not (c and c.anchor.Visible) then
+		return
+	end
+	local camera = Workspace.CurrentCamera
+	if not (part and part.Parent and camera) then
+		return
+	end
+	local at, onScreen = camera:WorldToScreenPoint(part.Position)
+	c.card.Visible = onScreen -- behind the camera, or off the edge: the anchor still tracks, the card is just gone
+	c.anchor.Position = UDim2.fromOffset(at.X, at.Y)
 end
 
 -- `instant` skips the exit spring for a hide that must be gone THIS frame (a panel opening over it).
 local function hideCard(instant: boolean?)
-	local prompt = active
-	if not prompt then
+	local c = card
+	if not (c and shownPad) then
 		return
 	end
 	if stopPulse then
 		stopPulse()
 		stopPulse = nil
 	end
-	active = nil
+	shownPad = nil
 	if instant then
-		prompt.card.Visible = false
-		prompt.gui.Enabled = false
+		c.card.Visible = false
+		c.anchor.Visible = false
 		return
 	end
-	exiting = prompt
-	UIAnim.springTo(prompt.card, { Position = prompt.rest + UDim2.fromOffset(0, DROP) })
-	UIAnim.popOut(prompt.card, function()
-		if active ~= prompt then
-			prompt.gui.Enabled = false
-		end
-		if exiting == prompt then
-			exiting = nil
+	UIAnim.springTo(c.card, { Position = UDim2.fromOffset(0, DROP) })
+	UIAnim.popOut(c.card, function()
+		if not shownPad then
+			c.anchor.Visible = false
 		end
 	end)
 end
 
 local function showCard(pad: BasePart, prompt: string, action: string?)
-	local shown = resolve(pad)
-	if not shown then
+	local c = ensureCard()
+	if not c then
 		return
 	end
-	shown.title.Text = tostring(pad:GetAttribute("Title") or pad.Name)
-	shown.verb.Text = prompt
-	-- The card is a world BillboardGui with a plain text key, so a pad button is named by the shape the
-	-- platform prints on it rather than by an engine glyph image ("ButtonB" would mean nothing).
-	shown.key.Text = if InputMode.isTouch()
+	sizeCard(c) -- the camera can be swapped out from under the resize hook (lobby camera handoff)
+	c.title.Text = tostring(pad:GetAttribute("Title") or pad.Name)
+	c.verb.Text = prompt
+	-- A plain text key rather than an engine glyph image, so a pad button is named by the shape the
+	-- platform prints on it ("ButtonB" would mean nothing).
+	c.key.Text = if InputMode.isTouch()
 		then "TAP"
 		else Keybinds.buttonLabel(if InputMode.isGamepad() then padKeyFor(action) else keyFor(action))
-	if active == shown then
+	if shownPad == pad then
 		return
 	end
-	hideCard(true)
-	active = shown
-	exiting = if exiting == shown then nil else exiting
-	shown.gui.Enabled = true
-	shown.card.Position = shown.rest + UDim2.fromOffset(0, DROP)
-	UIAnim.popIn(shown.card)
-	UIAnim.springTo(shown.card, { Position = shown.rest })
-	stopPulse = UIAnim.pulse(shown.key.Parent :: GuiObject, 1.09, 1.3)
+	shownPad = pad
+	-- Where the card floats is still authored in the world: drag the PadHolder, that is where it sits.
+	targetPart = (pad:FindFirstChild("PadHolder") :: BasePart?) or pad
+	c.anchor.Visible = true
+	c.card.Visible = true
+	track() -- placed before the pop, or the card springs in from wherever the last pad was
+	c.card.Position = UDim2.fromOffset(0, DROP)
+	UIAnim.popIn(c.card)
+	UIAnim.springTo(c.card, { Position = UDim2.fromOffset(0, 0) })
+	stopPulse = UIAnim.pulse(c.key.Parent :: GuiObject, 1.09, 1.3)
 end
 
--- Every other pad's card stays off, and each tagged pad gets its card built the first time it is seen.
--- Cheap (a handful of pads) and self-healing after streaming.
+-- Any card authored onto a pad in the place file is switched off: the prompt is drawn in the player's gui
+-- now, and a leftover billboard would sit there as a second copy nobody can press.
 local function sweep()
 	for _, pad in CollectionService:GetTagged(TAG) do
-		if pad:IsA("BasePart") then
-			local prompt = resolve(pad)
-			if prompt and prompt ~= active and prompt ~= exiting and prompt.gui.Enabled then
-				prompt.gui.Enabled = false
-			end
+		local world = pad:FindFirstChild(PROMPT_NAME, true)
+		if world and world:IsA("BillboardGui") and world.Enabled then
+			world.Enabled = false
 		end
 	end
 end
@@ -296,47 +352,6 @@ local function nearestWorld(): (BasePart?, string?, string?)
 		return best, bestPrompt, bestAction
 	end
 	return nil, nil, nil
-end
-
--- Did this press land on the card that is up? Asked here rather than left to the card's own button
--- because reaching that button depends on a chain of properties on the billboard AND on the part under
--- it, any one of which the art can ship shut -- and a shop you cannot open on a phone is not worth that
--- fragility. The caller has already dropped anything gameProcessed, so a press that the HUD took (the
--- lobby PLAY button overlaps this card) never gets here.
---
--- Input positions and gui rects do not always agree on whether the topbar inset is counted, so the
--- press is tried against the rect shifted both ways. Harmless: only one card is ever up, and the worst
--- an inset-sized slack does is make the target a little generous, which on a phone is a gift.
-local function pressedCard(input: InputObject): boolean
-	local prompt = active
-	if not (prompt and prompt.card.Visible and prompt.gui.Enabled) then
-		return false
-	end
-	local pad = activePart
-	local camera = Workspace.CurrentCamera
-	if pad and camera then
-		local _, onScreen = camera:WorldToViewportPoint(pad.Position)
-		if not onScreen then
-			return false -- the card is behind us; its rect means nothing
-		end
-	end
-	local topLeft, size = prompt.card.AbsolutePosition, prompt.card.AbsoluteSize
-	if size.X <= 0 or size.Y <= 0 then
-		return false
-	end
-	local inset = GuiService:GetGuiInset()
-	local at = Vector2.new(input.Position.X, input.Position.Y)
-	for _, point in { at, at + inset, at - inset } do
-		if
-			point.X >= topLeft.X
-			and point.X <= topLeft.X + size.X
-			and point.Y >= topLeft.Y
-			and point.Y <= topLeft.Y + size.Y
-		then
-			return true
-		end
-	end
-	return false
 end
 
 local function firstContext(): Context?
@@ -426,6 +441,7 @@ function InteractionController:Init() end
 function InteractionController:Start()
 	local acc = 0
 	RunService.RenderStepped:Connect(function(dt)
+		track()
 		acc += dt
 		if acc < 0.15 then
 			return
@@ -442,12 +458,9 @@ function InteractionController:Start()
 		if (gameProcessed and not pad) or isSuppressed() or not activeAction then
 			return
 		end
+		-- A press ON the card is the button's own business now that it lives in the player's gui; this is
+		-- only the key half.
 		if input.KeyCode == keyFor(activeAction) or (pad and input.KeyCode == padKeyFor(activeAction)) then
-			pressOpen(activeAction, activePart)
-		elseif
-			(input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1)
-			and pressedCard(input)
-		then
 			pressOpen(activeAction, activePart)
 		end
 	end)

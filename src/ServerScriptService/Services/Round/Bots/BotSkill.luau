@@ -1,0 +1,76 @@
+--@title: BotSkill
+--[[@description:
+	One number per player — how well they race, 0..1 — and the only thing that reads it is the tier
+	roll that builds their next grid (BotConfig.rollTier). Finish first in a field of four and the
+	rating climbs; trail it and the rating falls, and the karts that turn up next time move with it.
+
+	WHY THIS RATHER THAN THE GOVERNOR. BotGovernor can only bend a bot that is already on the track,
+	and bending it is a thing the player can see: a car that eases off mid-corner is the tell. Picking
+	the FIELD instead happens before the lights, costs nothing to watch, and leaves every bot driving
+	its own tier honestly for the whole race. The band still exists as a floor under a runaway result;
+	it no longer has to carry the difficulty.
+
+	It is an estimate of a player, not a ranking of them: never shown, never compared, and moved a
+	quarter of the way toward each result so one bad start is not a demotion.
+
+	Pure helper: no Init/Start.
+]]
+
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local BotConfig = require(ReplicatedStorage.Config.BotConfig)
+local TutorialConfig = require(ReplicatedStorage.Config.TutorialConfig)
+local Import = require(script:FindFirstAncestor("Services").Import)
+
+local BotSkill = {}
+
+local KEY = "BotSkill"
+
+local function clamp(n: number): number
+	return math.clamp(n, BotConfig.Skill.Min, BotConfig.Skill.Max)
+end
+
+function BotSkill.of(player: Player): number
+	local ok, value = pcall(function()
+		return Import("DataService"):Get(player, KEY)
+	end)
+	if not ok or type(value) ~= "number" then
+		return BotConfig.Skill.Default
+	end
+	return clamp(value)
+end
+
+-- The rating a grid should be built for. Averaged rather than taken off the best of them: in a 2v2
+-- the field has to be raceable for both sides, and pinning it to the strongest player buries the
+-- other one. nil when there is no human to build for (a bot-only sim), which rolls tiers flat.
+function BotSkill.forField(players: { Player }): number?
+	local total, n = 0, 0
+	for _, p in players do
+		total += BotSkill.of(p)
+		n += 1
+	end
+	if n == 0 then
+		return nil
+	end
+	return clamp(total / n)
+end
+
+-- Blend one race in. `place` is the finishing position (1 = won), `fieldSize` everyone who was in it,
+-- bots included — beating three AI karts is the signal, and it is the only signal a solo player
+-- generates. A field of one says nothing, and neither does the tutorial: it is a race the player is
+-- meant to win, so cashing it would rate every first-timer as good.
+function BotSkill.record(player: Player, place: number?, fieldSize: number, modeId: string?)
+	if modeId == TutorialConfig.ModeId or fieldSize < 2 then
+		return
+	end
+	local pos = tonumber(place)
+	if not pos or pos < 1 then
+		return
+	end
+	local result = math.clamp((fieldSize - pos) / (fieldSize - 1), 0, 1)
+	local current = BotSkill.of(player)
+	local next_ = clamp(current + (result - current) * BotConfig.Skill.Learn)
+	Import("DataService"):Set(player, KEY, next_)
+end
+
+return BotSkill

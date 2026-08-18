@@ -51,6 +51,7 @@ type Live = {
 	collecting: number?, -- seconds since the server stamped it collected
 	glow: Highlight?,
 	parked: boolean, -- out of animation range, left sitting at rest size
+	hidden: boolean, -- a bolt this race can no longer pay us: shown as gone, still there for everyone else
 	conn: RBXScriptConnection,
 }
 
@@ -157,6 +158,7 @@ local function track(model: Instance)
 		age = 0,
 		collecting = nil,
 		parked = false,
+		hidden = false,
 		conn = nil :: any,
 	}
 	entry.conn = model:GetAttributeChangedSignal(Config.ClaimedAttr):Connect(function()
@@ -189,8 +191,28 @@ local function popScale(t: number): number
 	return eased * Config.PopOvershoot - (Config.PopOvershoot - 1) * eased * eased
 end
 
+-- Volts we can still bank off the road this race, or nil in the lobby / before the first race. A
+-- racer who has taken their fill drives a CLEAN track: the bolts they can no longer collect are hidden
+-- rather than left glinting as bait. Only match bolts — a lobby drop has no allowance.
+local function spent(): boolean
+	local left = player:GetAttribute(Config.LeftAttr)
+	return type(left) == "number" and left <= 0
+end
+
+local function setHidden(entry: Live, hidden: boolean)
+	entry.hidden = hidden
+	for _, piece in entry.pieces do
+		piece.part.LocalTransparencyModifier = if hidden then 1 else 0
+	end
+	local glow = entry.model:FindFirstChildOfClass("Highlight")
+	if glow and hidden then
+		glow.Enabled = false
+	end
+end
+
 local function step(dt: number)
 	local camera = cameraPosition()
+	local maxed = spent()
 	-- Nearest-first Highlight budget: sorted per frame over the pickups in range, which is a short
 	-- list by construction (anything further than RenderRange never enters it).
 	local ranked: { { entry: Live, dist: number } } = {}
@@ -205,6 +227,16 @@ local function step(dt: number)
 			if capture(entry) then
 				admit(entry)
 			end
+			continue
+		end
+		-- The bolt that spent our last allowance still gets its flash — that one we earned. Everything
+		-- else on a match layer is simply not there any more as far as we are concerned.
+		local layered = (entry.model:GetAttribute(Config.LayerAttr) or "") ~= ""
+		local hide = maxed and layered and entry.model:GetAttribute(Config.ClaimedAttr) ~= player.UserId
+		if hide ~= entry.hidden then
+			setHidden(entry, hide)
+		end
+		if hide then
 			continue
 		end
 		local dist = (entry.origin.Position - camera).Magnitude

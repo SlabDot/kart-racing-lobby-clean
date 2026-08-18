@@ -40,7 +40,24 @@ local SPAWN_PART_NAME = "TrainingSpawn"
 -- Matches TransitionCoverController.FADE_IN; a touch longer so the screen is definitely solid rather
 -- than 90% of the way there on a slow frame.
 local COVER_LEAD = 0.3
+-- The training area is ~1800 studs from the pad and a thousand-odd parts on plain distance streaming,
+-- so at the moment the pad is touched the client holds NONE of it. Seat them there before it arrives
+-- and the kart's client-side integrator ground-snaps against geometry that does not exist yet -- it
+-- drops, or the physics pause holds them in the dark, and either reads as "training didn't spawn me".
+-- Every other long teleport in this game already prefetches: the match grid (Match.PREFETCH_TIMEOUT),
+-- the lobby landing (LobbySpawnService), the garage (GarageStreaming). This one waited COVER_LEAD --
+-- a fade lead, which measures nothing about the player's connection -- and so it only ever failed for
+-- someone else. Bounded, because a client that never finishes still has to be let in.
+local PREFETCH_TIMEOUT = 6
+-- A character that is a frame away from being ready is not a refusal. Covers a respawn, and the
+-- in-place reset a match teardown runs, landing inside the (now seconds-long) entry window.
+local CHARACTER_WAIT = 3
 local ENTER_DEBOUNCE = 1.5
+-- What a FAILED attempt costs instead of the full debounce. `.Touched` fires on contact, not
+-- continuously, so a player standing still on the pad after one failure may never generate another
+-- event -- holding the pad shut for 1.5s on top of that turns a transient miss into "the pad is dead
+-- until I step off and back on". Long enough that a deterministic failure still can't spin.
+local ENTER_RETRY_GAP = 0.35
 local LOBBY_SPAWN_NAMES = { "LobbySpawnLocation", "SpawnLocation" }
 
 local TrainingService = {}
@@ -51,6 +68,10 @@ local leaveRate = RateLimit.New(2)
 local switchRate = RateLimit.New(2)
 
 local lastEnterAttempt: { [Player]: number } = {}
+-- Entries in flight. The prefetch below runs BEFORE the player is flagged InTraining -- deliberately,
+-- so the cover is not raised over a player who has not moved -- which leaves a window where
+-- isTraining() is still false and a second pad touch would start a whole second entry.
+local entering: { [Player]: true } = {}
 local trainingSpawn: BasePart? = nil
 local lobbySpawn: BasePart? = nil
 local goBackPart: BasePart? = nil
@@ -124,6 +145,12 @@ end
 
 -- Floor CFrame of the first free slot; SpawnFor lifts the kart onto it.
 local function spawnFloorCFrame(): CFrame?
+	-- Re-resolved rather than trusted: Start caches it once, and a marker that was missing then (or has
+	-- since been replaced by a sync) would otherwise refuse entry, or aim at a destroyed part -- whose
+	-- .Position still reads perfectly well, which is how you spawn someone at a place that is gone.
+	if not (trainingSpawn and trainingSpawn.Parent) then
+		trainingSpawn = workspace:FindFirstChild(SPAWN_PART_NAME, true) :: BasePart?
+	end
 	if not trainingSpawn then
 		return nil
 	end
@@ -260,14 +287,71 @@ local function respawnInPlace(player: Player, kartId: string?): boolean
 end
 TrainingService.respawnInPlace = respawnInPlace
 
-local function enterTraining(player: Player)
+-- Ask this player's client for the training area and wait, bounded, for it to land. False = they are
+-- gone or no longer entering; a TIMEOUT still returns true, because a client that never finishes has
+-- to be let in rather than held at the door forever.
+local function awaitTrainingArea(player: Player, floor: CFrame): boolean
+	local started = os.clock()
+	local streamed = false
+	task.spawn(function()
+		local ok, err = pcall(function()
+			player:RequestStreamAroundAsync(floor.Position, PREFETCH_TIMEOUT)
+		end)
+		if not ok then
+			warn(`[TrainingService] stream prefetch errored for {player.Name}: {err}`)
+		end
+		streamed = true
+	end)
+	while not streamed do
+		if os.clock() - started >= PREFETCH_TIMEOUT then
+			warn(`[TrainingService] {player.Name} did not finish streaming the training area in {PREFETCH_TIMEOUT}s; entering anyway`)
+			break
+		end
+		task.wait(0.05)
+		-- Pulled into a match, or gone, while their client was loading.
+		if not player.Parent or MatchLayer.isMatch(player:GetAttribute("MatchId")) then
+			return false
+		end
+	end
+	return player.Parent ~= nil
+end
+
+-- Put back the three attributes the entry stamps, so a refusal past that point leaves no trace: they
+-- are what ZoneService, the cover and MatchStreaming all read, and a player left flagged InTraining
+-- with no kart cannot even re-enter (isTraining refuses them).
+local function abortEntry(player: Player, why: string): (boolean, string)
+	player:SetAttribute(Zones.TRAINING_ATTR, nil)
+	player:SetAttribute(MatchLayer.KART_ATTR, "")
+	player:SetAttribute(MatchLayer.VIEW_ATTR, "")
+	return false, why
+end
+
+-- The character with a root under it, or nil if it never turns up. A wait, not an instant read: see
+-- CHARACTER_WAIT.
+local function awaitCharacter(player: Player): Model?
+	local deadline = os.clock() + CHARACTER_WAIT
+	while true do
+		local character = player.Character
+		if character and character.Parent and character:FindFirstChild("HumanoidRootPart") then
+			return character
+		end
+		if os.clock() >= deadline or not player.Parent then
+			return nil
+		end
+		task.wait(0.05)
+	end
+end
+
+-- (entered, why). `why` is for the log at the call site: every refusal here used to be a bare return,
+-- so a pad that did nothing was indistinguishable from a pad that was never touched.
+local function enterTraining(player: Player): (boolean, string)
 	if isTraining(player) then
-		return
+		return false, "already in training"
 	end
 	-- Don't pull a player into training out of an active (instanced) match.
 	local matchId = player:GetAttribute("MatchId")
 	if MatchLayer.isMatch(matchId) then
-		return
+		return false, `in match {matchId}`
 	end
 	-- NOR OUT OF ONBOARDING. The pad is a walk-into trigger, so a first-timer following an arrow past
 	-- it lands in the training area with the beat they were part-way through still owed -- and
@@ -276,19 +360,31 @@ local function enterTraining(player: Player)
 	local Guide = Import("LobbyGuideService")
 	if Guide.holding(player) then
 		Guide.refuse(player, "training")
-		return
+		return false, "still walking the onboarding beats"
 	end
 	-- Nor out of the showroom. The pad is a walk-into trigger and the garage leaves the character
 	-- standing in the lobby world, so a shove or a stray physics nudge can roll it across the pad —
 	-- and because Training outranks Garage without clearing InGarage (Zones.allowsGarage), the player
 	-- lands in training with the showroom still built underneath the training HUD.
 	if player:GetAttribute(Zones.GARAGE_ATTR) == true then
-		return
+		return false, "in the garage"
 	end
+	if entering[player] then
+		return false, "an entry is already in flight"
+	end
+	entering[player] = true
 	local floor = spawnFloorCFrame()
 	if not floor then
-		warn(`[TrainingService] {SPAWN_PART_NAME} missing; cannot enter training`)
-		return
+		return false, `{SPAWN_PART_NAME} missing`
+	end
+	-- PREFETCH FIRST, while they are still standing in the lobby and nothing on screen has changed.
+	-- Not after the zone flip: the cover's own gate is "is there ground under the character yet"
+	-- (TransitionCoverController.grounded), and a player who has not been moved yet is standing on
+	-- lobby ground -- so raising the cover first would lower it again at MIN_HOLD, seconds before the
+	-- teleport it exists to hide. Prefetching here keeps the cover's timeline exactly what it was
+	-- while making the ground real by the time it matters.
+	if not awaitTrainingArea(player, floor) then
+		return false, "left while the area was loading"
 	end
 	player:SetAttribute(Zones.TRAINING_ATTR, true)
 	-- The training AREA gets its own layer, set BEFORE the kart spawns so the kart inherits it (Spawn
@@ -310,23 +406,34 @@ local function enterTraining(player: Player)
 	-- to the new area happens on a screen that is still see-through.
 	task.wait(COVER_LEAD)
 	if not (player.Parent and isTraining(player)) then
-		return -- left, or was pulled out, while the screen was fading
+		return false, "left while the screen was fading"
+	end
+	-- RE-PICK the slot. It was chosen before a wait that is now seconds rather than a third of one, and
+	-- slotTaken cannot see a kart that has not been built yet -- so two entrants overlapping in here
+	-- both got the same one, and the contact solver settled the argument by firing one of them at the
+	-- KartToGoBack gate 30 studs away, which leaves training again on the very next poll.
+	floor = spawnFloorCFrame() or floor
+	-- Not an instant read: the entry window is long enough now to straddle a respawn.
+	if not awaitCharacter(player) then
+		return abortEntry(player, "no character to seat")
 	end
 	-- Training is where a player goes to TRY their abilities, so it is the one place a collapsed rack
 	-- is unmissable. Repairing on the way in means a profile broken by anything -- an old football
 	-- session, an admin trim -- heals itself here instead of needing to be noticed and reported.
-	Import("AbilityService").normalizeLoadout(player)
-	-- kartName nil: SpawnFor resolves the player's EquippedKart internally.
-	local model = KartService:SpawnFor(player, nil, floor)
-	if not model then
-		player:SetAttribute(Zones.TRAINING_ATTR, nil)
-		player:SetAttribute(MatchLayer.KART_ATTR, "")
-		player:SetAttribute(MatchLayer.VIEW_ATTR, "")
-		return
+	-- pcall'd with the spawn: this runs on a Touched thread, where a throw is a silent death that
+	-- leaves the player flagged InTraining with no kart and no way back in (isTraining refuses).
+	local ok, model = pcall(function()
+		Import("AbilityService").normalizeLoadout(player)
+		-- kartName nil: SpawnFor resolves the player's EquippedKart internally.
+		return KartService:SpawnFor(player, nil, floor)
+	end)
+	if not (ok and model) then
+		return abortEntry(player, if ok then "kart spawn refused (see the Lifecycle warn above)" else `kart spawn threw: {model}`)
 	end
 	KartService.SetDriveEnabled(player, true)
 	Network:FireClient("TrainingState", player, true)
 	refreshDisplay()
+	return true, "ok"
 end
 
 function leaveTraining(player: Player)
@@ -416,6 +523,25 @@ local function reconcileKart(player: Player)
 end
 TrainingService.reconcileKart = reconcileKart
 
+-- The one way in, for the pad and the lobby button alike. Owns the debounce so a REFUSAL is cheap to
+-- retry (ENTER_RETRY_GAP) while a success still costs the full one, and so the reason is logged once
+-- wherever the attempt came from.
+local function tryEnter(player: Player, source: string)
+	local now = os.clock()
+	if (lastEnterAttempt[player] or 0) + ENTER_DEBOUNCE > now then
+		return
+	end
+	lastEnterAttempt[player] = now
+	local entered, why = enterTraining(player)
+	entering[player] = nil
+	if not entered then
+		lastEnterAttempt[player] = now - ENTER_DEBOUNCE + ENTER_RETRY_GAP
+		-- warn, not Log.printf: this is the answer to "I walked onto the pad and nothing happened", and
+		-- it has to be in the output of the session it happened in.
+		warn(`[TrainingService] {player.Name} did not enter training via {source}: {why}`)
+	end
+end
+
 local function onTouched(hit: BasePart)
 	local character = hit and hit.Parent
 	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
@@ -426,12 +552,7 @@ local function onTouched(hit: BasePart)
 	if not player or isTraining(player) then
 		return
 	end
-	local now = os.clock()
-	if (lastEnterAttempt[player] or 0) + ENTER_DEBOUNCE > now then
-		return
-	end
-	lastEnterAttempt[player] = now
-	enterTraining(player)
+	tryEnter(player, "the pad")
 end
 
 -- Karts are server-anchored, so .Touched never fires for them. Instead poll each training player's
@@ -526,12 +647,7 @@ function TrainingService:Start()
 
 	-- Button-driven entry (the lobby "Go to Training" toggle), debounced like the touch pad.
 	Network.OnServerEvent("TrainingEnter"):Connect(function(player)
-		local now = os.clock()
-		if (lastEnterAttempt[player] or 0) + ENTER_DEBOUNCE > now then
-			return
-		end
-		lastEnterAttempt[player] = now
-		enterTraining(player)
+		tryEnter(player, "the lobby button")
 	end)
 
 	Network.OnServerEvent("TrainingSwitchKart"):Connect(function(player, kartId)

@@ -32,6 +32,9 @@ local DESCEND_RATE = 25
 -- Corrections in one session before the player is written to ExploitFlags. One can be a bad frame on
 -- a moving platform; a stream of them cannot.
 local FLAG_AT = 3
+-- A player with no grounded pose to return to is re-corrected on every poll, so the line is spaced
+-- out: the correction count it carries already says how many there were between two of them.
+local WARN_GAP = 10
 -- Staff fly for a living (admin actions, walking a map). Nothing at this rank or above is corrected.
 local EXEMPT_RANK = RoleConfig.rank("Developer")
 
@@ -47,6 +50,7 @@ type Entry = {
 	airborneFor: number,
 	corrections: number, -- survives respawns, or dying would be a free strike reset
 	flagged: boolean,
+	lastWarn: number,
 }
 
 local entries: { [Player]: Entry } = {}
@@ -54,7 +58,7 @@ local entries: { [Player]: Entry } = {}
 local function entryFor(player: Player): Entry
 	local entry = entries[player]
 	if not entry then
-		entry = { grounded = nil, airborneFor = 0, corrections = 0, flagged = false }
+		entry = { grounded = nil, airborneFor = 0, corrections = 0, flagged = false, lastWarn = -math.huge }
 		entries[player] = entry
 	end
 	return entry
@@ -77,9 +81,12 @@ local function correct(player: Player, entry: Entry, character: Model, root: Bas
 		character:PivotTo(home)
 	end
 
-	warn(string.format("[FlightGuard] %s held %.1fs of airborne without falling — %s (correction #%d)",
-		player.Name, HOVER_SECONDS, if home then "returned to their last grounded pose" else "no grounded pose to return to",
-		entry.corrections))
+	if os.clock() - entry.lastWarn >= WARN_GAP then
+		entry.lastWarn = os.clock()
+		warn(string.format("[FlightGuard] %s held %.1fs of airborne without falling — %s (correction #%d)",
+			player.Name, HOVER_SECONDS, if home then "returned to their last grounded pose" else "no grounded pose to return to",
+			entry.corrections))
+	end
 
 	if not entry.flagged and entry.corrections >= FLAG_AT then
 		entry.flagged = true

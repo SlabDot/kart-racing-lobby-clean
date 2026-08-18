@@ -34,10 +34,17 @@ local KartNamePlate = Import("KartNamePlate")
 local TeammateMarker = Import("TeammateMarker")
 local UiConfig = Import("UiConfig")
 local MatchScene = Import("Scripts/MatchScene")
+local MatchLayer = Import("Scripts/MatchLayer")
+local Zones = Import("Scripts/Zones")
+local RemoteKartNet = Import("RemoteKartNet")
 
 local FALLBACK_KART_ID = "Default"
 local IDENTITY_WAIT = 5
 local RETRY_DELAY = 0.5
+-- Long enough for the scene folder, the pin and the first pose batch to land after a layer change,
+-- short enough that the warning is still next to the thing the player just did.
+local AUDIT_DELAY = 4
+local AUDIT_POSE_STALE = 2
 
 type ViewHandle = {
 	onSnapshot: (snap: any) -> (),
@@ -165,10 +172,19 @@ function KartController.freezeAll()
 	end
 end
 
--- Re-enable view binding. Karts present at this point have no view; the next
--- round's freshly spawned karts (the normal case) bind cleanly via ChildAdded.
+-- Re-enable view binding, and RE-BIND what is already here. ChildAdded is the only other binder, so a
+-- kart that merely survived the freeze never gets a view again -- and the freeze outlives the teardown
+-- that pivots us back to the lobby, so the karts and training dummies streaming in around us on
+-- arrival are exactly what onKartAdded drops. A viewless kart is not merely uninterpolated: the server
+-- stopped writing Body.CFrame (Kart_ServerWriteBody), so nothing moves it at all.
 function KartController.unfreeze()
+	if not frozen then return end
 	frozen = false
+	for _, model in MatchScene.eachKart() do
+		if model.Parent and not byModel[model] then
+			onKartAdded(model)
+		end
+	end
 end
 
 -- Detach ONLY the local player's own kart view (releasing its KartCamera) so a spectate camera can
@@ -228,6 +244,87 @@ function KartController:Init()
 	end)
 end
 
+-- Why can't I see the other karts? Every way that question is answered is a different file, so name
+-- which one it is rather than leave the player looking at an empty track: a scene that never
+-- replicated, a kart that replicated but never got a view, or a view sitting on a stream that carries
+-- nothing (we are not on the layer the server broadcasts that kart to). Runs itself on every entry to
+-- training / spectate / a match, and is callable from the console.
+--
+-- A settled training dummy is EXCLUDED from the silent-stream check: it stops streaming on purpose
+-- once it stops moving, so silence there is the design, not a fault.
+function KartController.audit(reason: string?): number
+	local lp = Players.LocalPlayer
+	if not lp then return 0 end
+	local layer = MatchLayer.viewLayer(lp)
+	local head = string.format("[KartController/audit] %s layer=%q", reason or "manual", layer)
+	local problems = 0
+
+	local folder = MatchScene.kartsFolder(layer)
+	if not folder then
+		warn(head .. ": this layer's scene has not replicated, so no kart on it can be drawn"
+			.. " (server: MatchScene.scene / MatchStreaming pin)")
+		return 1
+	end
+
+	local seen = 0
+	for _, model in folder:GetChildren() do
+		if not model:IsA("Model") then continue end
+		seen += 1
+		local owner = model:GetAttribute("OwnerUserId")
+		local who = string.format("%s owner=%s", model.Name, tostring(owner))
+		local entry = byModel[model]
+		if not entry then
+			problems += 1
+			warn(string.format("%s: %s replicated but has NO VIEW -- nothing will move it"
+				.. " (bind was skipped or dropped; PoseSlot=%s frozen=%s)",
+				head, who, tostring(model:GetAttribute("PoseSlot")), tostring(frozen)))
+		elseif not entry.isOwn and model:GetAttribute("IsTrainingDummy") ~= true then
+			local at = if typeof(owner) == "number" then RemoteKartNet.lastPoseAt(owner) else nil
+			if at == nil or os.clock() - at > AUDIT_POSE_STALE then
+				problems += 1
+				warn(string.format("%s: %s is bound but its pose stream is silent (%s)"
+					.. " -- we are probably not a recipient for its layer (server: PoseRelevance)",
+					head, who, if at == nil then "never received a pose" else "stale"))
+			end
+		end
+	end
+
+	if seen == 0 then
+		problems += 1
+		warn(head .. ": no karts replicated on this layer at all (server: MatchStreaming pin / kart MatchId)")
+	end
+	if Zones.isKarting(tostring(lp:GetAttribute(Zones.ATTR))) and not byOwner[lp.UserId] then
+		problems += 1
+		warn(head .. ": we are meant to be driving but our OWN kart has no view")
+	end
+	if problems == 0 and reason == nil then
+		print(string.format("%s: ok, %d kart(s) drawn", head, seen))
+	end
+	return problems
+end
+
+-- Audited zones only. The lobby legitimately has no karts in it, and Match is entered at the VOTE --
+-- minutes before a grid exists -- so both would cry wolf. Match is audited by hand: KartController.audit().
+local AUDIT_ZONES = {
+	[Zones.Zone.Training] = true,
+	[Zones.Zone.Spectate] = true,
+}
+local auditGen = 0
+
+local function scheduleAudit()
+	local lp = Players.LocalPlayer
+	if not lp then return end
+	auditGen += 1
+	local myGen = auditGen
+	local zone = lp:GetAttribute(Zones.ATTR)
+	if not (typeof(zone) == "string" and AUDIT_ZONES[zone]) then return end
+	task.delay(AUDIT_DELAY, function()
+		-- A later transition supersedes this one; auditing the layer we already left names nothing.
+		if myGen ~= auditGen then return end
+		KartController.audit(tostring(zone))
+	end)
+end
+
 function KartController:Start()
 	-- Karts live in per-match scenes (Workspace.Matches.<id>.Karts), not a flat folder; observe
 	-- them all (present + future matches) through MatchScene.
@@ -235,6 +332,13 @@ function KartController:Start()
 
 	TeammateMarker.start()
 	KartNamePlate.start()
+
+	local lp = Players.LocalPlayer
+	if lp then
+		lp:GetAttributeChangedSignal(Zones.ATTR):Connect(scheduleAudit)
+		lp:GetAttributeChangedSignal(MatchLayer.VIEW_ATTR):Connect(scheduleAudit)
+		scheduleAudit()
+	end
 end
 
 return KartController

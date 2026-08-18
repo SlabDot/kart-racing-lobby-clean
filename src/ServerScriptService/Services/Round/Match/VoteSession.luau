@@ -7,6 +7,13 @@
 	client vote UI works unchanged. VoteHurry is the one addition: once every member has voted the
 	ballot clock is cut short, and the clients are told so their countdown drops with it.
 
+	AI RACERS VOTE TOO. A bot-filled match reserves its field before the ballot opens (BotDriver
+	reserveGrid) and hands the personas here, so each kart that is about to be on the grid puts its own
+	name and face on a map a second or two in. They are counted in the tally like anybody else — on a
+	solo player's bot match that is the difference between a ballot they are filling in alone and a
+	lobby of racers picking a track. The vote can still only be HURRIED once the bots are in, or the
+	ballot would close before the thing it is showing had happened.
+
 	A module-level player→session registry + a single CastVote handler routes each member's cast to
 	their own session. Casts from a player with no active session are ignored, so this coexists with
 	VotingService's own CastVote handler (idle on the lobby place, live on the match place).
@@ -25,6 +32,10 @@ local RateLimit = require(Shared.RateLimit)
 local MapConfig = require(Config.MapConfig)
 
 local CAST_VOTE_RATE = 4
+-- When an AI racer casts, seconds after it joins the ballot. Never instant (a vote that is already
+-- there when the screen opens is scenery) and never late enough to be the thing everyone is waiting
+-- on — the window is halved again on a ballot shorter than this.
+local BOT_VOTE_BY = NumberRange.new(1.5, 6)
 
 local VoteSession = {}
 
@@ -82,8 +93,10 @@ local function ensureHandler()
 	end)
 end
 
--- members: this match's roster; candidates: the ballot; duration: vote length (drives OpenVote + syncTo).
-function VoteSession.new(members: { Player }, candidates: { string }, duration: number)
+-- members: this match's roster; candidates: the ballot; duration: vote length (drives OpenVote + syncTo);
+-- botCount: AI racers still being rolled, who will arrive by addBots. Declared UP FRONT so a human who
+-- votes in the first second can't hurry the ballot shut before they get here.
+function VoteSession.new(members: { Player }, candidates: { string }, duration: number, botCount: number?)
 	ensureHandler()
 
 	local self = {}
@@ -93,6 +106,11 @@ function VoteSession.new(members: { Player }, candidates: { string }, duration: 
 	end
 	local payload = buildCandidatePayload(candidates)
 	local votes: { [Player]: string } = {}
+	-- AI voters, id -> the map they picked, or false while their pick is still pending. Kept apart from
+	-- `votes` because that one is keyed by Player and a bot has none: its id is the real account its
+	-- name came from (so the tile draws a headshot), or its own negative one when the name is generated.
+	local botVotes: { [number]: string | false } = {}
+	local pendingBots = botCount or 0
 	local voteEndsAt = os.clock() + duration
 	local closed = false
 
@@ -114,6 +132,11 @@ function VoteSession.new(members: { Player }, candidates: { string }, duration: 
 		for _, name in votes do
 			t[name] = (t[name] or 0) + 1
 		end
+		for _, name in botVotes do
+			if name then
+				t[name] = (t[name] or 0) + 1
+			end
+		end
 		return t
 	end
 
@@ -128,6 +151,11 @@ function VoteSession.new(members: { Player }, candidates: { string }, duration: 
 		for p, name in votes do
 			if byMap[name] then
 				table.insert(byMap[name], p.UserId)
+			end
+		end
+		for uid, name in botVotes do
+			if name and byMap[name] then
+				table.insert(byMap[name], uid)
 			end
 		end
 		return byMap
@@ -167,7 +195,42 @@ function VoteSession.new(members: { Player }, candidates: { string }, duration: 
 				return false
 			end
 		end
+		if pendingBots > 0 then
+			return false -- the field is still being rolled; it has not had its say yet
+		end
+		for _, name in botVotes do
+			if not name then
+				return false -- a bot still about to vote; cutting the clock now hides it happening
+			end
+		end
 		return true
+	end
+
+	-- Put this match's AI racers on the ballot. Called once the field has been reserved, which is a
+	-- moment AFTER the ballot opens — the identity pool is warmed at the same time and a bot with a
+	-- generated name is a worse voter than one that waited a second for a real account.
+	--
+	-- Each picks on its own delay rather than all at once: a block of votes landing on one frame is the
+	-- one thing a player would read as the server filling the screen in for them.
+	function self.addBots(voters: { { userId: number, name: string? } })
+		pendingBots = 0
+		if closed then
+			return
+		end
+		local window = math.max(math.min(duration * 0.5, BOT_VOTE_BY.Max) - BOT_VOTE_BY.Min, 0)
+		for _, voter in voters do
+			local uid = voter.userId
+			if botVotes[uid] == nil and #candidates > 0 then
+				botVotes[uid] = false
+				task.delay(BOT_VOTE_BY.Min + math.random() * window, function()
+					if closed or botVotes[uid] ~= false then
+						return
+					end
+					botVotes[uid] = candidates[math.random(1, #candidates)]
+					broadcastTallies()
+				end)
+			end
+		end
 	end
 
 	-- Bring the deadline forward and say so, so each client's ballot clock drops with it instead of

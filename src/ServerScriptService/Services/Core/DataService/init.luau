@@ -306,7 +306,7 @@ end
 
 function DataService:Init()
 	playerDataToken = Replica.Token("PlayerData")
-	playerStore = ProfileStore.New(if RunService:IsStudio() then "Test" else "Prod", DataTemplate)
+	playerStore = ProfileStore.New(if RunService:IsStudio() then "Test" else "Final", DataTemplate)
 end
 
 function DataService:Start()

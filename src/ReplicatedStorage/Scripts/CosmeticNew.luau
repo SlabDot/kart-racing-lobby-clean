@@ -9,7 +9,8 @@
 	this module to feed it; it only has to put the id in the owned list, which it already does.
 
 	An entry is "<OwnedListKey>:<id>". The key is part of it because ids are only unique within their
-	own list — a kart skin and an ability skin could share a name.
+	own list — a kart skin and an ability skin could share a name. `<id>` is whatever the owned list
+	holds, so a kart-scoped paint ("Kart3:neon") is its own entry, distinct from the global unlock.
 ]]
 
 local CosmeticNew = {}
@@ -32,12 +33,14 @@ CosmeticNew.REMOTE = "CosmeticSeen"
 -- Cap on one mark-read call, so a spoofed client can't hand the server an unbounded list to union.
 CosmeticNew.MAX_PER_CALL = 64
 
--- Two lists still hold legacy "<parentId>:<skinId>" rows alongside bare ids (see DataTemplate, and the
--- `:id$` match in GarageData.ownsSkin / ownsAbilitySkin). A tile only knows the bare id, so a legacy row
--- has to collapse to the same entry or those items could never be matched — and would wear a dot that
--- clicking them never cleared.
+-- OwnedAbilitySkins still holds legacy "<abilityId>:<skinId>" rows alongside bare ids (see the `:id$`
+-- match in GarageData.ownsAbilitySkin), and those skins are owned globally — so a prefixed row has to
+-- collapse to the same entry or the item could never be matched, and would wear a dot that clicking it
+-- never cleared.
+--
+-- OwnedKartSkins is deliberately NOT in here: a paint's "<kartId>:<skinId>" row is that kart alone, so
+-- collapsing it made a spray bought on one kart read as unread on every kart in the garage.
 local LEGACY_PREFIXED: { [string]: boolean } = {
-	OwnedKartSkins = true,
 	OwnedAbilitySkins = true,
 }
 

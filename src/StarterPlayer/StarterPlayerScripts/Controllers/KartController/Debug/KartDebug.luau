@@ -19,6 +19,7 @@ local Kart = Shared:WaitForChild("Kart")
 local MathUtil = require(Kart:WaitForChild("Util"):WaitForChild("MathUtil"))
 local WallClassify = require(Kart:WaitForChild("Sim"):WaitForChild("Wall"):WaitForChild("WallClassify"))
 local WallProbe = require(Kart:WaitForChild("Sim"):WaitForChild("Wall"):WaitForChild("WallProbe"))
+local DebugFlags = require(Kart:WaitForChild("Util"):WaitForChild("DebugFlags"))
 
 local DebugViz = require(script.Parent:WaitForChild("DebugViz"))
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
@@ -298,7 +299,7 @@ function KartDebug.update(opts: UpdateOpts)
 	-- front blue / back red spheres, cyan-or-magenta normal arrows (tagged road
 	-- UpVector vs raw hull), grey arrow for the raw normal the tag suppressed, green
 	-- sphere at the averaged groundY the integrator uses, yellow at resting Y target.
-	local groundDebugOn = workspace:GetAttribute("Kart_GroundY") == true
+	local groundDebugOn = DebugFlags.read("GroundY")
 	if groundDebugOn and opts.stats and opts.world and opts.world.rcParams then
 		local stats = opts.stats
 		local WHEEL_RATIO = 0.7

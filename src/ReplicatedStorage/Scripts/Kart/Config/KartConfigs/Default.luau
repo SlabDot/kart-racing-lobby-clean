@@ -6,7 +6,7 @@
 return {
 	Id = "Default",
 	Name = "Standard",
-	Description = "Balanced stats. Friendly to new players.",
+	Description = "Default car",
 	Icon = "🏎️",
 	Rarity = "Common",
 

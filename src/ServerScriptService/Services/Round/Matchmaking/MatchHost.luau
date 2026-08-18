@@ -70,7 +70,11 @@ end
 
 -- Send `players` back to the lobby place. Retries, because a failed teleport leaves them on a server
 -- with nothing to do and no way off it.
-local function sendHome(players: { Player })
+--
+-- No reserve code, so home is a PUBLIC server of the launching place — which is what the first race's
+-- PLAY AGAIN and Leave both want. `data` rides in the TeleportData for the hub to read back off
+-- GetJoinData (the tutorial's autoQueue mode); nil sends them home with nothing to say.
+function MatchHost.sendHome(players: { Player }, data: { [string]: any }?)
 	local pending: { Player } = {}
 	for _, p in players do
 		if p.Parent == Players and not returning[p.UserId] then
@@ -80,6 +84,12 @@ local function sendHome(players: { Player })
 	end
 	if #pending == 0 then
 		return
+	end
+	local opts: TeleportOptions? = nil
+	if data then
+		local built = Instance.new("TeleportOptions")
+		built:SetTeleportData(data)
+		opts = built
 	end
 	task.spawn(function()
 		for attempt = 1, RETURN_RETRIES do
@@ -100,7 +110,7 @@ local function sendHome(players: { Player })
 			-- server for a few seconds before the screen changes under them.
 			Import("MatchLaunch").markPending(alive, true)
 			local ok, err = pcall(function()
-				TeleportService:TeleportAsync(homePlaceId(), alive)
+				TeleportService:TeleportAsync(homePlaceId(), alive, opts)
 			end)
 			if ok then
 				return
@@ -210,7 +220,7 @@ local function runHostedMatch()
 		-- No map, or Begin refused. There is no second thing for this server to do, so don't strand
 		-- them watching an empty lobby: straight home.
 		warn("[MatchHost] MatchManager refused the hosted match — sending the party home")
-		sendHome(party)
+		MatchHost.sendHome(party)
 		return
 	end
 	MatchLog.event(id, "hosted on reserved server %s: %d player(s), %d bot(s)",
@@ -245,7 +255,7 @@ local function runHostedMatch()
 						pcall(Tutorial.complete, p)
 					end
 				end
-				sendHome(Players:GetPlayers())
+				MatchHost.sendHome(Players:GetPlayers())
 				idleSince = nil
 			end
 		end
@@ -268,7 +278,7 @@ function MatchHost:Start()
 		if started then
 			task.wait(1) -- let their TeleportData ingest first, in case they are a legitimate late arrival
 			if started and not MatchManager:MatchOf(player) then
-				sendHome({ player })
+				MatchHost.sendHome({ player })
 			end
 		end
 	end)
@@ -280,7 +290,7 @@ function MatchHost:Start()
 		local ok, err = pcall(runHostedMatch)
 		if not ok then
 			warn("[MatchHost] host loop failed: " .. tostring(err))
-			sendHome(Players:GetPlayers())
+			MatchHost.sendHome(Players:GetPlayers())
 		end
 	end)
 end

@@ -59,9 +59,25 @@ if forcedTutorial then
 end
 workspace:SetAttribute("RaceServer", (isMatchServer or forcedTutorial) or nil)
 
+-- Said out loud for the client for the same reason RaceServer is: ClientInit strips its own half of
+-- TutorialSkip, and under Kart_ForceTutorialPlace the PlaceId alone would not tell it.
+local isTutorialPlace = MatchmakingConfig.IsTutorialPlace() or forcedTutorial
+workspace:SetAttribute("TutorialPlace", isTutorialPlace or nil)
+
 if not isMatchServer then
 	for _, m in ServerScriptService.Services:GetDescendants() do
 		if m:IsA("ModuleScript") and m:GetAttribute("MatchOnly") then
+			m:SetAttribute("IgnoreLoader", true)
+		end
+	end
+end
+
+-- A tutorial server has no lobby to bind to: every shelf, pad, NPC and training prop is absent, so
+-- the services that drive them are skipped rather than left to search an empty Workspace.
+if isTutorialPlace then
+	local skip = MatchmakingConfig.tutorialSkipSet("Services")
+	for _, m in ServerScriptService.Services:GetDescendants() do
+		if m:IsA("ModuleScript") and skip[m.Name] then
 			m:SetAttribute("IgnoreLoader", true)
 		end
 	end

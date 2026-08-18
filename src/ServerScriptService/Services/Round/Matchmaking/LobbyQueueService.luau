@@ -47,9 +47,11 @@ local PAD_Y_BAND = 8 -- vertical tolerance (HRP sits above the pad top)
 local COUNTDOWN_SECONDS = 3
 -- How long a station that CAN start but isn't full waits for the seats to fill before starting
 -- short-handed. Nobody is dropped when it fires: whoever is on the pads is the team they play, and
--- with bot fill on (MatchmakingConfig.BotFillSeconds) the empty seats become AI racers instead of
--- launching a smaller format.
-local WAIT_SECONDS = if MatchmakingConfig.BotFillSeconds > 0 then MatchmakingConfig.BotFillSeconds else 45
+-- with pad bot fill on (MatchmakingConfig.PadBotFillSeconds) the empty seats become AI racers instead
+-- of launching a smaller format. PadBotFillSeconds, NOT BotFillSeconds: a pad you stand on and a queue
+-- you cannot see out of are not the same kind of waiting, and the pad's is the longer one (45s, the
+-- wait it always had) because standing there is a choice the player can walk away from.
+local WAIT_SECONDS = if MatchmakingConfig.PadBotFillSeconds > 0 then MatchmakingConfig.PadBotFillSeconds else 45
 -- Cap on how long a launched station stays latched waiting for its party to leave (see launch).
 local LAUNCH_RELEASE_TIMEOUT = 30
 
@@ -149,11 +151,9 @@ local function padUnderPlayer(player: Player): (QueueLayout.Station?, number?, n
 	if committed[player.UserId] then
 		return nil, nil, math.huge
 	end
-	-- Already queued in the Play menu: the ticket wins and the pad releases them. Holding both would
-	-- commit one player to two matchmaking flows, and each can launch a match on its own.
-	if MatchmakingService.HasTicket(player.UserId) then
-		return nil, nil, math.huge
-	end
+	-- A Play-menu ticket used to release the pad here. It's the other way round now: stepping onto a
+	-- pad ENDS the menu search (dropped at the call site, which is where a side effect belongs), because
+	-- the pad is what the player is looking at. Holding both would commit them to two matchmaking flows.
 	local pos = hrp.Position
 	-- Someone already queued keeps their slot a little past the edge. Without it a player parked on the
 	-- boundary flickers in and out at the poll rate, and the poll is 20Hz — that's a strobing beam and a
@@ -189,6 +189,9 @@ local function recomputeOccupancy()
 	local claimedKey: { [number]: string } = {}
 	for _, player in Players:GetPlayers() do
 		local station, padIndex, dist = padUnderPlayer(player)
+		if station and MatchmakingService.HasTicket(player.UserId) then
+			MatchmakingService.DropQueuedGroup(player.UserId)
+		end
 		if optOut[player] then
 			if station == nil then
 				optOut[player] = nil -- off the pad under their own steam; the next step back on queues them
@@ -501,7 +504,7 @@ local function launch(station: QueueLayout.Station)
 	-- runs the format it advertises rather than a 1v0. The tag is the team INDEX (one pad = one team),
 	-- which is what Match reads sides off — see docs/bots.md. A station that filled needs none.
 	local botTeamIds: { string } = {}
-	if MatchmakingConfig.BotFillSeconds > 0 then
+	if MatchmakingConfig.PadBotFillSeconds > 0 then
 		for ti = 1, #station.pads do
 			local have = if teams[ti] then #teams[ti] else 0
 			-- A pad nobody is standing on is still a SIDE: without a row here its slot silently vanishes
@@ -674,7 +677,7 @@ local function tick()
 			-- Two occupied pads is a match, whatever the station is nominally sized for: the timer needs a
 			-- real OPPONENT, not just company on your own team, or it would count down to a match of one.
 			-- With bot fill on, ONE pad is enough — the empty seats become AI racers at launch.
-			local needPads = if MatchmakingConfig.BotFillSeconds > 0 then 1 else 2
+			local needPads = if MatchmakingConfig.PadBotFillSeconds > 0 then 1 else 2
 			if occupiedPads(station) >= needPads then
 				if not r.waitUntil then
 					r.waitUntil = os.clock() + WAIT_SECONDS
@@ -789,8 +792,13 @@ function LobbyQueueService:Start()
 		if MatchLayer.isMatch(matchId) then
 			return
 		end
-		if committed[p.UserId] or MatchmakingService.HasTicket(p.UserId) then
+		if committed[p.UserId] then
 			return
+		end
+		-- Same rule as walking onto the pad: taking a station ends the Play-menu search rather than
+		-- being refused by it.
+		if MatchmakingService.HasTicket(p.UserId) then
+			MatchmakingService.DropQueuedGroup(p.UserId)
 		end
 		local character = p.Character
 		if not (character and character:FindFirstChild("HumanoidRootPart")) then

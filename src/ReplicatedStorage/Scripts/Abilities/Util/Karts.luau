@@ -500,10 +500,13 @@ function Karts.isImmune(kart: Model?): boolean
 	return typeof(until_) == "number" and workspace:GetServerTimeNow() <= until_
 end
 
--- Match-layer scoping: abilities only ever target karts on the caster's EXACT layer. Free-roam
--- ("" = lobby or training) is one layer of its own, so training players still reach each other but
--- can never reach into a live match. Mirrors client collision, not client visibility -- a free-roam
--- kart is VISIBLE to everyone, which is not the same as being hittable by them.
+-- Match-layer scoping: abilities only ever target karts on the caster's EXACT layer. The lobby ("")
+-- and training (MatchLayer.TRAINING) are each a layer of their own, so players reach each other
+-- within one and can never reach into a live match. Mirrors client collision, not client visibility
+-- -- a free-roam kart is VISIBLE to everyone, which is not the same as being hittable by them.
+--
+-- EXACT is why anything a training player must hit has to be SPAWNED on TRAINING, not on "": the
+-- training dummies sat on "" and were quietly untargetable from the moment training got its own layer.
 function Karts.layer(kart: Model?): string
 	return if kart then MatchLayer.kartLayer(kart) else ""
 end

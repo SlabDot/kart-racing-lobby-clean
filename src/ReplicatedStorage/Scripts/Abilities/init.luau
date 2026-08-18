@@ -5,8 +5,6 @@
 	by Id. Add one by dropping a module in this folder.
 ]]
 
-local RunService = game:GetService("RunService")
-
 local Types = require(script.Parent.Kart:WaitForChild("Types"))
 
 export type ForceCtx = { forcedVictimId: number?, act: any? }
@@ -19,9 +17,8 @@ export type Ability = {
 	Image: string?,
 	Description: string,
 	Cooldown: number,
-	-- The DECLARED cooldown, before the Studio dev clamp below. Set by the loader, not by a module.
-	-- Anything sizing its own cadence off "how often can this really be cast" wants this, not
-	-- Cooldown — a bot pacing itself by the clamped value machine-guns in Studio only.
+	-- The DECLARED cooldown. Set by the loader, not by a module; equal to Cooldown, and kept as the
+	-- name for "how often can this really be cast" for anything pacing itself off the catalog.
 	BaseCooldown: number?,
 	-- How long the ability stays IN USE after the press (an armed launcher, a running buff). The
 	-- recharge starts when this window ends, not at the press, so "cooldown" always means "time since
@@ -54,19 +51,6 @@ local AbilityConfigs = {}
 local Catalog: { [string]: Ability } = {}
 local OrderList: { string } = {}
 
--- Clamp every Cooldown to a tiny value for spam-testing. On by default in Studio;
--- override via Workspace "AbilityDevCooldowns" (false = off, true = default, number = seconds).
-local DEV_COOLDOWN_DEFAULT = 0.5
-local function resolveDevCooldown(): number?
-	local attr = workspace:GetAttribute("AbilityDevCooldowns")
-	if attr == false then return nil end	
-	if attr == true then return DEV_COOLDOWN_DEFAULT end
-	if typeof(attr) == "number" and attr >= 0 then return attr end
-	if RunService:IsStudio() then return DEV_COOLDOWN_DEFAULT end
-	return nil
-end
-local DEV_COOLDOWN = resolveDevCooldown()
-
 local function tryLoad(child: ModuleScript): Ability?
 	local ok, result = pcall(require, child)
 	if not ok then
@@ -86,13 +70,6 @@ local function tryLoad(child: ModuleScript): Ability?
 		return nil
 	end
 	result.BaseCooldown = result.Cooldown
-	if DEV_COOLDOWN ~= nil then
-		result.Cooldown = math.min(result.Cooldown, DEV_COOLDOWN)
-		-- Clamped too, or spam-testing an ability would still sit out its whole in-use window.
-		if type(result.ActiveSeconds) == "number" then
-			result.ActiveSeconds = math.min(result.ActiveSeconds, DEV_COOLDOWN)
-		end
-	end
 	return result :: any
 end
 

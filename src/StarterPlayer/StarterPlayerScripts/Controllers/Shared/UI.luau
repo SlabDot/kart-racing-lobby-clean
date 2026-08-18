@@ -30,6 +30,9 @@
 local Players = game:GetService("Players")
 
 local HudScale = require(script.Parent:WaitForChild("HudScale"))
+-- Reached through ReplicatedStorage rather than Import: UI is built before the import anchor is, and
+-- the audit is the only thing here that needs it.
+local Log = require(game:GetService("ReplicatedStorage"):WaitForChild("Scripts"):WaitForChild("Log"))
 
 local UI = {}
 
@@ -83,7 +86,11 @@ UI.Huds = {
 	-- Volts pill is a Frame in this container and its own policy keeps it in both. The container's
 	-- answer always wins, so the pill's would never have been asked. Every other child is a registered
 	-- unit whose own policy is plain chrome, so they still go dark.
-	LobbyUI = { keep = { modal = true, matchmaking = true, showcase = true, match = true, training = true } },
+	-- `stockShop` and `profile` for one child only, the same way `showcase` is here for the Volts pill:
+	-- both whitelist the search banner, which lives in this container, and a disabled container is never
+	-- asked. Their other children stay dark — each is a unit the exclusive pass hides on its own.
+	LobbyUI = { keep = { modal = true, matchmaking = true, showcase = true, match = true, training = true,
+		stockShop = true, profile = true } },
 	-- KartsGarage is the garage (2D design) — fully owned by KartShowcaseController, which enables it on
 	-- Open and disables it on Close. It must NOT be chrome, or the showcase context would hide itself.
 	-- The PLAY button + party dock live in LobbyHUD (chrome above). The mode picker itself is
@@ -151,13 +158,14 @@ UI.Containers = {
 	-- reasons about stays the ActionFeed FRAME, as it was inside MatchUI — and so `enableContainers`
 	-- force-enables it, which is the one thing that survives someone toggling it off in Studio.
 	Actions = true,
-	-- RaceInfoHud's own ScreenGui, same z-band as MatchUI and split off it for ONE property:
-	-- ScreenInsets. MatchUI is CoreUISafeInsets so its whole coordinate space starts below the Roblox
-	-- topbar, which is right for MiniLeaderboard — that sits top-RIGHT, exactly where the topbar's own
-	-- buttons are. The lap/timer block is top-CENTRE, where the topbar is empty, and insetting it only
-	-- cost it the most valuable strip on the screen. ScreenInsets is per-ScreenGui, so wanting two
-	-- answers means wanting two ScreenGuis; the alternative is a negative offset in code, which is the
-	-- one thing docs/responsive-ui says never to write.
+	-- The top race readouts' own ScreenGui, same z-band as MatchUI and split off it for ONE property:
+	-- ScreenInsets. MatchUI is CoreUISafeInsets, so its whole coordinate space starts below the Roblox
+	-- topbar and nothing in it can begin at the top of the screen. The lap/timer block (top-CENTRE) and
+	-- the standings board (top-RIGHT) both want that strip, so both live here; the three topbar icons
+	-- that shared the right side — gear, standings, ping — stand themselves down for the match.
+	-- ScreenInsets is per-ScreenGui, so wanting two answers means wanting two ScreenGuis; the
+	-- alternative is a negative offset in code, which is the one thing docs/responsive-ui says never
+	-- to write.
 	MatchTop = true,
 }
 
@@ -228,7 +236,10 @@ local EXCLUSIVE = {
 	-- so the unit this pass hides is the whole screen and naming only the GarageBackground frame inside
 	-- it blanked the backdrop it was meant to spare. Whitelisting the screen leaves every frame in
 	-- there to its own owner — the garage strip to the policy above, the modal art to ModalBackdrop.
-	showcase = { KartsGarage = true, ModalBackgrounds = true, ScreenFade = true },
+	-- SearchingForPlayer rides along here and in stockShop / profile below: a global search keeps
+	-- running while the player browses (nothing cancels it any more), and a queue with no banner is a
+	-- teleport out of the garage with no warning and no way to cancel it.
+	showcase = { KartsGarage = true, ModalBackgrounds = true, ScreenFade = true, SearchingForPlayer = true },
 	-- Queueing: the mode picker (GamemodeHolder — 1v1 / 2v2 / … / Ranked) and the search banner are the
 	-- only things on screen until the player leaves the queue. LobbyHUD is whitelisted for its QueueCard
 	-- child (the queue card the pad exists to show) — PlayMenuController hides the HUD's other children
@@ -257,7 +268,7 @@ local EXCLUSIVE = {
 	-- tasks strip and the touch controls all clear out behind it. Set by PlayerProfileController.
 	-- ModalBackgrounds for the same reason it is listed under stockShop below: it is MenuManager's
 	-- backdrop art, not a HUD.
-	profile = { PlayerProfileUI = true, ModalBackgrounds = true },
+	profile = { PlayerProfileUI = true, ModalBackgrounds = true, SearchingForPlayer = true },
 	-- The rotating ability shelf: the shop IS the screen while it's up, so the lobby chrome, the tasks
 	-- strip and the currency HUD all clear out behind it. Notice rides along because the shop's own
 	-- answers go through it ("Bought X!", "Not enough Volts") -- blanking that would swallow the reply
@@ -269,7 +280,7 @@ local EXCLUSIVE = {
 	-- the backdrop never having been wired up -- and it flashed on the way out, when the context dropped
 	-- and the restore switched it back on underneath its own fade.
 	stockShop = { StockShop = true, Notice = true, GiftPicker = true, GiftScrim = true,
-		ModalBackgrounds = true },
+		ModalBackgrounds = true, SearchingForPlayer = true },
 	-- Finishing the LAST daily task: the strip flies to screen centre over a blurred world for ~3s, so
 	-- for those seconds it is the only thing on screen. TasksScrim is its tint — a sibling Frame in the
 	-- SharedUI container (see LobbyUIController), so it is a unit of its own here and has to be listed
@@ -908,15 +919,17 @@ end
 
 -- LAYOUT (flatten) ----------------------------------------------------------
 
--- Every screen PlayerGui has held this session. A name arriving a SECOND time is a ResetOnSpawn
--- re-copy: the instance the controllers bound at Init has been destroyed under them, so they spend
--- the rest of the session writing Visible on orphans while the live copy sits at whatever Studio
--- authored (dark, for a container). Nothing here can re-bind them — the fix is ResetOnSpawn = false
--- on the screen, so name it loudly rather than leaving a dead UI to be found in play.
+-- Every screen PlayerGui has held this session. A name arriving a SECOND time on a screen that
+-- still carries ResetOnSpawn is a re-copy: the instance the controllers bound at Init has been
+-- destroyed under them, so they spend the rest of the session writing Visible on orphans while the
+-- live copy sits at whatever Studio authored (dark, for a container). Nothing here can re-bind them
+-- -- the fix is ResetOnSpawn = false on the screen, so name it loudly rather than leaving a dead UI
+-- to be found in play. The flag is what makes this exact: a code-built overlay recreated per use
+-- (SlimeThrowOverlay) turns it off itself and would otherwise trip the warn on every second cast.
 local seenScreens: { [string]: boolean } = {}
 
 local function noteScreen(s: ScreenGui)
-	if seenScreens[s.Name] then
+	if seenScreens[s.Name] and s.ResetOnSpawn then
 		warn(`[UI] {s.Name} was re-copied on respawn — set ResetOnSpawn = false on it in StarterGui; its controllers now hold destroyed frames`)
 	end
 	seenScreens[s.Name] = true
@@ -930,12 +943,12 @@ end
 -- HudScale.attach, so moving them did nothing to the authored screens the player is actually looking
 -- at. Bind every authored screen's top-level frames to their group instead (a ScreenGui can't carry a
 -- UIScale). Purely multiplicative and 1.0 by default, so the designer's layout is untouched until the
--- player asks. Authored screens only — the runtime ones (topbar, FPS pill) size themselves.
+-- player asks. Authored screens only — the runtime ones (the topbar) size themselves.
 local autoScaled: { [Instance]: boolean } = {}
 
--- Code-built screens size themselves (TopbarPlus lays its widgets out against the real topbar inset;
--- the FPS pill is viewport-relative already), so they stay out of this.
-local RUNTIME_SCREEN_PREFIXES = { "Topbar", "Menu_", "FpsCounter" }
+-- Code-built screens size themselves (TopbarPlus lays its widgets out against the real topbar
+-- inset), so they stay out of this.
+local RUNTIME_SCREEN_PREFIXES = { "Topbar", "Menu_" }
 
 local function isRuntimeScreen(name: string): boolean
 	for _, prefix in RUNTIME_SCREEN_PREFIXES do
@@ -1100,8 +1113,10 @@ end
 -- wrong frame.
 local audited = false
 
+-- Nothing a player can act on, and it costs a full PlayerGui walk on the join frame, so it runs where
+-- the answer is useful: Studio, or a live server deliberately switched to LogVerbose.
 function UI.audit()
-	if audited then
+	if audited or not Log.isVerbose() then
 		return
 	end
 	local g = gui()

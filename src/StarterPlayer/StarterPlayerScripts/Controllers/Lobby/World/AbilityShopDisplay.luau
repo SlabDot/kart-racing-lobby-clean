@@ -157,11 +157,11 @@ local function paint(panel: BasePart, slots: Slots)
 		-- Blank rather than stale: an ability with no art should not wear the last one's.
 		slots.icon.Image = (ability and (ability :: any).Image) or ""
 	end
-	-- The storefront's price is what the prompt will actually charge; the attribute is the config's
-	-- guess and only stands in until the storefront lands (or where no product exists at all).
-	local live = Monetization.robuxFor("Abilities", abilityId)
+	-- Storefront only, never the PriceRobux attribute behind it: that number is PriceConfig's guess at
+	-- the DASHBOARD price, and under regional pricing the player is charged their region's instead. A
+	-- blank panel until the storefront lands beats one advertising a price nothing will honour.
+	local price = Monetization.robuxFor("Abilities", abilityId)
 	if slots.amount then
-		local price = live or panel:GetAttribute("PriceRobux")
 		local has = typeof(price) == "number"
 		-- The inline Robux glyph rather than a bare number, so the price reads as a PRICE from across
 		-- the lobby instead of as a quantity of something.

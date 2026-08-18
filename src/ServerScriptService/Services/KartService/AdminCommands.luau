@@ -146,6 +146,11 @@ local function resolveTarget(caller: Player, who: string?): Player?
 	return prefix
 end
 
+-- Set while one command is being replayed for every player in the server (see EVERYONE_TOKENS).
+-- The dispatcher has already made the caller type it twice, so a handler with its own arm-then-run
+-- confirmation must not ask a third time — once per player, it would never fire.
+local broadcasting = false
+
 local function cmdEquipKart(deps: Deps, player: Player, args: { string })
 	local kartId = args[1]
 	if not kartId then
@@ -327,7 +332,8 @@ local function cmdBotPerf(_deps: Deps, player: Player, args: { string })
 end
 
 -- Run the first-race tutorial on demand: the flow a brand-new player gets, without needing a brand-new
--- account. `/tutorial reset` clears the profile flags instead, so the next join offers it naturally.
+-- account. `/tutorial reset` clears the whole of onboarding instead — the race AND the lobby beats —
+-- so the next join offers it naturally.
 -- A reserved tutorial hub can't exist in Studio, so here it runs as an in-lobby match — the same
 -- match, on the same layer, with the same coaching.
 local function cmdTutorial(_deps: Deps, player: Player, args: { string })
@@ -336,7 +342,11 @@ local function cmdTutorial(_deps: Deps, player: Player, args: { string })
 		local DataService = Import("DataService")
 		DataService:Set(player, { "Tutorial", "Done" }, false)
 		DataService:Set(player, { "Tutorial", "Completed" }, false)
-		print(string.format("%s /tutorial reset — the next join will offer it", tag(player)))
+		-- The arrows too, or a reset account races again and then lands in an ordinary lobby: the beats
+		-- gate on their OWN flag, which nothing here was clearing. `/lobbyguide reset` is still the narrow
+		-- one, for replaying the beats without sitting through the race.
+		Import("LobbyGuideService").reset(player)
+		print(string.format("%s /tutorial reset — the next join will offer the race and the beats", tag(player)))
 		return
 	end
 	if TutorialService.launch(player) then
@@ -616,7 +626,7 @@ local function cmdWipe(deps: Deps, player: Player, args: { string })
 
 	local key = string.format("%d:%s", target.UserId, tostring(full))
 	local armed = wipeArmed[player.UserId]
-	if not (armed and armed.key == key and os.clock() - armed.at < WIPE_ARM_WINDOW) then
+	if not broadcasting and not (armed and armed.key == key and os.clock() - armed.at < WIPE_ARM_WINDOW) then
 		wipeArmed[player.UserId] = { key = key, at = os.clock() }
 		warn(string.format("%s /wipe would ERASE %s's whole profile%s. Run the same command again within %ds to do it.",
 			tag(player), target.Name,
@@ -2311,6 +2321,11 @@ local HELP: { { title: string, lines: { string } } } = {
 		"/hidetag [player]   ·   /showtag [player]     keep the rank, drop the plate",
 		"/plate <streak|level> [n] [player]   what the overhead plate shows (streak 0 = level badge back)",
 	} },
+	{ title = "ALL", lines = {
+		"<any command> everyone|server|*|@a   run it for EVERY player in the server",
+		"                               type the exact same line twice: the first one only warns",
+		"                               `all` works too, except where a command already means something by it",
+	} },
 	{ title = "TASKS", lines = {
 		"/task [list|complete|progress|celebrate|reset|roll|addrace|streak] …  daily-quest dev manager (id optional: slot number, or nothing = next open)",
 	} },
@@ -2345,7 +2360,7 @@ local function cmdHelp(_deps: Deps, player: Player, args: { string })
 					shown += 1
 				end
 			end
-		else
+		elseif #names > 0 then
 			print(string.format("%s %-6s %s", tag(player), group.title, table.concat(names, " ")))
 			shown += 1
 		end
@@ -2357,6 +2372,7 @@ local function cmdHelp(_deps: Deps, player: Player, args: { string })
 		return
 	end
 	print(string.format("%s /help <word> for usage (e.g. /help kart)", tag(player)))
+	print(string.format("%s end any command with `everyone` to hit the whole server — twice to confirm", tag(player)))
 
 	-- Aliases are legion (/gift, /coins, /rushwin …) and listing them all would bury the list, so
 	-- only report a PRIMARY name nobody documented.
@@ -2593,6 +2609,92 @@ local PUBLIC_COMMANDS: { [string]: true } = {
 	redeem = true,
 }
 
+-- Aiming a command at EVERYONE is the one mistake that can't be walked back — `/wipe all` is every
+-- profile on the server. Any of these words in the argument list turns the command into a broadcast,
+-- and a broadcast only runs on the SECOND identical message, so the warning is read before it lands.
+local EVERYONE_TOKENS: { [string]: true } = {
+	all = true,
+	everyone = true,
+	everybody = true,
+	server = true,
+	["*"] = true,
+	["@a"] = true,
+}
+
+-- These spend the word "all" on their own grammar (/lock all karts, /task complete all). They still
+-- broadcast on the unambiguous words.
+local ALL_IS_NOT_A_TARGET: { [string]: true } = {
+	lock = true,
+	unlock = true,
+	grantall = true,
+	task = true,
+	tasks = true,
+	give = true,
+	gift = true,
+	grant = true,
+	take = true,
+	revoke = true,
+	voltdrop = true,
+	voltdrops = true,
+	dropvolts = true,
+}
+
+local CONFIRM_WINDOW = 30
+local everyoneArmed: { [number]: { key: string, at: number } } = {}
+
+local function everyoneIndex(cmd: string, args: { string }): number?
+	for i, token in args do
+		local word = string.lower(token)
+		if EVERYONE_TOKENS[word] and not (word == "all" and ALL_IS_NOT_A_TARGET[cmd]) then
+			return i
+		end
+	end
+	return nil
+end
+
+local function confirmEveryone(player: Player, cmd: string, message: string): boolean
+	local key = string.lower(message)
+	local armed = everyoneArmed[player.UserId]
+	if armed and armed.key == key and os.clock() - armed.at < CONFIRM_WINDOW then
+		everyoneArmed[player.UserId] = nil
+		return true
+	end
+	everyoneArmed[player.UserId] = { key = key, at = os.clock() }
+	warn(string.format("%s ARE YOU SURE? /%s will be applied to EVERYONE in this server (%d player(s)).",
+		tag(player), cmd, #Players:GetPlayers()))
+	warn(string.format("Type the exact same command again within %ds to confirm.", CONFIRM_WINDOW))
+	return false
+end
+
+-- Replay the command once per player with the everyone-word swapped for that player's Name, so each
+-- handler keeps its normal single-target path and nothing has to learn about broadcasting.
+local function runForEveryone(deps: Deps, caller: Player, cmd: string, handler: Handler, args: { string }, at: number)
+	local thread = coroutine.running()
+	-- N handlers' worth of output would bury the caller's screen under the 10-line cap; the console
+	-- still gets every line, the screen gets the count.
+	local reply = if thread then replies[thread] else nil
+	if thread then replies[thread] = nil end
+
+	broadcasting = true
+	local done, failed = 0, 0
+	for _, target in Players:GetPlayers() do
+		local copy = table.clone(args)
+		copy[at] = target.Name
+		local ok, err = pcall(handler, deps, caller, copy)
+		if ok then
+			done += 1
+		else
+			failed += 1
+			consoleWarn(string.format("%s /%s errored on %s: %s", tag(caller), cmd, target.Name, tostring(err)))
+		end
+	end
+	broadcasting = false
+
+	if thread and reply then replies[thread] = reply end
+	print(string.format("%s /%s applied to EVERYONE — %d player(s)%s", tag(caller), cmd, done,
+		if failed > 0 then string.format(", %d failed (see console)", failed) else ""))
+end
+
 local function handleMessage(deps: Deps, player: Player, message: string)
 	if string.sub(message, 1, 1) ~= "/" then return end
 
@@ -2610,8 +2712,13 @@ local function handleMessage(deps: Deps, player: Player, message: string)
 	if thread then replies[thread] = reply end
 
 	local handler = handlers[cmd]
+	local everyoneAt = if handler and isAdmin(player) then everyoneIndex(cmd, args) else nil
 	if not handler then
 		warn(string.format("%s unknown command /%s — try /help", tag(player), cmd))
+	elseif everyoneAt and not confirmEveryone(player, cmd, message) then
+		-- confirmEveryone said what is about to happen; it runs on the repeat.
+	elseif everyoneAt then
+		runForEveryone(deps, player, cmd, handler, args, everyoneAt)
 	else
 		local ok, err = pcall(handler, deps, player, args)
 		if not ok then
@@ -2632,6 +2739,10 @@ function AdminCommands.attach(deps: Deps)
 		end)
 	end
 	Players.PlayerAdded:Connect(bind)
+	Players.PlayerRemoving:Connect(function(player)
+		everyoneArmed[player.UserId] = nil
+		wipeArmed[player.UserId] = nil
+	end)
 	for _, p in Players:GetPlayers() do
 		bind(p)
 	end

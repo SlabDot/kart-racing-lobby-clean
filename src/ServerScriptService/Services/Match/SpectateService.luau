@@ -49,7 +49,9 @@ local function watchableLayers(): { string }
 	local root = workspace:FindFirstChild(MatchScene.MATCHES_ROOT)
 	if root then
 		for _, scene in root:GetChildren() do
-			if scene.Name ~= MatchScene.LOBBY_SCENE and hasKart(scene.Name) then
+			-- isMatch, not "anything but Lobby": the training area is its own scene full of dummy karts,
+			-- and it is not something the V key may drop a lobby player into.
+			if MatchLayer.isMatch(scene.Name) and hasKart(scene.Name) then
 				table.insert(out, scene.Name)
 			end
 		end

@@ -26,6 +26,7 @@ local DuoConfig = require(Config.DuoConfig)
 local MatchModes = require(Config.MatchModes)
 local TutorialConfig = require(Config.TutorialConfig)
 local Rewards = require(Config.Rewards)
+local VoltDropConfig = require(Config.VoltDropConfig)
 local Progression = require(Config.Progression)
 local Import = require(script:FindFirstAncestor("Services").Import)
 local MapService = Import("MapService")
@@ -44,6 +45,7 @@ local MatchScene = require(Shared.MatchScene)
 local AbilitySweep = require(Shared.Abilities.Util.AbilitySweep)
 local LapTracker = Import("LapTracker")
 local BotDriver = Import("BotDriver")
+local BotSkill = Import("BotSkill")
 local RoadPath = Import("Scripts/RoadPath")
 local FlagMarshal = Import("FlagMarshal")
 local PodiumShowcase = Import("PodiumShowcase")
@@ -54,6 +56,7 @@ local VoteSession = Import("VoteSession")
 local DuoMode = Import("DuoMode")
 local Analytics = Import("Analytics")
 local AnalyticsConfig = require(Config.AnalyticsConfig)
+local RematchService = Import("RematchService")
 
 -- Voting is deliberately absent: a single-candidate ballot skips the phase, so as a step it would
 -- read complete for those matches anyway. "the map was decided" is reported as MapChosen instead,
@@ -71,15 +74,20 @@ local FUNNEL_STEP_BY_PHASE = {
 local SHOWCASE_FREEZE_LEAD = 0.25
 
 -- The personal result comes before the podium: a beat of quiet after the buzzer, then VICTORY /
--- DEFEAT slams on each racer's own screen, then the cinematic once it has cleared. The lead is the
--- banner's whole reveal (BannerConfig hold 1.7 + 0.91s of drop and exit), so the two never overlap.
+-- DEFEAT slams on each racer's own screen, then the cinematic once it has cleared. The lead covers the
+-- banner's whole reveal (BannerConfig hold 1.7 + 0.91s of drop and exit) AND the tail of its 3.9s
+-- sting -- the art clearing is not the beat ending, and the showcase sting landing under it was what
+-- made the end of a race sound like three cues at once.
 local RESULT_BANNER_DELAY = 0.35
-local RESULT_BANNER_LEAD = 2.9
+local RESULT_BANNER_LEAD = 3.9
 
 -- Must be a kart with a MODEL. "Default" is a stat preset with no template, so it could only ever
 -- fail to spawn; Kart5 is the free starter every profile owns. Mirrors Lifecycle/Spawn's own fallback.
 local FALLBACK_KART = "Kart5"
 
+-- Longest the AI field will wait for real accounts to arrive before it votes anyway. Off the ballot
+-- thread, so this only ever costs the bots their place near the front of the tally.
+local BOT_VOTE_WARMUP = 4
 -- Per-player budget for streaming the arena in before we mount them onto the grid.
 local PREFETCH_TIMEOUT = 6
 -- How long the arena keeps its replication focus AFTER the grid spawns. Dropping it the same frame
@@ -137,10 +145,16 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 	-- their SIDES are known now (botTeamIds is "T1"/"T2"/… per bot), and the team shape has to be
 	-- right before the first player kart is tagged — teamTagFor runs during grid assignment. A side
 	-- made only of bots gets its roster here, so `teams` holding just the human is not read as FFA.
+	local fieldSkill: number? = nil
 	if fillBots > 0 then
 		-- The AI racers' names + avatars come off real accounts, fetched over the web. Started here,
 		-- a whole vote and selection before the grid exists, so the pool is warm by the time it does.
 		BotDriver.prewarm()
+		-- HOW HARD THIS FIELD IS, decided here and never revisited: BotSkill is how these players have
+		-- been finishing lately, and every bot's tier is rolled around it. Difficulty is a grid chosen
+		-- before the lights rather than something the governor does to them mid-corner.
+		fieldSkill = BotSkill.forField(players)
+		BotDriver.setSkill(id, fieldSkill)
 	end
 	local botTeamIndex: { number } = {}
 	for i, tag in (botTeamIds or {}) do
@@ -344,6 +358,12 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 				Analytics.funnel(p, "Match", funnelStep, { mapName = self.mapName })
 			end
 		end
+		-- After ResultsSeen, because the offer only reaches a player once the win screen is up. Its
+		-- session opens at launch (the button has to exist before the screen draws), which is why the
+		-- step cannot be logged there.
+		if name == Enums.Phase.PostRace then
+			RematchService.offer(id)
+		end
 		-- Spectators receive no mid-match RoundPhase (it drives participant-only UI), so the two things
 		-- their HUD needs — what phase this match is in and when the clock runs out — ride the scene
 		-- folder, which replicates to anyone the match is streamed to.
@@ -429,6 +449,22 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			end
 		end
 		lockAbilities(false)
+	end
+
+	-- The party's bodies stand in the lobby until the grid mounts them, which is a vote and an arena
+	-- load away. Clients stop drawing them the moment the layer lands (LayerVisibilityController), so
+	-- pin them too — an invisible avatar that can still be walked around the lobby is worse than a
+	-- visible one. DriverMount unanchors on the way into the seat; teardown covers everyone it never
+	-- reached (a sat-out racer, an abandoned vote).
+	local function pinCharacters(pinned: boolean)
+		for _, p in players do
+			local character = p.Character
+			local hrp = character and character:FindFirstChild("HumanoidRootPart")
+			if hrp and hrp:IsA("BasePart") then
+				hrp.AssemblyLinearVelocity = Vector3.zero
+				hrp.Anchored = pinned
+			end
+		end
 	end
 
 	-- Spectators leave with the match they were watching. Without this their ViewMatchId outlives the
@@ -697,7 +733,13 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 		-- failed kart still owns its pad (spawnFloors holds it for the mid-race respawn), so counting
 		-- successes here would drop a bot on top of a player who is about to be recovered onto it.
 		if fillBots > 0 then
-			BotDriver.spawnOnPads(id, pads, #assigned + 1, fillBots, true, checkpointPositions(), botTeamIds,
+			-- Bots get their side tag through the SAME collapse the players do (teamTagFor): an
+			-- all-singleton match is FFA, and a bot carrying a raw "T2" into one is a side nobody else
+			-- is on. That is what a 1v1 against AI looked like — the player's kart said FFA, the bot's
+			-- said T2, so the mini leaderboard drew the Team board with one team in it, the bot's.
+			-- botTeamIndex above keeps the real indices; scoring and the podium are unaffected.
+			local botTags = if isFFA then table.create(#(botTeamIds or {}), "FFA") else botTeamIds
+			BotDriver.spawnOnPads(id, pads, #assigned + 1, fillBots, true, checkpointPositions(), botTags,
 				RoadPath.read(mapHandle.gameLogic()), modeId)
 			-- The bots exist now, so their owner ids can join the sides reserved above. Everything that
 			-- scores a team (lap credit, the winning side, the podium) is keyed by userId and reads them
@@ -911,6 +953,9 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 				continue
 			end
 			DataService:Increment(p, "Races", 1)
+			-- Where they finished, blended into the rating the NEXT grid is drawn around. Against the
+			-- whole field, bots included: beating three AI karts is the only signal a solo player makes.
+			BotSkill.record(p, entry.position, #results, modeId)
 			Analytics.matchPlayed(p)
 			DataService:Increment(p, "Laps", entry.lap or 0)
 			-- The kart model the win screen renders in the viewport formation.
@@ -1163,11 +1208,13 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 				pcall(lap.stop)
 			end
 			despawnAll()
+			pinCharacters(false)
 			BotDriver.clearLayer(id) -- remove this match's AI racers before the scene is dropped
 			setStreamFocus(nil) -- release any Selection-time stream focus (e.g. an early-error teardown)
 			setLayer(false)
 			clearWatchers()
 			KartService:SetFallRescueYForLayer(id, nil) -- drop this layer's per-match rescue plane
+			BotDriver.setMapFallY(id, nil)
 			KartService:SetRoadNodesForLayer(id, nil) -- drop this layer's scoped RoadNodes
 			task.wait(0.15) -- let the kart unmount settle, else the pivot below gets stomped
 			pcall(returnToLobby)
@@ -1187,6 +1234,7 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 
 		local ok, err = pcall(function()
 			setLayer(true)
+			pinCharacters(true)
 
 			-- Listening from here rather than from inside awaitMapLoaded: a client whose track streams
 			-- in during Selection acks then, and an ack fired before the gate opened must not be lost.
@@ -1207,7 +1255,21 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			else
 				phase(Enums.Phase.Voting, RoundConfig.VoteTime, { candidates = candidates })
 				MatchLog.trace(id, "vote opened — ballot {%s}", table.concat(candidates, ", "))
-				local vote = VoteSession.new(members(), candidates, RoundConfig.VoteTime)
+				local vote = VoteSession.new(members(), candidates, RoundConfig.VoteTime, fillBots)
+				-- The AI racers vote on their own race. Off the ballot thread: the field is reserved
+				-- (rolled early and held for the grid) only once the identity pool has real accounts in
+				-- it, so the names on the tiles are the names that turn up, with their own faces.
+				if fillBots > 0 then
+					task.spawn(function()
+						BotDriver.awaitIdentities(fillBots, BOT_VOTE_WARMUP)
+						local voters = BotDriver.reserveGrid(id, fillBots, modeId, fieldSkill)
+						local rows: { { userId: number, name: string? } } = {}
+						for i, v in voters do
+							table.insert(rows, { userId = v.userId or -i, name = v.display })
+						end
+						vote.addBots(rows)
+					end)
+				end
 				holdVote(vote, RoundConfig.VoteTime)
 				winner = vote.close()
 			end
@@ -1240,6 +1302,7 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			end
 			MatchLog.trace(id, "arena loaded: %s @ slot %s", self.mapName or "?", tostring(slotOffset))
 			KartService:SetFallRescueYForLayer(id, mapHandle.getFallRescueY())
+			BotDriver.setMapFallY(id, mapHandle.getFallRescueY())
 			KartService:SetRoadNodesForLayer(id, mapHandle.gameLogic())
 
 			-- Camera pose + grid centre framing this arena's start grid, sent to members so the match
@@ -1416,9 +1479,6 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 				AbilityService.recordRaceLoadout(m)
 			end
 			BotDriver.release(id) -- AI racers off the line at GO, same instant as players
-			-- No-op unless the volt rush event is on. The drop rides the map instance, so teardown
-			-- takes whatever is left uncollected with it.
-			Import("VoltDropService").onRaceStart(mapHandle.root)
 
 			-- Time-limited race: run for a fixed duration (map override, else the global default), then rank
 			-- by laps + progress. The duration rides the phase payload so the HUD counts the same clock down.
@@ -1496,8 +1556,16 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 
 			local devEnded = false
 			local deadline = os.clock() + raceDuration
+			-- The finale: the last stretch of the clock lays Volts down the road ahead of the field, so
+			-- the closing lap is worth driving from anywhere in the order. It runs on through sudden
+			-- death and is swept when the racing stops.
+			local finaleAt = deadline - VoltDropConfig.Finale.Seconds
+			local finale: any = nil
 			while os.clock() < deadline do
 				task.wait(0.25)
+				if not finale and os.clock() >= finaleAt then
+					finale = Import("VoltDropService").startFinale(mapHandle.root, id)
+				end
 				-- Was `#members() == 0` — it only ended a race nobody was in, and let the far more
 				-- common case run its full length: the last opponent quits (or was never on the grid)
 				-- and the survivor drives a solo lap for two minutes. Falling out here lands on the
@@ -1543,6 +1611,9 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 				MatchLog.event(id, "OVERTIME: %d racers tied — sudden death for %ds",
 					#contenders, RoundConfig.OvertimeDuration)
 				sendViewers("RaceOvertime", { duration = RoundConfig.OvertimeDuration, contenders = contenders })
+				if finale then
+					finale.overtime()
+				end
 				local otScene = sceneFolder()
 				if otScene then
 					otScene:SetAttribute("Overtime", true)
@@ -1579,6 +1650,9 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			BotDriver.stopCasting(id) -- race over: bots stop firing abilities (they still pose for the podium)
 			lockAbilities(true) -- no cast may land between here and the podium
 			lap.stop()
+			if finale then
+				finale.stop()
+			end
 
 			if dev.abort then
 				return -- /endmatch: straight to teardown, no payout and no win screen
