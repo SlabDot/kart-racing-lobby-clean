@@ -642,7 +642,7 @@ function VotingController:Start()
 	end
 
 	-- Selection opening is what closes the vote now, so the winner stays up for the whole map load.
-	Network.OnClientEvent("RoundPhase"):Connect(function(payload)
+	Network.onClient("RoundPhase", function(payload)
 		if type(payload) == "table" and payload.phase ~= Enums.Phase.Voting and isOpen then
 			handoff()
 		end
@@ -658,14 +658,10 @@ function VotingController:Start()
 		end,
 	})
 
-	-- These remotes only exist once a match opens a vote (no global VotingService in the lobby), so
-	-- their no-timeout WaitForChild must run off the loader thread or it stalls module startup.
-	task.spawn(function()
-		Network.OnClientEvent("OpenVote"):Connect(onOpenVote)
-		Network.OnClientEvent("VoteUpdated"):Connect(onVoteUpdated)
-		Network.OnClientEvent("VoteHurry"):Connect(onVoteHurry)
-		Network.OnClientEvent("VoteResolved"):Connect(onVoteResolved)
-	end)
+	Network.onClient("OpenVote", onOpenVote)
+	Network.onClient("VoteUpdated", onVoteUpdated)
+	Network.onClient("VoteHurry", onVoteHurry)
+	Network.onClient("VoteResolved", onVoteResolved)
 
 	-- Loading screen gone: ask the server to replay the current phase, so a vote opened while we
 	-- were loading shows now.

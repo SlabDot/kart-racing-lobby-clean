@@ -491,7 +491,11 @@ function LeaderboardController:Start()
 		-- The showroom refuses OUTRIGHT, ahead of the scoreboard's claim: it is a room of its own with its
 		-- own chrome, and the topbar is exempt from exclusive blanking (see UI's whitelist), so `showcase`
 		-- alone never takes this icon down.
+		-- ...and the MATCH refuses outright too, for a reason of layout rather than of function: the
+		-- standings board now starts at the top of the screen in that corner, and this icon sat on it.
+		-- What the button opens is what the board is already showing, live.
 		local usable = not PlayerState.isShowroom()
+			and not PlayerState.isMatch()
 			and (ScoreboardController.ownsTab()
 				or not (UI.exclusiveActive() or PlayerState.isTraining()))
 		standingsIcon:setEnabled(usable)

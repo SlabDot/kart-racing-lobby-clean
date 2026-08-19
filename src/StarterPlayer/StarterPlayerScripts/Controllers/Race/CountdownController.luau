@@ -288,7 +288,7 @@ function CountdownController:Start()
 		-- Legacy reserved match place (RoundService ticks every member): no per-match scene, so the
 		-- tick is all there is. Read as "GO is `count` away" and run the same clock-anchored timeline,
 		-- which means a client that only hears "2" starts at 2 rather than replaying from 3.
-		Network.OnClientEvent("Countdown"):Connect(function(count)
+		Network.onClient("Countdown", function(count)
 			if type(count) ~= "number" or count <= 0 then
 				return
 			end

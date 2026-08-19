@@ -25,6 +25,13 @@ local TeamBoard = require(script.Parent.TeamBoard)
 
 local RaceInfo = {}
 
+-- The board's own scale binding (see bind()). Its size for EVERY device is authored — the frame is
+-- Width-dominant, so its footprint is already the same fraction of a phone and a 4K monitor; making it
+-- bigger there is a Studio edit, not a number here, and it is the only one that shows in Edit mode.
+-- This is the touch layout's share on top of it, where the screen is smallest and held furthest away.
+local BOARD_SCALE = 1
+local BOARD_TOUCH = 1.1
+
 local GOLD = Color3.fromRGB(240, 200, 80)
 local WHITE = Color3.fromRGB(255, 255, 255)
 -- THE CLOCK'S HEAT RAMP, and it has three stops rather than two on purpose. A straight lerp from the
@@ -771,19 +778,23 @@ function RaceInfo.mount(context: any)
 		-- The full-bleed wrapper whose padding is the topbar gap. Absent is fine: the block sits flush,
 		-- which is what it did before the gap existed.
 		local wrapper = tierLap.Parent
+		if wrapper and wrapper:IsA("GuiObject") then
+			wrapper.Visible = true -- nothing else owns it, so a Studio toggle here hides the block for good
+		end
 		topPad = if wrapper then wrapper:FindFirstChildOfClass("UIPadding") else nil
 		applyTopPad()
 	end
 
 	local mini = ctx.find("MiniLeaderboard")
 	if mini and mini:IsA("GuiObject") then
-		-- Both boards live under this frame, so one binding covers the FFA podium and the team rows. The
-		-- fit is pinned to 1 — this is NOT the viewport fit the section comment in init.luau rules out;
-		-- it is the touch multiplier and the "hud" slider, and nothing else. Released first because
-		-- UI.autoScale already has this frame in the "hud" cluster, which would otherwise keep writing
-		-- its scale underneath us.
+		-- Both boards live under this frame, so one binding covers the FFA podium and the team rows.
+		-- Released first because UI.autoScale already has this frame in the "hud" cluster, which would
+		-- otherwise keep writing its scale underneath us.
 		HudScale.releaseAutoAncestors(mini)
-		HudScale.attach(mini, { min = 1, max = 1, group = "hud", touch = 1.3 })
+		-- min == max, so this is a FLAT multiplier, never the viewport fit the section comment in
+		-- init.luau rules out: the authored size is the size on every device, and this only adds the
+		-- touch layout's boost and the "hud" slider.
+		HudScale.attach(mini, { min = BOARD_SCALE, max = BOARD_SCALE, group = "hud", touch = BOARD_TOUCH })
 	end
 	ffaRoot = mini and mini:FindFirstChild("FFA") :: GuiObject?
 	teamRoot = mini and mini:FindFirstChild("Team") :: GuiObject?
@@ -837,10 +848,10 @@ function RaceInfo.start()
 	end
 	-- Off the loader Start barrier: the match remotes are server-created and may land after boot.
 	task.spawn(function()
-		Network.OnClientEvent("RoundPhase"):Connect(onRoundPhase)
-		Network.OnClientEvent("LapUpdated"):Connect(onLapUpdated)
-		Network.OnClientEvent("RacePositions"):Connect(onRacePositions)
-		Network.OnClientEvent("RaceOvertime"):Connect(onOvertime)
+		Network.onClient("RoundPhase", onRoundPhase)
+		Network.onClient("LapUpdated", onLapUpdated)
+		Network.onClient("RacePositions", onRacePositions)
+		Network.onClient("RaceOvertime", onOvertime)
 	end)
 	task.spawn(function()
 		while true do

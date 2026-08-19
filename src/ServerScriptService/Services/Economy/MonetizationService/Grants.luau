@@ -49,8 +49,8 @@ function Grants.apply(
 ): Report
 	local DataService = Import("DataService")
 	local Analytics = Import("Analytics")
-	local source = AnalyticsConfig.RewardSource.Purchase
 	local txn = transaction or AnalyticsConfig.Transaction.ProductPurchase
+	local source = AnalyticsConfig.SourceOfTransaction[txn] or AnalyticsConfig.RewardSource.Purchase
 	local report: Report = { volts = 0, given = {}, missed = {} }
 
 	if grant.volts and grant.volts > 0 then

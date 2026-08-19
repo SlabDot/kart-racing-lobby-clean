@@ -167,7 +167,7 @@ function TankCannonController:Start()
 	end)
 
 	task.spawn(function()
-		Network.OnClientEvent(TankCannonConfig.ShotRemote):Connect(onShot)
+		Network.onClient(TankCannonConfig.ShotRemote, onShot)
 	end)
 
 	Players.PlayerRemoving:Connect(function(p)

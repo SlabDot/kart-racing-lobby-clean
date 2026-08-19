@@ -269,17 +269,17 @@ end
 -- daily quest — a hook at each buy path would silently miss the next sink someone adds. Required
 -- lazily because QuestService requires this module at the top.
 function Analytics.spentVolts(player: Player, amount: number, transaction: string, sku: string?, fields: { any }?)
-	if amount > 0 then
+	if amount > 0 and not AnalyticsConfig.UncreditedTransactions[transaction] then
 		Import("QuestService").AddProgress(player, "spend", amount)
 	end
 	local balance = if DataService then tonumber(DataService:Get(player, "Coins")) or 0 else 0
 	Analytics.economy(player, AnalyticsConfig.Flow.Sink, AnalyticsConfig.CURRENCY_SOFT, amount, balance, transaction, sku, fields)
 end
 
--- Same deal for the sources and the "earn" quest, with one exclusion: a quest payout is itself an
--- earn, so counting it would let an earn quest finish itself and cascade into the next one.
+-- Same deal for the sources and the "earn" quest, minus AnalyticsConfig.UncreditedTransactions --
+-- Volts the player didn't work for must not move a daily.
 function Analytics.earnedVolts(player: Player, amount: number, transaction: string, sku: string?, fields: { any }?)
-	if amount > 0 and transaction ~= AnalyticsConfig.Transaction.QuestReward then
+	if amount > 0 and not AnalyticsConfig.UncreditedTransactions[transaction] then
 		Import("QuestService").AddProgress(player, "earn", amount)
 	end
 	local balance = if DataService then tonumber(DataService:Get(player, "Coins")) or 0 else 0
@@ -293,10 +293,13 @@ function Analytics.reward(player: Player, kind: string, id: string, source: stri
 end
 
 -- Logged on every level gained, not only the ones that pay Volts -- the payout is configurable and
--- one payout path doesn't have it, so progression would otherwise be invisible there.
+-- one payout path doesn't have it, so progression would otherwise be invisible there. The two scopes
+-- are separate events and separate quest stats: an account level and a kart level cost different work
+-- and one chart summing both is what made "level 7" read as 14.
 function Analytics.levelUp(player: Player, scope: string, level: number, id: string?)
-	Import("QuestService").AddProgress(player, "levels", 1)
-	Analytics.custom(player, "LevelUp", level, { scope, id } :: { any })
+	local kart = scope == AnalyticsConfig.LevelScope.Kart
+	Import("QuestService").AddProgress(player, if kart then "levels" else "playerlevels", 1)
+	Analytics.custom(player, if kart then "KartLevelUp" else "LevelUp", level, { scope, id } :: { any })
 end
 
 local function onClientStep(player: Player, funnelName: any, stepName: any, fields: any)

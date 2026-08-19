@@ -43,11 +43,11 @@ local OtherPlayersController = {}
 local SCREEN_NAME = "OtherPlayers"
 local TEMPLATE_NAME = "PlayerSign"
 
-local RANGE_STUDS = 100
+local RANGE_STUDS = 150
 local MAX_SIGNS = 3
 local RESCAN = 0.1
 
--- Studs are shown as metres: the art reads "3m" and the range the feature was specced at (100) is the
+-- Studs are shown as metres: the art reads "3m" and the range the feature was specced at (150) is the
 -- stud figure. One knob if that ever has to become a real conversion.
 local STUDS_PER_METRE = 1
 
@@ -71,7 +71,9 @@ local MAX_TILT = 22 -- degrees the pin leans toward its target at the edge
 -- sanctioned runtime sizing channel (the authored Size is never touched).
 --
 --   proximity — the readable one: a sign swells as its target closes. Eased, so the growth is spent on
---     the last stretch (where "he is right behind me" has to land) rather than over the full 100 studs.
+--     the last stretch (where "he is right behind me" has to land) rather than over the full range.
+--     FAR_SCALE is a FLOOR, not a vanishing point: a marker at the far end of the range is the earliest
+--     warning the feature gives, so it has to be readable at a glance rather than merely present.
 --   fit       — the sign is Width-dominant, so its HEIGHT is a function of ASPECT: the same authored
 --     footprint is 0.21 of a 4:3 tablet's height and 0.34 of a 21:9 phone's. MAX_HEIGHT caps what one
 --     marker may occupy, which is what stops a wide phone wearing it across a third of the screen.
@@ -80,9 +82,9 @@ local MAX_TILT = 22 -- degrees the pin leans toward its target at the edge
 --     the same fraction of height reads as far bigger there. isTouchDevice(), not isTouch(): this is a
 --     question about the HARDWARE, not about which input the player last used.
 --
--- Together: ~16% of screen height at closest on a desktop, ~13% on a phone or tablet, roughly half that
--- out at 100 studs.
-local FAR_SCALE, NEAR_SCALE = 0.72, 1.25
+-- Together: ~16% of screen height at closest on a desktop, ~13% on a phone or tablet, and about three
+-- quarters of that out at RANGE_STUDS.
+local FAR_SCALE, NEAR_SCALE = 0.95, 1.25
 local SCALE_EASE = 1.5
 local MAX_HEIGHT = 0.2 -- of viewport height, at NEAR_SCALE
 local MIN_FIT = 0.3
@@ -415,7 +417,7 @@ function OtherPlayersController:Start()
 		return
 	end
 
-	Network.OnClientEvent("RoundPhase"):Connect(function(payload)
+	Network.onClient("RoundPhase", function(payload)
 		racing = type(payload) == "table" and payload.phase == Enums.Phase.Racing
 	end)
 

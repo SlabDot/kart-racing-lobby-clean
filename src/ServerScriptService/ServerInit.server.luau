@@ -14,6 +14,7 @@
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local ServerScriptService = game:GetService("ServerScriptService")
 local RunService = game:GetService("RunService")
+local StarterGui = game:GetService("StarterGui")
 
 local ModuleLoader = require(ReplicatedStorage.ModuleLoader)
 local MatchmakingConfig = require(ReplicatedStorage.Config.MatchmakingConfig)
@@ -59,9 +60,46 @@ if forcedTutorial then
 end
 workspace:SetAttribute("RaceServer", (isMatchServer or forcedTutorial) or nil)
 
+-- Said out loud for the client for the same reason RaceServer is: ClientInit strips its own half of
+-- TutorialSkip, and under Kart_ForceTutorialPlace the PlaceId alone would not tell it.
+local isTutorialPlace = MatchmakingConfig.IsTutorialPlace() or forcedTutorial
+workspace:SetAttribute("TutorialPlace", isTutorialPlace or nil)
+
 if not isMatchServer then
 	for _, m in ServerScriptService.Services:GetDescendants() do
 		if m:IsA("ModuleScript") and m:GetAttribute("MatchOnly") then
+			m:SetAttribute("IgnoreLoader", true)
+		end
+	end
+end
+
+-- THE SCREENS COME OUT OF THEIR FOLDERS HERE, ON THE SERVER, and it is not tidying. StarterGui is
+-- copied into PlayerGui on every character spawn, and the engine decides what to re-copy per TOP-LEVEL
+-- child: a ScreenGui answers with ResetOnSpawn, a FOLDER has no such property and is always replaced --
+-- taking every screen inside it down with it, whatever each one's own flag says. Every authored screen
+-- in here is already ResetOnSpawn = false and all seventeen were still destroyed and re-copied on a
+-- reload, which is a HUD scattered across the screen with every controller holding orphans. Setting the
+-- flag harder cannot fix that; being a top-level child is the only thing the engine asks about.
+--
+-- Before the first player joins, so what the engine ever copies is the screens themselves. The folders
+-- stay for the Explorer, and the client's UI.hoist already handles a screen arriving either way.
+local function flattenStarterGui(node: Instance)
+	for _, child in node:GetChildren() do
+		if child:IsA("Folder") then
+			flattenStarterGui(child)
+		elseif child:IsA("LayerCollector") and node ~= StarterGui then
+			child.Parent = StarterGui
+		end
+	end
+end
+flattenStarterGui(StarterGui)
+
+-- A tutorial server has no lobby to bind to: every shelf, pad, NPC and training prop is absent, so
+-- the services that drive them are skipped rather than left to search an empty Workspace.
+if isTutorialPlace then
+	local skip = MatchmakingConfig.tutorialSkipSet("Services")
+	for _, m in ServerScriptService.Services:GetDescendants() do
+		if m:IsA("ModuleScript") and skip[m.Name] then
 			m:SetAttribute("IgnoreLoader", true)
 		end
 	end

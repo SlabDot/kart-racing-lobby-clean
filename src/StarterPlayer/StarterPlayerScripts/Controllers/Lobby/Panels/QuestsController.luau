@@ -39,7 +39,7 @@ end
 function QuestsController:Init() end
 
 function QuestsController:Start()
-	Network.OnClientEvent("QuestCompleted"):Connect(function(data)
+	Network.onClient("QuestCompleted", function(data)
 		if type(data) ~= "table" then
 			return
 		end

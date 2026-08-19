@@ -75,7 +75,16 @@ local function boltSize(): number
 	return math.clamp(math.min(size.X, size.Y) * BOLT_FRACTION, BOLT_MIN, BOLT_MAX)
 end
 
+-- The pill the balance is CURRENTLY drawn on, set by CurrencyHudController. The garage ships a wallet
+-- of its own and the lobby one is hidden behind the showroom, so without this a burst fired in the
+-- garage measured the hidden pill, failed `pillOnScreen`, and paid out as a chip in the corner.
+-- `.Parent` guarded: the garage's pill dies with a rebuilt garage, and the lobby one is the fallback.
+local boundPill: Frame? = nil
+
 local function pillFrame(): Frame?
+	if boundPill and boundPill.Parent then
+		return boundPill
+	end
 	local hud = UI.get("CurrencyHUD")
 	local frame = hud and hud:FindFirstChild("VoltPill")
 	return if frame and frame:IsA("Frame") then frame else nil
@@ -261,6 +270,21 @@ local function dockPoint(): (Vector2, boolean)
 	end
 	local size = screenSize()
 	return Vector2.new(size.X * FALLBACK_DOCK.X, size.Y * FALLBACK_DOCK.Y), false
+end
+
+function VoltFly.setPill(frame: Frame?)
+	if frame == boundPill then
+		return
+	end
+	-- Swapped mid-flight, the pill being left behind keeps the swell it was holding.
+	if swelled then
+		local was = pillFrame()
+		if was then
+			UIAnim.scaleTo(was, 1)
+		end
+		swelled = false
+	end
+	boundPill = frame
 end
 
 -- Bumped whenever a callback is armed, so a burst's failsafe timeout can only ever fire ITS OWN

@@ -25,10 +25,10 @@ BadgeConfig.WinLadder = {
 -- The letter badges every player is handed on join. Awarded in THIS order, one web call at a time:
 -- the badge list reads newest first, so R,E,V,O lands as "OVER" with the O on the end.
 BadgeConfig.Letters = {
-	4182725591442261, -- R
-	3760693152833122, -- E
-	2283942391766855, -- V
-	3792250696945480, -- O
+	3792250696945480, -- R
+	2283942391766855, -- E
+	3760693152833122, -- V
+	4182725591442261, -- O
 }
 
 BadgeConfig.StreakGoal = 10

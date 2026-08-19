@@ -14,16 +14,24 @@
 ]]
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+local Workspace = game:GetService("Workspace")
 
 local Controllers = script:FindFirstAncestor("Controllers")
 local Import = require(Controllers.Shared.Import)
 local StateArt = require(Controllers.Shared.StateArt)
 local KartConfigs = Import("Scripts/Kart/Config/KartConfigs")
+local Network = Import("Scripts/Network")
+local HitLog = Import("Scripts/Kart/Util/HitLog")
 local AdminKit = require(script.Parent.AdminKit)
 
 local AdminPageActions = {}
 
 local INTENSITY_NAMES = { "Mild", "Wild", "Insane" }
+-- The onboarding roster's remote (Services/Round/Tutorial/LobbyGuideService), which re-checks admin
+-- server-side, and how often the Round page asks for it while it is on screen.
+local ROSTER_REMOTE = "OnboardingRoster"
+local ROSTER_REFRESH = 2
 local SIZE_STEP = 1.4 -- one Bigger/Smaller click; ~4 clicks spans the server's 0.15..6 clamp
 
 -- Kart ids with a spawnable model, in catalogue order. Mirrors AdminVehicleSwap's own hasTemplate
@@ -208,6 +216,25 @@ function AdminPageActions.build(section: Frame, ctx: AdminKit.Ctx, group: string
 		act("Restore Car", { action = "restoreCar" })
 		act("More Slots", { action = "slots" })
 
+		-- Written on THIS client only, never sent to the server: the attribute arms a console print
+		-- plus a world outline, and setting it server-side would do that in everyone's console. The
+		-- admin's own client is also the only one running the sim for their kart, so it is the only
+		-- one that can answer "what did I just hit" anyway.
+		local collideCard: GuiObject? = nil
+		local function paintCollide()
+			if not collideCard then
+				return
+			end
+			StateArt.toggle(collideCard, Workspace:GetAttribute(HitLog.FLAG_ATTR) == true, "Selected", "Unselected")
+		end
+		collideCard = card("Collision Debug", function()
+			local on = Workspace:GetAttribute(HitLog.FLAG_ATTR) ~= true
+			Workspace:SetAttribute(HitLog.FLAG_ATTR, on)
+			paintCollide()
+			ctx.status(if on then "Collision debug ON: console + red outline" else "Collision debug OFF")
+		end)
+		paintCollide()
+
 		for _, id in kartTemplateIds() do
 			local cfg = KartConfigs.descriptorOf(id)
 			act("Give " .. ((cfg and cfg.Name) or id), { action = "changeCar", kartId = id })
@@ -226,6 +253,104 @@ function AdminPageActions.build(section: Frame, ctx: AdminKit.Ctx, group: string
 		act("Lobby Day", { action = "lighting", mode = "day" })
 		act("Lobby Night", { action = "lighting", mode = "night" })
 		act("Lobby Auto", { action = "lighting", mode = "auto" })
+
+		-- WATCHING. Not `act`, because these do nothing TO the selected player: the status line is
+		-- written from the server's reply (which match it found) rather than "-> Everyone".
+		local function watchCard(label: string, op: string)
+			card(label, function()
+				ctx.send({ action = "spectate", op = op })
+			end)
+		end
+		watchCard("Watch Tutorials", "tutorial")
+		watchCard("Watch Any Race", "any")
+		watchCard("Stop Watching", "stop")
+
+		-- WHO IS ONBOARDING RIGHT NOW, a row each, and clicking one watches THAT person. This panel is
+		-- where someone goes to ask what is happening in their server, and the answer for a first-timer
+		-- used to be a console line you had to be looking at when it printed.
+		--
+		-- Only people onboarding are listed: a server full of veterans shows nothing here rather than
+		-- forty rows saying "onboarded".
+		local rosterRows: { GuiObject } = {}
+		local fixedCards = order
+		local rosterKey = ""
+
+		local function paintRoster(rows: { [string]: any })
+			local list: { { id: number, row: any } } = {}
+			for id, row in rows do
+				if type(row) == "table" and (row.lessonShort or row.stage ~= "onboarded") then
+					table.insert(list, { id = tonumber(id) or 0, row = row })
+				end
+			end
+			-- Mid-first-race first, then by name: the top of the list is the one you can still do
+			-- something about while they are still here.
+			table.sort(list, function(a, b)
+				local ar, br = a.row.lessonShort ~= nil, b.row.lessonShort ~= nil
+				if ar ~= br then
+					return ar
+				end
+				return tostring(a.row.name) < tostring(b.row.name)
+			end)
+
+			-- Rebuild only on a CHANGE. The refresh is a 2s poll and every rebuild clones a card the
+			-- shell then holds for cleanup, so a quiet server would grow that list forever.
+			local parts: { string } = {}
+			for _, entry in list do
+				table.insert(parts, string.format("%d:%s", entry.id,
+					tostring(entry.row.lessonShort or entry.row.stage)))
+			end
+			local key = table.concat(parts, "|")
+			if key == rosterKey then
+				return
+			end
+			rosterKey = key
+
+			for _, node in rosterRows do
+				node:Destroy()
+			end
+			rosterRows = {}
+			order = fixedCards
+			for _, entry in list do
+				local row = entry.row
+				local node = card(tostring(row.name), function()
+					-- `userId`, not `target`: the shell stamps the rail's selection onto every payload,
+					-- and a row means the person printed on it.
+					ctx.send({ action = "spectate", op = "player", userId = entry.id })
+				end)
+				local title = AdminKit.title(node)
+				if title then
+					title.TextWrapped = true -- two lines: who, then where they are
+					title.Text = string.format("%s\n%s", tostring(row.name),
+						tostring(row.lessonShort or (if row.racing then "racing" else row.stage)))
+				end
+				-- The card art's own two-state pair, so being mid-first-race is drawn rather than tinted.
+				StateArt.toggle(node, row.lessonShort ~= nil, "Selected", "Unselected")
+				table.insert(rosterRows, node)
+			end
+			fit(order)
+		end
+
+		-- Polled only while this page is the one on screen (a category reveals its body frame), so the
+		-- panel sitting open on another tab costs nothing.
+		local acc, pending = ROSTER_REFRESH, false
+		ctx.bind(RunService.Heartbeat:Connect(function(dt)
+			if not section.Visible or pending then
+				return
+			end
+			acc += dt
+			if acc < ROSTER_REFRESH then
+				return
+			end
+			acc = 0
+			pending = true
+			task.spawn(function()
+				local ok, rows = Network.invoke(ROSTER_REMOTE)
+				pending = false
+				if ok and type(rows) == "table" then
+					paintRoster(rows)
+				end
+			end)
+		end))
 	elseif group == "Mod" then
 		local reasonRow = modRows and modRows.reason
 		local reason = if reasonRow then buildReason(reasonRow, ctx) else nil

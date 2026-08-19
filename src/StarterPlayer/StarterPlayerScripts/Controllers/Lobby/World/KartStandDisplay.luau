@@ -39,11 +39,14 @@ local KartStandDisplay = {}
 
 local TAG = "KartStand"
 local ROOT = "Kart Selecting"
+local HOLDERS = "Kart Holders"
+local KART_NAME = "DisplayKart"
 -- Stamped on the karts THIS module clones, so a pedestal can be asked what it is showing. Never on the
 -- authored placeholder, which is the server's instance and not ours to claim.
 local BUILT_FOR = "DisplayKartId"
 
-local bound: { [Instance]: boolean } = {}
+-- Weak: stands die with the streamed-out room, and a bind ledger must not be what keeps them alive.
+local bound: { [Instance]: boolean } = setmetatable({}, { __mode = "k" }) :: any
 
 -- Which stand a thing belongs to, from its own name or its nearest named ancestor. ONE rule for the
 -- whole room: the sign attachments, the LED fixtures and the pedestals are all named Stand<n>, so
@@ -91,7 +94,7 @@ local litDirty = true
 
 local function holders(): Instance?
 	local root = Workspace:FindFirstChild(ROOT)
-	return root and root:FindFirstChild("Kart Holders")
+	return root and root:FindFirstChild(HOLDERS)
 end
 
 local function collectLit()
@@ -108,7 +111,7 @@ local function collectLit()
 		-- The kart's OWN neon (tail lights, engine glow) belongs to the kart, not the pedestal. It also
 		-- changes identity on every swap, so tinting it would leave the tier smeared across whichever
 		-- model happened to be standing there.
-		if (neon or light) and not d:FindFirstAncestor("DisplayKart") then
+		if (neon or light) and not d:FindFirstAncestor(KART_NAME) then
 			local idx = standIndexIn(d, root)
 			if idx then
 				local bucket = lit[idx]
@@ -488,6 +491,34 @@ local function groundY(stand: Instance): number?
 	return if slot and slotSize then slot.Position.Y - slotSize.Y / 2 else nil
 end
 
+-- A pedestal can hold MORE THAN ONE DisplayKart at a time: ours, and the authored Studio placeholder
+-- that streaming hands back every time the room reloads around it. So which kart is standing here is
+-- answered by walking the children, never by FindFirstChild -- that returns whichever of the two
+-- happens to be first, and reading the placeholder as "nothing built yet" is how a phone ends up
+-- rebuilding the same kart every second while the prop it was meant to replace stays on show.
+local function ourKart(stand: Instance): Model?
+	for _, child in stand:GetChildren() do
+		if child.Name == KART_NAME and child:IsA("Model") and child:GetAttribute(BUILT_FOR) then
+			return child
+		end
+	end
+	return nil
+end
+
+-- The placeholder is the server's instance and not ours to destroy, so it is unparented; a leftover
+-- clone of OURS is ours, and leaving one behind leaks a ~130-part kart per restock.
+local function clearOthers(stand: Instance, keep: Model?)
+	for _, child in stand:GetChildren() do
+		if child.Name == KART_NAME and child ~= keep then
+			if child:GetAttribute(BUILT_FOR) then
+				child:Destroy()
+			else
+				child.Parent = nil
+			end
+		end
+	end
+end
+
 local function build(stand: Instance, kartId: string): Model?
 	local templates = ReplicatedStorage:FindFirstChild("KartTemplates")
 	local base = templates and templates:FindFirstChild("Base")
@@ -498,7 +529,7 @@ local function build(stand: Instance, kartId: string): Model?
 		return nil
 	end
 	local clone = (template :: Model):Clone()
-	clone.Name = "DisplayKart"
+	clone.Name = KART_NAME
 	-- What is ACTUALLY standing there, asked of the model rather than remembered in a table. The
 	-- pedestal is the only honest record: our clone dies with the streamed-out room while the stand and
 	-- its KartId survive, and a remembered "already built" would leave an empty plinth under a sign
@@ -546,18 +577,9 @@ local function build(stand: Instance, kartId: string): Model?
 	end
 	clone.PrimaryPart = root
 
-	-- The authored prop is the Studio placeholder so the room reads in Edit. Unparent rather than
-	-- destroy: it belongs to the server's copy of the tree, and this is only our view of it. A clone of
-	-- OURS is ours to destroy, and leaving it unparented leaks a 130-part kart per restock.
-	local previous = stand:FindFirstChild("DisplayKart")
+	-- The authored prop is the Studio placeholder, there so the room reads in Edit.
 	clone.Parent = stand
-	if previous then
-		if previous:GetAttribute(BUILT_FOR) then
-			previous:Destroy()
-		else
-			previous.Parent = nil
-		end
-	end
+	clearOthers(stand, clone)
 	return clone
 end
 
@@ -585,13 +607,13 @@ local SPIN_CULL_DISTANCE = 250
 -- Which kart is standing on this pedestal right now, or nil for an empty one / the authored Studio
 -- placeholder (which carries no BUILT_FOR of ours).
 local function standingId(stand: Instance): string?
-	local model = stand:FindFirstChild("DisplayKart")
+	local model = ourKart(stand)
 	local id = model and model:GetAttribute(BUILT_FOR)
 	return if type(id) == "string" then id else nil
 end
 
 local function capture(stand: Instance)
-	local model = stand:FindFirstChild("DisplayKart")
+	local model = ourKart(stand) or stand:FindFirstChild(KART_NAME)
 	if not (model and model:IsA("Model")) then
 		turning[stand] = nil
 		return
@@ -718,8 +740,34 @@ local function rebuild(stand: Instance)
 end
 
 function KartStandDisplay:Start()
+	local watching: { [Instance]: boolean } = setmetatable({}, { __mode = "k" }) :: any
+
+	-- The fixtures stream in and out with the lobby, and a kart swap adds ~130 parts at once. Both just
+	-- mark the cache stale — the rebuild happens once, on the next tint, rather than per instance.
+	--
+	-- Hooked off a STAND rather than looked up when Start runs: on a phone the room streams in long
+	-- after boot, so the folder isn't there to connect to yet, and connecting to nothing left the LEDs
+	-- wearing whichever half of the room had arrived for the rest of the session.
+	local function watchHolders()
+		local root = holders()
+		if not root or watching[root] then
+			return
+		end
+		watching[root] = true
+		local function stale()
+			litDirty = true
+		end
+		root.DescendantAdded:Connect(stale)
+		root.DescendantRemoving:Connect(stale)
+		litDirty = true
+	end
+
 	local function attach(stand: Instance)
+		if bound[stand] then
+			return
+		end
 		bind(stand)
+		watchHolders()
 		stand:GetAttributeChangedSignal("KartId"):Connect(function()
 			rebuild(stand)
 		end)
@@ -727,6 +775,22 @@ function KartStandDisplay:Start()
 		-- re-capture to land.
 		stand:GetAttributeChangedSignal(SPIN_ATTR):Connect(function()
 			capture(stand)
+		end)
+		-- The placeholder does not only arrive BEFORE we replace it. On a phone the room streams in a
+		-- piece at a time and every re-entry hands the server's copy back, landing a second DisplayKart
+		-- on a pedestal that was already correct — so the arrival itself is what re-runs the swap,
+		-- rather than the plinth wearing the Studio prop until the next sweep gets to it.
+		stand.ChildAdded:Connect(function(child)
+			if child.Name ~= KART_NAME then
+				return
+			end
+			rebuild(stand)
+			local mine = ourKart(stand)
+			if mine then
+				clearOthers(stand, mine)
+			else
+				capture(stand)
+			end
 		end)
 		rebuild(stand)
 		capture(stand) -- spin the authored placeholder until the first KartId lands
@@ -736,17 +800,6 @@ function KartStandDisplay:Start()
 		attach(stand)
 	end
 	RunService.RenderStepped:Connect(spin)
-
-	-- The fixtures stream in and out with the lobby, and a kart swap adds ~130 parts at once. Both just
-	-- mark the cache stale — the rebuild happens once, on the next tint, rather than per instance.
-	local root = holders()
-	if root then
-		local function stale()
-			litDirty = true
-		end
-		root.DescendantAdded:Connect(stale)
-		root.DescendantRemoving:Connect(stale)
-	end
 	-- The lobby usually streams in after this runs, so the first tint has nothing to colour. Re-apply
 	-- until the fixtures actually exist rather than leaving them on their authored colours forever.
 	task.spawn(function()
@@ -775,6 +828,10 @@ function KartStandDisplay:Start()
 			for _, stand in CollectionService:GetTagged(TAG) do
 				rebuild(stand)
 				reground(stand)
+				local mine = ourKart(stand)
+				if mine then
+					clearOthers(stand, mine)
+				end
 			end
 			task.wait(1)
 		end

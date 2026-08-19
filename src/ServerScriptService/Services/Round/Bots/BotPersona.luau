@@ -260,7 +260,8 @@ function BotPersona.filterKit(ids: { string }, allowed: { string }?): { string }
 end
 
 -- `tierPool` is the mode's allowed skill tiers (Config/BotConfig.Profiles); empty = all of them.
-function BotPersona.roll(tierPool: { string }?, abilityPool: { string }?): Persona
+-- `skill` is the rating of the humans this grid is for (BotSkill), which the tier is drawn around.
+function BotPersona.roll(tierPool: { string }?, abilityPool: { string }?, skill: number?): Persona
 	-- Rarely, this bot IS one of the owners: their account, their kart, their admin skin. It outranks
 	-- both the identity pool and the flat kart, and is the only bot allowed to wear a skin.
 	local cameo = if math.random() < BotConfig.OwnerChance then BotIdentity.takeOwner() else nil
@@ -311,7 +312,7 @@ function BotPersona.roll(tierPool: { string }?, abilityPool: { string }?): Perso
 		-- Slot 1, kept for everything that still asks a bot for "its" ability (the spectator row's
 		-- first card, logs). The rack is the real answer.
 		abilityId = kit[1],
-		tier = BotConfig.rollTier(tierPool),
+		tier = BotConfig.rollTier(tierPool, skill),
 	}
 end
 

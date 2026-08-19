@@ -1,9 +1,9 @@
 --@title: TrainingDummyService
 --[[@description:
 	Practice dummies in the training area: parked bot karts players test abilities on. Each is a
-	real, targetable kart (BotDriver spawns a locked bot with a synthetic owner id on the free-roam
-	Lobby layer), so every ability sees it as an enemy and its knockback/fling/slow/… actually land
-	— the bot's server sim reacts and the pose streams to every client.
+	real, targetable kart (BotDriver spawns a locked bot with a synthetic owner id on the TRAINING
+	layer, the one the training player is on), so every ability sees it as an enemy and its
+	knockback/fling/slow/… actually land — the bot's server sim reacts and the pose streams.
 
 	Placement is data-driven: tag anchor parts "TrainingDummy" in the training area; one dummy
 	spawns at each, hidden marker → facing the training spawn. Reset: a dummy knocked out of place
@@ -69,12 +69,22 @@ local function facingYaw(fromPos: Vector3): number
 	return 0
 end
 
+-- Where a kart ACTUALLY is. The server stopped writing Body.CFrame per tick (Kart_ServerWriteBody),
+-- so a kart's Body -- and therefore its model pivot -- is pinned to its spawn for its whole life. Every
+-- read below is a distance test, and against the pivot they all silently compared spawn points: a
+-- knocked dummy never read as displaced, so it never rested, never counted as abandoned and never
+-- reset; and the shove test met players at the dummy's old parking spot instead of where it now sits.
+local function livePos(kart: Model): Vector3
+	local st = KartRegistry.stateByModel(kart)
+	return if st and st.position then st.position else kart:GetPivot().Position
+end
+
 local function nearestPlayerDist(pos: Vector3): number
 	local best = math.huge
 	for _, kart in MatchScene.eachKart() do
 		local oid = kart:GetAttribute("OwnerUserId")
 		if typeof(oid) == "number" and oid > 0 then -- real player karts only (dummies are negative)
-			local d = (kart:GetPivot().Position - pos).Magnitude
+			local d = (livePos(kart) - pos).Magnitude
 			if d < best then
 				best = d
 			end
@@ -129,8 +139,9 @@ local function monitor()
 		if not d.model.Parent then
 			continue
 		end
-		local cf = d.model:GetPivot()
-		local pos = cf.Position
+		-- Orientation only; the pivot's POSITION is the frozen spawn (see livePos).
+		local upY = d.model:GetPivot().UpVector.Y
+		local pos = livePos(d.model)
 		local home = d.home.Position
 
 		if pos.Y < home.Y - FALL_BELOW then
@@ -140,7 +151,7 @@ local function monitor()
 		end
 
 		local flat = Vector3.new(pos.X - home.X, 0, pos.Z - home.Z)
-		local displaced = flat.Magnitude > DISP_THRESH or cf.UpVector.Y < TIP_UP
+		local displaced = flat.Magnitude > DISP_THRESH or upY < TIP_UP
 		if not displaced then
 			d.restT, d.abandonT, d.lastPos = 0, 0, pos
 			continue
@@ -202,7 +213,7 @@ local function stepPush()
 		if not body then
 			continue
 		end
-		local dpos = body.Position
+		local dpos = livePos(d.model)
 		local dRadius = math.max(body.Size.X, body.Size.Z) / 2
 		for _, p in players do
 			if p.speed < PUSH_MIN_KART_SPEED then

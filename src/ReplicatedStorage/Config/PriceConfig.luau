@@ -32,7 +32,7 @@ PriceConfig.Volts = {
 		Kart3 = 900, -- Golf Kart
 		Kart2 = 1400, -- ATV
 		Kart4 = 2400, -- Formula Car
-		Kart6 = 3500, -- Super Car
+		Kart6 = 2999, -- Super Car
 	} :: { [string]: number },
 
 	-- CAREFUL: an ability's price also decides its RARITY. AbilityShopConfig.RarityBands maps price

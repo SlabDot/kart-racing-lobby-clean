@@ -32,22 +32,31 @@ LobbyGuideConfig.ArrowAspect = 3
 LobbyGuideConfig.ShopItem = "MiniMode"
 
 -- Floor topped up before the merchant beat opens, so "go buy it" is never advice the player cannot
--- take. Must stay >= the MiniMode Volts price in PriceConfig.
-LobbyGuideConfig.MinVolts = 50
+-- take. Must stay >= the MiniMode Volts price in PriceConfig -- and well clear of it: the same shelf
+-- sells crate_basic at 49 (ItemShopConfig), so a floor of exactly 50 let one wheel spin stand a player
+-- 1 Volt short of the beat they are being pointed at, with the top-up already spent.
+LobbyGuideConfig.MinVolts = 100
+
+-- HOW MANY SESSIONS MAY OPEN THE BEATS. A beat is deferred rather than spent when the player gives it
+-- up (PLAY AGAIN), leaves mid-guide, or reaches the game loop the long way round -- most first-timers
+-- never saw the shelf at all because every one of those used to mark the guide walked. Deferring with
+-- no ceiling is the other failure: an arrow that comes back on the tenth join is nagging somebody who
+-- has already answered by not answering. Three offers is that line.
+LobbyGuideConfig.MaxSessions = 3
 
 -- Once the purchase lands the wall is a dead end, so the guide points at the panel's close plate and
 -- then closes it itself this many seconds later. A first-timer who does not recognise the X still
 -- ends up back in the lobby where the next beat's arrow is.
 LobbyGuideConfig.ShopCloseDelay = 4
 
--- HOLD THEM IN THE PURCHASE. While the guided shelf is open and the item is still unbought, the panel
--- refuses to close and the player cannot walk off: the whole beat is one purchase, and a first-timer
--- who wanders out of it is left in a lobby with an arrow pointing back at a wall they have already
--- decided is not for them.
+-- HOLD THEM IN THE PURCHASE: off. It pinned the character and made the panel refuse every close while
+-- the item was unbought, which is a first minute spent finding out what the game will not let you do.
+-- The beat does not need it -- it is answered by ownership, so it simply waits, and the arrow is there
+-- again whenever they come back to the lobby.
 --
--- Every way out is covered by MenuManager's close guard rather than by hiding the X -- the close key
--- and the gamepad's B go through the same door, and on a pad that door is the only one there is.
-LobbyGuideConfig.LockUntilBought = true
+-- Left as a switch rather than deleted: it is one flag, and the machinery behind it (the close guard,
+-- the speed capture, LockSeconds) is the same machinery a future guided purchase would want.
+LobbyGuideConfig.LockUntilBought = false
 
 -- ...and the ceiling on that, because a hold with no end is a brick. Three minutes is far past any
 -- honest attempt at a 50-Volt purchase, so reaching it means something is wrong (a shelf that never
@@ -55,25 +64,33 @@ LobbyGuideConfig.LockUntilBought = true
 -- Released once per session: it does not re-arm on the next open.
 LobbyGuideConfig.LockSeconds = 180
 
--- ONE THING AT A TIME, until the beats are walked. A player who is being pointed at a shelf can open
--- the garage, the backpack, the settings, or wander into the training area -- and every one of those
--- is a screen the arrow is not on, with no way back to the beat except the arrow they just left.
+-- ONE THING AT A TIME: off, and this is the deliberate reversal. The beats used to refuse every menu
+-- but their own, the training pad, matchmaking and 1v1s, on the reasoning that a screen the arrow is
+-- not on is a screen with no way back. It is -- but a player who opens the garage and is told no has
+-- learned something worse than the beat was teaching, and the way back is not actually missing: the
+-- beat is answered by state (ownership, a match), so it waits as long as it has to, and the arrow is
+-- redrawn the moment they are stood in the lobby with no panel up.
 --
--- The lock is SESSION-LIVE, never a profile flag: it lasts exactly as long as the guide is running on
--- this server, so nothing can outlive the run that raised it.
-LobbyGuideConfig.HoldLobby = true
+-- So the beats now WAIT rather than hold. Nothing is refused; the guide goes quiet in the garage, in
+-- training, behind any open panel, and shows itself again on the way out. What survives is the one
+-- thing that was never a refusal -- the queue beat still answers its own button (queueMode below).
+--
+-- Anything that reads this to decide whether to refuse (MatchmakingService, DuelService,
+-- TrainingService, all through LobbyGuideService.holding) is therefore open, and the beat is satisfied
+-- by whatever the player does instead.
+LobbyGuideConfig.HoldLobby = false
 
 -- WHAT PRESSING PLAY QUEUES. A first-timer answering the last beat is put straight into this mode
 -- instead of being handed the mode picker: nine tiles is a decision, and the beat is teaching a
 -- control. 1v1 because it is the smallest match in the game and so the one that fills fastest -- the
 -- worst possible answer to "press Play" is a search that never finds anybody.
---
--- Read twice: by the queue beat below, and by the end screen's PLAY AGAIN (RematchBarController).
 LobbyGuideConfig.QueueMode = "1v1"
 
--- ...except the ONE menu the live beat is asking for, named per step below: the guided shelf has to
--- open or the merchant beat cannot be answered, and the picker has to open or the play beat cannot.
--- Per step rather than one global list, so a beat only unlocks the screen it is pointing at.
+-- ...and what PLAY AGAIN queues, which is NOT the same answer. That press is somebody who has just
+-- raced a 2v2 with a partner and asked for another one, so it gives them the mode they actually
+-- played; the beat above is teaching a control to somebody who has not asked for anything yet, and
+-- wants the fastest fill in the game instead.
+LobbyGuideConfig.PlayAgainMode = "2v2"
 
 export type Step = {
 	id: string,
@@ -91,8 +108,9 @@ export type Step = {
 	-- icon on this item's buy button, because a beam that stops at the shelf has nothing to say once
 	-- the player is looking at a wall of twenty cards.
 	shopItem: string?,
-	-- The one menu this beat is about, while the lobby is held shut: opening it is allowed, everything
-	-- else refused.
+	-- The one menu this beat is about. With HoldLobby off it no longer buys an exemption from anything
+	-- (nothing is refused), but it still names the panel the beat lives in: the shelf the click icon
+	-- points inside, and the button the step below answers itself.
 	allowMenu: string?,
 	-- ...unless the beat answers that menu itself. Set here, `allowMenu` is INTERCEPTED rather than
 	-- allowed: the open is refused and this mode is queued instead, so the panel never appears.

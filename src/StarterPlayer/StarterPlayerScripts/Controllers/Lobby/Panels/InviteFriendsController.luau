@@ -1091,7 +1091,7 @@ function InviteFriendsController:Start()
 	end)
 	Players.PlayerRemoving:Connect(repaint)
 
-	Network.OnClientEvent("DuelChallengeResult"):Connect(function(payload)
+	Network.onClient("DuelChallengeResult", function(payload)
 		if type(payload) == "table" and payload.state == "declined" and MenuManager.isOpen(MENU_ID) then
 			Notice.fail(NoticeConfig.fill(NoticeConfig.Say.DuelDeclined, { who = payload.name or "They" }), { icon = IconConfig.FLAG })
 		end

@@ -84,6 +84,7 @@ return {
 		Claimed = "Claimed {what}",
 		RefundedDuplicate = "Already owned, refunded {volts} Volts",
 		GiftCancelled = "Gift to {who} cancelled",
+		GiftModeOff = "{who} left, gift mode is off",
 		OwnsEverything = "{who} owns every ability",
 		DuelBusy = "{who} can't 1v1 right now",
 		AbilityReady = "{name} is ready in {time}s",

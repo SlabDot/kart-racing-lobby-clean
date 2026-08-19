@@ -50,6 +50,8 @@ function Tick.initialState(rootCFrame: CFrame, coins: number?): Types.KartState
 		driftCharge = 0,
 		driftTier = 0,
 		prevDriftInput = false,
+		driftFlipTicks = 0,
+		driftExitTicks = 0,
 		boostTimer = 0,
 		boostMagnitude = 0,
 		coins = coins or 0,
@@ -206,9 +208,26 @@ function Tick.run(
 		local steerSign = if input.steer > 0 then 1 else -1
 		if state.driftDir == 0 then
 			state.driftDir = steerSign
+			state.driftFlipTicks = 0
 		elseif driftFlip and state.driftDir ~= steerSign then
-			state.driftDir = steerSign
+			-- Analog steer passes THROUGH the opposite sign whenever the thumb unwinds out
+			-- of a turn, so the bare sign test flipped a locked slide on a wobble and threw
+			-- the kart across the corner. Keyboard steer is ±1 and never sees it, which is
+			-- why this only ever felt broken on a phone. A flip is now a held, committed push.
+			if math.abs(input.steer) >= stats.DriftFlipSteerThreshold then
+				state.driftFlipTicks += 1
+				if state.driftFlipTicks * stats.FixedDt >= stats.DriftFlipHoldTime then
+					state.driftDir = steerSign
+					state.driftFlipTicks = 0
+				end
+			else
+				state.driftFlipTicks = 0
+			end
+		else
+			state.driftFlipTicks = 0
 		end
+	else
+		state.driftFlipTicks = 0
 	end
 
 	-- Powerslide-active gate (driftDir != 0 = armed). Arming persists through brief
@@ -226,18 +245,15 @@ function Tick.run(
 	end
 	state.drift = powerslideActive
 
-	-- Charge accumulation, weighted by how well live steer aligns with driftDir:
-	-- aligned/neutral earns full rate, opposed earns the outward-scale rate. Only
-	-- while powerslide is active.
 	if state.drift then
-		local alignment
-		if math.abs(input.steer) < 0.1 then
-			alignment = 1.0  -- neutral steer still earns charge (auto-arc)
-		elseif input.steer * state.driftDir > 0 then
-			alignment = 1.0  -- inward
-		else
-			alignment = stats.DriftChargeOutwardScale  -- outward
-		end
+		-- Continuous in the steer axis rather than a 3-way step: a touch stick almost never
+		-- sits exactly neutral, and the step dropped a hair of counter-steer straight to the
+		-- outward rate, so a phone player charged far slower than the same line on keyboard.
+		-- Neutral and anything inward still earn full rate; ±1 keyboard steer is unchanged.
+		local aligned = input.steer * state.driftDir
+		local alignment = if aligned >= 0
+			then 1.0
+			else 1.0 + aligned * (1.0 - stats.DriftChargeOutwardScale)
 		state.driftCharge = state.driftCharge + stats.DriftChargeRate * alignment * dt
 		-- Latch tier from charge thresholds.
 		if state.driftCharge >= stats.DriftTier3Charge then
@@ -281,6 +297,7 @@ function Tick.run(
 		state.driftDir = 0
 		state.driftCharge = 0
 		state.driftTier = 0
+		state.driftExitTicks = math.max(1, math.round(stats.DriftExitAlignTime / stats.FixedDt))
 	end
 
 	state.prevDriftInput = input.drift
@@ -296,8 +313,23 @@ function Tick.run(
 	-- — sliding off misaligned until the slip cap's instant snap corrects it (the landing lurch).
 	if (not state.drift or state.landingRegripTicks > 0) and state.bounceStunTicksRemaining == 0 then
 		local arc = MathUtil.shortestArcDelta(state.yaw, state.velDirAngle)
-		local alpha = 1 - math.exp(-stats.FixedDt / stats.DriftReleaseTau)
-		state.velDirAngle = state.velDirAngle + arc * alpha
+		-- bias is the share the BODY takes (yaw rotating onto the travel line); the rest
+		-- bends the motion onto the nose. Defaults to 0 -- players read the nose as "where
+		-- I am going", so a body-heavy exit gets reported as the boost firing off at random.
+		-- DriftExitTau, not bias, is what softens the landing.
+		local exiting = state.driftExitTicks > 0
+		local tau = if exiting then stats.DriftExitTau else stats.DriftReleaseTau
+		local bias = if exiting
+			then math.clamp(LiveAttr.num("Kart_DriftExitBias", stats.DriftExitAlignBias), 0, 1)
+			else 0
+		local alpha = 1 - math.exp(-stats.FixedDt / tau)
+		state.velDirAngle = state.velDirAngle + arc * alpha * (1 - bias)
+		if bias > 0 then
+			state.yaw = state.yaw - arc * alpha * bias
+		end
+	end
+	if state.driftExitTicks > 0 then
+		state.driftExitTicks -= 1
 	end
 
 	Integrator.step(state, input, surface, stats, dt, world)

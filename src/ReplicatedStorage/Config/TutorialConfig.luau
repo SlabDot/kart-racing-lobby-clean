@@ -3,13 +3,11 @@
 --[[@description:
 	The first-race tutorial: where it runs, who gets it, and everything it shows.
 
-	THE HUB. Roblox gives you no way to filter who joins a PUBLIC server — the matchmaker decides, and
-	no API routes players by account age or a profile flag. A reserved server is the only server whose
-	roster you control, so "a hub for tutorial people" means: reserve one and teleport them into it.
-	That is the same machinery matches already use (MatchLaunch -> MatchHost), so the tutorial simply
-	launches a match like anything else and gets its private hub for free when
-	MatchmakingConfig.MatchPlaceId is armed. With it at 0 (the default, and always in Studio) the same
-	race runs as an in-lobby arena instead. See docs/tutorial.md.
+	WHERE IT RUNS. Here. The tutorial launches a match like anything else (MatchLaunch), and with
+	MatchmakingConfig.TutorialPlaceId and MatchPlaceId both 0 that match is an in-lobby arena: the
+	player never leaves the server they joined, so their first race can be spectated from the lobby
+	and they are still in the player list when they quit. The reserved-hub flow is intact behind
+	those two ids if isolation is ever worth more than being able to watch. See docs/tutorial.md.
 
 	HOW IT TEACHES. One channel, and barely with words — a driver at 130 studs/s cannot read a
 	sentence. A CUE is a key glyph reading into up to three words ("[Q] to move forward"), or a pulse
@@ -203,13 +201,21 @@ TutorialConfig.Lessons = {
 		-- standing when they get to it, which at this pace takes 3.6s of the 4.6 available.
 		slowMo = { factor = 0.2, seconds = 6 } },
 
-	{ ability = "Shield", text = "Use your SHIELD ability!",
+	-- GAP 12, not the default 5. Two staged threats back to back read as one long scripted stretch --
+	-- the wall is barely behind them when the rocket is already coming -- and the beat before this one
+	-- ends in slow motion, so the 5s landed while the screen was still coming back up to speed. The
+	-- extra seconds are spent just racing, which is also what makes the threat land as an interruption
+	-- rather than as the next thing on a list. Costs the worst-case budget 7s; see LessonTimeout.
+	{ ability = "Shield", text = "Use your SHIELD ability!", gap = 12,
 		stageFrom = "T2", stageAbility = "Rocket",
 		stageRange = 170, stageMinRange = 60, stageCone = 0.85, stageNeedsSight = true,
 		stageAheadOptional = true, stageLeadBoost = 45, stageRepeat = 7,
 		slowMo = { factor = 0.3, seconds = 5 } },
 } :: { {
 	ability: string, text: string?,
+	-- Seconds of ordinary racing before THIS lesson opens, overriding LessonGap. Counts against the
+	-- race-clock budget in TutorialService.validateConfig, which warns if the sequence stops fitting.
+	gap: number?,
 	-- WHO casts, WHAT, and at whom. stageAtPlayer = false for a threat that is DROPPED rather than
 	-- aimed: naming a victim tells forceActivate the owner is not the target, which skips the caster's
 	-- own ram window and its driver-side Apply.
@@ -336,7 +342,7 @@ TutorialConfig.ReactionGap = 0
 -- sequence: past this the ability is released and cued anyway.
 TutorialConfig.StageTimeout = 12
 -- Breathing room between lessons. Back-to-back they blur into one instruction; a beat apart, each
--- one is its own moment.
+-- one is its own moment. A lesson may name its own `gap` to buy more (the shield does).
 TutorialConfig.LessonGap = 5
 
 -- How long a lesson waits for the press before giving up and moving on. It has to be budgeted against
@@ -345,7 +351,7 @@ TutorialConfig.LessonGap = 5
 -- and an unopened lesson leaves its two held abilities locked for the rest of the race.
 -- The STAGING WAIT counts as well, which this used to ignore: a staged lesson can spend a whole
 -- StageTimeout looking for a shot before the answer clock starts. Honest worst case is
---   6 + 3 x (12 + 5) + 2 x 12 = 81s, inside a 90s race with a tail left to just drive.
+--   6 + 3 x 12 + (5 + 5 + 12) + 2 x 12 = 88s, inside a 90s race -- the shield's own `gap` is the 12.
 -- 12 rather than 20 because the beat no longer needs a long window: the threat repeats every few
 -- seconds and answers itself for them (autoAnswerAfter) if they never press.
 TutorialConfig.LessonTimeout = 12

@@ -320,7 +320,7 @@ function BackpackController:Start()
 		end)
 	end
 
-	Network.OnClientEvent("InventoryResult"):Connect(function()
+	Network.onClient("InventoryResult", function()
 		if BackpackController.IsOpen() then
 			paint()
 		end

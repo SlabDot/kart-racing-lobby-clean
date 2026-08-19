@@ -643,28 +643,40 @@ end
 -- calls per slot and leaves nothing to disagree with: the remotes now only drive FEEDBACK — the
 -- punch, the cue, the refusal toast — which is what they were always good for.
 local warnedNoKart = false
+local sawKart = false
+local missingSince: number? = nil
+local lastLayer: string? = nil
 
--- In a match or in training the player owns a kart; in the lobby they do not.
-local function onKartLayer(): boolean
+-- How long the kart may be absent mid-layer before the row's countdown is worth complaining about.
+local KART_GAP_WARN = 5
+
+-- In a match or in training the player owns a kart; in the lobby ("") they do not.
+local function kartLayer(): string?
 	local layer = player:GetAttribute(MatchLayer.KART_ATTR)
-	return typeof(layer) == "string" and layer ~= ""
+	return if typeof(layer) == "string" and layer ~= "" then layer else nil
 end
 
 local function syncOwn()
+	local layer = kartLayer()
+	if layer ~= lastLayer then
+		lastLayer, sawKart, warnedNoKart, missingSince = layer, false, false, nil
+	end
 	local kart = MatchScene.findByOwner(player.UserId)
 	if not kart then
-		-- Once, not per frame. The row keeps its last known state rather than flashing ready: a missing
-		-- kart is a streaming/respawn gap, not the server saying every ability is available.
-		-- Only on a LAYER though. This runs from mount, which is the whole session — in the lobby the
-		-- row is populated off the saved loadout and there is no kart to read, so the unguarded warning
-		-- fired on every join and said nothing.
-		if not warnedNoKart and activeCount > 0 and onKartLayer() then
-			warnedNoKart = true
-			warn("[InGameHud.AbilitySlots] no local kart in the scene index; ability cooldowns are stale")
+		-- The row keeps its last known state rather than flashing ready: a missing kart is a
+		-- streaming/respawn gap, not the server saying every ability is available. Stale means we were
+		-- reading a kart and LOST it -- the layer lands long before the kart exists (Match.setLayer at
+		-- activation, TrainingService before the spawn), so "layer, no kart" is the normal way in.
+		if sawKart and activeCount > 0 then
+			missingSince = missingSince or os.clock()
+			if not warnedNoKart and os.clock() - missingSince > KART_GAP_WARN then
+				warnedNoKart = true
+				warn("[InGameHud.AbilitySlots] no local kart in the scene index; ability cooldowns are stale")
+			end
 		end
 		return
 	end
-	warnedNoKart = false
+	sawKart, missingSince, warnedNoKart = true, nil, false
 	local serverNow = workspace:GetServerTimeNow()
 	local now = os.clock()
 	for i, slot in slots do

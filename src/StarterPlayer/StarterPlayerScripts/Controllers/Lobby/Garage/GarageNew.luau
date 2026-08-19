@@ -118,11 +118,23 @@ function GarageNew.unseen(): { [string]: boolean }
 	return out
 end
 
-function GarageNew.isNew(key: string, id: string?): boolean
+-- Which entry this surface is unread AS, or nil if it is read. A kart paint can be owned on one kart
+-- ("<kartId>:<id>") or outright (bare id) and the two are separate entries, so a caller looking at one
+-- kart passes it as `scope` — without it a spray bought on Kart3 read as unread on every kart.
+function GarageNew.entryFor(key: string, id: string?, scope: string?): string?
 	if not id or id == "" then
-		return false
+		return nil
 	end
-	return GarageNew.unseen()[CosmeticNew.entry(key, id)] == true
+	local unseen = GarageNew.unseen()
+	if scope and scope ~= "" and unseen[CosmeticNew.entry(key, `{scope}:{id}`)] then
+		return CosmeticNew.entry(key, `{scope}:{id}`)
+	end
+	local bare = CosmeticNew.entry(key, id)
+	return if unseen[bare] then bare else nil
+end
+
+function GarageNew.isNew(key: string, id: string?, scope: string?): boolean
+	return GarageNew.entryFor(key, id, scope) ~= nil
 end
 
 local function flush()
@@ -137,17 +149,30 @@ local function flush()
 	end
 end
 
-function GarageNew.markSeen(key: string, id: string?)
+-- Both shapes are read at once: the click is on ONE kart, but a paint owned outright is the same can
+-- everywhere, and the scoped entry is inert on a profile that doesn't hold it (the server prunes seen
+-- to ∩ owned).
+function GarageNew.markSeen(key: string, id: string?, scope: string?)
 	bind()
 	if not id or id == "" then
 		return
 	end
-	local entry = CosmeticNew.entry(key, id)
-	if marked[entry] then
+	local changed = false
+	local function mark(entry: string)
+		if marked[entry] then
+			return
+		end
+		marked[entry] = true
+		queued[entry] = true
+		changed = true
+	end
+	if scope and scope ~= "" then
+		mark(CosmeticNew.entry(key, `{scope}:{id}`))
+	end
+	mark(CosmeticNew.entry(key, id))
+	if not changed then
 		return
 	end
-	marked[entry] = true
-	queued[entry] = true
 	if not flushing then
 		flushing = true
 		task.defer(flush)

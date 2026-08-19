@@ -388,16 +388,8 @@ end
 function TutorialController:Init() end
 
 function TutorialController:Start()
-	-- Off the loader's Start barrier: OnClientEvent waits for the remote, which the server creates in
-	-- TutorialService:Init.
-	task.spawn(function()
-		Network.OnClientEvent("TutorialCue"):Connect(onPayload)
-	end)
-	-- The phase gate. Bound here rather than in Init for the same reason the cue remote is: the round
-	-- creates it, and this controller can load first.
-	task.spawn(function()
-		Network.OnClientEvent("RoundPhase"):Connect(onPhase)
-	end)
+	Network.onClient("TutorialCue", onPayload)
+	Network.onClient("RoundPhase", onPhase)
 
 	-- Someone who picks up a controller mid-race must not be left reading a key they no longer have.
 	-- Redrawn rather than relabelled: the pad, the keyboard and the phone are three different widgets.

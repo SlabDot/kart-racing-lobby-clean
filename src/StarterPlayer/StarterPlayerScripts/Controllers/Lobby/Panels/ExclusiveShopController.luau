@@ -41,6 +41,7 @@ local ShopCodes = require(script.Parent:WaitForChild("ShopCodes"))
 local ShopWheels = require(script.Parent:WaitForChild("ShopWheels"))
 local ShopBundles = require(script.Parent:WaitForChild("ShopBundles"))
 local ShopHourly = require(script.Parent:WaitForChild("ShopHourly"))
+local ShopGift = require(script.Parent:WaitForChild("ShopGift"))
 
 local ExclusiveShopController = {}
 
@@ -507,6 +508,13 @@ local function bindPacks(voltsSection: GuiObject)
 			-- TICK pitched up, which is how this codebase spells "click" — there is no CLICK cue.
 			UiSound.play(UiSound.TICK, 0.45, 1.6)
 			Telemetry.step("Purchase", "ItemViewed", { itemId = pack.product })
+			-- A pack is Robux either way, so gift mode changes only WHO the Volts land on. The cue and
+			-- the toast below are for your own balance ticking up; a gift is answered by the gift path.
+			local giftTo = ShopGift.to()
+			if giftTo then
+				Monetization:GiftProduct(giftTo.userId, pack.product)
+				return
+			end
 			hookPackResult()
 			packPending = pack.product
 			-- A prompt the server never hears the end of must not leave the flag armed, or the next
@@ -802,6 +810,36 @@ local function paint(what: string, fn: () -> ())
 	end
 end
 
+-- THE PAGE IN GIFT MODE. Codes is the one section with nothing to send -- a code is redeemed by
+-- whoever types it -- so it goes rather than sitting there as a shelf that refuses every press.
+-- Everything else repaints where it stands: each shelf decides for itself which of its own prices
+-- survive a Robux-only page.
+local function applyGiftMode()
+	local gifting = ShopGift.active()
+	for _, name in { "CodesText", "Codes" } do
+		local section = sections[name]
+		if section then
+			section.Visible = not gifting
+		end
+	end
+	local codesTab = categories.Codes
+	if codesTab then
+		codesTab.Visible = not gifting
+	end
+	paint("prices", repaintPrices)
+	paint("wheel prices", ShopWheels.refreshPrices)
+	paint("bundle prices", ShopBundles.refreshPrices)
+	paint("hourly shelf", ShopHourly.repaintOffers)
+	-- Standing on a shelf that just went: the rail would keep a tab lit for a section the page no
+	-- longer has, and pressing it scrolls nowhere.
+	local shown = visibleTabs()
+	if body and activeTab and not table.find(shown, activeTab) then
+		markTab(shown[1] or DEFAULT_TAB)
+		spyMutedUntil = os.clock() + SPY_MUTE
+		;(body :: ScrollingFrame).CanvasPosition = Vector2.zero
+	end
+end
+
 local function setOpen(open: boolean)
 	local frame = shop
 	if not frame then
@@ -879,6 +917,9 @@ local function setOpen(open: boolean)
 			end)
 		end
 	else
+		-- The errand is one visit long: a shop reopened later is shopping for YOU again, and a gift mode
+		-- that survived the close is a page quietly spending your Robux on someone you picked minutes ago.
+		ShopGift.reset()
 		setRailShadow(false)
 		-- Same reasoning as the open, one worse: a shelf that throws on the way out would leave the panel
 		-- on screen with the registry sure it is shut, and nothing would reopen it.
@@ -1060,6 +1101,11 @@ function ExclusiveShopController:Init()
 		end
 	end
 
+	-- After the tab opacities are measured: the gift button sits in the same rail and steps back by the
+	-- same amount when it is not the mode you are in.
+	ShopGift.bind(frame, tabBg)
+	ShopGift.onChange(applyGiftMode)
+
 	-- The rail opens marked, not scrolled: a closed panel has no laid-out geometry to measure a canvas
 	-- offset from, and the page starts at its top anyway.
 	markTab(visibleTabs()[1] or DEFAULT_TAB)
@@ -1159,7 +1205,7 @@ function ExclusiveShopController:Start()
 		end)
 	end)
 
-	Network.OnClientEvent("ShopResult"):Connect(function(action, ok, itemId, reason, qty)
+	Network.onClient("ShopResult", function(action, ok, itemId, reason, qty)
 		local label = ShopWheels.nameOf(itemId)
 		if action ~= "buy" or not label then
 			return -- someone else's listing; the backpack shop owns those toasts

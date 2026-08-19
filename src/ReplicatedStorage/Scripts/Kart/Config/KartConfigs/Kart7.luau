@@ -12,7 +12,7 @@ local base = require(script.Parent.Default)
 local cfg = table.clone(base)
 cfg.Id = "Kart7"
 cfg.Name = "Truck"
-cfg.Description = "A strong, heavy truck with a tough and powerful look."
+cfg.Description = "A very big and heavy truck. Somehow you can race with it."
 cfg.Icon = "🚚"
 cfg.Image = "rbxassetid://91519884357856"
 -- Epic despite being the dearest kart (6500 Volts). Deliberate: rarity here is the tier the roster

@@ -15,6 +15,7 @@ local Shared = ReplicatedStorage:WaitForChild("Scripts")
 local Zones = require(Shared:WaitForChild("Zones"))
 local MatchLayer = require(Shared:WaitForChild("MatchLayer"))
 local PlayerReset = require(script.Parent:WaitForChild("PlayerReset"))
+local Import = require(script:FindFirstAncestor("Services").Import)
 
 local LobbySpawnService = {}
 
@@ -78,34 +79,6 @@ local function ownsPlacement(player: Player): boolean
 	return not MatchLayer.isMatch(player:GetAttribute(MatchLayer.KART_ATTR))
 end
 
-local function bind(player: Player)
-	if lobbySpawn and lobbySpawn:IsA("SpawnLocation") then
-		player.RespawnLocation = lobbySpawn
-	end
-	player.CharacterAdded:Connect(function(character)
-		keepAlive(character)
-		if not lobbySpawn then
-			return
-		end
-		if not ownsPlacement(player) then
-			return
-		end
-		task.defer(function()
-			if player.Character ~= character or not character.Parent then
-				return
-			end
-			local root = character:FindFirstChild("HumanoidRootPart") or character:WaitForChild("HumanoidRootPart", 5)
-			local landing = lobbyLandingCFrame()
-			if root and character.Parent and landing then
-				character:PivotTo(landing)
-			end
-		end)
-	end)
-	if player.Character then
-		keepAlive(player.Character)
-	end
-end
-
 -- How long after the landing the settle watchdog keeps looking, and how often it looks.
 local SETTLE_WINDOW = 6
 local SETTLE_STEP = 0.25
@@ -140,8 +113,91 @@ local function place(player: Player, character: Model, root: BasePart?, landing:
 	if root and root.Parent then
 		root.AssemblyLinearVelocity = Vector3.zero
 	end
+	-- The on-foot flight gate cannot tell a body the server is holding from one a client is holding: for
+	-- the length of the settle we pivot the character every step and zero its velocity, over a floor that
+	-- by definition may not have replicated yet. Left unannounced it corrected joining players every two
+	-- seconds and flagged them at three. See FlightGuard.hold.
+	Import("FlightGuard").hold(player, SETTLE_WINDOW + 2)
 	character:PivotTo(landing)
 	return true
+end
+
+-- The floor has to EXIST to be landed on, and around the lobby spawn it often does not: a garage
+-- session holds the replication focus 2000 studs away and a player arriving from a match server has
+-- streamed nothing at all yet. Off-thread, never gating the pivot -- it can yield for seconds, and a
+-- rider left hanging over a despawned kart for that long is what other clients render as a body frozen
+-- in mid-air. The settle watchdog is what covers a landing that beats it home.
+local function streamAroundLanding(player: Player, landing: CFrame)
+	task.spawn(function()
+		pcall(function()
+			player:RequestStreamAroundAsync(landing.Position, 3)
+		end)
+	end)
+end
+
+-- Settle watchdog, shared by both landings. Two failures to catch and neither announces itself:
+-- spectators pin a mounted driver's HRP locally every frame (RemoteKartView) and a pin that outlives
+-- our pivot strands their copy at the seat pose, and a pivot onto a floor that has not replicated drops
+-- the player through the world. The second one only shows up on a slow link, so it kept its own player
+-- under the lobby while every local test landed fine. Past the window the void watchdog below is the
+-- backstop -- it is the only thing between "never settled" and a character destroyed out of the world.
+local function settle(player: Player, character: Model, root: BasePart?, landing: CFrame)
+	local elapsed = 0
+	while elapsed < SETTLE_WINDOW do
+		task.wait(SETTLE_STEP)
+		elapsed += SETTLE_STEP
+		if player.Character ~= character or not character.Parent then
+			return
+		end
+		-- The FIRST held check ends the watchdog for good. That is what keeps it from fighting a
+		-- player who lands fine and then walks somewhere lower: only someone who has been off the
+		-- pad continuously since the pivot is still being watched a second later.
+		if landingHeld(character, landing) then
+			return
+		end
+		if not place(player, character, root, landing) then
+			return
+		end
+	end
+	warn(`[LobbySpawnService] {player.Name} never settled on the lobby spawn within {SETTLE_WINDOW}s`)
+end
+
+-- A character that just loaded: the join, and the reload the kart's void watchdog does. It gets the
+-- SAME stream request and watchdog as a return from a match, and for a harder reason -- a player
+-- arriving home from the tutorial place has streamed nothing yet, so a bare pivot onto the spawn drops
+-- them straight through it. That was one teleport into the lobby followed by one into the void.
+local function landOnSpawn(player: Player, character: Model)
+	if not lobbySpawn or not ownsPlacement(player) then
+		return
+	end
+	task.defer(function()
+		if player.Character ~= character or not character.Parent then
+			return
+		end
+		local rootInst = character:FindFirstChild("HumanoidRootPart") or character:WaitForChild("HumanoidRootPart", 5)
+		local root = if rootInst and rootInst:IsA("BasePart") then rootInst :: BasePart else nil
+		local landing = lobbyLandingCFrame()
+		if not (root and character.Parent and landing) then
+			return
+		end
+		streamAroundLanding(player, landing)
+		if place(player, character, root, landing) then
+			settle(player, character, root, landing)
+		end
+	end)
+end
+
+local function bind(player: Player)
+	if lobbySpawn and lobbySpawn:IsA("SpawnLocation") then
+		player.RespawnLocation = lobbySpawn
+	end
+	player.CharacterAdded:Connect(function(character)
+		keepAlive(character)
+		landOnSpawn(player, character)
+	end)
+	if player.Character then
+		keepAlive(player.Character)
+	end
 end
 
 -- Ability attributes stamped on the CHARACTER (not the kart, which is destroyed on despawn):
@@ -190,23 +246,19 @@ function LobbySpawnService.returnToLobby(player: Player)
 	local root = if rootInst and rootInst:IsA("BasePart") then rootInst :: BasePart else nil
 	if root then
 		root.AssemblyLinearVelocity = Vector3.zero
+		-- A match pins the body while the grid is being built and only the kart mount unpins it, so a
+		-- player who left (or was released from) a match without ever mounting arrives here anchored —
+		-- floating, unable to walk. Nobody returns to the lobby pinned.
+		root.Anchored = false
 	end
 
 	-- Started BEFORE the pivot, not after it: this is what makes the lobby floor exist to be landed on,
-	-- and the garage is the case that needs it -- a showroom session holds a replication focus 2000
-	-- studs away (GarageStreaming), so the lobby around the spawn is the first thing the client's
-	-- streaming budget evicts and the last thing back. It still runs off-thread rather than gating the
-	-- pivot: it can yield for seconds, and a rider left hanging over a despawned kart for that long is
-	-- what other clients render as a body frozen in mid-air. The settle watchdog below is what covers a
-	-- landing that beats it home.
-	task.spawn(function()
-		local landing = lobbyLandingCFrame()
-		if landing then
-			pcall(function()
-				player:RequestStreamAroundAsync(landing.Position, 3)
-			end)
-		end
-	end)
+	-- and the garage is the case that needs it (GarageStreaming holds a focus 2000 studs away, so the
+	-- lobby around the spawn is the first thing the client's streaming budget evicts).
+	local early = lobbyLandingCFrame()
+	if early then
+		streamAroundLanding(player, early)
+	end
 
 	-- Deferred for two reasons now. The kart unmount/weld teardown from the caller's despawn settles
 	-- next frame, and pivoting in the same one gets stomped (character stays in training/match). And
@@ -218,33 +270,78 @@ function LobbySpawnService.returnToLobby(player: Player)
 			warn("[LobbySpawnService] no lobby spawn; " .. player.Name .. " left where the kart was")
 			return
 		end
-		if not place(player, character, root, landing) then
-			return
+		if place(player, character, root, landing) then
+			settle(player, character, root, landing)
 		end
-		-- Settle watchdog. Two failures to catch and neither announces itself: spectators pin a mounted
-		-- driver's HRP locally every frame (RemoteKartView) and a pin that outlives our pivot strands
-		-- their copy at the seat pose, and a pivot onto a floor that has not replicated drops the player
-		-- through the world. The second one only shows up on a slow link, so it kept its own player
-		-- under the lobby while every local test landed fine.
-		local elapsed = 0
-		while elapsed < SETTLE_WINDOW do
-			task.wait(SETTLE_STEP)
-			elapsed += SETTLE_STEP
-			if player.Character ~= character or not character.Parent then
-				return
-			end
-			-- The FIRST held check ends the watchdog for good. That is what keeps it from fighting a
-			-- player who lands fine and then walks somewhere lower: only someone who has been off the
-			-- pad continuously since the pivot is still being watched a second later.
-			if landingHeld(character, landing) then
-				return
-			end
-			if not place(player, character, root, landing) then
-				return
-			end
-		end
-		warn(`[LobbySpawnService] {player.Name} never settled on the lobby spawn within {SETTLE_WINDOW}s`)
 	end)
+end
+
+-- THE NO-RESPAWN INVARIANT'S OTHER HALF. keepAlive covers damage, and damage is not how the lobby
+-- avatar dies: it dies by leaving the world, where the engine destroys its parts and the reload that
+-- follows re-copies every ScreenGui out from under the controllers holding them. Two ways a player gets
+-- under the floor with no kart to catch them -- a return pivot that landed on lobby geometry which had
+-- not streamed back in (a garage session holds the focus 2000 studs away, so the floor round the spawn
+-- is the first thing evicted), and the settle watchdog above giving up after its window. Both end the
+-- same way, so the rescue is one plane rather than a fix per route.
+--
+-- Only for players nobody else places: a kart in a match or in training has its own fall watchdog with
+-- its own map-relative plane, and two rescues fighting over one falling player is worse than either.
+local VOID_CHECK_INTERVAL = 0.5
+-- Well clear of FallenPartsDestroyHeight, so the catch happens while there is still a character to move.
+local VOID_MARGIN_STUDS = 150
+
+-- One line per fall, not per catch: a spawn whose floor is still streaming is re-pivoted every tick
+-- until it arrives, and a log that repeats at 2Hz buries whatever else was going wrong.
+local falling: { [Player]: boolean } = {}
+
+local function watchForVoidFalls()
+	while true do
+		task.wait(VOID_CHECK_INTERVAL)
+		local floor = workspace.FallenPartsDestroyHeight + VOID_MARGIN_STUDS
+		local landing: CFrame? = nil
+		for player in falling do
+			if not player.Parent then
+				falling[player] = nil
+			end
+		end
+		for _, player in Players:GetPlayers() do
+			local character = player.Character
+			local rootInst = character and character:FindFirstChild("HumanoidRootPart")
+			local root = if rootInst and rootInst:IsA("BasePart") then rootInst :: BasePart else nil
+			if not (character and root) or root.Position.Y >= floor then
+				falling[player] = nil
+				continue
+			end
+			if not ownsPlacement(player) then
+				continue
+			end
+			landing = landing or lobbyLandingCFrame()
+			if not landing then
+				continue
+			end
+			if not falling[player] then
+				falling[player] = true
+				warn(`[LobbySpawnService] {player.Name} fell out of the world on foot; putting them back on the lobby spawn`)
+			end
+			place(player, character :: Model, root, landing)
+		end
+	end
+end
+
+-- For /void, which drops a character under the world to prove the catch above still fires. Exposed
+-- rather than duplicated: a test that carries its own copy of the plane passes while the real one moves.
+function LobbySpawnService.voidRescueY(): number
+	return workspace.FallenPartsDestroyHeight + VOID_MARGIN_STUDS
+end
+
+function LobbySpawnService.lobbyLanding(): CFrame?
+	return lobbyLandingCFrame()
+end
+
+-- Whether the on-foot rescue is the one that would catch this player, or somebody else owns where they
+-- stand (a kart in a match or in training has its own fall watchdog on its own map-relative plane).
+function LobbySpawnService.ownsPlacement(player: Player): boolean
+	return ownsPlacement(player)
 end
 
 function LobbySpawnService:Init()
@@ -259,6 +356,7 @@ function LobbySpawnService:Start()
 	for _, p in Players:GetPlayers() do
 		bind(p)
 	end
+	task.spawn(watchForVoidFalls)
 end
 
 return LobbySpawnService

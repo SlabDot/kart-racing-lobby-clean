@@ -15,8 +15,8 @@ local Rewards = {
 	-- ANTI-FARM GATE. Under this many completed laps a player is paid NOTHING for the match -- not the
 	-- win, not the loss, not the finish bonus -- however it ended. A bot parked on the grid wins its
 	-- share of a team match by doing nothing at all, and an idle payout is the whole reason to write
-	-- one. Volts earned DURING the race (laps, overtime, ability hits) are unaffected: each already
-	-- required the player to do the thing.
+	-- one. Volts earned DURING the race (laps, overtime, bolts off the road) are unaffected: each
+	-- already required the player to do the thing.
 	MinLapsForPayout = 1,
 
 	-- XP (see Config.Progression for the level curve).
@@ -35,13 +35,14 @@ local Rewards = {
 	-- Fallbacks for a match whose mode has no row in Rewards.Modes below (ffa, a dev match, training).
 	-- A NAMED mode should always have its own row -- these exist so an unlisted one still pays something
 	-- rather than silently paying nothing.
-	LapVolts = 2,
 	OvertimeVolts = 3,
-	AbilityHitVolts = 1,
-	-- Uncapped, farming one soft target pays better than racing. The cap is what a racing player
-	-- actually lands in three laps -- at 20 it was double the win payout, so the ceiling rewarded
-	-- hunting the same victim over driving the race.
-	AbilityHitsPaidPerRace = 8,
+
+	-- THE TRACK. Bolts swept up during the finale (VoltDropConfig.Finale), and the most any one racer
+	-- can bank from them in a single race. Landing an ability used to pay, which made the reliable way
+	-- to earn "pick the softest target and hit them eight times" rather than "drive". The road pays
+	-- instead: it costs a line, it can be taken from you, and it runs out. Past the cap a racer simply
+	-- stops collecting -- the bolt stays on the road for somebody who still can.
+	TrackVoltsPerRace = 20,
 
 	-- Multiplies the race payout (placement + finish bonus) for VIP owners. The pass was a one-time
 	-- 250-Volt drop, which is nothing to keep paying for; this is what makes it worth owning.
@@ -80,18 +81,19 @@ end
 -- a row in both. `second` is only read where a mode has THREE OR MORE teams — in a 2-team mode second
 -- place IS the loser, so the row's `lose` is what pays.
 --   win / second / lose  are the end-of-race payout, and are gated on MinLapsForPayout above.
---   perLap / overtime / abilityHit  are paid live during the race (Round/Race/RaceVolts).
+--   overtime  is paid live during the race (Round/Race/RaceVolts), as are track pickups --
+--   those pay their own face value (VoltDropConfig.Finale), the same in every mode.
 Rewards.Modes = {
-	["1v1"] = { win = 5, lose = 2, perLap = 2, overtime = 3, abilityHit = 1 },
-	["1v1v1"] = { win = 6, second = 4, lose = 2, perLap = 2, overtime = 4, abilityHit = 1 },
-	["2v2"] = { win = 7, lose = 3, perLap = 2, overtime = 4, abilityHit = 1 },
+	["1v1"] = { win = 5, lose = 2, overtime = 3 },
+	["1v1v1"] = { win = 6, second = 4, lose = 2, overtime = 4 },
+	["2v2"] = { win = 7, lose = 3, overtime = 4 },
 	-- Tutorial 2v2. Pays a shade under a real 2v2 and its LOSE rate is generous on purpose: a first
 	-- race that ends in nothing is a first race that teaches nobody to come back.
-	["beginners"] = { win = 6, lose = 4, perLap = 2, overtime = 4, abilityHit = 1 },
-	["3v3"] = { win = 9, lose = 4, perLap = 2, overtime = 5, abilityHit = 1 },
-	["4v4"] = { win = 10, lose = 4, perLap = 2, overtime = 6, abilityHit = 1 },
-	["2v2v2"] = { win = 10, second = 7, lose = 3, perLap = 2, overtime = 5, abilityHit = 1 },
-	["5v5"] = { win = 10, lose = 3, perLap = 2, overtime = 5, abilityHit = 1 },
+	["beginners"] = { win = 6, lose = 4, overtime = 4 },
+	["3v3"] = { win = 9, lose = 4, overtime = 5 },
+	["4v4"] = { win = 10, lose = 4, overtime = 6 },
+	["2v2v2"] = { win = 10, second = 7, lose = 3, overtime = 5 },
+	["5v5"] = { win = 10, lose = 3, overtime = 5 },
 } :: { [string]: { [string]: number } }
 
 -- The numbers for `modeId`, falling back to the flat ones above for a match with no mode (a dev match,
@@ -104,9 +106,7 @@ function Rewards.forMode(modeId: string?): { [string]: number }
 	return {
 		win = Rewards.WinnerCoins,
 		lose = Rewards.LoserCoins,
-		perLap = Rewards.LapVolts,
 		overtime = Rewards.OvertimeVolts,
-		abilityHit = Rewards.AbilityHitVolts,
 	}
 end
 

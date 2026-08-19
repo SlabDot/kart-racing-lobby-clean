@@ -39,6 +39,7 @@ local PrizeModel = require(Controllers:WaitForChild("Rewards"):WaitForChild("Pri
 local SprayPreview = require(Controllers:WaitForChild("Lobby"):WaitForChild("Garage"):WaitForChild("SprayPreview"))
 local DataController = require(Controllers:WaitForChild("DataController"))
 local ShopAudio = require(script.Parent:WaitForChild("ShopAudio"))
+local ShopGift = require(script.Parent:WaitForChild("ShopGift"))
 
 local ShopHourly = {}
 
@@ -219,10 +220,19 @@ end
 local OWNED_TINT = Color3.fromRGB(122, 123, 123)
 local WHITE = Color3.new(1, 1, 1)
 
+-- Robux only: a Volts price is a thing you buy for yourself out of your own balance, and the server
+-- has no way to charge it to a gift.
+local function giftable(offer: any): boolean
+	return offer ~= nil and offer.volts <= 0
+end
+
 local function paintOwned(card: Card)
-	local owned = card.owned
+	-- In gift mode the card answers about the ITEM, not about you: one you already own is still one you
+	-- can send, and one priced in Volts is not sendable at any price.
+	local gifting = ShopGift.active()
+	local owned = card.owned and not gifting
 	if card.buy then
-		(card.buy :: GuiObject).Visible = not owned
+		(card.buy :: GuiObject).Visible = if gifting then giftable(card.offer) else not owned
 	end
 	if card.ownedPlate then
 		(card.ownedPlate :: GuiObject).Visible = owned
@@ -588,6 +598,17 @@ local function markOwned(id: string)
 	end
 end
 
+-- What the MODE changes, and only that: which chip is live and what it says. The shelf itself is the
+-- same either way, so this repaints rather than rebuilding it.
+function ShopHourly.repaintOffers()
+	for _, row in rows do
+		for _, card in row.cards do
+			paintOwned(card)
+			paintPrice(card)
+		end
+	end
+end
+
 -- Re-ask the profile for every card. The Volts buy answers on its own remote, but a ROBUX one is a
 -- dashboard product: the server grants it and the owned-list simply replicates back, with nothing to
 -- tell this panel it happened. Without this a skin bought for Robux kept its buy chip until the shop
@@ -609,6 +630,17 @@ local function pressCard(card: Card)
 	end
 	UIAnim.punch(card.frame, 1.08)
 	UiSound.play(UiSound.TICK, 0.45, 1.6)
+	local giftTo = ShopGift.to()
+	if giftTo then
+		if not giftable(offer) then
+			return -- the chip is already hidden; this is the frame before that paint lands
+		end
+		Telemetry.step("Purchase", "ItemViewed", { itemId = offer.id })
+		-- Whether they can receive it (already owns it, not for sale) is the server's answer and it
+		-- words that refusal itself.
+		Monetization:GiftCatalog(giftTo.userId, offer.kind, offer.id)
+		return
+	end
 	if card.owned then
 		return Notice.ok(NoticeConfig.fill(NoticeConfig.Say.AlreadyOwn, { name = CatalogKinds.look({ kind = offer.kind, id = offer.id }).name }), {
 			icon = PrizeModel.icon({ kind = offer.kind, id = offer.id }) or IconConfig.SHOP,
@@ -764,7 +796,7 @@ function ShopHourly.bind(section: GuiObject)
 
 	if not bound then
 		bound = true
-		Network.OnClientEvent("HourlyShelfUpdate"):Connect(function(payload)
+		Network.onClient("HourlyShelfUpdate", function(payload)
 			local changed = signatureOf(payload) ~= lastSignature
 			shelf = payload
 			lastSignature = signatureOf(payload)
@@ -772,7 +804,7 @@ function ShopHourly.bind(section: GuiObject)
 			paintClock() -- straight away: the cycle boundary is the one tick the clock must not miss
 			paintShelf(changed)
 		end)
-		Network.OnClientEvent("HourlyShopResult"):Connect(function(ok, action, id, reason)
+		Network.onClient("HourlyShopResult", function(ok, action, id, reason)
 			if ok then
 				if action == "reroll" then
 					playRefresh()
@@ -832,12 +864,9 @@ end
 -- was closed, and a stale row is worse than a blank one for the frame it takes to answer.
 function ShopHourly.refresh()
 	task.spawn(function()
-		-- pcall'd because this is the one call that fails LOUDLY when the service is not up: an absent
-		-- remote throws, and an unguarded throw here leaves the section sitting on its authored
-		-- placeholder cards with nothing said about why.
-		local ok, answer = pcall(function()
-			return Network:InvokeServer("HourlyShelf")
-		end)
+		-- The one call that fails LOUDLY when the service is not up: silence here leaves the section
+		-- sitting on its authored placeholder cards with nothing said about why.
+		local ok, answer = Network.invoke("HourlyShelf")
 		if not ok then
 			warn(`[ShopHourly] the shelf did not answer ({answer}); HourlyShopService may not be running`)
 			return

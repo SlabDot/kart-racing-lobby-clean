@@ -12,6 +12,7 @@
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
 local StarterGui = game:GetService("StarterGui")
 local UserInputService = game:GetService("UserInputService")
 
@@ -22,6 +23,10 @@ local Keybinds = Import("Keybinds")
 local DebugFlags = Import("Scripts/Kart/Util/DebugFlags")
 local Zones = Import("Scripts/Zones")
 local Log = Import("Scripts/Log")
+
+-- The viz/freeze/coin hotkeys below exist for building the kart, and a live player pressing one gets a
+-- broken-looking game (or a notification about an internal flag). They are bound in Studio only.
+local STUDIO = RunService:IsStudio()
 
 local InputGather = {}
 
@@ -134,8 +139,9 @@ function InputGather.startListening()
 		end
 		if gpe then return end
 		-- The held drive actions are polled in snapshot(), so only the edge-triggered ones bind here.
-		if Keybinds.matches("unstuck", input) then fireUnstuck()
-		elseif kc == Enum.KeyCode.One then fireCoin(-1)
+		if Keybinds.matches("unstuck", input) then fireUnstuck() return end
+		if not STUDIO then return end
+		if kc == Enum.KeyCode.One then fireCoin(-1)
 		elseif kc == Enum.KeyCode.Two then fireCoin(1)
 		elseif kc == Enum.KeyCode.H then
 			-- Toggle the welded _hitboxViz part on your own kart (OwnKartView reads the

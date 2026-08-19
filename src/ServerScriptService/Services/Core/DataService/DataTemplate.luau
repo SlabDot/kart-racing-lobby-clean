@@ -38,6 +38,17 @@ return {
 	Laps = 0,
 	RobuxSpent = 0,
 
+	-- Matches STARTED through matchmaking (the Play menu queue), which is what decides whether a
+	-- player is still inside the onboarding window — see MatchmakingConfig.OnboardingMatches. Counted
+	-- separately from Races because Races includes the tutorial and any pad race, and the window is
+	-- about the queue: the first couple of times someone presses Play, nobody should be made to wait.
+	MatchmadeRaces = 0,
+
+	-- ADAPTIVE DIFFICULTY, 0..1 (Round/Bots/BotSkill). How well this player races, moved a little by
+	-- where they finish each race; the AI grid built for their next one is drawn around it. An
+	-- estimate, never a rank -- it is not shown anywhere and nothing else reads it.
+	BotSkill = 0.40,
+
 	-- Lifetime SECONDS connected, credited by PlaytimeService — time in the lobby counts, not just
 	-- time racing. Feeds the "Time Played" leaderboard.
 	Playtime = 0,
@@ -52,6 +63,11 @@ return {
 	-- races behind it doesn't cash the whole ladder on the login after this shipped.
 	Achievements = {} :: { [string]: boolean },
 	AchievementsBaselined = false,
+
+	-- Armin's Volts (the training area drip, VoltDropConfig.Training): Day is the UTC date Count is
+	-- for, Count the Volts banked off those spots that day. On the profile rather than in memory
+	-- because a session counter is cleared by the rejoin it is supposed to stop.
+	TrainingVolts = { Day = "", Count = 0 },
 
 	-- Redeemed code name -> os.time() it was used. Keyed by name rather than kept as a list so the
 	-- "already used this" check is a lookup, and so a code retired from CodeConfig still blocks a
@@ -129,11 +145,16 @@ return {
 	-- `Guide` is the post-race lobby walkthrough (Config/LobbyGuideConfig): "" while it still owes
 	-- beats, "done" once they have been walked. Kept apart from Completed so the race and the lobby
 	-- beats can be reset independently.
+	-- `GuideTries` is how many SESSIONS have opened the beats. The guide used to be marked done the
+	-- moment it started, so a player who left mid-beat -- or pressed PLAY AGAIN, which gives them up --
+	-- was never shown the shelf again. It now defers instead, and this is the ceiling on that: a beat
+	-- that has been offered LobbyGuideConfig.MaxSessions times has been declined, not missed.
 	Tutorial = {
 		Done = false,
 		Completed = false,
 		Attempts = 0,
 		Guide = "",
+		GuideTries = 0,
 	},
 
 	-- Consecutive-UTC-days-played streak; multiplies quest rewards.
@@ -176,7 +197,7 @@ return {
 	-- Cosmetic MODEL skin per kart (a full model swap, e.g. Kart5's premium skin is the Kart8 model).
 	-- Missing = the kart's own model. Config: RS.Config.KartSkinConfig. Cosmetic only (stats unchanged).
 	EquippedKartModelSkins = {} :: { [string]: string },
-	OwnedKartModelSkins = { "Kart5_HotShot" } :: { string },  -- global model-skin ids unlocked/granted. TEMP: seeded with the demo skin so it's testable; gate behind a real unlock later.
+	OwnedKartModelSkins = {} :: { string },
 
 	-- Cosmetics the player has actually LOOKED AT in the garage, as "<OwnedListKey>:<id>" entries
 	-- (Scripts.CosmeticNew). The garage badges owned-minus-this, so a spray from a crate keeps its dot

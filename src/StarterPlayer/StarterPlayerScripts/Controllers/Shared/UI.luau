@@ -30,6 +30,10 @@
 local Players = game:GetService("Players")
 
 local HudScale = require(script.Parent:WaitForChild("HudScale"))
+-- Reached through ReplicatedStorage rather than Import: UI is built before the import anchor is, and
+-- the audit is the only thing here that needs it.
+local Log = require(game:GetService("ReplicatedStorage"):WaitForChild("Scripts"):WaitForChild("Log"))
+local MatchmakingConfig = require(game:GetService("ReplicatedStorage"):WaitForChild("Config"):WaitForChild("MatchmakingConfig"))
 
 local UI = {}
 
@@ -83,7 +87,11 @@ UI.Huds = {
 	-- Volts pill is a Frame in this container and its own policy keeps it in both. The container's
 	-- answer always wins, so the pill's would never have been asked. Every other child is a registered
 	-- unit whose own policy is plain chrome, so they still go dark.
-	LobbyUI = { keep = { modal = true, matchmaking = true, showcase = true, match = true, training = true } },
+	-- `stockShop` and `profile` for one child only, the same way `showcase` is here for the Volts pill:
+	-- both whitelist the search banner, which lives in this container, and a disabled container is never
+	-- asked. Their other children stay dark — each is a unit the exclusive pass hides on its own.
+	LobbyUI = { keep = { modal = true, matchmaking = true, showcase = true, match = true, training = true,
+		stockShop = true, profile = true } },
 	-- KartsGarage is the garage (2D design) — fully owned by KartShowcaseController, which enables it on
 	-- Open and disables it on Close. It must NOT be chrome, or the showcase context would hide itself.
 	-- The PLAY button + party dock live in LobbyHUD (chrome above). The mode picker itself is
@@ -151,13 +159,14 @@ UI.Containers = {
 	-- reasons about stays the ActionFeed FRAME, as it was inside MatchUI — and so `enableContainers`
 	-- force-enables it, which is the one thing that survives someone toggling it off in Studio.
 	Actions = true,
-	-- RaceInfoHud's own ScreenGui, same z-band as MatchUI and split off it for ONE property:
-	-- ScreenInsets. MatchUI is CoreUISafeInsets so its whole coordinate space starts below the Roblox
-	-- topbar, which is right for MiniLeaderboard — that sits top-RIGHT, exactly where the topbar's own
-	-- buttons are. The lap/timer block is top-CENTRE, where the topbar is empty, and insetting it only
-	-- cost it the most valuable strip on the screen. ScreenInsets is per-ScreenGui, so wanting two
-	-- answers means wanting two ScreenGuis; the alternative is a negative offset in code, which is the
-	-- one thing docs/responsive-ui says never to write.
+	-- The top race readouts' own ScreenGui, same z-band as MatchUI and split off it for ONE property:
+	-- ScreenInsets. MatchUI is CoreUISafeInsets, so its whole coordinate space starts below the Roblox
+	-- topbar and nothing in it can begin at the top of the screen. The lap/timer block (top-CENTRE) and
+	-- the standings board (top-RIGHT) both want that strip, so both live here; the three topbar icons
+	-- that shared the right side — gear, standings, ping — stand themselves down for the match.
+	-- ScreenInsets is per-ScreenGui, so wanting two answers means wanting two ScreenGuis; the
+	-- alternative is a negative offset in code, which is the one thing docs/responsive-ui says never
+	-- to write.
 	MatchTop = true,
 }
 
@@ -228,7 +237,10 @@ local EXCLUSIVE = {
 	-- so the unit this pass hides is the whole screen and naming only the GarageBackground frame inside
 	-- it blanked the backdrop it was meant to spare. Whitelisting the screen leaves every frame in
 	-- there to its own owner — the garage strip to the policy above, the modal art to ModalBackdrop.
-	showcase = { KartsGarage = true, ModalBackgrounds = true, ScreenFade = true },
+	-- SearchingForPlayer rides along here and in stockShop / profile below: a global search keeps
+	-- running while the player browses (nothing cancels it any more), and a queue with no banner is a
+	-- teleport out of the garage with no warning and no way to cancel it.
+	showcase = { KartsGarage = true, ModalBackgrounds = true, ScreenFade = true, SearchingForPlayer = true },
 	-- Queueing: the mode picker (GamemodeHolder — 1v1 / 2v2 / … / Ranked) and the search banner are the
 	-- only things on screen until the player leaves the queue. LobbyHUD is whitelisted for its QueueCard
 	-- child (the queue card the pad exists to show) — PlayMenuController hides the HUD's other children
@@ -257,7 +269,7 @@ local EXCLUSIVE = {
 	-- tasks strip and the touch controls all clear out behind it. Set by PlayerProfileController.
 	-- ModalBackgrounds for the same reason it is listed under stockShop below: it is MenuManager's
 	-- backdrop art, not a HUD.
-	profile = { PlayerProfileUI = true, ModalBackgrounds = true },
+	profile = { PlayerProfileUI = true, ModalBackgrounds = true, SearchingForPlayer = true },
 	-- The rotating ability shelf: the shop IS the screen while it's up, so the lobby chrome, the tasks
 	-- strip and the currency HUD all clear out behind it. Notice rides along because the shop's own
 	-- answers go through it ("Bought X!", "Not enough Volts") -- blanking that would swallow the reply
@@ -269,7 +281,7 @@ local EXCLUSIVE = {
 	-- the backdrop never having been wired up -- and it flashed on the way out, when the context dropped
 	-- and the restore switched it back on underneath its own fade.
 	stockShop = { StockShop = true, Notice = true, GiftPicker = true, GiftScrim = true,
-		ModalBackgrounds = true },
+		ModalBackgrounds = true, SearchingForPlayer = true },
 	-- Finishing the LAST daily task: the strip flies to screen centre over a blurred world for ~3s, so
 	-- for those seconds it is the only thing on screen. TasksScrim is its tint — a sibling Frame in the
 	-- SharedUI container (see LobbyUIController), so it is a unit of its own here and has to be listed
@@ -361,16 +373,58 @@ local function gui(): Instance?
 	return pg
 end
 
--- When the authored StarterGui batch arrived, stamped off the first CONTAINER to land (they all come
--- over in one copy). Before that, a name missing from PlayerGui simply hasn't been copied yet; after
--- it, that name is almost certainly never coming — and telling those two apart is the whole difference
--- between a wait worth making and a timeout worth skipping. See UI.wait.
+-- When the authored StarterGui batch arrived, stamped off the LAST container to land. Before that, a
+-- name missing from PlayerGui simply hasn't been copied yet; after it, that name is almost certainly
+-- never coming — and telling those two apart is the whole difference between a wait worth making and a
+-- timeout worth skipping. See UI.wait.
+-- Keying off the FIRST container was wrong: the copy is one batch but the containers replicate in
+-- Explorer order, and the heavy ones trail. SharedUI and ModalUI (~2k descendants each) are last, so
+-- their children — the ability bar, the currency pill, the mode picker, the gift panel — were being
+-- declared missing while they were still in flight, which disabled those controllers for the session.
 local authoredAt: number? = nil
+local firstContainerAt: number? = nil
+local landedContainers: { [string]: boolean } = {}
+local landedCount = 0
+
+local containerTotal = 0
+for _ in UI.Containers do
+	containerTotal += 1
+end
+
+-- A container that is absent for good — deleted in Studio, never authored in this place — would
+-- otherwise hold the batch open forever and charge every UI.wait its full timeout, which is the stall
+-- this whole mechanism exists to avoid. Generous: it only has to outlast the slowest honest copy.
+local BATCH_DEADLINE = 8
 
 local function markAuthored(node: Instance)
-	if authoredAt == nil and UI.Containers[node.Name] then
+	if authoredAt ~= nil or not UI.Containers[node.Name] or landedContainers[node.Name] then
+		return
+	end
+	landedContainers[node.Name] = true
+	landedCount += 1
+	firstContainerAt = firstContainerAt or os.clock()
+	if landedCount >= containerTotal then
 		authoredAt = os.clock()
 	end
+end
+
+local function batchLanded(): number?
+	if authoredAt then
+		return authoredAt
+	end
+	if firstContainerAt and os.clock() - firstContainerAt >= BATCH_DEADLINE then
+		local missing = {}
+		for name in UI.Containers do
+			if not landedContainers[name] then
+				table.insert(missing, name)
+			end
+		end
+		warn(`[UI] container(s) never arrived after {BATCH_DEADLINE}s: {table.concat(missing, ", ")} — `
+			.. "treating the batch as landed")
+		authoredAt = os.clock()
+		return authoredAt
+	end
+	return nil
 end
 
 -- How long after the batch lands a straggler still gets. The copy is one engine operation, so its
@@ -456,7 +510,8 @@ function UI.wait(name: string, timeout: number?): Instance?
 		-- chain: a caller sitting out 10s for a screen that no longer exists charges those 10s to every
 		-- controller after it, and to the loading screen, which holds until the loader is done. Two
 		-- deleted GUIs were costing twenty seconds of every join between them.
-		if authoredAt and os.clock() - authoredAt >= MISSING_GRACE then
+		local landedAt = batchLanded()
+		if landedAt and os.clock() - landedAt >= MISSING_GRACE then
 			if not reportedMissing[name] then
 				reportedMissing[name] = true
 				warn(`[UI] {name} is not in PlayerGui and the authored batch has already landed — `
@@ -540,9 +595,17 @@ end
 
 -- VISIBILITY ----------------------------------------------------------------
 
+-- Screens this PLACE has no use for (MatchmakingConfig.TutorialSkip.Screens on a tutorial server).
+-- Their controllers are skipped, but the art is authored in StarterGui and arrives anyway, so
+-- something has to hold them down: nothing may hand one back, ever.
+local retired: { [string]: boolean } = {}
+
 -- A managed node is a whole ScreenGui or a Frame inside a container; the two spell "show" differently.
 local function setShown(node: Instance, on: boolean)
 	if node:IsA("ScreenGui") then
+		if on and retired[node.Name] then
+			return
+		end
 		(node :: ScreenGui).Enabled = on
 	elseif node:IsA("GuiObject") then
 		(node :: GuiObject).Visible = on
@@ -908,20 +971,31 @@ end
 
 -- LAYOUT (flatten) ----------------------------------------------------------
 
--- Every screen PlayerGui has held this session. A name arriving a SECOND time is a ResetOnSpawn
--- re-copy: the instance the controllers bound at Init has been destroyed under them, so they spend
--- the rest of the session writing Visible on orphans while the live copy sits at whatever Studio
--- authored (dark, for a container). Nothing here can re-bind them — the fix is ResetOnSpawn = false
--- on the screen, so name it loudly rather than leaving a dead UI to be found in play.
+-- Every screen PlayerGui has held this session. A name arriving a SECOND time is a re-copy: the
+-- instance the controllers bound at Init has been destroyed under them, so they spend the rest of the
+-- session writing Visible on orphans while the live copy sits at whatever Studio authored (dark, for a
+-- container). Nothing here can re-bind them, so name it loudly rather than leaving a dead UI to be
+-- found in play.
+--
+-- ResetOnSpawn = false ON THE SCREEN IS NOT THE ANSWER and saying so here sent one debugging session
+-- the wrong way: every authored screen already carries it and all seventeen were still re-copied. The
+-- engine asks the TOP-LEVEL StarterGui child, and a Folder has no such property, so a screen nested in
+-- one is replaced with its folder. ServerInit flattens StarterGui before the first join for exactly
+-- this; a name arriving twice now means that flatten did not reach it (added after boot, or nested
+-- somewhere it does not walk).
 local seenScreens: { [string]: boolean } = {}
 
 local function noteScreen(s: ScreenGui)
-	if seenScreens[s.Name] then
-		warn(`[UI] {s.Name} was re-copied on respawn — set ResetOnSpawn = false on it in StarterGui; its controllers now hold destroyed frames`)
+	-- Only for screens this module MANAGES, which is the same set as the authored ones. The old test
+	-- was the screen's own ResetOnSpawn, and it silently answered false for all seventeen of them --
+	-- so the one warn that would have named this never fired. A code-built overlay recreated per use
+	-- (SlimeThrowOverlay) is in neither table and is a second instance by design.
+	if seenScreens[s.Name] and (UI.Huds[s.Name] ~= nil or UI.Containers[s.Name] ~= nil) then
+		warn(`[UI] {s.Name} was re-copied on respawn — it is not a top-level StarterGui child, so ServerInit's flatten missed it; its controllers now hold destroyed frames`)
 	end
 	seenScreens[s.Name] = true
 	table.clear(hudCache)
-	if UI.Containers[s.Name] and UI.Huds[s.Name] == nil then
+	if UI.Containers[s.Name] and UI.Huds[s.Name] == nil and not retired[s.Name] then
 		s.Enabled = true
 	end
 end
@@ -930,12 +1004,12 @@ end
 -- HudScale.attach, so moving them did nothing to the authored screens the player is actually looking
 -- at. Bind every authored screen's top-level frames to their group instead (a ScreenGui can't carry a
 -- UIScale). Purely multiplicative and 1.0 by default, so the designer's layout is untouched until the
--- player asks. Authored screens only — the runtime ones (topbar, FPS pill) size themselves.
+-- player asks. Authored screens only — the runtime ones (the topbar) size themselves.
 local autoScaled: { [Instance]: boolean } = {}
 
--- Code-built screens size themselves (TopbarPlus lays its widgets out against the real topbar inset;
--- the FPS pill is viewport-relative already), so they stay out of this.
-local RUNTIME_SCREEN_PREFIXES = { "Topbar", "Menu_", "FpsCounter" }
+-- Code-built screens size themselves (TopbarPlus lays its widgets out against the real topbar
+-- inset), so they stay out of this.
+local RUNTIME_SCREEN_PREFIXES = { "Topbar", "Menu_" }
 
 local function isRuntimeScreen(name: string): boolean
 	for _, prefix in RUNTIME_SCREEN_PREFIXES do
@@ -1051,11 +1125,19 @@ end
 
 local function enableContainers(g: Instance)
 	for name in UI.Containers do
-		if UI.Huds[name] == nil then
+		if UI.Huds[name] == nil and not retired[name] then
 			local s = findScreen(g, name)
 			if s then
 				s.Enabled = true
 			end
+		end
+	end
+end
+
+local function retireScreens(g: Instance)
+	for _, d in g:GetDescendants() do
+		if d:IsA("ScreenGui") and retired[d.Name] then
+			(d :: ScreenGui).Enabled = false
 		end
 	end
 end
@@ -1100,8 +1182,10 @@ end
 -- wrong frame.
 local audited = false
 
+-- Nothing a player can act on, and it costs a full PlayerGui walk on the join frame, so it runs where
+-- the answer is useful: Studio, or a live server deliberately switched to LogVerbose.
 function UI.audit()
-	if audited then
+	if audited or not Log.isVerbose() then
 		return
 	end
 	local g = gui()
@@ -1163,6 +1247,9 @@ function UI.init()
 	initialized = true
 	local g = player:WaitForChild("PlayerGui")
 	pg = g
+	if workspace:GetAttribute("TutorialPlace") == true then
+		retired = MatchmakingConfig.tutorialSkipSet("Screens")
+	end
 	-- Seed the roster BEFORE hoisting: hoist reparents folder-nested screens, which fires the handler
 	-- below, and a screen we hadn't recorded yet would read as a fresh copy.
 	for _, node in g:GetDescendants() do
@@ -1183,6 +1270,9 @@ function UI.init()
 			markAuthored(node)
 			noteScreen(node)
 			autoScale(node)
+			if retired[node.Name] then
+				(node :: ScreenGui).Enabled = false
+			end
 			-- A screen landing straight under PlayerGui (rather than in a folder, where hoist does it)
 			-- would otherwise keep whatever Enabled Studio authored until the next context flip.
 			applyHuds()
@@ -1190,6 +1280,7 @@ function UI.init()
 		end
 	end)
 	enableContainers(g)
+	retireScreens(g)
 	for _, node in g:GetChildren() do
 		if node:IsA("ScreenGui") then
 			autoScale(node)
@@ -1202,27 +1293,37 @@ end
 -- The StarterGui copy is tied to the character, so it lands well AFTER UI.init and often after the last
 -- controller has Started. Until it does, PlayerGui holds none of the authored screens; the frame it
 -- arrives in, every one of them is at whatever Enabled/Visible Studio saved. Boot waits here (see
--- ClientInit) so the loading overlay isn't lifted onto that frame. Returns false on timeout — the caller
--- opens anyway rather than trapping the player behind a screen that will never come.
+-- ClientInit) so the loading overlay isn't lifted onto that frame. Returns false if any container was
+-- still missing at the timeout — the caller opens anyway rather than trapping the player behind a
+-- screen that will never come.
 function UI.waitForAuthored(timeout: number?): boolean
 	local g = pg or player:WaitForChild("PlayerGui")
 	pg = g
 
-	local function landed(): boolean
-		for name in UI.Containers do
-			if findScreen(g, name) then
-				return true
+	-- Every container, not just one: they replicate in Explorer order and the heavy ones arrive seconds
+	-- behind the first. One descendant walk per poll rather than findScreen per name — this runs at 20Hz
+	-- over a PlayerGui in the tens of thousands of instances.
+	local function containersPresent(): number
+		local seen, n = {}, 0
+		for _, d in g:GetDescendants() do
+			if UI.Containers[d.Name] and not seen[d.Name] and d:IsA("ScreenGui") then
+				seen[d.Name] = true
+				n += 1
 			end
 		end
-		return false
+		return n
 	end
 
 	local deadline = os.clock() + (timeout or 10)
-	while not landed() and os.clock() < deadline do
+	local have = containersPresent()
+	while have < containerTotal and os.clock() < deadline do
 		task.wait(0.05)
+		have = containersPresent()
 	end
 
-	local ok = landed()
+	-- Partial is still worth the pass: one missing container must not cost the other seven their
+	-- Enabled fix-up, and the caller opens either way.
+	local ok = have > 0
 	if ok then
 		-- The copy arrives as one batch, but not in one frame; let the rest of it in before the pass.
 		task.wait(0.15)
@@ -1230,7 +1331,7 @@ function UI.waitForAuthored(timeout: number?): boolean
 		UI.audit() -- the one moment everything authored is present and nothing has been hidden yet
 	end
 	applyHuds()
-	return ok
+	return have >= containerTotal
 end
 
 return UI

@@ -66,7 +66,7 @@ local CATEGORIES = {
 
 -- Actions that mean the same thing whoever is selected, so pointing at EVERYONE is not a wider blast
 -- and does not need confirming.
-local SAFE_ON_ALL = { announce = true, lighting = true, football = true, round = true }
+local SAFE_ON_ALL = { announce = true, lighting = true, football = true, round = true, spectate = true }
 
 local function findRemote(name: string): RemoteEvent?
 	local events = ReplicatedStorage:FindFirstChild("Events")

@@ -21,6 +21,7 @@ local CollectionService = game:GetService("CollectionService")
 local KartConfigs = require(script.Parent.Parent.Parent.Config.KartConfigs)
 local MathUtil = require(script.Parent.Parent.Parent.Util.MathUtil)
 local DebugFlags = require(script.Parent.Parent.Parent.Util.DebugFlags)
+local HitLog = require(script.Parent.Parent.Parent.Util.HitLog)
 local Log = require(script.Parent.Parent.Parent.Parent.Log)
 local WallClassify = require(script.Parent.WallClassify)
 local SimViz = require(script.Parent.SimViz)
@@ -37,6 +38,9 @@ local CURRENT_PROBE_LOCAL: Vector3 = Vector3.zero
 -- start inside).
 local SKIN = 0.1
 local MAX_SLIDE_ITERS = 3
+-- Blockcast errors outright past 1024 studs. A sane tick never asks for a fraction of that; a
+-- runaway fall does, and losing the overflow beats losing the whole tick to an error.
+local MAX_CAST = 1000
 
 local function buildBodyCFrame(position: Vector3, yaw: number): CFrame
 	return CFrame.new(position) * CFrame.fromOrientation(0, yaw, 0)
@@ -150,6 +154,10 @@ function Wallcast.moveAndSlide(
 		if mag < 1e-4 then
 			break
 		end
+		if mag > MAX_CAST then
+			remaining = remaining * (MAX_CAST / mag)
+			mag = MAX_CAST
+		end
 		local cframe, size = wallVolumeAt(pos, yaw, stats, upNormal, fullHeight)
 		local hit = workspace:Blockcast(cframe, size, remaining, rcParams)
 		if viz then
@@ -208,6 +216,8 @@ function Wallcast.moveAndSlide(
 				res.wallNormal = if horiz.Magnitude > 1e-3 then horiz.Unit else n
 				remaining = leftover - n * leftover:Dot(n)
 			end
+			HitLog.report("wall", hit.Instance,
+				string.format("n=(%.2f, %.2f, %.2f) dist=%.2f", n.X, n.Y, n.Z, hit.Distance))
 			if DebugFlags.read("WALLHIT_LOG") then
 				Log.printf("[WALLHIT] instance=%s (%s) n=(%.2f, %.2f, %.2f) dist=%.2f leftover=%.3f",
 					hit.Instance:GetFullName(), hit.Instance.ClassName,

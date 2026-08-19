@@ -10,7 +10,8 @@
 	                        RematchAndLeave / UnavailableAndLeave variants plus a Stats card, and both
 	                        shapes still bind — see `flatBar`.) Rematch casts a vote in
 	                        the server's RematchService session and reads back "Rematch 2/4"; the match
-	                        relaunches once everyone still in it has accepted. Leave cancels the queue.
+	                        relaunches once everyone still in it has accepted. Leave cancels the queue —
+	                        or, for a spectator (Rematch hidden), stops spectating.
 	Cleared back to the lobby on the next Voting/Racing/Intermission phase.
 
 	This half is the LAST beat of the end screen: it flies in after WinStatsController has finished
@@ -26,7 +27,6 @@ local Network = require(Shared.Network)
 local Enums = require(Shared.Enums)
 local MatchLayer = require(Shared.MatchLayer)
 local IconConfig = require(ReplicatedStorage.Config.IconConfig)
-local LobbyGuideConfig = require(ReplicatedStorage.Config.LobbyGuideConfig)
 
 local Controllers = script:FindFirstAncestor("Controllers")
 local SharedUI = Controllers:WaitForChild("Shared")
@@ -42,6 +42,8 @@ local DataController = require(Controllers:WaitForChild("DataController"))
 local Results = Controllers:WaitForChild("Results")
 local WinStatsController = require(Results:WaitForChild("WinStatsController"))
 local WinnerShowcaseController = require(Results:WaitForChild("WinnerShowcaseController"))
+local MatchSpectateController =
+	require(Controllers:WaitForChild("Match"):WaitForChild("MatchSpectateController"))
 
 -- Entrance timing. The wait itself comes from WinStatsController.revealTime(results) — the buttons sit
 -- UNDER the podium now, so coming up while the winner's card is still landing reads as interrupting
@@ -49,9 +51,6 @@ local WinnerShowcaseController = require(Results:WaitForChild("WinnerShowcaseCon
 local STACK_LAG = 0.06
 local STATS_DROP = 40 -- px the player card falls from
 local STACK_RISE = 55 -- px the button bar rises from; it sits BELOW the cards, so it comes up, not in
-
--- How long PLAY AGAIN waits for the match exit to clear MatchId before queueing (see doPlayAgain).
-local QUEUE_WAIT = 5
 
 local RematchBarController = {}
 
@@ -83,6 +82,10 @@ local session = { active = false, count = 0, total = 0, mine = false }
 -- no rematch session for a scripted one-off, and "again" for a first-timer means a REAL race, which is
 -- the whole thing onboarding is walking them towards.
 local tutorialEnd = false
+
+-- Did we WATCH the race that just ended? Then the bar is Leave alone, and Leave means stop spectating
+-- rather than exit a match we were never in.
+local spectatorBar = false
 
 local function pathTo(root: Instance?, ...): any
 	local node: any = root
@@ -187,6 +190,7 @@ local function showLobby()
 	UI.setContext("results", false, "RematchBar")
 	holdingResults = false
 	tutorialEnd = false -- belongs to the screen that is leaving; the next Scoreboard answers again
+	spectatorBar = false
 	-- Close the WHOLE win screen, not just our buttons. Rematch/Leave fire on the click, which can beat
 	-- the phase packet the other two sections hide on — without this the banner + stat cards sit over
 	-- the lobby until the next RoundPhase lands.
@@ -307,12 +311,9 @@ local function onScoreboard(results: any)
 		skip(if postScreen then "malformed Scoreboard payload" else "WinPanel.Actions missing")
 		return
 	end
-	-- Spectators get the end screen but not the bar: there is nothing to rematch, and Match.teardown
-	-- drops them to the lobby (clearing ViewMatchId) rather than waiting on a Leave press.
-	if isSpectating() then
-		skip("spectating (ViewMatchId set, MatchId empty)")
-		return
-	end
+	-- A watcher gets the Leave half only: there is nothing to rematch, and their only way off the end
+	-- screen otherwise is to sit out PostRace until Match.teardown drops them.
+	spectatorBar = isSpectating()
 	-- A first race ends on PLAY AGAIN. There is no rematch session for it (the beginners mode is a
 	-- scripted one-off and MatchManager opens none), so the slot carries the offer that actually makes
 	-- sense to a first-timer: a real match, now, without walking the lobby beats first.
@@ -325,7 +326,7 @@ local function onScoreboard(results: any)
 
 	fillStats()
 	refreshRematchLabel()
-	setRematchShown(true)
+	setRematchShown(not spectatorBar)
 
 	if flatBar then
 		postScreen.Visible = false
@@ -355,7 +356,7 @@ local function onScoreboard(results: any)
 	-- A live server session. This used to be "did we ever see a MatchmakeStatus searching packet",
 	-- which the queue pads never send at all and which a player whose join instantly filled the queue
 	-- never receives — so it was nil for nearly everyone, and every mode got the fallback variant.
-	local canRematch = session.active
+	local canRematch = session.active and not spectatorBar
 	local stack = if canRematch then rematchFrame else unavailableFrame
 	if not stack then
 		skip(`the {if canRematch then "RematchAndLeave" else "UnavailableAndLeave"} variant is not authored`)
@@ -409,34 +410,17 @@ local function onRoundPhase(payload: any)
 	end
 end
 
--- PLAY AGAIN, the first race's version of this button. It gives up the lobby beats on the way: those
--- beats exist to walk a new player to a real race, and one who has just asked for one would otherwise
--- land back in the lobby under an arrow pointing at a shelf. Told to the SERVER, which owns the guide
--- -- the arrows are drawn off a player attribute this side cannot write.
-local function doPlayAgain()
-	Network:FireServer("LobbyGuideSkip")
-	-- The same exit Leave takes. It is also what the queue below is waiting on: PostRace holds MatchId
-	-- until it runs out, and a player who still holds one is refused as "already in a match".
-	Network:FireServer("MatchmakeRequest", { action = "leave" })
-	Network:FireServer("MatchExit")
+-- The two ways off a FIRST race's end screen, and the whole decision is the server's: PLAY AGAIN and
+-- Leave both mean "take me to the real game", and what that costs depends on which server the race ran
+-- on -- an in-lobby arena can just queue, while the reserved tutorial place has to teleport home to a
+-- public lobby first (it refuses every queue by design). This side used to exit the match and queue by
+-- itself, which was the right answer for exactly one of those two and silently nothing on the other.
+--
+-- PLAY AGAIN also gives up the lobby beats over there: they exist to walk a new player to a real race,
+-- and one who has just asked for one would otherwise land under an arrow pointing at a shelf.
+local function doFirstRaceExit(queue: boolean)
+	Network:FireServer("TutorialReturn", { queue = queue })
 	showLobby()
-	-- NO PICKER. Same answer the guide's play beat gives: one race in is too early to be handed nine
-	-- modes, so the press queues LobbyGuideConfig.QueueMode and the search banner is the reply.
-	--
-	-- Waited out rather than fired blind, because MatchId clears a tick or two after the exit above and
-	-- the request would land on the wrong side of it. Bounded: if it never clears, the press falls back
-	-- to the picker rather than going nowhere.
-	task.spawn(function()
-		local deadline = os.clock() + QUEUE_WAIT
-		while os.clock() < deadline do
-			if not MatchLayer.isMatch(player:GetAttribute("MatchId")) then
-				PlayMenuController.Queue(LobbyGuideConfig.QueueMode)
-				return
-			end
-			task.wait(0.1)
-		end
-		PlayMenuController.Open()
-	end)
 end
 
 -- A VOTE, not a queue request, and deliberately does NOT leave the screen: the count is the whole
@@ -446,7 +430,7 @@ end
 -- The first race is the exception above: it has no session to vote in and a real match to get to.
 local function doRematch()
 	if tutorialEnd then
-		doPlayAgain()
+		doFirstRaceExit(true)
 		return
 	end
 	if not session.active then
@@ -463,6 +447,19 @@ local function doRematch()
 end
 
 local function doLeave()
+	-- A watcher holds no MatchId, so the match exits below would be answered with "not in a match" and
+	-- leave them parked on the arena camera. Their exit is the spectate one.
+	if spectatorBar then
+		MatchSpectateController.Leave()
+		showLobby()
+		return
+	end
+	-- A first race has no lobby to be released INTO on the server it ran on, so its Leave is a trip home
+	-- rather than a match exit. Same door as PLAY AGAIN, without the match waiting at the end of it.
+	if tutorialEnd then
+		doFirstRaceExit(false)
+		return
+	end
 	-- Retract first: leaving while your vote still counts holds everyone else on a total they are
 	-- waiting for you to complete.
 	if session.active and session.mine then
@@ -601,9 +598,9 @@ function RematchBarController:Start()
 		end,
 	})
 
-	Network.OnClientEvent("RematchStatus"):Connect(onRematchStatus)
-	Network.OnClientEvent("Scoreboard"):Connect(onScoreboard)
-	Network.OnClientEvent("RoundPhase"):Connect(onRoundPhase)
+	Network.onClient("RematchStatus", onRematchStatus)
+	Network.onClient("Scoreboard", onScoreboard)
+	Network.onClient("RoundPhase", onRoundPhase)
 end
 
 return RematchBarController

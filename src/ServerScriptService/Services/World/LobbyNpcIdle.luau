@@ -1,7 +1,7 @@
 --!strict
 --@title: LobbyNpcIdle
 --[[@description:
-	Idles the lobby's authored NPC rigs (Armin the merchant, Denis). Each entry in NPCS names a rig and
+	Idles the lobby's authored NPC rigs (Armin the merchant, Denis, Sunder). Each entry in NPCS names a rig and
 	its clips: several are alternated on a loose timer so the NPC shifts pose instead of standing
 	frozen, one just loops. Server-side so every client sees the same pose; the rigs ship an Animate
 	LocalScript that never runs in Workspace, so nothing else drives them. A rig that isn't here (match
@@ -13,8 +13,9 @@ local Workspace = game:GetService("Workspace")
 local LobbyNpcIdle = {}
 
 local NPCS = {
-	{ name = "Armin", ids = { 130424715731945, 136053275150418 } },
+	{ name = "Armin", ids = { 130424715731945, 128484301869806 } },
 	{ name = "DenisAnim", ids = { 133087156738717 } },
+	{ name = "R15Sunder", ids = { 113329831030851 } },
 }
 
 local FADE = 0.6

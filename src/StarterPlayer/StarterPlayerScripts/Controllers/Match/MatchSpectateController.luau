@@ -1,7 +1,7 @@
 --!strict
 --@title: MatchSpectateController
 --[[@description:
-	Lobby / multi-match spectator. With no kart of your own, press V to watch live matches; the
+	Lobby / multi-match spectator. With no kart of your own, the Matches board starts a watch; the
 	camera follows a racer and ◀/▶ cycle through them. Each pick tells the server (Spectate remote)
 	to set our ViewMatchId to that kart's match layer, so we see/hear ONLY that match — visibility +
 	server-side VFX scoping follow. Drives the authored SpectateUI (StarterGui.Match.SpectateUI),
@@ -19,6 +19,7 @@ local DisplayName = Import("Scripts/DisplayName")
 local Network = Import("Scripts/Network")
 local MatchScene = Import("Scripts/MatchScene")
 local UI = Import("UI")
+local UIAnim = Import("UIAnim")
 local KartController = Import("KartController")
 local TransitionCover = Import("TransitionCoverController")
 local PlayMenu = Import("PlayMenuController")
@@ -39,6 +40,9 @@ local spectating = false
 local currentTargetId: number? = nil
 local currentMatchId: string? = nil
 local spectateGen = 0 -- bumped on each (re)entry so a stale "wait for karts" task can't hijack
+-- The racer a caller asked for BY NAME (the admin panel's roster rows). Consumed by the first
+-- stream-in that finds them, because until their kart arrives there is nobody to point the camera at.
+local pendingFocus: number? = nil
 
 -- Authored SpectateUI label refs (bound once in Init). The display name is drawn twice — a Shadow
 -- label behind the DisplayName label — so both must be set together or the shadow shows stale text.
@@ -89,7 +93,15 @@ local function targetsInMatch(matchId: string): { Target }
 			end
 		end
 	end
+	-- PEOPLE FIRST, then bots, each by id. Bots own NEGATIVE user ids (docs/bots.md), so a plain
+	-- ascending sort put every AI racer ahead of every human -- and since every entry path follows
+	-- list[1], opening a tutorial always landed the camera on a bot. Cycling walks the same order, so
+	-- the arrows now reach the people before the field.
 	table.sort(list, function(a, b)
+		local aHuman, bHuman = a.userId > 0, b.userId > 0
+		if aHuman ~= bHuman then
+			return aHuman
+		end
 		return a.userId < b.userId
 	end)
 	return list
@@ -105,7 +117,7 @@ local function anyMatchScene(): boolean
 		return false
 	end
 	for _, scene in root:GetChildren() do
-		if scene.Name ~= MatchScene.LOBBY_SCENE then
+		if MatchScene.isMatchScene(scene.Name) then
 			return true
 		end
 	end
@@ -268,9 +280,14 @@ local function beginSpectate(matchId: string?, action: string?)
 	local serverAction = action or (if matchId then "watchMatch" else "watchAny")
 	Network:FireServer("Spectate", serverAction, matchId)
 	task.spawn(function()
-		for _ = 1, 80 do
+		for i = 1, 80 do
 			if not spectating or spectateGen ~= gen then
 				return
+			end
+			-- A named racer is worth waiting for, but not the whole window: if their kart never streams
+			-- (they left between the click and the pin) take whoever is there rather than nobody.
+			if i > 40 then
+				pendingFocus = nil
 			end
 			-- For watchAny/watchNext we don't know the match up front — trust the ViewMatchId the server
 			-- stamps. For a "switch", wait until it actually moves off the match we were just watching.
@@ -286,8 +303,21 @@ local function beginSpectate(matchId: string?, action: string?)
 			if mid then
 				currentMatchId = mid
 				local list = targetsInMatch(mid)
-				if #list > 0 then
-					follow(list[1])
+				local pick = list[1]
+				if pendingFocus then
+					-- Hold out for the racer we were told to watch rather than settling for the first
+					-- kart to stream in, which on a tutorial grid is three bots against one person.
+					pick = nil
+					for _, entry in list do
+						if entry.userId == pendingFocus then
+							pick = entry
+							break
+						end
+					end
+				end
+				if pick then
+					pendingFocus = nil
+					follow(pick)
 					return
 				end
 			end
@@ -312,14 +342,6 @@ local function beginSpectate(matchId: string?, action: string?)
 	end)
 end
 
-function MatchSpectateController.Toggle()
-	if spectating then
-		stop()
-	else
-		beginSpectate(nil)
-	end
-end
-
 -- Spectate bar buttons (also K for Leave). Leave → lobby; Play → lobby + open matchmaking; Switch →
 -- hop to another live match.
 function MatchSpectateController.Leave()
@@ -338,22 +360,26 @@ function MatchSpectateController.SwitchMatch()
 	beginSpectate(nil, "watchNext")
 end
 
--- Spectate whichever match is live — the world board's "anywhere but a row" click, same as V.
+-- Spectate whichever match is live — the world board's "anywhere but a row" click.
 function MatchSpectateController.WatchAny()
 	beginSpectate(nil)
 end
 
--- Spectate a SPECIFIC match — used by the world Matches board's per-row Spectate button.
-function MatchSpectateController.WatchMatch(matchId: string)
+-- Spectate a SPECIFIC match — the world Matches board's per-row button, and the admin panel, which
+-- also names WHO in it to follow.
+function MatchSpectateController.WatchMatch(matchId: string, focusOwner: number?)
 	if typeof(matchId) ~= "string" or matchId == "" then
 		return
 	end
+	pendingFocus = focusOwner
 	beginSpectate(matchId)
 end
 
+local ARROW_MOTION = { hover = 1.14, press = 0.88, wobble = 6 }
+
 -- The authored ◀/▶/exit controls are display Frames (Active=false), not GuiButtons, so we lay a
 -- transparent TextButton over each to capture clicks without editing the authored layout.
-local function overlayButton(frame: Instance, onClick: () -> ())
+local function overlayButton(frame: Instance, onClick: () -> (), motion: { hover: number?, press: number?, wobble: number? }?)
 	local b = Instance.new("TextButton")
 	b.Name = "ClickCapture"
 	b.BackgroundTransparency = 1
@@ -365,6 +391,13 @@ local function overlayButton(frame: Instance, onClick: () -> ())
 	b.Selectable = true
 	b.Parent = frame
 	b.Activated:Connect(onClick)
+	-- The capture is invisible, so the authored art is what has to move.
+	UIAnim.bindButton(b, {
+		target = frame :: GuiObject,
+		hover = motion and motion.hover,
+		press = motion and motion.press,
+		wobble = motion and motion.wobble,
+	})
 end
 
 local function bindGui()
@@ -389,12 +422,12 @@ local function bindGui()
 			if prev then
 				overlayButton(prev, function()
 					cycle(-1)
-				end)
+				end, ARROW_MOTION)
 			end
 			if nxt then
 				overlayButton(nxt, function()
 					cycle(1)
-				end)
+				end, ARROW_MOTION)
 			end
 		end
 	end
@@ -425,17 +458,18 @@ function MatchSpectateController:Init()
 end
 
 function MatchSpectateController:Start()
-	ContextActionService:BindAction("MatchSpectateToggle", function(_, state)
-		if state == Enum.UserInputState.Begin then
-			MatchSpectateController.Toggle()
-		end
-		return Enum.ContextActionResult.Pass
-	end, false, Enum.KeyCode.V)
-
 	-- The server refuses a spectate request with nothing behind it (dead board row, match emptied out
 	-- between the click and the request). Drop straight back to the lobby instead of sitting in an
 	-- empty spectate view until the 8s stream-in wait gives up.
-	Network.OnClientEvent("Spectate"):Connect(function(reason)
+	Network.onClient("Spectate", function(reason, layer, focusOwner)
+		-- The server started a watch for us (`/spectate`): it can pin the layer, but the camera, the bar
+		-- and the cycle keys all live here, so it has to say so rather than just setting the attributes.
+		if reason == "watch" then
+			if typeof(layer) == "string" and layer ~= "" then
+				task.spawn(MatchSpectateController.WatchMatch, layer, focusOwner)
+			end
+			return
+		end
 		if reason ~= "none" then
 			return
 		end

@@ -38,7 +38,7 @@ return {
 		Loading = "Lobby",
 		Countdown = "Race",
 		Racing = "Race",
-		PostRace = "Results",
+		PostRace = "Race",
 	},
 
 	-- Phases whose RoundPhase payload carries data.mapName and should use map-specific
@@ -46,6 +46,7 @@ return {
 	RacePhases = {
 		Countdown = true,
 		Racing = true,
+		PostRace = true,
 	},
 
 	-- Final stretch: the last FinaleLeadTime seconds of a race — and all of overtime — swap to
@@ -92,9 +93,6 @@ return {
 		},
 		RaceFinale = {
 			"Music Race Forest",
-		},
-		Results = {
-			"Music Results",
 		},
 	} :: { [string]: { string } },
 }

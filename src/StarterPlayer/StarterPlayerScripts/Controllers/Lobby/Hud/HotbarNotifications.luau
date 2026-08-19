@@ -1,5 +1,5 @@
 --@title: HotbarNotifications
---[[@description: Unread marks on the bottom-hotbar buttons (Shop / Quests / Garage / Backpack),
+--[[@description: Unread marks on the bottom-hotbar buttons (Garage / Backpack),
 	drawn into each button's authored `Notification` badge. Layout lives in Studio -- this shows and
 	animates it. The badge reads "!", never a count.
 
@@ -28,8 +28,11 @@ local Log = Import("Scripts/Log")
 
 local HotbarNotifications = {}
 
--- The hotbar button names, which are also the MenuManager ids they toggle.
-local TABS = { "Shop", "Quests", "Garage", "Backpack" }
+-- The hotbar button names, which are also the MenuManager ids they toggle. Shop and Quests are
+-- deliberately absent: a rotating shelf and a quest that pays itself out are news, not a task waiting
+-- for the player, and a mark that is always lit stops meaning anything. Their events still drive the
+-- restock toast.
+local TABS = { "Garage", "Backpack" }
 
 -- The mark itself and the phone-size shrink both live in NewBadge (fitAuthored), so the hotbar and the
 -- garage tiles cannot drift apart.
@@ -209,6 +212,9 @@ end
 -- A shelf the wallet can now reach. Only ever ADDS to affordSeen: an item that goes out of reach again
 -- (you spent the Volts) must not re-announce itself the moment the balance recovers.
 local function scanAfford(tab: string, idField: string, ownedKey: string)
+	if not affordSeen[tab] then
+		return
+	end
 	local shelf = shelves[tab]
 	if type(shelf) ~= "table" or type(shelf.offers) ~= "table" then
 		return
@@ -262,6 +268,18 @@ local function bind()
 		warn("[HotbarNotifications] BottomHotbar never resolved; unread counts off")
 		return false
 	end
+	local tracked: { [string]: boolean } = {}
+	for _, tab in TABS do
+		tracked[tab] = true
+	end
+	-- The badges are authored on every hotbar button, so an untracked one has to be turned off here or it
+	-- ships lit.
+	for _, button in hotbar:GetChildren() do
+		local frame = not tracked[button.Name] and button:FindFirstChild("Notification")
+		if frame and frame:IsA("GuiObject") then
+			frame.Visible = false
+		end
+	end
 	for _, tab in TABS do
 		pending[tab] = {}
 		sticky[tab] = {}
@@ -294,46 +312,25 @@ function HotbarNotifications:Start()
 		end
 	end)
 
-	-- The shelves arrive on their own threads: both remotes resolve through a WaitForChild, and a place
-	-- with no stock service at all must leave the rest of the badges working rather than stall Start.
-	task.spawn(function()
-		Network.OnClientEvent("KartShelfUpdate"):Connect(function(payload)
-			onShelf("Garage", "kartId", "OwnedKarts", payload)
-		end)
+	Network.onClient("KartShelfUpdate", function(payload)
+		onShelf("Garage", "kartId", "OwnedKarts", payload)
 	end)
-	task.spawn(function()
-		Network.OnClientEvent("StockShelfUpdate"):Connect(function(payload)
-			onShelf("Shop", "abilityId", "OwnedAbilities", payload)
-		end)
+	Network.onClient("StockShelfUpdate", function(payload)
+		onShelf("Shop", "abilityId", "OwnedAbilities", payload)
 	end)
+	-- The first fetch stays on its own thread: a place with no stock service at all must leave the
+	-- rest of the badges working rather than wait out the invoke.
 	task.spawn(function()
-		local ok, payload = pcall(function()
-			return Network:InvokeServer("KartShelf")
-		end)
+		local ok, payload = Network.invoke("KartShelf")
 		if ok then
 			onShelf("Garage", "kartId", "OwnedKarts", payload)
 		end
 	end)
 	task.spawn(function()
-		local ok, payload = pcall(function()
-			return Network:InvokeServer("StockShelf")
-		end)
+		local ok, payload = Network.invoke("StockShelf")
 		if ok then
 			onShelf("Shop", "abilityId", "OwnedAbilities", payload)
 		end
-	end)
-
-	-- The quest system pays out the instant a target is hit (QuestService auto-claims), so there is no
-	-- unclaimed state on the profile to count -- the completion EVENT is the unread item, and it clears
-	-- when the tab is opened.
-	local anonymousQuests = 0
-	Network.OnClientEvent("QuestCompleted"):Connect(function(data)
-		local id = if type(data) == "table" then data.id else nil
-		if type(id) ~= "string" then
-			anonymousQuests += 1
-			id = "#" .. anonymousQuests
-		end
-		mark("Quests", "done:" .. id)
 	end)
 
 	-- Fires on a grant landing, on the server confirming a read, and on the optimistic mark a tile click
@@ -353,7 +350,6 @@ function HotbarNotifications:Start()
 		end)
 		DataController:OnChange("Coins", function()
 			scanAfford("Garage", "kartId", "OwnedKarts")
-			scanAfford("Shop", "abilityId", "OwnedAbilities")
 		end)
 	end)
 end

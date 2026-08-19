@@ -28,6 +28,9 @@ local MAX_VEL_SQ = 1e5 * 1e5
 -- Repairs before the owner is flagged. One is a physics engine having a bad moment (a degenerate
 -- constraint can produce NaN with no client involved); a stream of them is not.
 local FLAG_AT = 3
+-- A client still writing NaN gets the part handed back and repaired again every sweep, so the line is
+-- spaced out: the repair count it carries already says how many there were between two of them.
+local WARN_GAP = 10
 
 type Entry = {
 	part: BasePart,
@@ -35,6 +38,7 @@ type Entry = {
 	owner: (() -> Player?)?,
 	repairs: number,
 	flagged: boolean,
+	lastWarn: number,
 }
 
 local entries: { Entry } = {}
@@ -71,8 +75,11 @@ local function repair(entry: Entry)
 	end)
 
 	local player = if entry.owner then entry.owner() else nil
-	warn(string.format("[PhysicsGuard] reset non-finite physics on %s (repair #%d%s)",
-		part:GetFullName(), entry.repairs, if player then ", owner " .. player.Name else ""))
+	if os.clock() - entry.lastWarn >= WARN_GAP then
+		entry.lastWarn = os.clock()
+		warn(string.format("[PhysicsGuard] reset non-finite physics on %s (repair #%d%s)",
+			part:GetFullName(), entry.repairs, if player then ", owner " .. player.Name else ""))
+	end
 	if player and not entry.flagged and entry.repairs >= FLAG_AT then
 		entry.flagged = true
 		Import("Honeypot").flag(player, "physics-nonfinite",
@@ -92,6 +99,7 @@ function PhysicsGuard.watch(part: BasePart, owner: (() -> Player?)?)
 		owner = owner,
 		repairs = 0,
 		flagged = false,
+		lastWarn = -math.huge,
 	}
 	byPart[part] = entry
 	table.insert(entries, entry)

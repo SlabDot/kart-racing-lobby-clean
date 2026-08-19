@@ -186,7 +186,7 @@ end
 -- to change one badge.
 -- `newEntry` names the profile list + id this tile stands for ({ key = "OwnedKartSkins", id = … }), which
 -- is all GarageNew needs to answer whether it is still unread. Nil = a tile with nothing to be new about.
-function GarageTiles.makeTile(order: number, title: string, sub: string, opts: { image: string?, emoji: string?, tint: Color3?, keepBg: boolean?, clearImage: boolean?, template: Instance?, accent: Color3, trim: Color3?, rarity: string?, cardAngle: boolean?, locked: boolean, showLock: (() -> boolean)?, offered: (() -> boolean)?, equipped: (() -> boolean)?, newEntry: { key: string, id: string }?, newCount: (() -> number)?, selected: () -> boolean, activate: () -> () })
+function GarageTiles.makeTile(order: number, title: string, sub: string, opts: { image: string?, emoji: string?, tint: Color3?, keepBg: boolean?, clearImage: boolean?, template: Instance?, accent: Color3, trim: Color3?, rarity: string?, cardAngle: boolean?, locked: boolean, showLock: (() -> boolean)?, offered: (() -> boolean)?, equipped: (() -> boolean)?, newEntry: { key: string, id: string, scope: string? }?, newCount: (() -> number)?, selected: () -> boolean, activate: () -> () })
 	local showLock = if opts.showLock then opts.showLock() else opts.locked
 	local tmpl = (opts.template or ctx.template()) :: any
 	local tile = tmpl:Clone() :: any
@@ -334,7 +334,7 @@ function GarageTiles.makeTile(order: number, title: string, sub: string, opts: {
 		if opts.newCount then
 			return opts.newCount()
 		end
-		if opts.newEntry and GarageNew.isNew(opts.newEntry.key, opts.newEntry.id) then
+		if opts.newEntry and GarageNew.isNew(opts.newEntry.key, opts.newEntry.id, opts.newEntry.scope) then
 			return 1
 		end
 		return 0
@@ -377,7 +377,7 @@ function GarageTiles.makeTile(order: number, title: string, sub: string, opts: {
 		-- The click is what reads it, not focusing or scrolling past it — "pana nu apas pe el". Marked
 		-- before activate() so the dot is already gone by the time the content swap animates.
 		if opts.newEntry then
-			GarageNew.markSeen(opts.newEntry.key, opts.newEntry.id)
+			GarageNew.markSeen(opts.newEntry.key, opts.newEntry.id, opts.newEntry.scope)
 			-- Re-ASKED rather than forced off: a kart tile also stands for the skins behind it, and
 			-- those are not read by opening their door. Clicking it clears the kart and leaves the dot
 			-- saying there is still something in there.
@@ -566,7 +566,8 @@ function GarageTiles.buildPaintTiles()
 				return Data.equippedSkinOf(kartId) == p.id
 			end,
 			-- Default is not a profile entry (it is the absence of a wrap), so it can never be new.
-			newEntry = if p.id == "Default" then nil else { key = "OwnedKartSkins", id = p.id },
+			-- Scoped: a paint can be owned on this kart alone, and an unscoped dot showed up on all of them.
+			newEntry = if p.id == "Default" then nil else { key = "OwnedKartSkins", id = p.id, scope = kartId },
 			selected = function()
 				return p.id == ctx.selectedSkin()
 			end,

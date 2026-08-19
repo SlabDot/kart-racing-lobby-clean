@@ -1083,8 +1083,9 @@ local function styleNewDots()
 	dot(S.railSkins, if S.mode == "abilities"
 		then GarageNewMap.abilitySkins(S.currentAbility())
 		else GarageNewMap.kartSkins(S.currentKart() and S.currentKart().Id))
-	-- Sprays are one global list shown under every kart, so this asks nothing about the focused one.
-	dot(S.railPaint, GarageNewMap.sprays())
+	-- Every kart's strip lists the same cans but owns them separately, so SPRAYS answers for the kart it
+	-- would actually open onto.
+	dot(S.railPaint, GarageNewMap.sprays(S.currentKart() and S.currentKart().Id))
 end
 
 -- A tile being clicked, or a crate landing with the garage already up, changes the trail without

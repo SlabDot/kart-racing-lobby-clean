@@ -56,6 +56,54 @@ VoltDropConfig.Rush = table.freeze({
 	Dates = {} :: { string }, -- "MM-DD", UTC
 })
 
+-- THE FINALE. The closing stretch of a race, and every second of sudden death, lays bolts on the road
+-- AHEAD of each driver: the last lap becomes a scramble worth driving instead of a procession behind
+-- whoever led at the buzzer. Nothing is laid at the flag -- the whole point is that they arrive when
+-- the race is already decided-looking. Laid THICK enough to be a scramble: the per-race cap
+-- (Rewards.TrackVoltsPerRace) is what bounds the payout, so the count here only decides how busy the
+-- road looks, not how much anyone earns.
+VoltDropConfig.Finale = table.freeze({
+	Seconds = 30, -- opens this long before the buzzer
+	PerRacer = 6, -- laid per human racer, per beat
+	Refresh = 2,
+	AheadMin = 80, -- studs down the racing line from the driver; far enough that nobody is handed one
+	AheadMax = 360,
+	Spread = 12, -- studs either side of the line (tighter than a scatter: these have to be drivable)
+	MinGap = 18, -- never laid this close to a live bolt, so a pack doesn't stack a pile on one corner
+	LiveCap = 90, -- live finale bolts per match, whatever the field size
+	Volts = 1,
+	OvertimeVolts = 2, -- sudden death pays double: it is the reason to want the tie
+	RushLiveCap = 140, -- volt day (rushActive) is a busier finale, NOT a scatter at the start line
+	RushVolts = 2,
+	Zone = "finale",
+})
+
+-- ARMIN'S VOLTS: the training area's own drip. Bolts appear ONE AT A TIME on the spots authored in
+-- Workspace.Training.<Folder>, one every Every seconds, until every spot is holding one. A full
+-- area is ~70 Volts lying around; sweeping it takes another couple of minutes, and then the area is
+-- bare for the seven it takes to refill. That is the whole earn rate: ~70 Volts per ten minutes of
+-- grinding, for one player.
+--
+-- The drip ticks whether or not anybody is in there -- a rate that only runs while a player is
+-- present is farmed by walking out and back in -- and it is a SERVER rate, not a per-player one, so
+-- the busier the area the less each person sweeps up: ten trainers share the same 70.
+--
+-- PerDay is the backstop for someone who camps it across sessions. It is on the profile, so a rejoin
+-- does not clear it; past it their bolts pay nothing and stay on the ground for somebody who can
+-- still bank them, which is how a spent race allowance already behaves.
+VoltDropConfig.Training = table.freeze({
+	Zone = "armin",
+	Folder = "Armin's Volts", -- under Workspace.Training; every child part is one spot
+	Volts = 1,
+	Every = 6, -- seconds per bolt
+	Live = 70, -- on the ground at once, held down by however many spots are authored
+	PerDay = 600, -- Volts one player can bank off these spots in a UTC day
+})
+
+-- Written on the PLAYER by RaceVolts: Volts they can still bank off the road this race. The client
+-- reads it to hide bolts it can no longer collect -- a maxed-out racer drives a clean track.
+VoltDropConfig.LeftAttr = "TrackVoltsLeft"
+
 -- WHERE a drop lands. An anchor place scatters in a ring around a part authored in Studio; a map
 -- place follows the racing line of every live map, narrowed to one map when MapName is set. Every
 -- map name in MapConfig is a place of its own ("desert"), and `all` is the lot at once.

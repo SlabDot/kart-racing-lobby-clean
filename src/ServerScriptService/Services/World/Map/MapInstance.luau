@@ -14,11 +14,43 @@
 	metatables), or nil if the map is unusable (no spawns / no lap line).
 ]]
 
+local CollectionService = game:GetService("CollectionService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local ServerStorage = game:GetService("ServerStorage")
 local MapConfig = require(ReplicatedStorage.Config.MapConfig)
 local MatchLayer = require(ReplicatedStorage.Scripts.MatchLayer)
+local Import = require(script:FindFirstAncestor("Services").Import)
 
 local MapInstance = {}
+
+local STASH_FOLDER = "ArenaPropStash"
+
+-- Lift the authored knock-props out of a SHARED clone before it is parented, so nobody ever sees the
+-- originals: they have no single owner, and each match gets a copy of this instead (acquireProps).
+-- Lazy import -- the prop service owns the tag list and requiring it up here would tie map loading to
+-- a service that loads later.
+local function stashProps(clone: Instance, mapName: string): Folder?
+	local tags = Import("InteractiblePropService").tags()
+	local stash: Folder? = nil
+	for _, inst in clone:GetDescendants() do
+		if not inst:IsDescendantOf(clone) then
+			continue -- already moved with a tagged ancestor
+		end
+		for _, tag in tags do
+			if CollectionService:HasTag(inst, tag) then
+				if not stash then
+					local f = Instance.new("Folder")
+					f.Name = `{STASH_FOLDER}_{mapName}`
+					f.Parent = ServerStorage
+					stash = f
+				end
+				inst.Parent = stash
+				break
+			end
+		end
+	end
+	return stash
+end
 
 -- Marker parts (KillPlane, Checkpoints) are logic anchors: never let a stray CanCollide wall a
 -- kart, and hide them in play.
@@ -175,6 +207,7 @@ function MapInstance.new(template: Instance, parent: Instance, mapName: string, 
 	if layerId and layerId ~= "" then
 		clone:SetAttribute(MatchLayer.KART_ATTR, layerId)
 	end
+	local propStash = if layerId and layerId ~= "" then nil else stashProps(clone, mapName)
 	clone.Parent = parent
 
 	local gameLogic = clone:FindFirstChild("GameLogic")
@@ -212,6 +245,49 @@ function MapInstance.new(template: Instance, parent: Instance, mapName: string, 
 	function self.getFlagMarshal()
 		return flagNodes
 	end
+	-- A SHARED arena (no layer stamp: several matches on one clone) has one authored marshal rig and
+	-- several start sequences to run on it, so each match gets its own copy, stamped and streamed like
+	-- a kart -- PersistentPerPlayer reaches only the players the caller pins. Returns the nodes plus
+	-- the teardown for whatever it had to build. An exclusive arena just uses the authored rig.
+	function self.acquireFlagMarshal(layerId: string?): (FlagNodes?, (() -> ())?)
+		if not flagNodes or clone:GetAttribute(MatchLayer.KART_ATTR) ~= nil then
+			return flagNodes, nil
+		end
+		if not layerId or layerId == "" then
+			return flagNodes, nil
+		end
+		local rig = flagNodes.rig:Clone()
+		rig.ModelStreamingMode = Enum.ModelStreamingMode.PersistentPerPlayer
+		rig:SetAttribute(MatchLayer.KART_ATTR, layerId)
+		-- He is not a kart and not a player, so the client's visibility pass has no other handle on him:
+		-- without the tag every match on this clone watches every other match's marshal walk the line.
+		CollectionService:AddTag(rig, MatchLayer.LAYER_RIG_TAG)
+		rig.Parent = flagNodes.rig.Parent
+		return { rig = rig, spawn = flagNodes.spawn, center = flagNodes.center }, function()
+			rig:Destroy()
+		end
+	end
+	-- This match's own copy of the arena's knock-props, stamped and streamed like the marshal rig
+	-- above, so a barrel one race knocks over is still standing in the race sharing the clone. An
+	-- exclusive arena keeps its authored props in place and gets nothing here. Returns the container
+	-- (for MatchStreaming) and its teardown.
+	function self.acquireProps(layerId: string?): (Model?, (() -> ())?)
+		if not propStash or not layerId or layerId == "" then
+			return nil, nil
+		end
+		local container = Instance.new("Model")
+		container.Name = `Props_{layerId}`
+		for _, inst in propStash:GetChildren() do
+			inst:Clone().Parent = container
+		end
+		container:SetAttribute(MatchLayer.KART_ATTR, layerId)
+		container.ModelStreamingMode = Enum.ModelStreamingMode.PersistentPerPlayer
+		container.Parent = clone -- stamped FIRST, so the props register off this stamp, not off nothing
+		Import("InteractiblePropService").scan(container)
+		return container, function()
+			container:Destroy()
+		end
+	end
 	function self.getFallRescueY()
 		local gl = clone:FindFirstChild("GameLogic")
 		local killPlane = gl and gl:FindFirstChild("KillPlane")
@@ -228,6 +304,9 @@ function MapInstance.new(template: Instance, parent: Instance, mapName: string, 
 	end
 	function self.destroy()
 		clone:Destroy()
+		if propStash then
+			propStash:Destroy()
+		end
 	end
 
 	return self

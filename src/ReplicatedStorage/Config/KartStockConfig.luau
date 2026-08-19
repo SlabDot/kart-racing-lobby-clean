@@ -90,7 +90,12 @@ KartStockConfig.Weights = {
 	Mythic = 1,
 } :: { [string]: number }
 
-KartStockConfig.WeightOverrides = {} :: { [string]: number }
+-- Per-kart, winning over its tier's weight. MaxPerRarity lets only one Legendary on the shelf at a
+-- time, so this is what decides WHICH of the two it is: the Super Car is the top of the ladder and
+-- the dearest thing in the game, so it comes up a third as often as the Formula Car.
+KartStockConfig.WeightOverrides = {
+	Kart6 = 1, -- Super Car, against Kart4 Formula Car's Legendary 3
+} :: { [string]: number }
 
 -- How many slots one tier may fill at once. Two Legendaries standing side by side flattens the top of
 -- the ladder: the tier is meant to be the thing worth coming back for, and a pair of them reads as a
@@ -102,6 +107,21 @@ KartStockConfig.WeightOverrides = {} :: { [string]: number }
 KartStockConfig.MaxPerRarity = {
 	Legendary = 1,
 	Mythic = 1,
+} :: { [string]: number }
+
+-- How often a tier is ELIGIBLE for the shelf at all, rolled once per cycle off the clock so every
+-- server gates the same hours. A tier that loses its roll is dropped from the pool before the draw.
+--
+-- This is the knob that actually makes the top of the ladder scarce, and `Weights` is not. Six karts
+-- are sellable, three pedestals show at once, and MinChanged forces most of them over every cycle --
+-- so on a full-refresh the shelf is very nearly the COMPLEMENT of the last one, and a tier holding a
+-- third of the roster lands almost every cycle no matter how low its weight is. Weight decides which
+-- kart wins a slot it is eligible for; this decides how often it is eligible.
+--
+-- A tier not listed here is always eligible. Set one to 1 to turn the gate off for it.
+KartStockConfig.RarityChance = {
+	Legendary = 0.10,
+	Mythic = 0.10,
 } :: { [string]: number }
 
 -- The pedestals state availability only -- a world sign is read by everyone walking past, so it has
@@ -154,6 +174,42 @@ function KartStockConfig.poolFrom(allIds: { string }): { string }
 		end
 	end
 	return out
+end
+
+-- The tiers locked out of `cycle`. Rolled in SORTED order from one generator rather than per rarity:
+-- dictionary order is not guaranteed in Luau, and two servers walking RarityChance differently would
+-- hand the same cycle different gates.
+local function blockedTiers(cycle: number): { [string]: boolean }
+	local tiers: { string } = {}
+	for rarity in KartStockConfig.RarityChance do
+		table.insert(tiers, rarity)
+	end
+	table.sort(tiers)
+	local rng = Random.new(cycle * 7919 + 13)
+	local blocked: { [string]: boolean } = {}
+	for _, rarity in tiers do
+		if rng:NextNumber() >= KartStockConfig.RarityChance[rarity] then
+			blocked[rarity] = true
+		end
+	end
+	return blocked
+end
+
+-- The pool this cycle draws from, minus the tiers that lost their roll. A gate that cannot leave
+-- enough karts to fill the pedestals is dropped whole: an empty plinth is worse than a Legendary
+-- turning up an hour early.
+local function gatedPool(cycle: number, pool: { string }): { string }
+	local blocked = blockedTiers(cycle)
+	if not next(blocked) then
+		return pool
+	end
+	local out: { string } = {}
+	for _, id in pool do
+		if not blocked[KartStockConfig.rarityOf(id)] then
+			table.insert(out, id)
+		end
+	end
+	return if #out >= math.min(KartStockConfig.Slots, #pool) then out else pool
 end
 
 -- Walks the pool ARRAY, never a dictionary: dictionary order is not guaranteed in Luau, and the whole
@@ -315,7 +371,7 @@ local function idsAt(cycle: number, pool: { string }): { string }
 	from = math.min(from, cycle)
 	local ids = {}
 	for c = from, cycle do
-		ids = drawIds(c, pool, previous)
+		ids = drawIds(c, gatedPool(c, pool), previous)
 		previous = {}
 		for _, id in ids do
 			previous[id] = true

@@ -277,7 +277,18 @@ function HudScale.attach(target: GuiObject, opts: Opts?): UIScale
 	local minS = o.min or 0.65
 	local maxS = o.max or 1.0
 	local group = o.group or "menu"
-	local touch = if InputMode.isTouchDevice() then (o.touch or 1) else 1
+	local boost = o.touch or 1
+	-- The LAYOUT rule, not the hardware one, and re-read on every update rather than captured here:
+	-- Studio's emulator reports a mouse, so isTouchDevice() alone is false in the very place a phone
+	-- layout gets checked. isTouch() catches it the moment the emulated finger touches anything, and
+	-- isTouchDevice() keeps a real phone boosted when the player taps a key. Same pair InGameHud gates
+	-- its touch layout on.
+	local function touchMult(): number
+		if boost == 1 then
+			return 1
+		end
+		return if InputMode.isTouch() or InputMode.isTouchDevice() then boost else 1
+	end
 
 	-- Roblox honours only ONE UIScale per GuiObject, so this is the same instance UIAnim animates on
 	-- a panel. The two compose instead of fighting: we own the BASE (viewport fit x user multiplier)
@@ -310,7 +321,7 @@ function HudScale.attach(target: GuiObject, opts: Opts?): UIScale
 				retry(pending, update)
 			end
 		end
-		local fit = math.clamp(math.min(vp.X / refW, vp.Y / refH), minS, maxS) * touch
+		local fit = math.clamp(math.min(vp.X / refW, vp.Y / refH), minS, maxS) * touchMult()
 		binding.applied = math.min(fit * (groupScale[group] or 1), cap)
 		writeBase(scale, binding.applied)
 	end
@@ -325,6 +336,9 @@ function HudScale.attach(target: GuiObject, opts: Opts?): UIScale
 			vpConn = cam:GetPropertyChangedSignal("ViewportSize"):Connect(update)
 		end
 		update()
+	end
+	if boost ~= 1 then
+		InputMode.changed(update) -- the emulated finger's first touch is what makes the layout touch
 	end
 	HudScale.releaseAutoAncestors(target.Parent)
 	binding = { update = update, scale = scale, rest = 1, auto = false, applied = 1, group = group, pivot = FIXED }

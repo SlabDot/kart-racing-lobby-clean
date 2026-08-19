@@ -292,11 +292,11 @@ end
 
 function RaceHUDController:Start()
 	if not enabled then return end
-	Network.OnClientEvent("RoundPhase"):Connect(onRoundPhase)
-	Network.OnClientEvent("LapUpdated"):Connect(onLapUpdated)
-	Network.OnClientEvent("LapRejected"):Connect(onLapRejected)
-	Network.OnClientEvent("RacerFinished"):Connect(onRacerFinished)
-	Network.OnClientEvent("RacePositions"):Connect(onRacePositions)
+	Network.onClient("RoundPhase", onRoundPhase)
+	Network.onClient("LapUpdated", onLapUpdated)
+	Network.onClient("LapRejected", onLapRejected)
+	Network.onClient("RacerFinished", onRacerFinished)
+	Network.onClient("RacePositions", onRacePositions)
 
 	task.spawn(function()
 		while true do

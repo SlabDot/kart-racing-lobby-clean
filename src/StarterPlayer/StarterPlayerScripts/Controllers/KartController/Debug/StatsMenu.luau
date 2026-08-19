@@ -1,9 +1,10 @@
 --!strict
 -- Copyright (c) 2026 Catalinz9. All Rights Reserved. Part of the proprietary kart system -- unauthorized use prohibited. See LICENSE.
 --@title: StatsMenu
---[[@description: Runtime "Stats / Tuning" dev menu (key O). Live-edits only the dev Workspace attributes the codebase already reads at runtime; spawn-frozen kart/Tuning numbers are shown as a note, not faked as live controls. ]]
+--[[@description: Runtime "Stats / Tuning" dev menu (key O, Studio only). Live-edits only the dev Workspace attributes the codebase already reads at runtime; spawn-frozen kart/Tuning numbers are shown as a note, not faked as live controls. ]]
 
 local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
 local Workspace = game:GetService("Workspace")
 
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
@@ -47,7 +48,6 @@ local function readBool(name: string, defaultOn: boolean): boolean
 	return defaultOn
 end
 
--- AbilityDevCooldowns is read numerically here (0 = no cooldown; plain number = seconds).
 local function readNumber(name: string, default: number): number
 	local v = Workspace:GetAttribute(name)
 	if typeof(v) == "number" then
@@ -86,17 +86,6 @@ local ROWS: { RowSpec } = {
 		label = "Ability Dev Mode",
 		help = "Gates the dev equip swap (server). Default ON while iterating.",
 		defaultOn = true,
-	},
-	{
-		kind = "number",
-		attr = "AbilityDevCooldowns",
-		label = "Ability Cooldowns (s)",
-		help = "0 = spam freely. Read once at catalog load -- new value applies on next reload.",
-		default = 0.5,
-		step = 0.25,
-		min = 0,
-		max = 60,
-		decimals = 2,
 	},
 
 	{ kind = "header", label = "HUD" },
@@ -165,6 +154,13 @@ local ROWS: { RowSpec } = {
 		attr = "Kart_WALLHIT_LOG",
 		label = "Wall-Hit Log",
 		help = "Wallcast.sweep hit prints (full path + class) and red-highlights the blocker with a nameplate. THE one for invisible walls.",
+		defaultOn = false,
+	},
+	{
+		kind = "toggle",
+		attr = "Kart_COLLIDE_LOG",
+		label = "Collision Debug",
+		help = "One line per NEW thing you hit (wall or kart) with its group/anchored/transparency, plus a red outline on it. Same toggle as the admin panel's Kart > Collision Debug; needs no LogVerbose.",
 		defaultOn = false,
 	},
 	{
@@ -530,7 +526,7 @@ end
 
 -- Register as a managed menu; MenuManager owns the O hotkey, the X close key, and exclusivity.
 function StatsMenu.attach()
-	if not Players.LocalPlayer then
+	if not Players.LocalPlayer or not RunService:IsStudio() then
 		return
 	end
 	MenuManager.register(MENU_ID, {

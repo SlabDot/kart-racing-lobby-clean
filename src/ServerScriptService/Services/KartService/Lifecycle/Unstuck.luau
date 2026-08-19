@@ -74,6 +74,8 @@ function KartUnstuck.resetKartAt(inst: KartLike, position: Vector3, groundNormal
 	state.driftCharge = 0
 	state.driftTier = 0
 	state.prevDriftInput = false
+	state.driftFlipTicks = 0
+	state.driftExitTicks = 0
 	state.lastBoostSurface = nil
 	state.wallHitFlag = false
 	state.pendingImpulse = Vector3.zero

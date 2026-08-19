@@ -1,7 +1,8 @@
 --!nonstrict
 --@title: WinStatsController
 --[[@description:
-	The authored win screen — StarterGui.WinPanel. One result, YOURS, however the race was scored:
+	The authored win screen — StarterGui.WinPanel. One result: yours, or the winner's when you watched
+	the race instead of racing it (a spectator gets the card alone, no wash and no word):
 		WashState  -- full-screen tint behind everything; GREEN when you won, RED when you lost
 		Result     -- the word, one label carrying a `Win` and a `Lose` UIGradient; we swap the text
 		              and enable the matching ramp (a GuiObject honours only one gradient at a time)
@@ -97,6 +98,15 @@ local function formatTime(sec: number): string
 	return string.format("%d:%04.1f", m, sec - m * 60)
 end
 
+-- Every Volt the round paid, not just the placement payout: bolts and laps banked mid-race, plus the
+-- level-up and kart-level bonuses the finish granted.
+local function voltsEarned(entry: any): number
+	return (tonumber(entry.coins) or 0)
+		+ (tonumber(entry.raceVolts) or 0)
+		+ (tonumber(entry.levelVolts) or 0)
+		+ (tonumber(entry.kartVolts) or 0)
+end
+
 local function statValue(key: string, entry: any): string?
 	if key == "PLACE" then
 		return `#{tonumber(entry.position) or 0}`
@@ -105,7 +115,7 @@ local function statValue(key: string, entry: any): string?
 	elseif key == "LAPS" then
 		return Money.comma(tonumber(entry.lap) or 0)
 	elseif key == "VOLTS" then
-		return `+{Money.comma(tonumber(entry.coins) or 0)}`
+		return `+{Money.comma(voltsEarned(entry))}`
 	end
 	return nil -- a row we have no number for keeps whatever Studio put in it
 end
@@ -197,20 +207,33 @@ local function attrColor(node: Instance?, name: string): Color3?
 end
 
 -- ── fill ────────────────────────────────────────────────────────────────────
+-- The card is normally yours; a spectator has no result of their own and gets the winner's instead.
+-- Level ships only for the local player — nothing replicates anyone else's — so an unknown one hides the
+-- badge rather than leaving the last card's number sitting under a different name.
 local function fillCard(entry: any)
 	local c = card
 	if not c then
 		return
 	end
+	local userId = tonumber(entry.userId) or 0
+	local mine = userId == player.UserId
+	local who = if mine then player else Players:GetPlayerByUserId(userId)
+	local name = if who then who.Name else tostring(entry.name or "")
 	DisplayName.fit(c:FindFirstChild("DisplayName"))
 	DisplayName.fit(c:FindFirstChild("Username"))
-	setText(c:FindFirstChild("DisplayName"), player.DisplayName)
-	setText(c:FindFirstChild("Username"), DisplayName.user(player.Name))
-	setPair(pathTo(c, "Level", "Level"), tostring(PlayerData.level()))
+	setText(c:FindFirstChild("DisplayName"), if who then who.DisplayName else name)
+	setText(c:FindFirstChild("Username"), DisplayName.user(name))
+	local levelBadge = c:FindFirstChild("Level")
+	if levelBadge and levelBadge:IsA("GuiObject") then
+		levelBadge.Visible = mine
+	end
+	if mine then
+		setPair(pathTo(c, "Level", "Level"), tostring(PlayerData.level()))
+	end
 
 	local head = c:FindFirstChild("PlayerImage", true) :: ImageLabel?
 	if head then
-		head.Image = ("rbxthumb://type=AvatarHeadShot&id=%d&w=150&h=150"):format(player.UserId)
+		head.Image = ("rbxthumb://type=AvatarHeadShot&id=%d&w=150&h=150"):format(userId)
 	end
 
 	for _, stat in statRows do
@@ -310,7 +333,7 @@ local function revealResult(won: boolean)
 	end
 end
 
-local function revealCard(entry: any, token: number)
+local function revealCard(entry: any, token: number, spectated: boolean)
 	local c = card
 	if not c then
 		return
@@ -344,7 +367,8 @@ local function revealCard(entry: any, token: number)
 		end
 	end)
 
-	local coins = tonumber(entry.coins) or 0
+	-- Only your own reward counts up; someone else's payout is a number to read, not a beat to land.
+	local coins = if spectated then 0 else voltsEarned(entry)
 	local volts = if coins > 0 then voltsRow() else nil
 	if volts then
 		volts.value.Text = "+0" -- fillCard wrote the total; the count-up starts from zero
@@ -372,6 +396,22 @@ local function findMine(results: { any }): any?
 		end
 	end
 	return nil
+end
+
+-- Whose result the screen shows, and whether it is a watcher's view: yours when you raced, the winner's
+-- when you only watched. A spectator is the ONLY case with no entry of their own, so no attribute check
+-- is needed to tell the two apart.
+local function viewEntry(results: { any }): (any?, boolean)
+	local mine = findMine(results)
+	if mine then
+		return mine, false
+	end
+	for _, e in results do
+		if e.won == true or tonumber(e.position) == 1 then
+			return e, true
+		end
+	end
+	return results[1], true
 end
 
 -- WinPanel is the only post-race screen. RaceResultsController — the card's owner — is gone, and no
@@ -440,36 +480,49 @@ local function onScoreboard(results: any)
 	-- Scoreboard would leave two count-ups fighting over the same VOLTS label.
 	revealToken += 1
 	local token = revealToken
-	local mine = findMine(results)
-	if not mine then
-		return -- spectated: there is no result of yours to show
+	local entry, spectated = viewEntry(results)
+	if not entry then
+		return
 	end
-	local won = mine.won == true
+	local won = entry.won == true
 
 	if stopGleam then
 		stopGleam()
 		stopGleam = nil
 	end
-	fillCard(mine)
+	fillCard(entry)
 	screenUp = true
 	panels.Visible = true
-	revealWash(won)
-	if result then
-		result.Visible = false
-		task.delay(TITLE_AT, function()
-			if token == revealToken then
-				revealResult(won)
-			end
-		end)
+	-- No wash and no word for a watcher: the green/red flood and "YOU WON!" are a verdict on YOUR race,
+	-- and they didn't have one. The card carries the standing, and the Banner already names who took it.
+	if spectated then
+		if wash then
+			wash.Visible = false
+		end
+		if result then
+			result.Visible = false
+		end
+	else
+		revealWash(won)
+		if result then
+			result.Visible = false
+			task.delay(TITLE_AT, function()
+				if token == revealToken then
+					revealResult(won)
+				end
+			end)
+		end
 	end
-	revealCard(mine, token)
+	revealCard(entry, token, spectated)
 
 	UiSound.play(UiSound.OPEN, 0.45)
 	-- The sting is the banner's when a Banner is authored (WinnerShowcaseController plays its own);
 	-- with this design there is none, so the result lands here or nowhere.
-	if won and not (root and root:FindFirstChild("Banner")) then
+	if won and not spectated and not (root and root:FindFirstChild("Banner")) then
 		task.delay(TITLE_AT, function()
-			UiSound.play(UiSound.FANFARE, 0.5)
+			if token == revealToken then -- a Leave click between here and TITLE_AT would fire it into the lobby
+				UiSound.play(UiSound.FANFARE, 0.5)
+			end
 		end)
 	end
 end
@@ -479,11 +532,14 @@ end
 -- buttons in, so nothing asks for a click while the result is still being dealt. Derived from the
 -- same constants the reveal uses, so the two cannot drift.
 function WinStatsController.revealTime(results: { any }?): number
-	local mine = if type(results) == "table" then findMine(results) else nil
-	if not mine then
-		return 0 -- nothing of yours to show: don't hold the buttons back
+	if type(results) ~= "table" then
+		return 0
 	end
-	local counting = (tonumber(mine.coins) or 0) > 0 and voltsRow() ~= nil
+	local entry, spectated = viewEntry(results)
+	if not entry then
+		return 0 -- nothing to show: don't hold the buttons back
+	end
+	local counting = not spectated and voltsEarned(entry) > 0 and voltsRow() ~= nil
 	return CARD_AT + CARD_FADE + (if counting then VOLTS_LEAD + VOLTS_COUNT_TIME else 0) + BUTTONS_BEAT
 end
 
@@ -576,8 +632,8 @@ function WinStatsController:Start()
 		return
 	end
 	suppressOldPanel()
-	Network.OnClientEvent("Scoreboard"):Connect(onScoreboard)
-	Network.OnClientEvent("RoundPhase"):Connect(onRoundPhase)
+	Network.onClient("Scoreboard", onScoreboard)
+	Network.onClient("RoundPhase", onRoundPhase)
 end
 
 return WinStatsController

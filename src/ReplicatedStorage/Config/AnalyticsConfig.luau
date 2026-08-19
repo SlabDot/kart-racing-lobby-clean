@@ -67,6 +67,12 @@ AnalyticsConfig.Funnels = {
 	-- server the player is actually standing in.
 	--
 	-- The cost is that the race-to-lobby drop is a join across two funnels rather than one ladder.
+	-- ONE STEP PER THING THE PLAYER DOES. `Merchant` and `Queue` -- the two arrows GOING UP -- were
+	-- steps here and reported 100.00% for the whole of their life, because neither is a gate: the guide
+	-- raises the merchant arrow in the same tick as `Returned`, and the queue arrow in the same tick as
+	-- `Bought`, so they could never differ from the step before them by a single player. The same trap
+	-- as Tutorial's `AbilityUsed` below, one level worse: those were things the player could skip, these
+	-- were things the SERVER did. The guide's own beats are the only gates it has.
 	LobbyGuide = {
 		kind = "recurring",
 		steps = {
@@ -75,10 +81,8 @@ AnalyticsConfig.Funnels = {
 			-- picks them up on the hub, and a drop between them is a player the race lost on the way
 			-- home (a failed return teleport) rather than one who ignored the arrow.
 			"Returned",
-			"Merchant", -- the arrow to Armin's shelf went up
 			"Bought", -- they bought Mini Mode: they now own something they chose
-			"Queue", -- the arrow to the queue pads went up
-			"Queued", -- they stood on a pad; onboarding has handed off to the game loop
+			"Queued", -- they queued; onboarding has handed off to the game loop
 		},
 	},
 
@@ -208,7 +212,6 @@ AnalyticsConfig.Transaction = table.freeze({
 	SocialReward = "SocialReward",
 	LapReward = "LapReward",
 	OvertimeReward = "OvertimeReward",
-	AbilityHitReward = "AbilityHitReward",
 	GamepassAward = "GamepassAward",
 	ProductPurchase = "ProductPurchase",
 	GamepassPurchase = "GamepassPurchase",
@@ -220,6 +223,17 @@ AnalyticsConfig.Transaction = table.freeze({
 	KartPurchase = "KartPurchase",
 	SkinPurchase = "SkinPurchase",
 	AbilityPurchase = "AbilityPurchase",
+	AdminGrant = "AdminGrant",
+	GuideTopUp = "GuideTopUp",
+})
+
+-- Volts moved by staff or by the lobby guide's safety net. Real ledger flow, but nothing the player
+-- did, so the earn/spend dailies must not count it -- and a quest payout is itself an earn, which
+-- would let an earn quest finish itself and cascade into the next one.
+AnalyticsConfig.UncreditedTransactions = table.freeze({
+	[AnalyticsConfig.Transaction.QuestReward] = true,
+	[AnalyticsConfig.Transaction.AdminGrant] = true,
+	[AnalyticsConfig.Transaction.GuideTopUp] = true,
 })
 
 AnalyticsConfig.CURRENCY_SOFT = "Volts"
@@ -245,6 +259,20 @@ AnalyticsConfig.RewardSource = table.freeze({
 	Gift = "gift", -- handed over by another player, out of their own inventory
 	Duel = "duel", -- a personal kart won off its owner in a 1v1 (KartWager)
 	Innate = "innate", -- a dev's own personal kart, re-granted on every profile load
+	Code = "code", -- redeemed with /code
+	Social = "social", -- the lobby TV's group reward
+})
+
+-- Which SOURCE the non-currency half of a grant is, given the transaction its Volts half was logged
+-- under. Grants.apply runs one table for a product, a wheel, a code and a quest alike, and every
+-- caller already names its transaction -- without this the crate that dropped a skin and the shop
+-- that sold one are the same row on the dashboard.
+AnalyticsConfig.SourceOfTransaction = table.freeze({
+	[AnalyticsConfig.Transaction.CratePayout] = AnalyticsConfig.RewardSource.Crate,
+	[AnalyticsConfig.Transaction.QuestReward] = AnalyticsConfig.RewardSource.Quest,
+	[AnalyticsConfig.Transaction.CodeReward] = AnalyticsConfig.RewardSource.Code,
+	[AnalyticsConfig.Transaction.SocialReward] = AnalyticsConfig.RewardSource.Social,
+	[AnalyticsConfig.Transaction.AdminGrant] = AnalyticsConfig.RewardSource.Admin,
 })
 
 AnalyticsConfig.LevelScope = table.freeze({

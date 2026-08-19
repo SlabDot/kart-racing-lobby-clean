@@ -12,6 +12,10 @@
 export type Tier = {
 	id: string,
 	weight: number,
+	-- Where this tier sits on the 0..1 skill scale the ADAPTIVE roll draws against (see BotConfig.Skill
+	-- and Round/Bots/BotSkill). Not a difficulty multiplier — purely a position, so a player rated 0.7
+	-- meets mostly `solid` karts. `weight` still decides the shape of the draw within reach of it.
+	level: number,
 	-- Fraction of BaseTopSpeed this bot asks for on a straight.
 	pace: number,
 	-- Fraction of the kart's yaw authority it dares spend in a corner. Under 1 = leaves margin and
@@ -33,25 +37,25 @@ local BotConfig = {}
 
 BotConfig.Tiers = {
 	{
-		id = "rookie", weight = 2,
+		id = "rookie", weight = 2, level = 0.10,
 		pace = 0.74, corner = 0.72, steerGain = 1.8, reaction = 0.30,
 		lineOffset = 9, mistakeRate = 0.10,
 		launchDelay = NumberRange.new(0.25, 0.7),
 	},
 	{
-		id = "casual", weight = 3,
+		id = "casual", weight = 3, level = 0.40,
 		pace = 0.86, corner = 0.84, steerGain = 2.2, reaction = 0.22,
 		lineOffset = 6, mistakeRate = 0.05,
 		launchDelay = NumberRange.new(0.12, 0.4),
 	},
 	{
-		id = "solid", weight = 3,
+		id = "solid", weight = 3, level = 0.70,
 		pace = 0.95, corner = 0.93, steerGain = 2.6, reaction = 0.15,
 		lineOffset = 4, mistakeRate = 0.025,
 		launchDelay = NumberRange.new(0.06, 0.22),
 	},
 	{
-		id = "ace", weight = 2,
+		id = "ace", weight = 2, level = 0.95,
 		pace = 1.0, corner = 1.0, steerGain = 3.0, reaction = 0.10,
 		lineOffset = 2.5, mistakeRate = 0.01,
 		launchDelay = NumberRange.new(0.03, 0.12),
@@ -173,7 +177,9 @@ BotConfig.CastStagger = NumberRange.new(0, 7)
 -- ...and within one bot's own rack, slot N waits this much longer than slot N-1. Three abilities that
 -- all come up together are three casts in six seconds and then a quiet minute.
 BotConfig.RackStagger = 3.5
--- A targeted ability is only worth a cast with someone to aim it at. Studs.
+-- A targeted ability is only worth a cast with someone to aim it at. Studs -- and only a CEILING on
+-- how far a bot looks: each ability is then held to its own `Range` (BotDriver's rack), because a bot
+-- names its victim and force-casts, which skips the CanActivate range check a player's cast goes through.
 BotConfig.TargetRange = 260
 
 -- THE BOT RACK. A bot carries THREE abilities, one per role, the way a player does — it used to carry
@@ -430,26 +436,56 @@ BotConfig.Profiles = {
 				abilities = { "NitroBoost", "BalloonBoost", "SlimeThrow" } },
 		},
 	},
-	-- Everything else: a much looser leash. The band exists so a race stays a race, not so the result
-	-- is decided for anyone.
+	-- Everything else. BARELY A LEASH AT ALL, and that is the point: difficulty in an ordinary match
+	-- is chosen BEFORE the lights (BotConfig.Skill picks the tiers you race), so the band no longer has
+	-- to carry it. What is left is a floor under a runaway result -- somebody still in the mirror -- and
+	-- it is tuned so the ease-off is never a thing you can watch happen.
+	--   deadzone   ~350 studs of a 3900 stud lap where the governor does nothing whatsoever
+	--   minForm    0.88, so the most a bot ever gives up is a tenth of its pace. It used to be 0.7,
+	--              which off a 138 base is 41 studs/s missing -- a car braking on the straight.
+	--   slew       half the old rate: the change arrives over ~4s, under the player rather than at them
 	default = {
 		tiers = {},
 		abilities = {},
-		deadzone = 0.05,
-		full = 0.22,
-		fullBehind = 0.12,
-		minForm = 0.7,
-		maxForm = 1.2,
-		slew = 0.25,
+		deadzone = 0.09,
+		full = 0.32,
+		fullBehind = 0.16,
+		minForm = 0.88,
+		maxForm = 1.12,
+		slew = 0.12,
 		allyGap = 0,
 		enemyGap = 0,
 		jitter = 0.03,
-		chaseBonus = 30,
+		-- The chase is the half worth keeping: a bot that has been dropped closing back up is a race,
+		-- and it costs the player nothing they had already won.
+		chaseBonus = 26,
 		chaseAccel = 0.6,
 		bendEvery = 4,
 		roster = {},
 	},
 } :: { [string]: Profile }
+
+-- ADAPTIVE DIFFICULTY. One 0..1 rating per player, kept on the profile and moved by where they
+-- finish (Round/Bots/BotSkill owns the maths). It picks WHO IS ON THE GRID -- the tier roll above is
+-- drawn around it -- and deliberately nothing else: a bot chosen to fit the player drives its own
+-- honest tier all race, which is the difference between a field that suits you and a field that is
+-- reacting to you. The in-race band (Profiles below) stays gentle precisely because this exists.
+BotConfig.Skill = {
+	-- Where a profile with no history starts. Low-middle on purpose: a first race that is too easy
+	-- reads as a tutorial, and one that is too hard is where people leave.
+	Default = 0.40,
+	-- How much one race moves the rating, as a fraction of the gap to that race's result. 0.25 needs
+	-- roughly three races to cross half the scale, so a single bad start is not a demotion.
+	Learn = 0.25,
+	-- Width of the draw around the rating, in the same units as Tier.level. Wide enough that a grid is
+	-- never three copies of one tier; narrow enough that an `ace` does not turn up for a beginner.
+	Spread = 0.30,
+	-- Weight a tier keeps however far it sits from the rating. The reason a good player still meets the
+	-- occasional slower kart: a field where everyone is your speed has no shape to it.
+	Floor = 0.15,
+	Min = 0.05,
+	Max = 1.0,
+}
 
 function BotConfig.profileFor(modeId: string?): Profile
 	local row = if modeId then BotConfig.Profiles[modeId] else nil
@@ -467,9 +503,19 @@ end
 -- predicted kart, theirs on your last pose) and the result read worse than no contact at all.
 BotConfig.BotContact = "off" :: "off" | "players" | "all"
 
-function BotConfig.rollTier(pool: { string }?): Tier
-	-- `pool` restricts which tiers a mode may roll (an empty or nil pool means all of them). A mode
-	-- that wants a narrow field says so once in its profile rather than reweighting the table.
+local function skillWeight(tier: Tier, skill: number?): number
+	if not skill then
+		return 1
+	end
+	local d = (tier.level - skill) / math.max(BotConfig.Skill.Spread, 1e-3)
+	return math.max(math.exp(-d * d), BotConfig.Skill.Floor)
+end
+
+-- `pool` restricts which tiers a mode may roll (an empty or nil pool means all of them). `skill` is
+-- the 0..1 rating of the humans this grid is being built for (BotSkill): the table's own weights are
+-- multiplied by how close each tier sits to it, so a field is drawn AROUND the player rather than off
+-- a fixed curve. nil = the old flat roll, which is what a bot-only sim and the pinned rosters want.
+function BotConfig.rollTier(pool: { string }?, skill: number?): Tier
 	local allowed: { Tier } = {}
 	for _, t in BotConfig.Tiers do
 		if not pool or #pool == 0 or table.find(pool, t.id) then
@@ -481,11 +527,11 @@ function BotConfig.rollTier(pool: { string }?): Tier
 	end
 	local total = 0
 	for _, t in allowed do
-		total += t.weight
+		total += t.weight * skillWeight(t, skill)
 	end
 	local roll = math.random() * total
 	for _, t in allowed do
-		roll -= t.weight
+		roll -= t.weight * skillWeight(t, skill)
 		if roll <= 0 then
 			return t
 		end

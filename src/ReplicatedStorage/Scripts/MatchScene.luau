@@ -22,6 +22,8 @@
 local RunService = game:GetService("RunService")
 local Players = game:GetService("Players")
 
+local MatchLayer = require(script.Parent.MatchLayer)
+
 local MatchScene = {}
 
 local MATCHES_ROOT = "Matches"
@@ -39,6 +41,13 @@ function MatchScene.sceneId(matchId: string?): string
 		return LOBBY_SCENE
 	end
 	return matchId
+end
+
+-- Is this SCENE a real match? Not the same question as MatchLayer.isMatch, which takes a LAYER id:
+-- the lobby layer is "" but its scene is named "Lobby", so isMatch reads the lobby scene as a match
+-- and the spectate scans that filtered on it offered the lobby up as something to watch.
+function MatchScene.isMatchScene(name: string): boolean
+	return name ~= LOBBY_SCENE and MatchLayer.isMatch(name)
 end
 
 local function findRoot(): Instance?

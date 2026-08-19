@@ -7,8 +7,8 @@
 	nothing is cloned or destroyed, and layout/art/copy are the designer's. Widget prototypes that have
 	no row to live on (switch on/off endpoints, dropdown popup) sit in SettingsPanel.Templates.
 	Prefs persist as LocalPlayer attributes (Setting_*, no server API) and drive
-	real effects: audio (MusicController + SFX/Music SoundGroups), video (FPS counter; the lighting
-	rows are LightingController's), camera (CameraFov / CameraShake / KartCamera read their own
+	real effects: audio (MusicController + SFX/Music SoundGroups), video (FPS readout on the left of
+	the topbar; the lighting rows are LightingController's), camera (CameraFov / CameraShake / KartCamera read their own
 	attributes), interface (control hints, stock notifications). Opened by a
 	gear icon on the Roblox topbar (TopbarPlus); closed by Header.Close.
 ]]
@@ -35,9 +35,11 @@ local UiSound = require(SharedUI:WaitForChild("UiSound"))
 local DataController = require(Controllers.DataController)
 local Import = require(SharedUI:WaitForChild("Import"))
 local SlotState = Import("AbilitySlotState")
+local PlayerState = Import("PlayerState")
 local CameraFov = Import("CameraFov")
 local InputMode = Import("InputMode")
 local KartTuning = Import("KartTuning")
+local FpsCap = Import("FpsCap")
 local TouchControls = Import("TouchControls")
 local MusicController = require(Controllers:WaitForChild("Audio"):WaitForChild("MusicController"))
 local SfxBus = require(Controllers:WaitForChild("Audio"):WaitForChild("SfxBus"))
@@ -54,6 +56,12 @@ local GEAR_ICON = "rbxassetid://123740137636907"
 local GEAR_ICON_SCALE = 0.7
 local GEAR_ICON_SIZE = 44 -- stock widget size; larger overlapped neighbouring topbar icons
 local GEAR_ORDER = 2 -- keeps the screen corner; NetInfoController's readout takes 1, to its left
+local GEAR_LEFT_ORDER = 2 -- in-match side; AdminPanel's icon takes 1, to its left
+-- Left-aligned icons order left to right, so a high order parks the readout past Roblox's own chat /
+-- player-list buttons instead of fighting them for the corner.
+local FPS_ORDER = 100
+local FPS_TEXT_SIZE = 14
+local FPS_COLOR = Color3.fromRGB(140, 240, 150)
 -- (The HUD/menu size sliders that used to consume a 0.5..1.5 range are disabled — see applyAll.)
 -- Half, so the slider has room to go UP as well as down. Read in TWO places (the row below and
 -- applyAll's fallback); a mismatch shows up as the panel disagreeing with what you hear.
@@ -92,6 +100,13 @@ local function controlRows(): { any }
 			{ label = "Stick Only", value = "stick" },
 			{ label = "Arrows + Pedals", value = "arrows" },
 		} })
+	-- Where the kart goes when a drift ENDS. The two angles converge either way; this picks which one
+	-- moves, and the pref IS the bias, so the slider's native 0..1 needs no mapping: 0 follows the
+	-- nose, 1 follows the slide line. Deliberately worded without "velocity" on the authored row --
+	-- players read the nose as "where I am going", and the far end of this scale is exactly what got
+	-- reported as the boost firing off at random. Mapped onto Kart_DriftExitBias in applyAll, which
+	-- Tick already reads over the stat default.
+	table.insert(rows, { kind = "slider", inst = "DriftExit", pref = "DriftExit", default = 0 })
 	group("HeaderMovement", "movement")
 	group("HeaderAbilities", "ability")
 	return rows
@@ -119,6 +134,10 @@ local TABS = {
 		{ kind = "dropdown", inst = "Quality", pref = "Quality", default = "high",
 			options = { { label = "Low", value = "low" }, { label = "Medium", value = "medium" }, { label = "High", value = "high" } } },
 		{ kind = "toggle", inst = "FpsCounter", pref = "FpsCounter", default = false },
+		-- Speed depth-of-field. Opt-out (absent means on), and read by Effects/SpeedBlur off the
+		-- attribute itself, so there is nothing to apply here. PerfMode already culls the effect on
+		-- phones independently of this row.
+		{ kind = "toggle", inst = "SpeedBlur", pref = "SpeedBlur", default = true },
 		-- Performance. `default` here is only what an UNSTAMPED attribute would paint; PerfMode stamps
 		-- the real per-device answer (on for phones) before this panel ever opens, so the row shows what
 		-- the game is actually doing. See PerfMode for what the bundle drops.
@@ -190,7 +209,7 @@ local activeTab = 1
 -- In-panel cues (open/close belong to MenuManager) go through Shared/UiSound like every other panel:
 -- it owns the throttle that keeps a dragged slider from stacking into a buzz. Volumes stay low on
 -- purpose -- settings is a place you sit and read.
-local fpsGui: ScreenGui?
+local fpsIcon: any
 local fpsConn: RBXScriptConnection?
 
 local function pathTo(node: Instance?, ...): any
@@ -401,44 +420,40 @@ end
 
 -- ── effects ───────────────────────────────────────────────────────────────
 local function setFpsVisible(on: boolean)
-	if on and not fpsGui then
-		local gui = Instance.new("ScreenGui")
-		gui.Name = "FpsCounter"
-		gui.ResetOnSpawn = false
-		gui.DisplayOrder = 200
-		gui.IgnoreGuiInset = false
-		local label = Instance.new("TextLabel")
-		label.Name = "Fps"
-		label.AnchorPoint = Vector2.new(0, 0)
-		label.Position = UDim2.fromOffset(12, 84)
-		label.Size = UDim2.fromOffset(120, 26)
-		label.BackgroundTransparency = 0.4
-		label.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
-		label.TextColor3 = Color3.fromRGB(140, 240, 150)
-		label.Font = Enum.Font.GothamBold
-		label.TextScaled = true
-		label.Text = "-- FPS"
-		Instance.new("UICorner").Parent = label
-		label.Parent = gui
-		gui.Parent = player:WaitForChild("PlayerGui")
-		fpsGui = gui
+	if on and not fpsIcon then
+		local icon = Icon.new()
+		icon:align("Left")
+		icon:setOrder(FPS_ORDER)
+		icon:setTextSize(FPS_TEXT_SIZE)
+		icon:setLabel("-- FPS")
+		icon:modifyTheme({
+			{ "IconButton", "BackgroundTransparency", 1 },
+			{ "IconOverlay", "BackgroundTransparency", 1 },
+			{ "IconLabel", "TextColor3", FPS_COLOR },
+			{ "IconLabel", "TextTransparency", 0 },
+		})
+		icon:lock() -- a readout, not a button
+		fpsIcon = icon
 	end
-	if fpsGui then
-		fpsGui.Enabled = on
+	if fpsIcon then
+		fpsIcon:setEnabled(on)
 	end
 	if on and not fpsConn then
 		local ema = 60
-		local acc, frames = 0, 0
+		local acc = 0
+		local shown = ""
 		fpsConn = RunService.RenderStepped:Connect(function(dt)
 			ema = ema + ((1 / math.max(dt, 1e-4)) - ema) * 0.1
 			acc += dt
-			frames += 1
-			if acc >= 0.25 and fpsGui then
-				local lbl = fpsGui:FindFirstChild("Fps") :: TextLabel?
-				if lbl then
-					lbl.Text = math.floor(ema + 0.5) .. " FPS"
+			if acc >= 0.25 and fpsIcon then
+				acc = 0
+				local text = math.floor(ema + 0.5) .. " FPS"
+				-- setLabel, not a raw IconLabel.Text write: the widget resizes off the label, so a raw
+				-- write leaves the pill sized for the first reading.
+				if text ~= shown then
+					shown = text
+					fpsIcon:setLabel(text)
 				end
-				acc, frames = 0, 0
 			end
 		end)
 	elseif not on and fpsConn then
@@ -478,7 +493,14 @@ local function applyAll()
 	-- Setting_ReducedMotion straight off the player, so setReduced alone would leave it half-on.
 	UIAnim.setReduced(false)
 	player:SetAttribute(attrKey("ReducedMotion"), nil)
+	-- Unset leaves the knob alone (the stat default stands), matching KartTuning: these attributes are
+	-- also reachable from the console, and stamping a default here would undo a knob set anywhere else.
+	local driftExit = tonumber(player:GetAttribute(attrKey("DriftExit")))
+	if driftExit ~= nil then
+		workspace:SetAttribute("Kart_DriftExitBias", math.clamp(driftExit, 0, 1))
+	end
 	KartTuning.apply()
+	FpsCap.apply()
 end
 
 -- ── widget visuals ──────────────────────────────────────────────────────────
@@ -797,6 +819,12 @@ local function closePopup(instant: boolean?)
 	end)
 end
 
+-- Dropdown list geometry. LIST_EDGE is how close to the panel edge the list may reach before it is
+-- clamped and scrolled instead.
+local LIST_GAP = 4
+local LIST_EDGE = 8
+local LIST_SCROLLBAR = 4
+
 local function openList(row: any, box: GuiObject, setBoxLabel: (string) -> ())
 	closePopup()
 	if not root then
@@ -820,7 +848,10 @@ local function openList(row: any, box: GuiObject, setBoxLabel: (string) -> ())
 	-- the example was never authored -- a missing template must not cost the player the control.
 	local popup = if ddList then ddList:Clone() else Instance.new("Frame")
 	popup.Name = "List"
-	popup.AutomaticSize = Enum.AutomaticSize.Y
+	-- Measured, not AutomaticSize: the list has to be clamped to the panel and told whether it fits,
+	-- and AutomaticSize answers that only after a frame has drawn. Every pill is a known offset height
+	-- (set below), so the content height is arithmetic.
+	popup.AutomaticSize = Enum.AutomaticSize.None
 	popup.ZIndex = 61
 	-- Explicit: the prototype lives in SettingsPanel.Templates hidden (it is parented under a rendering
 	-- Frame, so an unhidden template would draw on top of the panel). The clone inherits that, and
@@ -834,21 +865,69 @@ local function openList(row: any, box: GuiObject, setBoxLabel: (string) -> ())
 	end
 	local rp = root.AbsolutePosition
 	local bp, bs = box.AbsolutePosition, box.AbsoluteSize
-	-- The authored example is centre-anchored (0.5, 0.5) where it sits in the settings list. Cloning it
-	-- inherits that, so the computed position placed the list's MIDDLE under the box and it read as
-	-- floating in the centre of the panel. Top-left anchor: the list hangs off the box's left edge.
-	popup.AnchorPoint = Vector2.new(0, 0)
-	popup.Position = UDim2.fromOffset(bp.X - rp.X, bp.Y - rp.Y + bs.Y + 4)
-	popup.Size = UDim2.fromOffset(bs.X, 0)
-	-- Pills are sized in OFFSET so AutomaticSize.Y can measure them; the authored gap between them is
-	-- Scale, which here would resolve against the height AutomaticSize is still deriving from it. Pin
-	-- it to the content height so the list can't collapse on itself.
+	-- Pills are sized in OFFSET; the authored gap between them is Scale, which here would resolve
+	-- against the height being derived from it. Pin it to the content height so the list can't
+	-- collapse on itself.
 	local pillH = math.max(30, bs.Y)
 	local popupLay = popup:FindFirstChildOfClass("UIListLayout")
 	if popupLay and popupLay.Padding.Scale > 0 then
 		popupLay.Padding = UDim.new(0, math.round(popupLay.Padding.Scale * pillH * #row.options))
 	end
-	for _, o in row.options do
+	local popupPad = popup:FindFirstChildOfClass("UIPadding")
+	local gap = if popupLay then popupLay.Padding.Offset else 0
+	local chrome = if popupPad then popupPad.PaddingTop.Offset + popupPad.PaddingBottom.Offset else 0
+	local contentH = #row.options * pillH + math.max(#row.options - 1, 0) * gap + chrome
+
+	-- Which way to unfold, and how much of the list survives. A long list on a row near the bottom of
+	-- the panel used to hang straight off the screen with no way to reach the options past the edge --
+	-- which is the whole failure: the list is not scrollable by itself, it is a Frame. Drop upward when
+	-- that is where the room is, then clamp to it and scroll whatever is left over.
+	local topInRoot = bp.Y - rp.Y
+	local below = root.AbsoluteSize.Y - (topInRoot + bs.Y + LIST_GAP) - LIST_EDGE
+	local above = topInRoot - LIST_GAP - LIST_EDGE
+	local dropDown = contentH <= below or below >= above
+	local listH = math.max(math.min(contentH, if dropDown then below else above), pillH)
+	-- The authored example is centre-anchored (0.5, 0.5) where it sits in the settings list. Cloning it
+	-- inherits that, so the computed position placed the list's MIDDLE under the box and it read as
+	-- floating in the centre of the panel. Anchored to the edge it hangs from instead.
+	popup.AnchorPoint = Vector2.new(0, if dropDown then 0 else 1)
+	popup.Position = UDim2.fromOffset(
+		bp.X - rp.X,
+		if dropDown then topInRoot + bs.Y + LIST_GAP else topInRoot - LIST_GAP)
+	popup.Size = UDim2.fromOffset(bs.X, listH)
+
+	-- Only when it actually overflows: a list that fits keeps the designer's frame exactly as authored,
+	-- with no scrollbar gutter eating into the pills. The layout and padding MOVE into the scroller --
+	-- left on the popup they would lay the scroller itself out as a list item.
+	local itemParent: Instance = popup
+	local scroll: ScrollingFrame? = nil
+	if listH < contentH then
+		local sf = Instance.new("ScrollingFrame")
+		sf.Name = "Scroll"
+		sf.BackgroundTransparency = 1
+		sf.BorderSizePixel = 0
+		sf.Size = UDim2.fromScale(1, 1)
+		sf.ZIndex = 62
+		sf.ClipsDescendants = true
+		sf.ScrollingDirection = Enum.ScrollingDirection.Y
+		sf.ScrollBarThickness = LIST_SCROLLBAR
+		sf.ScrollBarImageTransparency = 0.4
+		sf.CanvasSize = UDim2.fromOffset(0, contentH)
+		sf.Parent = popup
+		if popupLay then popupLay.Parent = sf end
+		if popupPad then popupPad.Parent = sf end
+		itemParent, scroll = sf, sf
+	end
+
+	local current = player:GetAttribute(attrKey(row.pref))
+	if current == nil then
+		current = row.default
+	end
+	local selected = 0
+	for i, o in row.options do
+		if o.value == current then
+			selected = i
+		end
 		-- The authored Item is a Frame, so it needs a transparent hit button over it -- the same pattern
 		-- every other authored control in this panel uses.
 		local opt: GuiObject
@@ -882,7 +961,7 @@ local function openList(row: any, box: GuiObject, setBoxLabel: (string) -> ())
 			opt, hit = plain, plain
 		end
 		opt.ZIndex = 62
-		opt.Parent = popup
+		opt.Parent = itemParent
 		if ddItem then
 			bindPillHover(opt, hit) -- colour, not scale
 		else
@@ -896,6 +975,14 @@ local function openList(row: any, box: GuiObject, setBoxLabel: (string) -> ())
 			closePopup()
 		end)
 	end
+	-- Open ON the current value rather than at the top: the option you are looking at is the one you
+	-- are most likely changing, and a clamped list can otherwise open with it off-screen.
+	if scroll and selected > 0 then
+		local at = (selected - 1) * (pillH + gap)
+		local sf = scroll :: ScrollingFrame
+		sf.CanvasPosition = Vector2.new(0, math.clamp(at - (listH - pillH) / 2, 0, math.max(contentH - listH, 0)))
+	end
+
 	popup.Parent = layer
 	layer.Parent = root
 	activePopup = layer
@@ -1200,6 +1287,7 @@ end
 -- in the real topbar, which UI's exclusive pass can't reach — so it has to stand down itself.
 local HIDE_GEAR_CONTEXTS = { "showcase" }
 local gearIcon: any = nil
+local gearSide = "Right"
 
 local function syncGear()
 	if not gearIcon then
@@ -1212,6 +1300,14 @@ local function syncGear()
 	gearIcon:setEnabled(not hide)
 	if hide then
 		MenuManager.close("Settings")
+	end
+	-- The match owns the top-right corner (the standings board starts at the top of the screen there),
+	-- so the gear moves to the free left side rather than standing down.
+	local side = if PlayerState.isMatch() then "Left" else "Right"
+	if side ~= gearSide then
+		gearSide = side
+		gearIcon:align(side)
+		gearIcon:setOrder(if side == "Left" then GEAR_LEFT_ORDER else GEAR_ORDER)
 	end
 end
 
@@ -1252,6 +1348,7 @@ local function registerGearButton()
 	bindGearMotion(icon)
 	gearIcon = icon
 	UI.onChanged(syncGear)
+	PlayerState.observe(syncGear) -- entering/leaving a match moves no context, only the zone
 	syncGear()
 end
 

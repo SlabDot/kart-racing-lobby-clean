@@ -4,23 +4,14 @@
 --[[@description:
 	Victory cinematic at the start of PostRace, before the scoreboard card. Driven by the server's
 	WinnerShowcase remote (payload: hero-line anchor CFrame, winner rows, team info). On the event:
-	freezes local kart views (KartController.freezeAll) so the server's anchored poses show; takes the
-	camera Scriptable and HOLDS it on the map's fixed Camera marker; reveals the AUTHORED banner at
-	StarterGui.WinPanel.Banner — Title / Subtitle holders, each a Title + Shadow label pair.
+	freezes local kart views (KartController.freezeAll) so the server's anchored poses show, takes the
+	camera Scriptable and HOLDS it on the map's fixed Camera marker, and sweeps the race's ability FX.
 
-	What the banner LOOKS like is Studio's: font, size, stroke, gradient, placement. Wording and the
-	per-team colour are attributes on the Banner frame, so they are editable there too:
-	  YourTeamTitle "YOUR TEAM WINS" (blue, YourTeamColor) · EnemyTeamTitle "ENEMY TEAM WINS"
-	  (red, EnemyTeamColor) — the
-	  TeamTitleFormat "{TEAM} TEAM WINS" naming is only for a viewer who was in no team (a spectator)
-	  SoloTitleFormat "{NAME} WINS" · SoloSubtitle · NameSeparator
-	  Team1..4Name / Team1..4Color · SoloColor · RiseOffset
-	Delete a colour attribute and the authored colour stands. A missing banner only disables the
-	banner — the camera move and the kart freeze still run.
+	No headline of its own: the win is spelled out by the VICTORY / DEFEAT race banner a beat earlier
+	and then by the WinStats card, and a third wording over the podium was never authored.
 
-	Audio is this section's: a finish sting on every showcase, plus a fanfare layered on it when the
-	local player is among the winners. `payload.uiOnly` (the /testwin dev command) draws the banner
-	only — no camera claim, no kart freeze, no ability sweep.
+	Audio is this section's: ONE finish sting on every showcase. `payload.uiOnly` (the /testwin dev
+	command) plays it where the player stands -- no camera claim, no kart freeze, no ability sweep.
 ]]
 
 local Players = game:GetService("Players")
@@ -37,8 +28,6 @@ local SharedControllers = script.Parent.Parent:WaitForChild("Shared")
 local CameraKit = require(SharedControllers:WaitForChild("CameraKit"))
 local ScreenFade = require(SharedControllers:WaitForChild("ScreenFade"))
 local Transitions = require(SharedControllers:WaitForChild("Transitions"))
-local UI = require(SharedControllers:WaitForChild("UI"))
-local UIAnim = require(SharedControllers:WaitForChild("UIAnim"))
 local UiSound = require(SharedControllers:WaitForChild("UiSound"))
 
 local CAMERA_BIND = "WinnerShowcaseCam"
@@ -50,19 +39,10 @@ local FALLBACK_HEIGHT = 12 -- fallback shot: camera height above the anchor
 
 local LATE_SWEEP = 0.5 -- second ability sweep, for an effect broadcast on the last racing frame
 
-local RISE_DEFAULT = 46
-local SUB_DELAY = 0.12
-local FADE_OUT = 0.45
-
--- The sting lands with the title on every showcase; the fanfare is layered on top only when the
--- local player is one of the winners, so watching someone else win doesn't sound like your own.
--- It is delayed a frame rather than fired alongside: UiSound throttles same-instant cues.
+-- One sting per showcase, for every viewer. It is the PODIUM's cue, not a win cue: the winner's own
+-- payoff is the VICTORY banner's sting a beat earlier, and layering a second one here stacked three
+-- celebration clips over the same three seconds.
 local STING, STING_VOL = "Finish", 0.55
-local FANFARE, FANFARE_VOL, FANFARE_DELAY = "Summon Rarity 4", 0.5, 0.06
-local TITLE_TILT = 2.5 -- degrees the title comes in off-square
--- The result, not the side: blue you won, red you lost, whichever team you were put on.
-local YOUR_TEAM_COLOR = Color3.fromRGB(64, 156, 255)
-local ENEMY_TEAM_COLOR = Color3.fromRGB(255, 62, 62)
 
 local WinnerShowcaseController = {}
 
@@ -73,44 +53,6 @@ local generation = 0
 local cameraBound = false
 local showing = false
 local heldScene = false -- true once we own the camera + frozen karts; a UI-only payload never does
-
-local banner: Frame? = nil
-local titleHolder: Frame? = nil
-local subHolder: Frame? = nil
-
-local function attrString(name: string, default: string): string
-	local v = if banner then banner:GetAttribute(name) else nil
-	return if type(v) == "string" and v ~= "" then v else default
-end
-
-local function attrColor(name: string): Color3?
-	local v = if banner then banner:GetAttribute(name) else nil
-	return if typeof(v) == "Color3" then v else nil
-end
-
--- Authored widgets ship their text as a Title + Shadow pair; both carry the same string.
-local function setPair(holder: Frame?, text: string)
-	if not holder then
-		return
-	end
-	for _, name in { "Title", "Shadow" } do
-		local label = holder:FindFirstChild(name)
-		if label and label:IsA("TextLabel") then
-			label.Text = text
-		end
-	end
-end
-
--- Tint only the front label; the Shadow keeps whatever it was authored as.
-local function paint(holder: Frame?, color: Color3?)
-	if not (holder and color) then
-		return
-	end
-	local label = (holder :: Frame):FindFirstChild("Title")
-	if label and label:IsA("TextLabel") then
-		label.TextColor3 = color
-	end
-end
 
 -- Static shot: sit the camera on the authored Camera marker (payload.cameraCFrame) and HOLD it there
 -- every frame so nothing steals it. No orbit, no drift — one fixed angle the map author framed. If a
@@ -178,114 +120,6 @@ local function sweepLocal()
 	AbilitySweep.purge(if typeof(view) == "string" then view else nil)
 end
 
-local function teamName(teamId: any): string
-	local n = tonumber(teamId)
-	local authored = if n then attrString(`Team{n}Name`, "") else ""
-	return if authored ~= "" then authored else `TEAM {tostring(teamId or "?")}`
-end
-
-local function localWon(payload: any): boolean
-	for _, w in payload.winners or {} do
-		if tonumber(w.userId) == player.UserId then
-			return true
-		end
-	end
-	return false
-end
-
--- A team result is read from where the viewer sat, not by its colour: "YOUR TEAM" / "ENEMY TEAM" is
--- the only phrasing that means anything to the player who just raced. `payload.teams` is the whole
--- roster (the showcase is ONE broadcast, so the side has to be worked out per client). nil = we
--- weren't in it -- a spectator has no team, and the authored TEAM name is the honest answer there.
-local function teamStance(payload: any): string?
-	if localWon(payload) then
-		return "yours"
-	end
-	local roster = payload.teams
-	local mine = if type(roster) == "table" then roster[tostring(player.UserId)] else nil
-	if mine == nil then
-		return nil
-	end
-	return if tostring(mine) == tostring(payload.teamId) then "yours" else "enemy"
-end
-
--- Title / subtitle / tint from the payload, spelled with the authored formats.
-local function bannerText(payload: any): (string, string, Color3?)
-	local winners = payload.winners or {}
-	local names = {}
-	for _, w in winners do
-		table.insert(names, tostring(w.name))
-	end
-	if payload.isTeam then
-		local n = tonumber(payload.teamId)
-		local color = (if n then attrColor(`Team{n}Color`) else nil) or attrColor("SoloColor")
-		local stance = teamStance(payload)
-		local title
-		if stance == "yours" then
-			title = attrString("YourTeamTitle", "YOUR TEAM WINS")
-			color = attrColor("YourTeamColor") or YOUR_TEAM_COLOR
-		elseif stance == "enemy" then
-			title = attrString("EnemyTeamTitle", "ENEMY TEAM WINS")
-			color = attrColor("EnemyTeamColor") or ENEMY_TEAM_COLOR
-		else
-			local team = teamName(payload.teamId)
-			title = (attrString("TeamTitleFormat", "{TEAM} TEAM WINS"):gsub("{TEAM}", function()
-				return team
-			end))
-		end
-		return title, table.concat(names, attrString("NameSeparator", "   ·   ")), color
-	end
-	local who = names[1] or "WINNER"
-	local title = attrString("SoloTitleFormat", "{NAME} WINS"):gsub("{NAME}", function()
-		return who
-	end)
-	return title, attrString("SoloSubtitle", "VICTORY"), attrColor("SoloColor")
-end
-
-local function hideBanner()
-	local b = banner
-	if not b then
-		return
-	end
-	UIAnim.fadeTree(b, 1, FADE_OUT, function()
-		if not showing then
-			b.Visible = false
-		end
-	end)
-end
-
--- Slide the title up into its authored home, subtitle a beat behind it.
-local function showBanner(payload: any)
-	local b = banner
-	if not b then
-		return
-	end
-	local title, sub, color = bannerText(payload)
-	setPair(titleHolder, title)
-	setPair(subHolder, sub)
-	paint(titleHolder, color)
-
-	local rise = b:GetAttribute("RiseOffset")
-	local offset = Vector2.new(0, if type(rise) == "number" then rise else RISE_DEFAULT)
-	b.Visible = true
-	UIAnim.fadeTree(b, 0, 0)
-	-- The title swings square as it lands. Rotation, not scale: the labels are TextScaled under an
-	-- authored UITextSizeConstraint, and a UIScale above them resizes the TEXT.
-	if titleHolder then
-		UIAnim.slideIn(titleHolder, offset, { rotate = TITLE_TILT })
-	end
-	if subHolder then
-		UIAnim.slideIn(subHolder, offset, { delay = SUB_DELAY })
-	end
-
-	UiSound.play(STING, STING_VOL)
-	if localWon(payload) then
-		task.delay(FANFARE_DELAY, function()
-			UiSound.play(FANFARE, FANFARE_VOL)
-		end)
-	end
-end
-
 local function awayFromMatch(): boolean
 	for _, attr in { MatchLayer.KART_ATTR, MatchLayer.VIEW_ATTR } do
 		local v = player:GetAttribute(attr)
@@ -332,7 +166,6 @@ end
 local function teardown(cover: boolean?)
 	showing = false
 	releaseScene(cover == true)
-	hideBanner()
 end
 
 local function onWinnerShowcase(payload: any)
@@ -345,8 +178,8 @@ local function onWinnerShowcase(payload: any)
 	teardown()
 
 	showing = true
-	-- `uiOnly` is the dev test payload (/testwin): draw the screen over wherever the player is standing
-	-- without claiming the camera or freezing kart views, so it can be run in the lobby.
+	-- `uiOnly` is the dev test payload (/testwin): run the cue wherever the player is standing without
+	-- claiming the camera or freezing kart views, so it can be tested in the lobby.
 	local uiOnly = payload.uiOnly == true
 	heldScene = not uiOnly
 	if heldScene then
@@ -367,58 +200,29 @@ local function onWinnerShowcase(payload: any)
 		end)
 	end
 
-	local duration = if type(payload.duration) == "number" then payload.duration else 6
-
 	if heldScene then
 		startShot(payload)
 	end
-	showBanner(payload)
+	UiSound.play(STING, STING_VOL)
 
-	-- The banner leaves before the shot does, so the podium reads clean for the last beat.
-	task.delay(math.max(0, duration - FADE_OUT), function()
-		if myGen == generation and showing then
-			hideBanner()
-		end
-	end)
-
-	-- `duration` times the BANNER only; the shot itself is held until the match actually ends (the
-	-- RoundPhase handler below, Rematch/Leave, or the zone exit). Releasing it on this timer instead
-	-- dropped the camera back onto the player's own kart for the rest of PostRace — ten seconds of
-	-- sitting in the arena behind the stat cards before the pivot to the lobby.
+	-- The shot is held until the match actually ends (the RoundPhase handler below, Rematch/Leave, or
+	-- the zone exit). Dropping it on the payload's own `duration` instead put the camera back on the
+	-- player's kart for the rest of PostRace -- ten seconds of sitting in the arena behind the stat cards.
 end
 
 -- Same contract as WinStatsController.dismiss: RematchBarController closes the end screen off the
--- Rematch / Leave click, which beats the phase packet. Fades the banner and hands the camera back.
+-- Rematch / Leave click, which beats the phase packet. Ends the shot and hands the camera back.
 function WinnerShowcaseController.dismiss()
 	if showing then
 		teardown(true)
 	end
 end
 
-function WinnerShowcaseController:Init()
-	local root = UI.wait("WinPanel", 10)
-	local found = if root then root:FindFirstChild("Banner") else nil
-	if found and found:IsA("Frame") then
-		local frame = found :: Frame
-		banner = frame
-		frame.Visible = false -- layering is the section's ZIndex inside WinPanel, not a DisplayOrder
-		-- A WinPanel section is a unit an exclusive context blanks and hands back; claimed so the restore
-		-- can't put a finished cinematic's banner back on screen (see UI.own).
-		UI.own(frame, function()
-			return showing
-		end)
-		titleHolder = frame:FindFirstChild("Title") :: Frame?
-		subHolder = frame:FindFirstChild("Subtitle") :: Frame?
-	else
-		warn("[WinnerShowcase] WinPanel.Banner missing; victory banner disabled")
-	end
-end
-
 function WinnerShowcaseController:Start()
-	Network.OnClientEvent("WinnerShowcase"):Connect(onWinnerShowcase)
-	-- Release on the actual match-end, not just our own `duration` timer: once the match leaves PostRace
+	Network.onClient("WinnerShowcase", onWinnerShowcase)
+	-- Release on the actual match-end: once the match leaves PostRace
 	-- (-> Intermission/lobby) the camera bind + freeze must drop or the view stays stranded on the podium.
-	Network.OnClientEvent("RoundPhase"):Connect(function(payload)
+	Network.onClient("RoundPhase", function(payload)
 		if type(payload) == "table" and payload.phase ~= Enums.Phase.PostRace then
 			teardown(true)
 		end
@@ -435,7 +239,7 @@ function WinnerShowcaseController:Start()
 		end,
 		audit = function()
 			if showing or cameraBound then
-				return "victory cinematic still running (camera bind / frozen karts / banner)"
+				return "victory cinematic still running (camera bind / frozen karts)"
 			end
 			return nil
 		end,

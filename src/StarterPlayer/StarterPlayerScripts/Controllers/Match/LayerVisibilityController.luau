@@ -1,13 +1,16 @@
 --@title: LayerVisibilityController
 --[[@description:
-	Client half of match instancing ("layers"): hides karts that belong to a different layer
-	than the one the local player is viewing (their own match, or a spectated one). Uses
-	`LocalTransparencyModifier` — a client-only knob that never replicates and is never
-	overwritten by the server's real Transparency — plus toggling other-layer nametags. The
-	local player's OWN kart is left alone (KartController manages its view). Collision/abilities/
-	VFX scoping live elsewhere; this is purely "what you see". See MatchLayer.
+	Client half of match instancing ("layers"): hides karts, player avatars and bot riders that belong
+	to a different layer than the one the local player is viewing (their own match, or a spectated
+	one) — both the racers you have no business seeing from the lobby and, from inside a race, the
+	lobby itself. Two matches sharing one arena is the case that makes all three visible at once.
+	Uses `LocalTransparencyModifier` — a client-only knob that never replicates and is never
+	overwritten by the server's real Transparency — plus toggling other-layer nametags. The local
+	player's OWN kart is left alone (KartController manages its view). Collision/abilities/VFX scoping live elsewhere; this is purely "what you
+	see". See MatchLayer.
 ]]
 
+local CollectionService = game:GetService("CollectionService")
 local Players = game:GetService("Players")
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -21,34 +24,40 @@ local OWNER_ATTR = "OwnerUserId"
 -- Server flag (PodiumShowcase) marking a kart out of the victory shot: hidden regardless of layer, and
 -- overrides the "leave the local player's own kart alone" rule (a losing local player is hidden too).
 local SHOWCASE_HIDDEN_ATTR = "ShowcaseHidden"
+-- MatchLaunch's "this party is on its way to a reserved server" flag. Their bodies keep standing here
+-- for the whole reserve + teleport round-trip.
+local TELEPORT_ATTR = "TeleportPending"
+-- Layer-scoped rigs: bot/dummy drivers (DummyRider) sit in the scene's Riders folder, NOT inside the
+-- kart — the kart build pass would weld their limbs rigid — so hiding a kart does nothing for the body
+-- in it. LAYER_RIG_TAG covers the rest (the flag marshal each match gets on a shared arena): every one
+-- of them stands in the world carrying a MatchId with no kart to inherit scoping from.
+local RIG_TAGS = { "TrainingDummyRider", MatchLayer.LAYER_RIG_TAG }
 
 local kartConns: { [Instance]: { RBXScriptConnection } } = {}
+local riderConns: { [Instance]: { RBXScriptConnection } } = {}
+local charConns: { [Player]: { RBXScriptConnection } } = {}
+local bodyConns: { [Player]: RBXScriptConnection } = {}
 -- Remember the intended state of suppressed effects/sounds so re-showing restores it, instead of
 -- force-enabling an emitter meant to be off / un-muting an idle sound. Weak keys = auto-collected.
 local effectStash: { [Instance]: boolean } = (setmetatable({}, { __mode = "k" }) :: any)
 local decalStash: { [Instance]: number } = (setmetatable({}, { __mode = "k" }) :: any)
 local soundStash: { [Instance]: number } = (setmetatable({}, { __mode = "k" }) :: any)
+local nameStash: { [Instance]: Enum.HumanoidDisplayDistanceType } = (setmetatable({}, { __mode = "k" }) :: any)
 
 -- These render independently of a BasePart's LocalTransparencyModifier (which only dims BaseParts),
 -- so a hidden cross-layer kart would still show drift smoke / boost trails / glow / a livery decal /
 -- a nameplate / a highlight outline. `Enabled`-driven ones (toggle Enabled); Decal/Texture carry
--- their own Transparency (handled separately).
+-- their own Transparency (handled separately), and the Humanoid nameplate is not an instance at all
+-- (see the Humanoid branch in setHidden).
 local function isEnabledEffect(d: Instance): boolean
 	return d:IsA("ParticleEmitter") or d:IsA("Trail") or d:IsA("Beam")
 		or d:IsA("Smoke") or d:IsA("Fire") or d:IsA("Sparkles") or d:IsA("Light")
 		or d:IsA("BillboardGui") or d:IsA("SurfaceGui") or d:IsA("Highlight")
 end
 
-local function applyKart(kart: Instance)
-	local showcaseHidden = kart:GetAttribute(SHOWCASE_HIDDEN_ATTR) == true
-	-- Never touch the local player's own kart (KartController owns its view) — UNLESS the victory showcase
-	-- has flagged it hidden, in which case a losing local player's kart is dimmed out of the shot too.
-	if not showcaseHidden and kart:GetAttribute(OWNER_ATTR) == player.UserId then
-		return
-	end
-	local hidden = showcaseHidden or not MatchLayer.shares(MatchLayer.kartLayer(kart), MatchLayer.viewLayer(player))
+local function setHidden(model: Instance, hidden: boolean)
 	local mod = if hidden then 1 else 0
-	for _, d in kart:GetDescendants() do
+	for _, d in model:GetDescendants() do
 		if d:IsA("BasePart") then
 			d.LocalTransparencyModifier = mod
 		elseif isEnabledEffect(d) then
@@ -86,7 +95,70 @@ local function applyKart(kart: Instance)
 				snd.Volume = soundStash[d]
 				soundStash[d] = nil
 			end
+		elseif d:IsA("Humanoid") then
+			-- The name over a character is drawn by the engine off DisplayDistanceType, not by any
+			-- instance the loop above can dim -- and it draws THROUGH the map. A lobby body hidden from
+			-- inside a race left its username hanging over the start grid.
+			local hum = d :: Humanoid
+			if hidden then
+				if nameStash[d] == nil then
+					nameStash[d] = hum.DisplayDistanceType
+				end
+				hum.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None
+			elseif nameStash[d] ~= nil then
+				hum.DisplayDistanceType = nameStash[d]
+				nameStash[d] = nil
+			end
 		end
+	end
+end
+
+-- Racing wins over spectating, the order MatchStreaming resolves in too: our own match is the layer
+-- we are in whatever a stale (or not-yet-written) ViewMatchId says, and hiding our own grid over that
+-- gap would be the worst failure available.
+local function viewLayer(): string
+	local own = MatchLayer.kartLayer(player)
+	return if own ~= "" then own else MatchLayer.viewLayer(player)
+end
+
+-- Exact the moment EITHER side is in a match, which is stricter than MatchLayer.shares(): shares()
+-- calls a free-roam layer ("" lobby, or training) visible to everyone, which is right between two
+-- people standing in the lobby and wrong from inside a race — an arena sits close enough to the lobby
+-- for its crowd to read straight through the map onto the starting grid.
+local function perceives(layer: string): boolean
+	local view = viewLayer()
+	return layer == view or not (MatchLayer.isMatch(layer) or MatchLayer.isMatch(view))
+end
+
+local function applyKart(kart: Instance)
+	local showcaseHidden = kart:GetAttribute(SHOWCASE_HIDDEN_ATTR) == true
+	-- Never touch the local player's own kart (KartController owns its view) — UNLESS the victory showcase
+	-- has flagged it hidden, in which case a losing local player's kart is dimmed out of the shot too.
+	if not showcaseHidden and kart:GetAttribute(OWNER_ATTR) == player.UserId then
+		return
+	end
+	setHidden(kart, showcaseHidden or not perceives(MatchLayer.kartLayer(kart)))
+end
+
+-- A player who has been handed to a match is GONE from the lobby, whatever their body is still doing.
+-- It stands on the queue pad for the whole vote + arena load before the grid mounts it (and for the
+-- reserve + teleport round-trip on a match server), which reads to everyone else as a launch that
+-- didn't happen.
+--
+-- Same-match members still see each other — that is the driver sitting in the kart once the grid is
+-- up. Our OWN body is exempt: it keeps standing in the lobby while we spectate, and CameraKit owns
+-- its fade.
+local function characterHidden(p: Player): boolean
+	if p:GetAttribute(TELEPORT_ATTR) == true then
+		return true
+	end
+	return p ~= player and not perceives(MatchLayer.kartLayer(p))
+end
+
+local function applyCharacter(p: Player)
+	local character = p.Character
+	if character then
+		setHidden(character, characterHidden(p))
 	end
 end
 
@@ -108,6 +180,32 @@ local function trackKart(kart: Instance)
 	applyKart(kart)
 end
 
+local function applyRider(rig: Instance)
+	setHidden(rig, not perceives(MatchLayer.kartLayer(rig)))
+end
+
+local function trackRider(rig: Instance)
+	if riderConns[rig] then
+		return
+	end
+	riderConns[rig] = {
+		rig.DescendantAdded:Connect(function()
+			applyRider(rig)
+		end),
+		rig:GetAttributeChangedSignal(MatchLayer.KART_ATTR):Connect(function()
+			applyRider(rig)
+		end),
+	}
+	applyRider(rig)
+end
+
+local function untrackRider(rig: Instance)
+	for _, c in riderConns[rig] or {} do
+		c:Disconnect()
+	end
+	riderConns[rig] = nil
+end
+
 local function untrackKart(kart: Instance)
 	local conns = kartConns[kart]
 	if conns then
@@ -118,9 +216,59 @@ local function untrackKart(kart: Instance)
 	end
 end
 
+local function bindCharacter(p: Player, character: Model)
+	local old = bodyConns[p]
+	if old then
+		old:Disconnect()
+	end
+	-- Accessories and the face arrive over the frames after the character does, so a body hidden on
+	-- arrival grows a floating hat otherwise. Only re-walked while hidden — a visible character's new
+	-- parts already carry the modifier we would write.
+	bodyConns[p] = character.DescendantAdded:Connect(function()
+		if characterHidden(p) then
+			applyCharacter(p)
+		end
+	end)
+	applyCharacter(p)
+end
+
+local function trackPlayer(p: Player)
+	local conns = {}
+	for _, attr in { MatchLayer.KART_ATTR, TELEPORT_ATTR } do
+		table.insert(conns, p:GetAttributeChangedSignal(attr):Connect(function()
+			applyCharacter(p)
+		end))
+	end
+	table.insert(conns, p.CharacterAdded:Connect(function(character)
+		bindCharacter(p, character)
+	end))
+	charConns[p] = conns
+	if p.Character then
+		bindCharacter(p, p.Character)
+	end
+end
+
+local function untrackPlayer(p: Player)
+	for _, c in charConns[p] or {} do
+		c:Disconnect()
+	end
+	charConns[p] = nil
+	local body = bodyConns[p]
+	if body then
+		body:Disconnect()
+		bodyConns[p] = nil
+	end
+end
+
 local function applyAll()
 	for _, kart in MatchScene.eachKart() do
 		applyKart(kart)
+	end
+	for _, p in Players:GetPlayers() do
+		applyCharacter(p)
+	end
+	for rig in riderConns do
+		applyRider(rig)
 	end
 end
 
@@ -130,9 +278,26 @@ function LayerVisibilityController:Start()
 	-- Karts live in per-match scenes (MatchScene); track them all (present + future matches).
 	MatchScene.observeKarts(trackKart, untrackKart)
 
+	for _, tag in RIG_TAGS do
+		for _, rig in CollectionService:GetTagged(tag) do
+			trackRider(rig)
+		end
+		CollectionService:GetInstanceAddedSignal(tag):Connect(trackRider)
+		CollectionService:GetInstanceRemovedSignal(tag):Connect(untrackRider)
+	end
+
+	for _, p in Players:GetPlayers() do
+		trackPlayer(p)
+	end
+	Players.PlayerAdded:Connect(trackPlayer)
+	Players.PlayerRemoving:Connect(untrackPlayer)
+
 	-- Switching the layer you're viewing (entering a match / changing spectate target)
-	-- re-evaluates every kart.
-	player:GetAttributeChangedSignal(MatchLayer.VIEW_ATTR):Connect(applyAll)
+	-- re-evaluates every kart and every body still standing in the lobby. Our own MatchId counts as a
+	-- view change too — it is what viewLayer() answers with while we race.
+	for _, attr in { MatchLayer.VIEW_ATTR, MatchLayer.KART_ATTR } do
+		player:GetAttributeChangedSignal(attr):Connect(applyAll)
+	end
 end
 
 return LayerVisibilityController

@@ -524,23 +524,13 @@ end
 function RaceBannerController:Init() end
 
 function RaceBannerController:Start()
-	-- Bound BEFORE the art, and one thread each: OnClientEvent WaitForChilds a server-created
-	-- remote, so connecting two in a row means the second never happens until the first exists.
 	-- Ahead of the art because these are the race's beats, not the banner's — with the connections
 	-- downstream of a missing SharedUI.RaceBanner, a place without that frame lost the screen wash
 	-- and the lap cue along with the word. play() no-ops its art half on its own.
-	task.spawn(function()
-		Network.OnClientEvent("RaceOvertime"):Connect(onOvertime)
-	end)
-	task.spawn(function()
-		Network.OnClientEvent("ShowBanner"):Connect(onShowBanner)
-	end)
-	task.spawn(function()
-		Network.OnClientEvent("LapUpdated"):Connect(onLapUpdated)
-	end)
-	task.spawn(function()
-		Network.OnClientEvent("RoundPhase"):Connect(hide)
-	end)
+	Network.onClient("RaceOvertime", onOvertime)
+	Network.onClient("ShowBanner", onShowBanner)
+	Network.onClient("LapUpdated", onLapUpdated)
+	Network.onClient("RoundPhase", hide)
 
 	task.spawn(function()
 		root = UI.wait("RaceBanner", 15) :: GuiObject?

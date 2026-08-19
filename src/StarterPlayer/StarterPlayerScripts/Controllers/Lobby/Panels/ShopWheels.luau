@@ -36,6 +36,8 @@ local PrizeModel = require(Controllers:WaitForChild("Rewards"):WaitForChild("Pri
 local Garage = Controllers:WaitForChild("Lobby"):WaitForChild("Garage")
 local SprayPreview = require(Garage:WaitForChild("SprayPreview"))
 local ShopAudio = require(script.Parent:WaitForChild("ShopAudio"))
+local ShopGift = require(script.Parent:WaitForChild("ShopGift"))
+local ChancesController = require(script.Parent:WaitForChild("ChancesController"))
 
 local ShopWheels = {}
 
@@ -113,6 +115,9 @@ local BUY_MOTION = { hover = 1.03, press = 0.96, wobble = 0 }
 -- Chip motion: the ramp behind the price drifts, and nothing touches the price itself. Staggered by
 -- tier so the row lights left to right instead of flashing as one bar.
 local CHIP_SHINE = { amount = 0.1, period = 4.8 }
+-- The "?" is a lone round chip with nothing under it to shove, so it can move more than the buy row
+-- does: it has to read as pressable on a card where everything else is a price.
+local INFO_MOTION = { hover = 1.12, press = 0.9, wobble = 6 }
 -- The top tier's halo BREATHES rather than pumping: it is a hint about which chip is the value pick,
 -- and at 1.05 on a two-second cycle it was the busiest thing on a card that already floats its wheel.
 local TOP_TIER_PULSE, TOP_TIER_PERIOD = 1.02, 3.4
@@ -638,9 +643,13 @@ local function paintPrices()
 	-- its own. The shelf stays on the page: it is what the wheels ARE, and pulling it would leave the
 	-- rail with a tab pointing at nothing.
 	local restricted = PolicyConfig.restricted(Players.LocalPlayer)
+	-- Gift mode reads as a THIRD restriction here rather than as a mode of its own: the Volts tiers stop
+	-- being things you can buy, and a card left with none wears the same Unavailable overlay a card with
+	-- no live price does. The Basic Wheel has no Robux tier at all, so that is where it lands.
+	local gifting = ShopGift.active()
 	for _, slot in slots do
 		local cost = ItemShopConfig.costOf(slot.crateId)
-		local sellable = not restricted and cost ~= nil
+		local sellable = not restricted and not gifting and cost ~= nil
 		for _, tier in slot.buttons do
 			local price = if tier.product then robuxFor(tier.product) else nil
 			if restricted then
@@ -651,7 +660,7 @@ local function paintPrices()
 				tier.chip.Visible = price ~= nil
 				sellable = sellable or price ~= nil
 			else
-				tier.chip.Visible = true -- put the Volts chip back when the restriction lifts
+				tier.chip.Visible = not gifting -- put the Volts chip back when the restriction lifts
 			end
 			-- The chip says PRICE and quantity in two authored slots, not one "BUY 3 ⚡900" string: the
 			-- number you are deciding on is the price, and a count welded to the front of it is what made
@@ -878,6 +887,20 @@ function ShopWheels.bind(section: GuiObject)
 			unavailable = if unavailable and unavailable:IsA("GuiObject") then unavailable else nil,
 		}
 
+		-- The "?": what is actually IN this wheel, told in the ONE place that already tells it -- the
+		-- Chances modal the backpack's View opens. Live whatever the card's buy row says, including
+		-- gift mode and the Unavailable overlay: the odds are information, not an offer.
+		local info = card:FindFirstChild("InfoButton")
+		if info and info:IsA("GuiButton") then
+			UIAnim.bindButton(info :: GuiButton, INFO_MOTION)
+			;(info :: GuiButton).Activated:Connect(function()
+				UiSound.play(UiSound.TICK, 0.45, 1.6)
+				ChancesController.Open(crateId)
+			end)
+		else
+			warn(`[ShopWheels] {card:GetFullName()} has no InfoButton; its drop odds can't be opened`)
+		end
+
 		local buttons = card:FindFirstChild("Buttons")
 		local tiers = BULK_TIERS[crateId] or DEFAULT_TIERS
 		for tierIndex, chip in (if buttons then (rankedTiles(buttons)) else {}) do
@@ -922,6 +945,16 @@ function ShopWheels.bind(section: GuiObject)
 					UIAnim.punch(slot.wheel, 1.12)
 				end
 				UiSound.play(UiSound.TICK, 0.45, 1.6)
+				local giftTo = ShopGift.to()
+				if giftTo then
+					-- Robux tiers only in gift mode, and the shelf has already hidden the rest: a Volts
+					-- chip pressed in the frame before that paint lands must not fall through to a buy.
+					if product then
+						Telemetry.step("Purchase", "ItemViewed", { itemId = product })
+						Monetization:GiftProduct(giftTo.userId, product)
+					end
+					return
+				end
 				if product then
 					Telemetry.step("Purchase", "ItemViewed", { itemId = product })
 					Monetization:PromptProduct(product)

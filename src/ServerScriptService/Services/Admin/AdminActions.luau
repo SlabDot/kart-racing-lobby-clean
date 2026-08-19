@@ -40,6 +40,7 @@
 	    op, team = <string>, 1|2,              -- action=="football" (see footballOp)
 	    op, forceWinner = <string>, <bool>?,   -- action=="round"    (see roundOp; winner = target)
 	    mode     = "day"|"night"|"auto",       -- action=="lighting" (server-wide; ignores target)
+	    op, userId                             -- action=="spectate" (tutorial/any/stop/player; see below)
 	    text, amount                           -- action=="kick"/"ban" (reason, ban days; 0 = forever)
 	    text                                   -- action=="unban" (username or UserId; ignores target)
 	  }
@@ -849,6 +850,32 @@ local function dispatch(player: Player, payload: any): (string, boolean?)
 		-- Server-wide, so it ignores target/intensity entirely.
 		local ok, summary = AdminActions.setLobbyLighting(tostring(payload.mode))
 		return summary, ok
+	elseif action == "spectate" then
+		-- Watching costs the watched player nothing, so this is the one panel action that ignores the
+		-- target rail entirely: `userId` names who to follow, because a roster row means the person on
+		-- the row rather than whoever is highlighted on the right.
+		local Spectate = Import("SpectateService")
+		local op = tostring(payload.op)
+		if op == "stop" then
+			Spectate.stopWatching(player)
+			return "stopped watching", true
+		elseif op == "player" then
+			if type(payload.userId) ~= "number" then return "no player on that row", false end
+			local victim = Players:GetPlayerByUserId(payload.userId)
+			if not victim then return "that player left", false end
+			-- followPlayer, not watchPlayer: a roster row is mostly someone standing in the lobby, and
+			-- "not in a match" is not a useful answer to a click that named a person.
+			local ok, why = Spectate.followPlayer(player, victim)
+			return why, ok
+		elseif op == "tutorial" or op == "any" then
+			local id = Spectate.setFilter(player, if op == "tutorial" then "tutorial" else nil)
+			local layer = Spectate.watchFirst(player)
+			if layer then
+				return string.format("watching %s (%s)", layer, id or "every match"), true
+			end
+			return string.format("nothing live%s", if id then " in " .. id else ""), false
+		end
+		return "unknown spectate op", false
 	elseif action == "gift" then
 		return AdminGifts.request(payload, resolveTargets(payload.target))
 	elseif action == "football" then

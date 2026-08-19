@@ -545,7 +545,7 @@ function KartHUD.attach(state: any, stats: any): Handle
 		end
 	end
 	live = { refresh = refresh }
-	local phaseConn = Network.OnClientEvent("RoundPhase"):Connect(function(payload)
+	local phaseConn = Network.onClient("RoundPhase", function(payload)
 		if type(payload) == "table" then
 			phase = payload.phase
 		end

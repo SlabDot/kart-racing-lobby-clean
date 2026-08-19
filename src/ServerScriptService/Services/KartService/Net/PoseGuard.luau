@@ -58,6 +58,8 @@ local CORRECTIONS_BEFORE_FLAG = 3
 local POSE_RATE_HZ = 90
 local RATE_BURST = 20
 
+local WARN_GAP = 10
+
 local ENABLED_ATTR = "Kart_AntiCheat"
 local LOG_ATTR = "Kart_AntiCheatLog"
 
@@ -82,6 +84,7 @@ type Guard = {
 	strikes: number,
 	corrections: number,
 	tokens: number,
+	lastWarn: number,
 }
 
 -- Both gates sit on a path that runs 1500x/s at 50 drivers, so they're cached rather than read from
@@ -112,6 +115,7 @@ local function newGuard(position: Vector3, now: number, maxSpeed: number, refill
 		strikes = 0,
 		corrections = 0,
 		tokens = RATE_BURST,
+		lastWarn = -math.huge,
 	}
 end
 
@@ -248,7 +252,12 @@ function PoseGuard.check(inst: any, player: Player, position: Vector3, now: numb
 	g.budget = maxSpeed * BURST_SECONDS
 	g.lastReported = g.lastGiven -- they were just snapped; their next step is measured from there
 	correct(inst, g.lastGiven)
-	warn(string.format("[PoseGuard] snapped %s back (correction #%d)", player.Name, g.corrections))
+	-- A driver on a bad connection earns a snap every few packets, so the line is spaced out: the
+	-- correction count it carries already says how many there were between two of them.
+	if os.clock() - g.lastWarn >= WARN_GAP then
+		g.lastWarn = os.clock()
+		warn(string.format("[PoseGuard] snapped %s back (correction #%d)", player.Name, g.corrections))
+	end
 	if g.corrections == CORRECTIONS_BEFORE_FLAG then
 		Import("Honeypot").flag(player, "kart-pose-speed", string.format("%d server snap-backs", g.corrections))
 	end

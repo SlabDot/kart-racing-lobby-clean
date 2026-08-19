@@ -3,7 +3,9 @@
 	Drives the Play menu — the authored mode picker at StarterGui.ModalUI.GamemodeHolder that the
 	lobby PLAY button opens. One tile per MatchModes row (found by name: "1v1" -> 1v1Button, "ffa" ->
 	FfaButton); tapping one fires MatchmakeRequest and hands the screen to the authored "Searching for
-	players..." banner (LobbyUI.SearchingForPlayer), which tracks MatchmakeStatus. Registered with
+	players..." banner (LobbyUI.SearchingForPlayer), which tracks MatchmakeStatus. The banner is ALL a
+	search shows: the lobby stays usable underneath it and the queue ends only when the player commits
+	to something else (training, or a queue pad), which the server decides. Registered with
 	MenuManager as a grouped modal, so opening a lobby panel closes it and X dismisses it.
 	Missing GUI disables it.
 ]]
@@ -81,11 +83,15 @@ local function setBanner(label: TextLabel?, text: string)
 	end
 end
 
--- MATCHMAKING FOCUS -- while you are picking a mode or waiting in the queue, that IS the screen: the
+-- MATCHMAKING FOCUS -- while you are picking a mode or stood on a pad, that IS the screen: the
 -- currency pill, task strip, hotbar, party dock and every other panel go away until you leave. The
 -- blanking itself is UI's `matchmaking` exclusive context; the one thing it can't do is the lobby
 -- HUD's own children, because they are Frames inside a whitelisted HUD rather than units of their own
 -- — so the ones that were actually up are hidden here and put back on release.
+-- A GLOBAL SEARCH DELIBERATELY TAKES NO HOLD. It runs for as long as it takes to find players, and
+-- blanking the lobby for the whole of it makes waiting the only thing you can do — so the banner is
+-- all a search shows and the lobby stays yours underneath it. It ends when you commit to something
+-- else instead (training, or a queue pad), and the server is what ends it — see MatchmakingService.
 -- QueueCard is deliberately NOT here: the queue card IS the thing the pad is for, and VsHudController
 -- owns when it shows (and sizes itself to the station), so this list is everything it replaces.
 local FOCUS_HIDES = { "BottomHotbar", "Play", "PartyStrip", "InvitePrompt" }
@@ -96,11 +102,11 @@ local focused = false
 -- pad would hand the lobby chrome back underneath you.
 local focusReasons: { [string]: true } = {}
 
--- Menus other than the picker that are up right now. The queue focus is a LOBBY state that outlives
--- the picker (you stay queued after it closes), so it is the one thing here that can still be holding
--- the screen while the player is looking at a panel — and "queueing" is not the answer to "what am I
--- looking at" once they have opened one. It stands down under any other menu and comes straight back
--- when that closes, because the reasons that raised it are still held.
+-- Menus other than the picker that are up right now. The pad focus is a LOBBY state that outlives the
+-- picker (you are still stood on the pad after it closes), so it is the one thing here that can still
+-- be holding the screen while the player is looking at a panel — and "on a pad" is not the answer to
+-- "what am I looking at" once they have opened one. It stands down under any other menu and comes
+-- straight back when that closes, because the reasons that raised it are still held.
 local otherMenusOpen: { [string]: true } = {}
 
 local function applyFocus()
@@ -146,7 +152,6 @@ local function hideBanner()
 	if bannerRoot and bannerRoot.Visible then
 		UIAnim.popOut(bannerRoot)
 	end
-	setFocus("search", false) -- search over; the pad still holds it if you are stood on one
 end
 
 -- Only the party leader can call the search off, so a member's X is a button that can only refuse.
@@ -161,7 +166,6 @@ end
 local function startSearch(modeLabel: string)
 	searchStart = os.clock()
 	searchActive = true
-	setFocus("search", true) -- re-queueing from the rematch bar never opens the picker, so raise it here too
 	setBanner(bannerTitle, SEARCH_TITLE)
 	setBanner(bannerMode, modeLabel)
 	setBanner(bannerTimer, "0:00")
@@ -210,17 +214,13 @@ end
 
 -- The party's ticket belongs to the LEADER, both to take and to give up: one member queueing commits
 -- the whole roster, so it needs a single voice. A solo player leads their own party of one, so this is
--- a no-op until you are actually in a group. `quiet` is for the cancels the player did not ask for —
--- opening a panel drops your own search, but a member can't drop the party's, and being told so every
--- time they open the garage is nagging about a rule they didn't break.
-local function holdsTicket(quiet: boolean?): boolean
+-- a no-op until you are actually in a group.
+local function holdsTicket(): boolean
 	if PartyController.isLeader() then
 		return true
 	end
-	if not quiet then
-		UiSound.play(DENY_CUE, DENY_VOL, DENY_PITCH)
-		Notice.fail(NoticeConfig.fill(NoticeConfig.Say.OnlyThey, { who = PartyController.leaderName() or "the leader" }), { icon = IconConfig.LOCK })
-	end
+	UiSound.play(DENY_CUE, DENY_VOL, DENY_PITCH)
+	Notice.fail(NoticeConfig.fill(NoticeConfig.Say.OnlyThey, { who = PartyController.leaderName() or "the leader" }), { icon = IconConfig.LOCK })
 	return false
 end
 
@@ -265,8 +265,8 @@ end
 -- No optimistic hideBanner: the server may refuse (we aren't the leader, or the crown moved since we
 -- last heard), and a banner taken down under a queue we are STILL in reads as left while the match is
 -- being formed around us. `state = "left"` is what closes it, and the server always sends one.
-local function leaveQueue(quiet: boolean?)
-	if not holdsTicket(quiet) then
+local function leaveQueue()
+	if not holdsTicket() then
 		return
 	end
 	UiSound.play(UiSound.CLOSE, 0.45)
@@ -454,10 +454,13 @@ local function tileOpts(btn: GuiButton)
 	return opts
 end
 
+-- The AUTHORED GRID decides which modes the menu offers, not MatchModes: the list is a superset the
+-- server also forms teams from, and a mode with no tile is simply config-only. A missing tile is
+-- therefore not a fault and is never warned about.
 local function bindModeTiles(grid: Instance)
 	for _, mode in MatchModes.List do
-		-- Hidden modes are launched by something other than this menu (the tutorial's `beginners`), so
-		-- they have no tile by design and must not be warned about as if one went missing.
+		-- Hidden modes are launched by something other than a press (the tutorial's `beginners`), so they
+		-- stay unbound even if the art ever ships a tile named after one.
 		if mode.hidden then
 			continue
 		end
@@ -469,9 +472,6 @@ local function bindModeTiles(grid: Instance)
 			btn.Activated:Connect(function()
 				joinQueue(mode.id)
 			end)
-		else
-			warn(string.format("[PlayMenuController] mode %q has no %s tile; it is unreachable from the menu",
-				mode.id, tileNameFor(mode.id)))
 		end
 	end
 end
@@ -517,19 +517,21 @@ function PlayMenuController:Init()
 		-- with no way out.
 		bannerCancel = (sroot:FindFirstChild("Cancel", true) or sroot:FindFirstChild("CancelButton", true)) :: GuiButton?
 		-- The authored X was resolved here and never bound, so the only way out of a search was to walk
-		-- onto a pad or open a panel. Circle rides the same handler: while the banner is up there is no
-		-- menu open and you are not karting, so it is free (it is only the menu-back / ability 3 elsewhere).
+		-- onto a pad.
 		if bannerCancel then
 			UIAnim.bindButton(bannerCancel)
-			-- Wrapped, never passed directly: Activated hands its handler an InputObject, and PadHint its
-			-- own arguments — either would land in `quiet` and silently turn a real press into a no-op.
 			bannerCancel.Activated:Connect(function()
 				leaveQueue()
 			end)
 			-- Smaller than the garage badges and pinned to the corner: this button is already a small
 			-- round X, so a half-height glyph on it would read as the button rather than a hint about it.
+			-- Back is only OURS while nothing else is up: the banner now outlives every panel, and PadHint
+			-- scopes a binding to its node being on screen — so one press would close the shop AND drop the
+			-- queue behind it. The X itself stays pressable either way.
 			PadHint.bind(bannerCancel, PadHint.BACK, function()
-				leaveQueue()
+				if next(otherMenusOpen) == nil then
+					leaveQueue()
+				end
 			end, { scale = 0.55 })
 		else
 			warn("[PlayMenuController] SearchingForPlayer.Cancel missing; the search cannot be cancelled from the banner")
@@ -560,25 +562,16 @@ function PlayMenuController:Start()
 		end,
 	})
 
-	-- OPENING ANY OTHER PANEL ENDS THE GLOBAL SEARCH. Two things go wrong without this, and the second
-	-- is the one that leaves the lobby broken:
-	--   1. You cannot be browsing the garage and committed to a queue that may teleport you out of it.
-	--   2. `matchmaking` blanks the screen through UI's exclusive context, but FOCUS_HIDES ALSO hides
-	--      LobbyHUD's own children by hand -- they are Frames inside a whitelisted HUD, not units the
-	--      context can reason about. Raise a SECOND exclusive over that (the garage's `showcase`) and
-	--      the two blankings interleave: whichever releases last restores against a screen the other
-	--      already changed, and `hiddenSiblings` hands back a stale list. Dropping the search on the way
-	--      in means the two are never up together, which is what makes the restore correct by
-	--      construction rather than by ordering luck.
-	-- Deliberately NOT limited to the garage: every panel is the player moving on.
-	-- The same pass tracks WHICH other menus are up, so the queue focus can stand down under them (see
-	-- otherMenusOpen) instead of blanking them.
+	-- Opening a panel used to END the search — you couldn't browse the garage and be queued at once. It
+	-- no longer does: the search takes no hold on the screen, so nothing interleaves with the garage's
+	-- `showcase` blanking, and a player who has to stop shopping to wait for a match is a player being
+	-- charged for the queue. The banner is whitelisted into the lobby-side exclusives so it stays
+	-- readable over them (see UI.EXCLUSIVE).
+	-- This pass now only tracks WHICH other menus are up, so the pad focus can stand down under them
+	-- (see otherMenusOpen) instead of blanking them.
 	MenuManager.observe(function(id: string, open: boolean)
 		if id == MENU_ID then
 			return
-		end
-		if open and searchActive then
-			leaveQueue(true) -- quiet: they opened a panel, they didn't press Cancel
 		end
 		otherMenusOpen[id] = if open then true else nil
 		applyFocus()
@@ -600,14 +593,10 @@ function PlayMenuController:Start()
 		end,
 	})
 
-	-- A search can be running with NO pad under you (re-queueing from the rematch bar raises "search"
-	-- on its own), so the Queue owner above never sees that one end. Leaving the lobby side entirely is
-	-- the moment every matchmaking reason is definitely over. Without this the reason stays held,
-	-- `matchmaking` stays raised, and its whitelist keeps the queue chrome on screen through TRAINING
-	-- with everything else blanked behind it — the picker that "gets stuck on the screen".
-	-- The picker itself is not cleared here: UIController closes every menu on the same transition,
-	-- and clearing the reason out from under a menu that is somehow still up would drop the context
-	-- while its UI is still on screen.
+	-- Leaving the lobby side takes the banner down with no waiting for the server to answer: training
+	-- and a starting match both end the search, and a banner still counting up over either of them
+	-- reads as a queue the player is still in. The ticket itself is the server's to drop
+	-- (MatchmakingService watches the same transition), so its "left" lands on a banner already gone.
 	Transitions.register("PlayMenuSearch", {
 		zones = { Transitions.Zone.Lobby, Transitions.Zone.Queue, Transitions.Zone.Garage },
 		exit = function()
@@ -656,7 +645,7 @@ function PlayMenuController:Start()
 		end
 	end)
 
-	Network.OnClientEvent("MatchmakeStatus"):Connect(onStatus)
+	Network.onClient("MatchmakeStatus", onStatus)
 end
 
 return PlayMenuController

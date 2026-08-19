@@ -52,6 +52,7 @@ local CameraShake = Import("CameraShake")
 local CameraPunch = Import("CameraPunch")
 local ChassisTilt = Import("ChassisTilt")
 local KartFX = Import("KartFX")
+local SpeedBlur = Import("SpeedBlur")
 local NitroFlames = Import("NitroFlames")
 local WheelTrails = Import("WheelTrails")
 local RevFX = Import("RevFX")
@@ -387,6 +388,8 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 		state.driftCharge = 0
 		state.driftTier = 0
 		state.prevDriftInput = false
+		state.driftFlipTicks = 0
+		state.driftExitTicks = 0
 		state.wallHitFlag = false
 		state.pendingImpulse = Vector3.zero
 		state.pendingSeparation = Vector3.zero
@@ -474,9 +477,9 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 	end
 
 	local function printStuckDiagnostic(input: Types.Input)
-		local CollectionService = game:GetService("CollectionService")
-		warn("[StuckDiag] ===== Kart stuck despite input, dumping state =====")
 		if not Log.isVerbose() then return end
+		local CollectionService = game:GetService("CollectionService")
+		Log.print("[StuckDiag] ===== Kart stuck despite input, dumping state =====")
 		Log.printf(
 			"[StuckDiag] tick=%d pos=(%.2f, %.2f, %.2f) yaw=%.3f",
 			input.tick, state.position.X, state.position.Y, state.position.Z, state.yaw)
@@ -553,7 +556,7 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 					classification, nY)
 			end
 		end
-		warn("[StuckDiag] ===== end =====")
+		Log.print("[StuckDiag] ===== end =====")
 	end
 
 	local function fixedStep()
@@ -612,7 +615,8 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 	local renderBasePose = rootPart.CFrame
 	-- neverThrottle: the own kart is always full-rate (LOD throttle is for other karts only).
 	local tiltHandle = ChassisTilt.attach(kartModel, state, function() return renderBasePose end, true)
-	local fxHandle = KartFX.attach(kartModel, state, getInput)
+	local fxHandle = KartFX.attach(kartModel, state, getInput, stats.DriftMaxSlipAngle)
+	local speedBlurHandle = SpeedBlur.attach(kartModel, state)
 	-- Pipe flames: boost state burns the skin's colours, a drift burns the charge tier's.
 	local nitroHandle = NitroFlames.attach(kartModel, state, true)
 	local wheelTrailsHandle = WheelTrails.attach(kartModel, state, kartId)
@@ -643,6 +647,7 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 	viewTrove:Add(function() gripIkHandle.detach() end)
 	viewTrove:Add(function() tiltHandle.detach() end)
 	viewTrove:Add(function() fxHandle.detach() end)
+	viewTrove:Add(function() speedBlurHandle.detach() end)
 	viewTrove:Add(function() nitroHandle.detach() end)
 	viewTrove:Add(function() wheelTrailsHandle.detach() end)
 	viewTrove:Add(function() fumesHandle.detach() end)
@@ -740,13 +745,15 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 	end
 	local lastDebugOn = false
 	local lastHitboxOn = false
-	local debugRodsOn = workspace:GetAttribute("Kart_GroundY") == true
-	local hitboxVizOn = workspace:GetAttribute("Kart_HitboxViz") == true
+	-- Through DebugFlags, not the raw attribute: a flag left on in Studio is saved into the place, and
+	-- read raw it would ship — rods and a green hitbox box on a live player's kart.
+	local debugRodsOn = DebugFlags.read("GroundY")
+	local hitboxVizOn = DebugFlags.read("HitboxViz")
 	viewTrove:Connect(workspace:GetAttributeChangedSignal("Kart_GroundY"), function()
-		debugRodsOn = workspace:GetAttribute("Kart_GroundY") == true
+		debugRodsOn = DebugFlags.read("GroundY")
 	end)
 	viewTrove:Connect(workspace:GetAttributeChangedSignal("Kart_HitboxViz"), function()
-		hitboxVizOn = workspace:GetAttribute("Kart_HitboxViz") == true
+		hitboxVizOn = DebugFlags.read("HitboxViz")
 	end)
 	viewTrove:Add(destroyTiltRods)
 	viewTrove:BindToRenderStep(poseBindName, Enum.RenderPriority.Camera.Value - 2, function(dt)

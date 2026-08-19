@@ -9,6 +9,8 @@ local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Icon = require(ReplicatedStorage.Scripts.Utilities.ClientModuleUtils._Icon) -- TopbarPlus v3
+local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
+local PlayerState = Import("PlayerState")
 
 local NetInfoController = {}
 
@@ -58,6 +60,11 @@ function NetInfoController:Init()
 	})
 	icon:lock() -- a readout, not a button: no hover, no press, no selection
 	paint()
+	-- Down for the match: the standings board starts at the top of that corner now, and region/ping is
+	-- chrome you read while deciding to play, not while driving.
+	PlayerState.observe(function()
+		icon:setEnabled(not PlayerState.isMatch())
+	end)
 end
 
 function NetInfoController:Start()

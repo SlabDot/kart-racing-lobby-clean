@@ -11,7 +11,7 @@
 
 local FootballConfig = {}
 
-FootballConfig.Enabled = true
+FootballConfig.Enabled = false
 
 FootballConfig.RootName = "Football (TEST)"
 -- NOT "BallsToBounce": that prefix is what BounceBallService claims, and this ball is server-owned

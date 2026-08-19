@@ -111,9 +111,7 @@ local function submit()
 	end
 
 	task.spawn(function()
-		local ok, result = pcall(function()
-			return Network:InvokeServer(CodeConfig.Remote, input)
-		end)
+		local ok, result = Network.invoke(CodeConfig.Remote, input)
 		busy = false
 		if claim then
 			UIAnim.scaleTo(claim, 1)

@@ -686,7 +686,6 @@ function FootballService:Start()
 
 	local pitch = workspace:FindFirstChild(FootballConfig.RootName, true)
 	if not pitch then
-		warn(`[FootballService] {FootballConfig.RootName} not found in Workspace`)
 		return
 	end
 	root = pitch

@@ -15,7 +15,7 @@ local base = require(script.Parent.Default)
 local cfg = table.clone(base)
 cfg.Id = "Tank"
 cfg.Name = "Tank"
-cfg.Description = "Six wheels, a live turret, and a gun that actually fires."
+cfg.Description = "Why does this game have a tank? Can fire projectiles."
 cfg.Icon = "🪖" -- emoji fallback for wherever Image isn't used
 -- Verified an Image asset (AssetTypeId 1, "tankimage"), not a Decal — a Decal id renders blank here.
 cfg.Image = "rbxassetid://135088310151824"

@@ -43,6 +43,12 @@ export type Code = ShopConfig.Grant & {
 
 CodeConfig.ConfigKey = "codes" -- ConfigService key holding the JSON object above
 
+-- FALSE UNTIL THE KEY EXISTS. Reading a config key that was never created is not an error the game
+-- can catch -- the engine itself logs "ConfigService: Config value not found for key codes" on every
+-- read, which pcall does nothing about. So the live source is opt-in: create `codes` on Creator Hub
+-- (docs/codes.md), then flip this. The built-ins below work either way.
+CodeConfig.UseLiveConfig = false
+
 -- The global `maxUses` tally cannot live in a config: configs are READ-ONLY from a running server, and
 -- this is a counter the game itself has to increment. A DataStore is the right home for it.
 CodeConfig.UsesStore = "CodeUses"

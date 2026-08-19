@@ -7,8 +7,8 @@
 	teamSize * teamCount players. Add a mode = add a row.
 
 	The Play menu finds each mode's authored tile by name — `id` capitalised plus "Button"
-	("1v1" -> 1v1Button, "ffa" -> FfaButton) — so a new row also needs a tile in
-	StarterGui.ModalUI.GamemodeHolder or it is config-only and never shows.
+	("1v1" -> 1v1Button, "ffa" -> FfaButton) — and binds only the tiles that exist. A row with no tile
+	in StarterGui.ModalUI.GamemodeHolder is config-only and quietly never shows; several are.
 ]]
 
 export type Mode = {
@@ -17,9 +17,9 @@ export type Mode = {
 	teamSize: number,
 	teamCount: number,
 	duration: number?, -- race seconds; falls back to the map's own, then RoundConfig.RaceDuration
-	-- Not offered in the Play menu. A hidden mode is still a perfectly real mode -- it just has to be
-	-- launched by something other than a player pressing a tile (the tutorial launches `beginners`).
-	-- Hidden modes need no authored tile, and the menu stops warning about the one they don't have.
+	-- Never offered in the Play menu, even if a tile named after it exists. A hidden mode is still a
+	-- perfectly real mode -- it just has to be launched by something other than a player pressing a tile
+	-- (the tutorial launches `beginners`).
 	hidden: boolean?,
 }
 

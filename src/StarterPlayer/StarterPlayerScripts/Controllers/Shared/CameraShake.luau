@@ -53,6 +53,14 @@ local KICK_FREQ = 4.0
 local KICK_ZETA = 0.5
 local KICK_SPEED = 16 -- studs/s of lens velocity at amount 1
 local KICK_MAX = 1.0
+-- The spring is integrated at a FIXED sub-step, never the frame's dt. Explicit damping is only stable
+-- while 2*KICK_ZETA*w*dt < 1, and at KICK_FREQ that ceiling lands around 30 FPS: the coefficient is
+-- 1.26 at 20 and 1.68 at 15, where the recurrence works out to x' = -1.81x -- the kick flips sign AND
+-- grows every frame, bounded only by the KICK_MAX clamp. One hit then left the lens pinned at full
+-- amplitude, alternating at frame rate, for as long as the player kept driving. Measured on a capped
+-- client: roll reversed on 78 of 79 frames and never decayed.
+local KICK_STEP = 1 / 60
+local MAX_CATCHUP = 0.25 -- seconds of real time a single frame may advance the shake
 local KICK_PITCH_PER_STUD = math.rad(1.8)
 local KICK_ROLL_PER_STUD = math.rad(2.0)
 
@@ -65,7 +73,8 @@ local watching = false
 local trauma = 0
 local kick = Vector3.zero
 local kickVel = Vector3.zero
-local t = 0
+local kickAccum = 0
+local noisePhase = 0
 
 local function ensureWatch()
 	if watching or not player then return end
@@ -108,6 +117,7 @@ function CameraShake.reset()
 	trauma = 0
 	kick = Vector3.zero
 	kickVel = Vector3.zero
+	kickAccum = 0
 	-- Whoever resets the shake is tearing down the thing that caused it (a kart despawn, a zone
 	-- change), and rumble is hardware state that outlives the script unless it is told otherwise.
 	Haptics.stop()
@@ -118,18 +128,32 @@ function CameraShake.apply(cf: CFrame, dt: number): CFrame
 	if touchDevice then
 		return cf -- impulse() never fed the channels either, so there is nothing left swinging
 	end
-	dt = math.clamp(dt, 0, 1 / 15)
-	t += dt
+	-- REAL elapsed time, merely bounded. The old 1/15 clamp meant a 200ms frame advanced the decay by
+	-- 67ms, so a shake outlived its own envelope by 3x on exactly the devices least able to take it.
+	dt = math.clamp(dt, 0, MAX_CATCHUP)
 
+	-- Linear, so one step at any dt is exact.
 	trauma = math.max(0, trauma - TRAUMA_DECAY * dt)
 
-	-- Semi-implicit Euler (velocity first) so a hard impulse can't overshoot the step.
+	-- Semi-implicit Euler (velocity first) so a hard impulse can't overshoot the step, at a fixed
+	-- sub-step so the frame rate can never destabilise it.
 	local w = KICK_FREQ * 2 * math.pi
-	kickVel -= (kick * (w * w) + kickVel * (2 * KICK_ZETA * w)) * dt
-	kick += kickVel * dt
-	if kick.Magnitude > KICK_MAX then
-		kick = kick.Unit * KICK_MAX
+	kickAccum += dt
+	while kickAccum >= KICK_STEP do
+		kickAccum -= KICK_STEP
+		kickVel -= (kick * (w * w) + kickVel * (2 * KICK_ZETA * w)) * KICK_STEP
+		kick += kickVel * KICK_STEP
+		if kick.Magnitude > KICK_MAX then
+			kick = kick.Unit * KICK_MAX
+		end
 	end
+
+	-- Perlin has period 1 in its input, so NOISE_FREQ advances the phase 1.07 per frame at 15 FPS --
+	-- consecutive samples are uncorrelated and the swing degenerates into a white-noise strobe, which
+	-- is the "vibrating" half of the bug. Band-limit to the frame rate instead; the shake reads as a
+	-- smaller, slower swing on a slow device rather than a buzz. Phase is accumulated, not derived
+	-- from a clock, so a frequency that changes between frames doesn't jump it.
+	noisePhase += dt * math.min(NOISE_FREQ, 1 / math.max(3 * dt, 1e-3))
 
 	local amp = trauma ^ TRAUMA_EXP
 	if reduced or userScale <= 0 or (amp < 1e-4 and kick.Magnitude < 1e-3) then
@@ -138,9 +162,9 @@ function CameraShake.apply(cf: CFrame, dt: number): CFrame
 
 	-- Perlin over a shared clock with per-axis seeds: continuous, so the shake sweeps rather than
 	-- strobing the way per-frame random offsets do.
-	local nx = math.noise(t * NOISE_FREQ, 0.0) * 2
-	local ny = math.noise(t * NOISE_FREQ, 3.7) * 2
-	local nz = math.noise(t * NOISE_FREQ, 8.1) * 2
+	local nx = math.noise(noisePhase, 0.0) * 2
+	local ny = math.noise(noisePhase, 3.7) * 2
+	local nz = math.noise(noisePhase, 8.1) * 2
 
 	local pitch = nx * ROT_PITCH * amp
 	local yaw = ny * ROT_YAW * amp

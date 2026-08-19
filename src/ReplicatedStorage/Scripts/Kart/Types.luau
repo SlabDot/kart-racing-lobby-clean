@@ -43,6 +43,13 @@ export type KartState = {
 	driftTier: number,
 	-- Last tick's input.drift, captured to detect rising/falling edge.
 	prevDriftInput: boolean,
+	-- Consecutive ticks the steer has been pushed past the flip threshold on the side
+	-- opposite driftDir. A flip only commits once this clears DriftFlipHoldTime.
+	driftFlipTicks: number,
+	-- Ticks left in the post-release realign window, during which the slip angle is
+	-- closed by rotating the BODY onto the travel line rather than whipping the motion
+	-- onto the nose. Set on drift end, counts down in Tick.
+	driftExitTicks: number,
 	boostTimer: number,
 	boostMagnitude: number,
 	coins: number,

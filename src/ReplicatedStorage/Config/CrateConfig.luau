@@ -75,8 +75,8 @@ function CrateConfig.refundFor(crateId: string): number
 end
 
 -- The two crates hold the SAME ability skins, and are not in competition for it. What separates them
--- is ODDS, by two orders of magnitude: the Exclusive Wheel rolls a Rare skin 17 pulls in 20 and a
--- Mythic one in 100, where the Basic Wheel's whole skin tail is under half a percent. Paying Robux
+-- is ODDS, by two orders of magnitude: the Exclusive Wheel rolls a Rare skin 68 pulls in 100 and a
+-- Mythic one in 100, where the Basic Wheel's whole skin tail is under 2 percent. Paying Robux
 -- buys the rate, not the catalogue -- which is a cleaner line than a split pool, because it can't be
 -- undone by adding a skin to the wrong table.
 --
@@ -96,22 +96,24 @@ end
 -- NO VOLTS EITHER. A wheel is bought to get a cosmetic; a currency drop is the pull that reads as
 -- nothing happening, and in the paid crate it was 10% of the table doing it.
 CrateConfig.Crates = {
-	-- SPRAYS (90%), banded by the tiers in KartShopConfig.Rarities, over a tail holding EVERY skin in
-	-- the game bar the ones that are somebody's property. Weights are out of 1031200: Common 12.6% x5,
-	-- Rare spray 4.8% x4, Epic spray 1.9% x3, Legendary spray 0.58% x3 and Rainbow at 0.19% (Legendary
+	-- SPRAYS (98%), banded by the tiers in KartShopConfig.Rarities, over a tail holding EVERY skin in
+	-- the game bar the ones that are somebody's property. Weights are out of 947310: Common 13.7% x5,
+	-- Rare spray 5.3% x4, Epic spray 2.1% x3, Legendary spray 0.63% x3 and Rainbow at 0.21% (Legendary
 	-- is the paint ceiling, so Rainbow is simply the rarest of them); then the 13 ability skins from
-	-- 1.16% (Rare) to 0.029% (Mythic) and the 8 kart skins from 0.81% to 0.058%.
+	-- 0.20% (Rare) to 0.0095% (Mythic) and the 8 kart skins from 0.14% to 0.019%.
 	--
-	-- THE TAIL IS 1 PULL IN 10, raised from 1 in 25 because 96% sprays read as a spray dispenser rather
-	-- than a skin wheel. Raised BY TIER, not flat -- Rare x3 down to Mythic x1.5 -- so the wheel hands
-	-- out its cheap skins three times as often while a Mythic stays a Mythic. The ladder inside the tail
-	-- is what makes the good pull worth waiting for, and a flat multiplier inflates the top of it too.
+	-- THE WHOLE TAIL IS UNDER 2% -- 1.83%, or a skin every 55 pulls. This is a SPRAY wheel that can drop
+	-- a skin, not a skin wheel: at 1 in 10 the Basic Wheel was handing out Legendaries faster than the
+	-- Exclusive Wheel justified its Robux, and a 49-Volt pull cannot be the cheap door onto a 299 R$
+	-- skin. Thinned BY TIER, not flat, so the ladder inside the tail survives: a Rare skin is 20x a
+	-- Mythic one, and the good pull stays worth waiting for.
 	--
-	-- IT SITS DELIBERATELY ABOVE ITS EXPECTED VALUE. A Rare ability skin is 299 R$ against a 49-Volt
-	-- wheel, so the table is worth several times what it charges; that is the draw, and the ceiling on
-	-- it is the tier ladder above rather than the tail being thin. Whichever way it moves, the Chances
-	-- panel follows (CrateConfig.oddsFor reads this table), so what the player is shown is always what
-	-- the server rolls.
+	-- Kart skins are the thinnest thing here at 0.56% combined, and this wheel is their ONLY door (see
+	-- below) -- deliberate, but it is the number to raise first if they read as unobtainable rather
+	-- than rare.
+	--
+	-- Whichever way it moves, the Chances panel follows (CrateConfig.oddsFor reads this table), so what
+	-- the player is shown is always what the server rolls.
 	crate_basic = {
 		{ weight = 130000, paints = { "Crimson" } },
 		{ weight = 130000, paints = { "Citrus" } },
@@ -134,34 +136,34 @@ CrateConfig.Crates = {
 
 		{ weight = 2000, paints = { "Rainbow" } },
 
-		{ weight = 12000, abilitySkins = { "NitroBoost_Blue" } },
-		{ weight = 12000, abilitySkins = { "Magnetizer_Voidpull" } },
-		{ weight = 12000, abilitySkins = { "TNTDrop_TimeBomb" } },
-		{ weight = 12000, abilitySkins = { "BEWARE_Industrial" } },
+		{ weight = 1900, abilitySkins = { "NitroBoost_Blue" } },
+		{ weight = 1900, abilitySkins = { "Magnetizer_Voidpull" } },
+		{ weight = 1900, abilitySkins = { "TNTDrop_TimeBomb" } },
+		{ weight = 1900, abilitySkins = { "BEWARE_Industrial" } },
 
-		{ weight = 4750, abilitySkins = { "SlimeThrow_Tomato" } },
-		{ weight = 4750, abilitySkins = { "Jump_Chopper" } },
-		{ weight = 4750, abilitySkins = { "Shield_Aegis" } },
-		{ weight = 4750, abilitySkins = { "BalloonBoost_Paraglider" } },
+		{ weight = 850, abilitySkins = { "SlimeThrow_Tomato" } },
+		{ weight = 850, abilitySkins = { "Jump_Chopper" } },
+		{ weight = 850, abilitySkins = { "Shield_Aegis" } },
+		{ weight = 850, abilitySkins = { "BalloonBoost_Paraglider" } },
 
-		{ weight = 1200, abilitySkins = { "Rocket_Wingman" } },
-		{ weight = 1200, abilitySkins = { "DiscoFever_Sun" } },
-		{ weight = 1200, abilitySkins = { "BlackHole_Tornado" } },
+		{ weight = 280, abilitySkins = { "Rocket_Wingman" } },
+		{ weight = 280, abilitySkins = { "DiscoFever_Sun" } },
+		{ weight = 280, abilitySkins = { "BlackHole_Tornado" } },
 
-		{ weight = 300, abilitySkins = { "UFO_Mothership" } },
-		{ weight = 300, abilitySkins = { "BlackHole_Singularity" } },
+		{ weight = 90, abilitySkins = { "UFO_Mothership" } },
+		{ weight = 90, abilitySkins = { "BlackHole_Singularity" } },
 
-		{ weight = 8400, modelSkins = { "Kart7_RoadHog" } },
+		{ weight = 1300, modelSkins = { "Kart7_RoadHog" } },
 
-		{ weight = 5000, modelSkins = { "Kart2_Voltquad" } },
-		{ weight = 5000, modelSkins = { "Kart3_Ambulance" } },
-		{ weight = 5000, modelSkins = { "Kart4_ApexGT" } },
+		{ weight = 850, modelSkins = { "Kart2_Voltquad" } },
+		{ weight = 850, modelSkins = { "Kart3_Ambulance" } },
+		{ weight = 850, modelSkins = { "Kart4_ApexGT" } },
 
-		{ weight = 2000, modelSkins = { "Kart5_HotShot" } },
-		{ weight = 2000, modelSkins = { "Kart6_Hypercar" } },
-		{ weight = 2000, modelSkins = { "Kart4_BananaDenis" } },
+		{ weight = 420, modelSkins = { "Kart5_HotShot" } },
+		{ weight = 420, modelSkins = { "Kart6_Hypercar" } },
+		{ weight = 420, modelSkins = { "Kart4_BananaDenis" } },
 
-		{ weight = 600, modelSkins = { "Kart1_HoverKart" } },
+		{ weight = 180, modelSkins = { "Kart1_HoverKart" } },
 	},
 	-- ABILITY SKINS, and nothing else -- every pull is a skin. Weights are out of 10000, so each row IS
 	-- its percentage over 100: Rare 17% x4, Epic 6% x4, Legendary 2% x3, Mythic 1% x2. Shield_Crimson is

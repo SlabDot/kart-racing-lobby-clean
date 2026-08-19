@@ -652,7 +652,7 @@ end
 
 function LeaderboardTabsController:Start()
 	task.spawn(function()
-		Network.OnClientEvent("LeaderboardState"):Connect(function(incoming)
+		Network.onClient("LeaderboardState", function(incoming)
 			if type(incoming) ~= "table" then
 				return
 			end

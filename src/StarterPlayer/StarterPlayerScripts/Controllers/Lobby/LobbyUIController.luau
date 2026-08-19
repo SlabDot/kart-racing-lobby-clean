@@ -832,13 +832,13 @@ function LobbyUIController:Start()
 		end,
 	})
 
-	Network.OnClientEvent("QuestCompleted"):Connect(function(data)
+	Network.onClient("QuestCompleted", function(data)
 		paintTasks(true)
 		if type(data) == "table" and data.id then
 			flashCompletedTask(data.id)
 		end
 	end)
-	Network.OnClientEvent("InventoryResult"):Connect(function(action, ok, reason, extra)
+	Network.onClient("InventoryResult", function(action, ok, reason, extra)
 		if ok == false then
 			Log.printf("[LobbyUI] inventory %s failed: %s", tostring(action), tostring(reason))
 			-- The player pressed Use/Open/Sell and, until now, a refusal reached only the console.

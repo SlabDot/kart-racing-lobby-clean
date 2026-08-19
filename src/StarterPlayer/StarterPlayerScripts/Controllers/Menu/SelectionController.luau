@@ -452,8 +452,8 @@ function SelectionController:Start()
 		return
 	end
 
-	Network.OnClientEvent("RoundPhase"):Connect(onRoundPhase)
-	Network.OnClientEvent(DuoConfig.StateRemote):Connect(onDuoRole)
+	Network.onClient("RoundPhase", onRoundPhase)
+	Network.onClient(DuoConfig.StateRemote, onDuoRole)
 	pcall(function() Network:FireServer("RoundPhaseSyncRequest") end)
 
 	BootGate.onRelease(function()

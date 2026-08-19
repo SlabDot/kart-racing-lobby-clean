@@ -57,6 +57,12 @@ local CARD_SCALE = 1
 -- Phones read the card at arm's length on the smallest screen we ship, and a finger has to land on
 -- Start. Device, not aspect: a 16:9 tablet needs this as much as a wide phone does.
 local TOUCH_SCALE = 1.5
+
+-- The LAYOUT rule, the same pair InGameHud gates on: isTouchDevice() alone is false in Studio's
+-- emulator (it reports a mouse), which is exactly where the phone layout gets checked.
+local function touchLayout(): boolean
+	return InputMode.isTouch() or InputMode.isTouchDevice()
+end
 local SCALE_GROUP = "menu" -- lobby chrome, so it follows the menu slider rather than the HUD one
 local MAX_VIEW_W, MAX_VIEW_H = 0.92, 0.36
 
@@ -127,7 +133,7 @@ local function applySize(tiles: number, seps: number)
 	local view = workspace.CurrentCamera.ViewportSize
 	local want = math.max(view.Y * DESIGN_H, view.X * DESIGN_W)
 		* CARD_SCALE
-		* (if InputMode.isTouchDevice() then TOUCH_SCALE else 1)
+		* (if touchLayout() then TOUCH_SCALE else 1)
 		* HudScale.groupScale(SCALE_GROUP)
 	-- The caps stay outside the multipliers: a wide station or a slider at 2x may not run the card off
 	-- the screen, and it may not eat the lobby behind it.
@@ -616,6 +622,7 @@ function VsHudController:Start()
 	-- Unconditional, unlike the viewport: a slider moved while the card is down has to be in the size it
 	-- comes back up at, and the next show() does not re-measure on its own.
 	HudScale.onGroupChanged(resize)
+	InputMode.changed(resize)
 
 	-- QueueSnapshot is created lazily by LobbyQueueService, which only runs on the hub. On a reserved
 	-- match server it never appears, so this is bounded AND off the Start thread: the loader runs every

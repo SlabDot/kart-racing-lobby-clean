@@ -159,6 +159,9 @@ local function bindPill(target: Frame?)
 		return
 	end
 	pill = target
+	-- The fly-to-wallet cue aims at whichever pill is up, or the bolts land on the hidden lobby one
+	-- while the garage's is the one the balance is rolling on.
+	VoltFly.setPill(target)
 	local label = target:FindFirstChild("Amount")
 	amount = if label and label:IsA("TextLabel") then label else nil
 	if not amount then
@@ -484,7 +487,7 @@ function CurrencyHudController:Start()
 		if UI.contextActive("showcase") then
 			-- Resolved on first use, not at Init: the garage's ScreenGui is reparented into CarFrame by
 			-- GarageHud.build, which has not run when this controller starts.
-			if garagePill == nil then
+			if garagePill == nil or garagePill.Parent == nil then
 				local kg = UI.get("KartsGarage")
 				local found = kg and kg:FindFirstChild("VoltPill", true)
 				garagePill = (if found and found:IsA("Frame") then found else nil) :: Frame?

@@ -246,7 +246,7 @@ function switchToSet(setName: string?)
 	end
 end
 
--- Resolve which set a phase should play. Race phases (Countdown/Racing) prefer the
+-- Resolve which set a phase should play. Race phases (Countdown/Racing/PostRace) prefer the
 -- map-specific set keyed off payload.data.mapName, falling back to the plain PhaseSets
 -- entry when the map has no dedicated music.
 local function setForPhase(phase: string, data: any): string?
@@ -358,12 +358,8 @@ function MusicController:Init()
 end
 
 function MusicController:Start()
-	Network.OnClientEvent("RoundPhase"):Connect(onRoundPhase)
-	-- Server-created remote: it doesn't exist until the first overtime, and OnClientEvent
-	-- WaitForChilds it — so this can never sit on the loader's Start chain.
-	task.spawn(function()
-		Network.OnClientEvent("RaceOvertime"):Connect(onOvertime)
-	end)
+	Network.onClient("RoundPhase", onRoundPhase)
+	Network.onClient("RaceOvertime", onOvertime)
 	-- Before the first phase broadcast lands (fresh join mid-intermission),
 	-- default to the lobby mood instead of silence.
 	switchToSet(MusicConfig.PhaseSets.Intermission)

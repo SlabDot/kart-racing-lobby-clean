@@ -1,7 +1,7 @@
 --@title: _UIInputProbe  (temporary input-blocker probe — delete when done)
 --[[@description:
 	For "most buttons dead" and for a WORLD panel (leaderboard board, ability stand) that only takes
-	presses from some angles. OFF until F10 arms it. While on:
+	presses from some angles. Studio only, and OFF until F10 arms it. While on:
 	  • HOVER — prints a one-line "what is under the cursor right now", only when it changes.
 	  • CLICK — the full dump: the GuiObject stack (an invisible full-screen eater sits at the top),
 	    the world raycast chain, and every enabled ScreenGui by DisplayOrder.
@@ -13,6 +13,7 @@
 
 local GuiService = game:GetService("GuiService")
 local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
 local Workspace = game:GetService("Workspace")
 
@@ -179,6 +180,7 @@ local function dumpScreenGuis()
 	end
 end
 
+if RunService:IsStudio() then
 UserInputService.InputBegan:Connect(function(input, _gameProcessed)
 	-- Deliberately ignores gameProcessed: the whole point is to probe when a GUI is eating input.
 	if input.KeyCode == Enum.KeyCode.F10 then
@@ -208,3 +210,4 @@ task.spawn(function()
 		end
 	end
 end)
+end
