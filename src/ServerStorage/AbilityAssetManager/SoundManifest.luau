@@ -151,9 +151,9 @@ return {
 		-- ── Engine (shared defaults; per-kart voices fall back to these ids) ─────
 		{ name = "Car Idle", id = "rbxassetid://102934372423077", looped = true, folder = "Engine" },
 		{ name = "Drive Forward", id = "rbxassetid://130230011783464", folder = "Engine" },
-		-- Redline: top-end layer EngineAudio crossfades in above Drive (higher/whinier).
 		-- Engine Air Loop: the free-rev whine while airborne.
-		{ name = "Redline", id = "rbxassetid://85626495468779", looped = true, folder = "Engine" },
+		-- No "Redline" row: 85626495468779 is bugged, so EngineAudio's top-end layer stays
+		-- silent (every use is nil-guarded) until a replacement id is uploaded.
 		{ name = "Engine Air Loop", id = "rbxassetid://103316529820643", looped = true, folder = "Engine" },
 		{ name = "Reverse Engine", id = "rbxassetid://130318476827216", folder = "Engine" },
 		-- looped alt to "Reverse Engine"; rehome onto its id if it sounds better.

@@ -158,6 +158,13 @@ local ROWS: { RowSpec } = {
 	},
 	{
 		kind = "toggle",
+		attr = "Kart_COLLIDE_LOG",
+		label = "Collision Debug",
+		help = "One line per NEW thing you hit (wall or kart) with its group/anchored/transparency, plus a red outline on it. Same toggle as the admin panel's Kart > Collision Debug; needs no LogVerbose.",
+		defaultOn = false,
+	},
+	{
+		kind = "toggle",
 		attr = "Kart_AIR_LOG",
 		label = "Air Log",
 		help = "Airborne momentum trace: takeoff/landing/wall re-aims + loud [AIR-FLIP] warns on direction changes. THE one for mid-air direction switches.",

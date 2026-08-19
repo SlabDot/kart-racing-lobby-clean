@@ -59,7 +59,7 @@ local function sweepLobbyVfx()
 end
 
 function CharacterResetController:Init()
-	Network.OnClientEvent(RESET_REMOTE):Connect(resetUser)
+	Network.onClient(RESET_REMOTE, resetUser)
 	-- Karting boundary only: Queue flips every time someone steps on or off a matchmaking pad, and
 	-- sweeping on that would cut other players' ability rigs short constantly.
 	PlayerState.Changed:Connect(function(zone, previous)

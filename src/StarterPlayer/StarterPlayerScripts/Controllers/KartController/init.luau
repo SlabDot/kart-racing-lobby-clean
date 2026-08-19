@@ -68,6 +68,9 @@ local waiting: { [Model]: boolean } = {}
 -- winner cinematic so the server's authoritative (anchored) Body pose is the
 -- single source of truth — no local sim / RemoteKartView fighting the hero line.
 local frozen = false
+-- The layer the freeze was taken on. A kart arriving on a DIFFERENT layer is the next race starting,
+-- which is the one case neither release path covers (see onKartAdded).
+local frozenLayer = ""
 -- While true, the LOCAL player's own kart view stays detached (and won't rebind) so its KartCamera
 -- doesn't fight a spectate camera; remote karts keep rendering. Toggled by suspendOwn/resumeOwn.
 local ownSuspended = false
@@ -81,6 +84,7 @@ local function resolveIdentity(model: Model): (number?, string)
 end
 
 local bindView -- forward decl so the retry closure can call it
+local unfreezeViews: () -> () -- forward decl; defined with KartController.unfreeze below
 
 function bindView(model: Model, ownerUserId: number, kartId: string)
 	if byModel[model] or not model.Parent then return end
@@ -117,6 +121,14 @@ function bindView(model: Model, ownerUserId: number, kartId: string)
 end
 
 local function onKartAdded(model: Model)
+	-- A kart on a layer other than the one we froze for means the cinematic that freeze belonged to is
+	-- over. A REMATCH never passes through the lobby, so the Zone stays Match (no transition exit fires)
+	-- and the only other release is the Intermission phase packet from a teardown that may not have got
+	-- that far. Left frozen, this kart never binds a view -- and a viewless kart is not just
+	-- uninterpolated, nothing writes its Body.CFrame at all, so it hangs in the air for the whole race.
+	if frozen and MatchLayer.kartLayer(model) ~= frozenLayer then
+		unfreezeViews()
+	end
 	if frozen or byModel[model] or waiting[model] then return end
 
 	local owner, kartId = resolveIdentity(model)
@@ -163,6 +175,7 @@ end
 -- writes) and block rebinds, handing kart poses to the server for the cinematic.
 function KartController.freezeAll()
 	frozen = true
+	frozenLayer = MatchLayer.viewLayer(Players.LocalPlayer)
 	for model, entry in byModel do
 		byModel[model] = nil
 		if byOwner[entry.ownerUserId] == entry then
@@ -177,14 +190,19 @@ end
 -- that pivots us back to the lobby, so the karts and training dummies streaming in around us on
 -- arrival are exactly what onKartAdded drops. A viewless kart is not merely uninterpolated: the server
 -- stopped writing Body.CFrame (Kart_ServerWriteBody), so nothing moves it at all.
-function KartController.unfreeze()
+function unfreezeViews()
 	if not frozen then return end
 	frozen = false
+	frozenLayer = ""
 	for _, model in MatchScene.eachKart() do
 		if model.Parent and not byModel[model] then
 			onKartAdded(model)
 		end
 	end
+end
+
+function KartController.unfreeze()
+	unfreezeViews()
 end
 
 -- Detach ONLY the local player's own kart view (releasing its KartCamera) so a spectate camera can
@@ -212,7 +230,37 @@ function KartController.resumeOwn()
 	end
 end
 
+-- EVERY RACE STARTS FROM A KNOWN STATE. Both latches that stop a kart getting a view -- the podium
+-- freeze and the spectate suspend -- are released by the thing that raised them, and each of those
+-- releases can be missed (a teardown that threw before its phase packet; a spectated match destroyed
+-- under the viewer). Miss one and the NEXT race is unrecoverable: a viewless kart is never written to,
+-- so it hangs in the air with the player sitting in it for the whole match. Nothing here asks how the
+-- last race ended -- taking a match layer is the assertion, and both calls are idempotent.
+local function assertClean()
+	unfreezeViews()
+	if ownSuspended then
+		KartController.resumeOwn()
+	end
+end
+
+local function watchOwnLayer()
+	local lp = Players.LocalPlayer
+	if not lp then
+		return
+	end
+	-- Off the caller's thread: the rebind inside resumeOwn can yield on kart parts, and the first call
+	-- below runs on Init's.
+	local function onLayer()
+		if MatchLayer.isMatch(MatchLayer.kartLayer(lp)) then
+			task.spawn(assertClean)
+		end
+	end
+	lp:GetAttributeChangedSignal(MatchLayer.KART_ATTR):Connect(onLayer)
+	onLayer() -- a layer already set before this controller started (a rejoin into a live match)
+end
+
 function KartController:Init()
+	watchOwnLayer()
 	InputGather.startListening()
 	if UiConfig.Debug then
 		DebugHUD.create() -- single debug overlay, off by default (UiConfig.Debug)

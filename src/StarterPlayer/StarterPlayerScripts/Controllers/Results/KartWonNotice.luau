@@ -34,7 +34,7 @@ function KartWonNotice:Start()
 	-- Off the loader's Start barrier: the server only creates KartSkinWon when a wager is actually
 	-- won, so waiting for it here stalls the whole boot until the first-ever 1v1 prize.
 	task.spawn(function()
-		Network.OnClientEvent("KartSkinWon"):Connect(function(_skinId, skinName, fromName)
+		Network.onClient("KartSkinWon", function(_skinId, skinName, fromName)
 			if type(skinName) ~= "string" or type(fromName) ~= "string" then
 				return
 			end

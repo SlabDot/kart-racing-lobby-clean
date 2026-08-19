@@ -64,6 +64,11 @@ return {
 	Achievements = {} :: { [string]: boolean },
 	AchievementsBaselined = false,
 
+	-- Armin's Volts (the training area drip, VoltDropConfig.Training): Day is the UTC date Count is
+	-- for, Count the Volts banked off those spots that day. On the profile rather than in memory
+	-- because a session counter is cleared by the rejoin it is supposed to stop.
+	TrainingVolts = { Day = "", Count = 0 },
+
 	-- Redeemed code name -> os.time() it was used. Keyed by name rather than kept as a list so the
 	-- "already used this" check is a lookup, and so a code retired from CodeConfig still blocks a
 	-- second redemption by anyone who had it.
@@ -140,11 +145,16 @@ return {
 	-- `Guide` is the post-race lobby walkthrough (Config/LobbyGuideConfig): "" while it still owes
 	-- beats, "done" once they have been walked. Kept apart from Completed so the race and the lobby
 	-- beats can be reset independently.
+	-- `GuideTries` is how many SESSIONS have opened the beats. The guide used to be marked done the
+	-- moment it started, so a player who left mid-beat -- or pressed PLAY AGAIN, which gives them up --
+	-- was never shown the shelf again. It now defers instead, and this is the ceiling on that: a beat
+	-- that has been offered LobbyGuideConfig.MaxSessions times has been declined, not missed.
 	Tutorial = {
 		Done = false,
 		Completed = false,
 		Attempts = 0,
 		Guide = "",
+		GuideTries = 0,
 	},
 
 	-- Consecutive-UTC-days-played streak; multiplies quest rewards.

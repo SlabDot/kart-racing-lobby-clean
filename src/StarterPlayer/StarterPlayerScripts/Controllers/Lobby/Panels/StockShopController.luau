@@ -889,9 +889,7 @@ function StockShopController.OpenForGift(userId: number, name: string)
 	table.clear(giftOwned)
 	applyGiftMode()
 	task.spawn(function()
-		local ok, answer = pcall(function()
-			return Network:InvokeServer("GiftTargetOwned", userId, "Abilities")
-		end)
+		local ok, answer = Network.invoke("GiftTargetOwned", userId, "Abilities")
 		local to = giftTo
 		if not (ok and type(answer) == "table" and to and to.userId == userId) then
 			return -- they left, or the errand moved on; the refusal still covers a card that shouldn't sell
@@ -1112,14 +1110,14 @@ function StockShopController:Start()
 		end)
 	end
 
-	Network.OnClientEvent("StockShelfUpdate"):Connect(function(payload)
+	Network.onClient("StockShelfUpdate", function(payload)
 		if type(payload) == "table" then
 			shelf = payload
 			repaint()
 		end
 	end)
 
-	Network.OnClientEvent("StockBuyResult"):Connect(function(ok, abilityId, reason)
+	Network.onClient("StockBuyResult", function(ok, abilityId, reason)
 		if ok then
 			RewardNotice.one("Abilities", abilityId)
 			-- The card's own punch + flash rides on the OwnedFrame flip in paintCard, which the repaint
@@ -1139,9 +1137,7 @@ function StockShopController:Start()
 	-- Off the lifecycle thread: the shelf is a round trip, and no controller's Start should sit behind
 	-- one. A press before it lands finds an empty panel, which the update fills.
 	task.spawn(function()
-		local ok, payload = pcall(function()
-			return Network:InvokeServer("StockShelf")
-		end)
+		local ok, payload = Network.invoke("StockShelf")
 		if ok and type(payload) == "table" then
 			shelf = payload
 			repaint()

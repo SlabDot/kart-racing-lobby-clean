@@ -15,7 +15,7 @@
 	is how the old checkpoint-based wrong-way test read a normal corner as going backwards.
 
 	It also finds the map the way a multi-match server actually stores it: races run on arena CLONES
-	under Workspace.Arenas stamped with their MatchId, and only the legacy single-map path uses
+	under Workspace.Arenas (MatchLayer.arenaFor), and only the legacy single-map path uses
 	Workspace.CurrentMap. Both of the guides this replaces looked at CurrentMap alone, so neither had
 	ever fired in a real match -- or in the tutorial, which is an in-lobby arena whenever
 	MatchmakingConfig.MatchPlaceId is 0 (i.e. always, in Studio).
@@ -339,17 +339,10 @@ local laidAt: Vector3? = nil
 
 -- The GameLogic of the map the local player is actually in: their arena, else the legacy single map.
 local function myGameLogic(): Instance?
-	local layer = MatchLayer.viewLayer(player)
-	local arenas = Workspace:FindFirstChild("Arenas")
-	if arenas and MatchLayer.isMatch(layer) then
-		for _, arena in arenas:GetChildren() do
-			if arena:GetAttribute(MatchLayer.KART_ATTR) == layer then
-				local gl = arena:FindFirstChild("GameLogic")
-				if gl then
-					return gl
-				end
-			end
-		end
+	local arena = MatchLayer.arenaFor(MatchLayer.viewLayer(player))
+	local gl = arena and arena:FindFirstChild("GameLogic")
+	if gl then
+		return gl
 	end
 	local current = Workspace:FindFirstChild("CurrentMap")
 	return current and current:FindFirstChild("GameLogic", true)
@@ -820,7 +813,7 @@ function NavArrowController:Start()
 		return
 	end
 
-	Network.OnClientEvent("RoundPhase"):Connect(function(payload)
+	Network.onClient("RoundPhase", function(payload)
 		local phase = type(payload) == "table" and payload.phase
 		if phase ~= Enums.Phase.Racing then
 			disarm()
@@ -837,19 +830,16 @@ function NavArrowController:Start()
 
 	-- /navarrow <reason|off>, from AdminCommands. Holds one reason down so every surface can be looked
 	-- at without earning it: it runs the SAME tick, so what you see is the real thing and not a mock.
-	-- Off the Start thread: this is a dev remote, and OnClientEvent waits for it to replicate.
-	task.spawn(function()
-		Network.OnClientEvent("NavArrowPreview"):Connect(function(payload)
-			local wanted = type(payload) == "table" and payload.reason
-			forced = if type(wanted) == "string" and wanted ~= "" then wanted else nil
-			if not forced then
-				wrongHeldFor = 0
-				if not racing then
-					disarm()
-				end
+	Network.onClient("NavArrowPreview", function(payload)
+		local wanted = type(payload) == "table" and payload.reason
+		forced = if type(wanted) == "string" and wanted ~= "" then wanted else nil
+		if not forced then
+			wrongHeldFor = 0
+			if not racing then
+				disarm()
 			end
-			Log.printf("[NavArrow] preview -> %s", tostring(forced))
-		end)
+		end
+		Log.printf("[NavArrow] preview -> %s", tostring(forced))
 	end)
 
 	-- The pointer rides the camera, so it updates per frame; everything else is fine on the poll.

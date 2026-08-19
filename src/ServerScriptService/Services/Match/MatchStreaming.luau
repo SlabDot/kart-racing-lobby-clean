@@ -23,6 +23,10 @@ local MatchStreaming = {}
 
 local pinnedLayer: { [Player]: string } = {}
 local pinnedKarts: { [Player]: { [Model]: true } } = {}
+-- Models that belong to a layer but are not karts -- today the per-match flag marshal copy a SHARED
+-- arena hands out. They ride the same pin path, so a spectator sees them for the same reason a racer
+-- does, instead of the caller pinning its own member list and missing everyone else.
+local layerExtras: { [string]: { [Model]: true } } = {}
 
 -- DIAGNOSTICS. Own switch (workspace attribute `Kart_StreamLog`), deliberately NOT behind
 -- DebugFlags/LogVerbose: that arms every Kart_* flag at once and buries this under the pose spam.
@@ -154,8 +158,51 @@ local function reconcile(player: Player)
 			n += 1
 		end
 	end
+	local extras = layerExtras[layer]
+	if extras then
+		for m in extras do
+			pinKart(player, m)
+		end
+	end
 	slog("%s -> layer %q: pinned %d kart(s)", player.Name, layer, n)
 	refocus(player)
+end
+
+-- Register/forget a non-kart model owned by `layer`. Registering pins it to everyone already there,
+-- the same way a kart spawning mid-race does.
+function MatchStreaming.registerLayerModel(layer: string, model: Model)
+	if not MatchLayer.isMatch(layer) then
+		return
+	end
+	local set = layerExtras[layer]
+	if not set then
+		set = {}
+		layerExtras[layer] = set
+	end
+	if not set[model] then
+		set[model] = true
+		-- Self-cleaning: callers destroy these on paths of their own (a collected volt bolt, a swept
+		-- finale, a match teardown) and none of them should have to remember the registry.
+		model.Destroying:Once(function()
+			MatchStreaming.unregisterLayerModel(layer, model)
+		end)
+	end
+	for _, p in Players:GetPlayers() do
+		if pinnedLayer[p] == layer then
+			pinKart(p, model)
+		end
+	end
+end
+
+function MatchStreaming.unregisterLayerModel(layer: string, model: Model)
+	local set = layerExtras[layer]
+	if not set then
+		return
+	end
+	set[model] = nil
+	if next(set) == nil then
+		layerExtras[layer] = nil
+	end
 end
 
 -- A kart streamed in / spawned: pin it to everyone already on its layer (covers bots spawned mid-race

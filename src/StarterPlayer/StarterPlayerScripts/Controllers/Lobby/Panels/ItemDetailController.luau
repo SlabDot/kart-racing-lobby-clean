@@ -500,7 +500,7 @@ function ItemDetailController:Start()
 			refresh()
 		end
 	end
-	Network.OnClientEvent("InventoryResult"):Connect(onInvChange)
+	Network.onClient("InventoryResult", onInvChange)
 	DataController:OnReady(function()
 		DataController:OnChange("Inventory", onInvChange)
 	end)

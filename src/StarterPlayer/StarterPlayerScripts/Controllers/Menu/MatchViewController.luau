@@ -515,9 +515,9 @@ function MatchViewController:Start()
 		end,
 	})
 
-	-- OpenVote/phase remotes only exist once a match is running, so bind off the loader thread.
+	Network.onClient("RoundPhase", onRoundPhase)
+	-- FireServer resolves the remote with a WaitForChild, so it stays off the loader thread.
 	task.spawn(function()
-		Network.OnClientEvent("RoundPhase"):Connect(onRoundPhase)
 		pcall(function() Network:FireServer("RoundPhaseSyncRequest") end)
 	end)
 

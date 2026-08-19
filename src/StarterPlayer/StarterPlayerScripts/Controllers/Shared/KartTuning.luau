@@ -5,6 +5,9 @@
 	player attribute onto the workspace attribute RemoteKartView already watches, so a change lands on
 	the next frame -- no remote, no rejoin. Client-local by construction: a workspace attribute set on
 	a client never replicates, so these only ever change what THIS screen draws.
+
+	`visible` below is the only staff gate in Settings, so the tab has become where staff-only switches
+	live whether or not they tune a kart -- see the onboarding-plates row at the end of ROWS.
 ]]
 
 local Players = game:GetService("Players")
@@ -84,6 +87,27 @@ KartTuning.ROWS = {
 	-- Kart_ClockDebug, which arms the existing ClockDebug overlay: per-kart draw lag, buffer depth and
 	-- measured trip. The readout is the point of the tab -- without it the sliders are guesswork.
 	{ kind = "toggle", inst = "ClockDebug", pref = "KartClockDebug", default = false },
+	-- Setting_FpsCap. Not a Kart_* knob and not applied here -- Shared/FpsCap owns the attribute and
+	-- does the limiting. It sits on this tab because this is where the staff-gated A/B knobs live, and
+	-- because what it exists to exercise (the sim's fixed-step accumulator, KartCamera's teleport and
+	-- occlusion gates) is what this tab is for. Nothing below 10 is offered: the sim caps at 4 ticks
+	-- per Heartbeat, so under ~15 FPS the kart is also running slow-motion and you are reading two
+	-- problems at once.
+	{ kind = "dropdown", inst = "FpsCap", pref = "FpsCap", default = 0, options = {
+		{ label = "Off", value = 0 },
+		{ label = "60 FPS", value = 60 },
+		{ label = "45 FPS", value = 45 },
+		{ label = "30 FPS", value = 30 },
+		{ label = "24 FPS", value = 24 },
+		{ label = "20 FPS", value = 20 },
+		{ label = "15 FPS", value = 15 },
+		{ label = "10 FPS", value = 10 },
+	} },
+
+	-- NOT a netcode knob -- it rides here because this tab is the one thing in Settings already gated
+	-- on staff, and one overlay does not earn an authored tab of its own. Read by
+	-- Controllers/Tutorial/OnboardingDebug; F4 does the same thing as a hold.
+	{ kind = "toggle", inst = "OnboardingPlates", pref = "OnboardingPlates", default = false },
 }
 
 -- Any staff rank at all. Read live rather than cached: the Role attribute lands from the server after

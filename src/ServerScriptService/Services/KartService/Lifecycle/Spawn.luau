@@ -646,8 +646,11 @@ function Lifecycle.new(ctx: Context)
 	self.destroyBotKart = destroyBotKart
 
 	local function onCharacterAdded(player: Player, character: Model)
-		destroyKart(player)
+		-- Group FIRST: everything below can throw (a teardown racing a respawn), and a body that
+		-- misses the group stays in Default -- solid to every kart probe and to everyone standing
+		-- beside it.
 		ctx.CollisionGroups.bindCharacterCollision(player, character)
+		destroyKart(player)
 		if not character:WaitForChild("HumanoidRootPart", 5) then
 			warn(string.format("[Lifecycle] HumanoidRootPart timed out for %s", player.Name))
 			return

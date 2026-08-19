@@ -42,7 +42,7 @@ function ChatAnnounceController:Start()
 		return
 	end
 
-	Network.OnClientEvent("ChatAnnounce"):Connect(function(text)
+	Network.onClient("ChatAnnounce", function(text)
 		if type(text) == "string" and text ~= "" then
 			display(text)
 		end

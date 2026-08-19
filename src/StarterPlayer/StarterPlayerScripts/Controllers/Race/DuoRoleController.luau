@@ -275,13 +275,13 @@ function DuoRoleController:Start()
 	end
 
 	task.spawn(function()
-		Network.OnClientEvent(DuoConfig.OpenRemote):Connect(onOpen)
+		Network.onClient(DuoConfig.OpenRemote, onOpen)
 	end)
 	task.spawn(function()
-		Network.OnClientEvent(DuoConfig.StateRemote):Connect(onState)
+		Network.onClient(DuoConfig.StateRemote, onState)
 	end)
 	task.spawn(function()
-		Network.OnClientEvent("RoundPhase"):Connect(onRoundPhase)
+		Network.onClient("RoundPhase", onRoundPhase)
 	end)
 
 	RunService.Heartbeat:Connect(function()

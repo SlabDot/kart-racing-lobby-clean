@@ -35,6 +35,15 @@ local FLAG_AT = 3
 -- A player with no grounded pose to return to is re-corrected on every poll, so the line is spaced
 -- out: the correction count it carries already says how many there were between two of them.
 local WARN_GAP = 10
+-- A body that has not touched ground since it spawned may simply be waiting on the world rather than
+-- flying: LobbySpawnService holds a fresh character on the lobby pad with its velocity zeroed while
+-- the floor streams in, and a player arriving from a match server has streamed nothing at all. Both
+-- read here exactly like a hover, and both were being corrected every two seconds and FLAGGED at
+-- three -- real players tripping the honeypot for joining on a slow link.
+-- Past this the wait is no longer an explanation: streaming has long since settled, so airborne-since-
+-- spawn really is the impossibility the rest of this module trades on. Longer than the six seconds
+-- LobbySpawnService will hold someone, so the honest case never reaches it.
+local UNGROUNDED_GRACE = 15
 -- Staff fly for a living (admin actions, walking a map). Nothing at this rank or above is corrected.
 local EXEMPT_RANK = RoleConfig.rank("Developer")
 
@@ -51,6 +60,8 @@ type Entry = {
 	corrections: number, -- survives respawns, or dying would be a free strike reset
 	flagged: boolean,
 	lastWarn: number,
+	groundlessSince: number, -- when `grounded` was last cleared; the UNGROUNDED_GRACE clock
+	heldUntil: number, -- the server is placing this body; see FlightGuard.hold
 }
 
 local entries: { [Player]: Entry } = {}
@@ -58,7 +69,10 @@ local entries: { [Player]: Entry } = {}
 local function entryFor(player: Player): Entry
 	local entry = entries[player]
 	if not entry then
-		entry = { grounded = nil, airborneFor = 0, corrections = 0, flagged = false, lastWarn = -math.huge }
+		entry = {
+			grounded = nil, airborneFor = 0, corrections = 0, flagged = false, lastWarn = -math.huge,
+			groundlessSince = os.clock(), heldUntil = 0,
+		}
 		entries[player] = entry
 	end
 	return entry
@@ -74,8 +88,8 @@ local function correct(player: Player, entry: Entry, character: Model, root: Bas
 	entry.corrections += 1
 	root.AssemblyLinearVelocity = Vector3.zero
 	root.AssemblyAngularVelocity = Vector3.zero
-	-- No anchor yet means they have not touched ground since spawning. Zeroing the velocity is all
-	-- that is left, and the next poll re-corrects — a nuisance rather than a fix, but it still flags.
+	-- No anchor yet means they outlasted UNGROUNDED_GRACE without ever touching ground. Zeroing the
+	-- velocity is all that is left, and the next poll re-corrects.
 	local home = entry.grounded
 	if home then
 		character:PivotTo(home)
@@ -93,6 +107,19 @@ local function correct(player: Player, entry: Entry, character: Model, root: Bas
 		Import("Honeypot").flag(player, "onfoot-flight",
 			string.format("%d flight corrections on foot", entry.corrections))
 	end
+end
+
+-- Called by whoever is PLACING a character: for the length of the hold the guard neither judges nor
+-- corrects, and it forgets the pose it would have returned them to. Both halves matter. A server pivot
+-- holds a body over a floor that has not replicated yet, which is indistinguishable from a hover; and
+-- the anchor it holds at that moment belongs to wherever the player came FROM, so a correction during
+-- a return from a match would have teleported them back into the arena they just left.
+function FlightGuard.hold(player: Player, seconds: number)
+	local entry = entryFor(player)
+	entry.grounded = nil
+	entry.groundlessSince = os.clock()
+	entry.airborneFor = 0
+	entry.heldUntil = math.max(entry.heldUntil, os.clock() + seconds)
 end
 
 local function step(player: Player, dt: number)
@@ -118,15 +145,26 @@ local function step(player: Player, dt: number)
 		entry.airborneFor = 0
 		return
 	end
+	-- A hold suspends JUDGEMENT, not the floor test above it: landing during the hold is exactly the
+	-- outcome the placement wanted, and it is the anchor every later correction depends on.
+	if os.clock() < entry.heldUntil then
+		entry.airborneFor = 0
+		return
+	end
 	if root.AssemblyLinearVelocity.Y <= -DESCEND_RATE then
 		entry.airborneFor = 0 -- falling, which is the only honest way to be in the air
 		return
 	end
 
 	entry.airborneFor += dt
-	if entry.airborneFor >= HOVER_SECONDS and not exempt(player) then
-		correct(player, entry, character, root)
+	if entry.airborneFor < HOVER_SECONDS or exempt(player) then
+		return
 	end
+	if not entry.grounded and os.clock() - entry.groundlessSince < UNGROUNDED_GRACE then
+		entry.airborneFor = 0
+		return
+	end
+	correct(player, entry, character, root)
 end
 
 function FlightGuard:Start()
@@ -140,6 +178,7 @@ function FlightGuard:Start()
 		player.CharacterAdded:Connect(function()
 			local entry = entryFor(player)
 			entry.grounded = nil
+			entry.groundlessSince = os.clock()
 			entry.airborneFor = 0
 		end)
 	end

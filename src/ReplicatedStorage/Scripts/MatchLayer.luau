@@ -19,6 +19,11 @@ local MatchLayer = {}
 MatchLayer.KART_ATTR = "MatchId"
 MatchLayer.VIEW_ATTR = "ViewMatchId"
 
+-- Layer-scoped models that are NOT karts and NOT player characters, so nothing else in the client's
+-- visibility pass reaches them: today the flag marshal a shared arena hands each match. Tag one and
+-- LayerVisibilityController hides it off its own `MatchId` the way it hides a kart.
+MatchLayer.LAYER_RIG_TAG = "MatchLayerRig"
+
 -- THE TRAINING LAYER. Training used to share the lobby's "" so that training players could reach each
 -- other, which also meant the lobby could perceive them: the areas are 57 studs apart, well inside the
 -- 150-stud audible field, so the lobby heard the training ground.
@@ -65,6 +70,37 @@ function MatchLayer.spectatedOwner(player: Player): number?
 	end
 	local uid = player:GetAttribute(MatchLayer.VIEW_KART_ATTR)
 	return if typeof(uid) == "number" and uid ~= 0 then uid :: number else nil
+end
+
+-- WHICH MATCHES AN ARENA SERVES. An exclusive arena carries KART_ATTR and is done; a SHARED one
+-- (every match that voted for this map races on one clone) has no single owner, so each match on it
+-- adds a tag of its own instead. Anything walking UP from a prop still reads KART_ATTR and correctly
+-- sees a shared arena as free roam -- this answers the other direction, "is this arena mine".
+MatchLayer.ARENA_TAG_PREFIX = "Layer_"
+
+function MatchLayer.arenaTag(layer: string): string
+	return MatchLayer.ARENA_TAG_PREFIX .. layer
+end
+
+function MatchLayer.arenaServes(arena: Instance, layer: string): boolean
+	if not MatchLayer.isMatch(layer) then
+		return false
+	end
+	return attr(arena, MatchLayer.KART_ATTR) == layer or arena:GetAttribute(MatchLayer.arenaTag(layer)) == true
+end
+
+-- The arena the given layer races in, or nil outside a match / before the arena is parented.
+function MatchLayer.arenaFor(layer: string): Instance?
+	local arenas = workspace:FindFirstChild("Arenas")
+	if not arenas or not MatchLayer.isMatch(layer) then
+		return nil
+	end
+	for _, arena in arenas:GetChildren() do
+		if MatchLayer.arenaServes(arena, layer) then
+			return arena
+		end
+	end
+	return nil
 end
 
 -- Can a kart on `kartLayer` be perceived/touched by a viewer on `viewLayer`?

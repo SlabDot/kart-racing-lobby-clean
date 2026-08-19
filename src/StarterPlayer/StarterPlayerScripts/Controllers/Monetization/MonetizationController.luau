@@ -81,28 +81,28 @@ function MonetizationController:Init()
 			promptClosedAt = os.clock()
 		end)
 	end
-	Network.OnClientEvent("ShopPaymentFinished"):Connect(function(success)
+	Network.onClient("ShopPaymentFinished", function(success)
 		MonetizationController.OnPaymentFinished:Fire(success)
 	end)
-	Network.OnClientEvent("ProductPurchaseStatus"):Connect(function(status)
+	Network.onClient("ProductPurchaseStatus", function(status)
 		MonetizationController.OnPurchaseStatus:Fire(status)
 	end)
-	Network.OnClientEvent("GiftSent"):Connect(function(data)
+	Network.onClient("GiftSent", function(data)
 		MonetizationController.OnGiftSent:Fire(data.RecipientName, data.ItemName)
 	end)
-	Network.OnClientEvent("GiftFailed"):Connect(function(data)
+	Network.onClient("GiftFailed", function(data)
 		MonetizationController.OnGiftFailed:Fire(data.RecipientName, data.ItemName, data.Reason)
 	end)
-	Network.OnClientEvent("GiftReceived"):Connect(function(data)
+	Network.onClient("GiftReceived", function(data)
 		MonetizationController.OnGiftReceived:Fire(data.GifterName, data.ItemType, data.ItemName)
 	end)
-	Network.OnClientEvent("GiftValidationFailed"):Connect(function(data)
+	Network.onClient("GiftValidationFailed", function(data)
 		MonetizationController.OnGiftValidationFailed:Fire(data.ItemName, data.Reason)
 	end)
 	-- The server refused to open a Robux prompt because this account may not be offered paid random
 	-- items. Answered here rather than at the call site: every buy path goes through PromptProduct, and
 	-- a refusal that only some of them reported would leave the others looking broken.
-	Network.OnClientEvent("PolicyRefused"):Connect(function()
+	Network.onClient("PolicyRefused", function()
 		promptPending = false
 		Notice.fail(NoticeConfig.Text.PolicyBlocked, { icon = IconConfig.LOCK })
 	end)
@@ -113,7 +113,7 @@ function MonetizationController:Init()
 	-- Held for promptSettle, for the same reason the garage holds its unlock payoff: the grant lands
 	-- while Roblox's own purchase dialog may still be covering the screen, and a toast fired under that
 	-- has expired by the time the player can see it.
-	Network.OnClientEvent("RewardGranted"):Connect(function(payload)
+	Network.onClient("RewardGranted", function(payload)
 		if type(payload) ~= "table" then
 			return
 		end
@@ -126,7 +126,7 @@ function MonetizationController:Init()
 			end
 		end)
 	end)
-	Network.OnClientEvent("StorefrontUpdated"):Connect(function(updated)
+	Network.onClient("StorefrontUpdated", function(updated)
 		if type(updated) ~= "table" then
 			return
 		end
@@ -142,9 +142,7 @@ function MonetizationController:Start()
 	task.spawn(function()
 		local result: any = nil
 		for attempt = 1, 3 do
-			local ok, answer = pcall(function()
-				return Network:InvokeServer("Storefront")
-			end)
+			local ok, answer = Network.invoke("Storefront")
 			if ok and type(answer) == "table" then
 				result = answer
 				break

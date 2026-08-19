@@ -12,6 +12,7 @@ local CollectionService = game:GetService("CollectionService")
 local KartConfigs = require(script.Parent.Parent.Parent.Config.KartConfigs)
 local MathUtil = require(script.Parent.Parent.Parent.Util.MathUtil)
 local LiveAttr = require(script.Parent.Parent.Parent.Util.LiveAttr)
+local HitLog = require(script.Parent.Parent.Parent.Util.HitLog)
 local Log = require(script.Parent.Parent.Parent.Parent.Log)
 local Wallcast = require(script.Parent.Parent.Wall.Wallcast)
 local WallClassify = require(script.Parent.Parent.Wall.WallClassify)
@@ -146,6 +147,7 @@ function KartContact.resolve(
 				state.bounceStunTicksRemaining = stun
 				state.ramHitUntil = now + RAM_REFRACTORY
 				rammed = true
+				HitLog.report("ram", part.Parent, string.format("closing=%.1f knock=%.1f", closing, knock))
 				continue
 			end
 			local fwdOther = forwardFromYaw(info.yaw)
@@ -188,6 +190,7 @@ function KartContact.resolve(
 			state.collidedThisTick = true
 			state.collisionImpactSpeed = math.max(state.collisionImpactSpeed or 0, -vRelN)
 			state.bounceStunTicksRemaining = math.max(state.bounceStunTicksRemaining, stats.KartBounceStunTicks)
+			HitLog.report("kart", part.Parent, string.format("closing=%.1f", -vRelN))
 		end
 		if state.collidedThisTick then
 			-- Apply the accumulated impulse straight to velocity (Δv = impulse / mass).

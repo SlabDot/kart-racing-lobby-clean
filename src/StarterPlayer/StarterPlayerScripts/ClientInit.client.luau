@@ -132,7 +132,7 @@ ModuleLoader.Start(script.Parent.Controllers)
 -- authored screens in their Studio state for a moment.
 task.spawn(function()
 	if not UI.waitForAuthored(10) then
-		warn("[ClientInit] authored StarterGui screens never landed; releasing the boot screen anyway")
+		warn("[ClientInit] not every authored container landed in time; releasing the boot screen anyway")
 	end
 	task.wait() -- render the applied visibility before the overlay starts fading off it
 	Players.LocalPlayer:SetAttribute("ClientBootReady", true)

@@ -41,6 +41,7 @@ local RoadPath = require(ReplicatedStorage.Scripts.RoadPath)
 local KartRegistry = require(ServerScriptService.Services.KartService.Registry)
 local CollisionGroups = require(ServerScriptService.Services.KartService.Physics.Groups)
 local Import = require(script:FindFirstAncestor("Services").Import)
+local MatchStreaming = Import("MatchStreaming")
 
 local VoltDropService = {}
 
@@ -138,6 +139,18 @@ local function layerOf(path: RoadPath.Path): string
 	return ""
 end
 
+-- An arena stamps itself with the match it belongs to (MapInstance), and that is the answer even
+-- BEFORE the grid spawns -- a drop laid during the vote used to come out unlayered, which pays it
+-- through the lobby path: outside the race allowance, outside the race total, and collectable by a
+-- driver who has already swept the road clean. The kart guess is only for the unstamped legacy map.
+local function mapLayer(root: Instance, path: RoadPath.Path): string
+	local stamped = root:GetAttribute(MatchLayer.KART_ATTR)
+	if type(stamped) == "string" and stamped ~= "" then
+		return stamped
+	end
+	return layerOf(path)
+end
+
 -- Karts and other pickups are excluded so a drop lands on the ROAD rather than on whatever happened
 -- to be parked under it. Surfaces authored into the NonVolt group are skipped the other way, by the
 -- group this ray casts on: they are anchored collision slabs the world still needs (the lobby queue
@@ -173,6 +186,13 @@ local function spawnOne(position: Vector3, amount: number, parent: Instance, lay
 	model:SetAttribute(Config.LayerAttr, layer)
 	CollectionService:AddTag(model, Config.Tag)
 	model.Parent = parent
+	-- A match's bolts belong to that match. Collection was always layer-scoped, but on a SHARED arena
+	-- (MatchShareArenas) every co-located match would SEE the others' bolts and drive through them, so
+	-- they stream like a kart: only to the layer they were laid for. Lobby drops stay distance-streamed.
+	if MatchLayer.isMatch(layer) then
+		model.ModelStreamingMode = Enum.ModelStreamingMode.PersistentPerPlayer
+		MatchStreaming.registerLayerModel(layer, model)
+	end
 	table.insert(pickups, {
 		model = model,
 		position = at,
@@ -195,7 +215,7 @@ local function scatterOnMap(root: Instance, count: number, min: number, max: num
 	if not path then
 		return 0
 	end
-	local layer = layerOf(path)
+	local layer = mapLayer(root, path)
 	local nodes = #path.positions
 	for i = 1, count do
 		local idx = math.clamp(math.floor((i - 1) / count * nodes) + 1, 1, nodes)
@@ -374,6 +394,8 @@ local function pay(player: Player, pickup: Pickup): boolean
 		if amount <= 0 then
 			return false
 		end
+	elseif pickup.zone == Config.Training.Zone and not Import("TrainingVolts").claim(player, amount) then
+		return false
 	else
 		DataService:Increment(player, "Coins", amount)
 		Import("Analytics").earnedVolts(player, amount, AnalyticsConfig.Transaction.VoltPickup)
@@ -504,6 +526,18 @@ function VoltDropService.dropInFront(player: Player, count: number?, min: number
 		spawnOne(groundAt(point), rollAmount(lo, hi), parent, "", source, "here")
 	end
 	return n
+end
+
+-- ONE pickup on an authored spot rather than scattered in a ring: the training drip (TrainingVolts)
+-- picks its own places and needs the model back to tell when that spot has been swept. Returns nil
+-- only when there is no template to clone.
+function VoltDropService.dropAt(position: Vector3, amount: number, zone: string): Model?
+	local source = template()
+	if not source then
+		return nil
+	end
+	spawnOne(groundAt(position), math.max(math.floor(amount), 1), holder(), "", source, zone)
+	return pickups[#pickups].model
 end
 
 -- Scatter at a NAMED place — "lobby", "training", "maps", a map name, or "here" (a ring around
@@ -733,9 +767,12 @@ local function finaleRacers(layer: string): { Vector3 }
 	return out
 end
 
-local function crowded(at: Vector3, gap: number): boolean
+-- Spacing is asked WITHIN a layer: with arenas 20000 studs apart no two matches could ever crowd
+-- each other, but on a shared one they sit at the same coordinates and would each suppress the
+-- others' drops until only the first match's finale had any bolts.
+local function crowded(at: Vector3, gap: number, layer: string): boolean
 	for _, pickup in pickups do
-		if pickup.model.Parent and (pickup.position - at).Magnitude < gap then
+		if pickup.layer == layer and pickup.model.Parent and (pickup.position - at).Magnitude < gap then
 			return true
 		end
 	end
@@ -766,7 +803,7 @@ local function layFinale(root: Instance, path: RoadPath.Path, layer: string, amo
 			local heading = RoadPath.headingAt(path, node) or Vector3.new(0, 0, 1)
 			local side = Vector3.new(-heading.Z, 0, heading.X)
 			local ground = groundHit(node + side * (math.random() * 2 - 1) * FINALE.Spread)
-			if ground and not crowded(ground, FINALE.MinGap) then
+			if ground and not crowded(ground, FINALE.MinGap, layer) then
 				spawnOne(ground, amount, root, layer, source, FINALE.Zone)
 				live += 1
 			end

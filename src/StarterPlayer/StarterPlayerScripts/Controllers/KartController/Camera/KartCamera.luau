@@ -25,6 +25,7 @@ local Kart = Shared:WaitForChild("Kart")
 local KartConfigs = require(Kart:WaitForChild("Config"):WaitForChild("KartConfigs"))
 local Types = require(Kart:WaitForChild("Types"))
 local MathUtil = require(Kart:WaitForChild("Util"):WaitForChild("MathUtil"))
+local DebugFlags = require(Kart:WaitForChild("Util"):WaitForChild("DebugFlags"))
 local MatchScene = require(Shared:WaitForChild("MatchScene"))
 local CameraFreeLook = require(script.Parent:WaitForChild("CameraFreeLook"))
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
@@ -38,7 +39,6 @@ local Log = Import("Scripts/Log")
 local KartCamera = {}
 
 local CAM_OWNER = "KartCamera"
-local LOG_CAMERA = false
 local alpha = MathUtil.expAlpha
 
 -- Feel constants. Low seat, tight yaw lock, drift swings the camera to the
@@ -174,6 +174,11 @@ local TUNE = table.freeze({
 	REVERSE_LOOK_THRESHOLD = -4,
 
 	TELEPORT_THRESHOLD = 30,
+	-- ...plus whatever the kart could honestly have covered since the last frame. A stud count alone
+	-- is a lie on a low-end device: at 10fps a boosting kart clears 30 studs in one frame, so every
+	-- frame read as a teleport and hard-reset the occlusion + ground-lift channels. That reset firing
+	-- at frame rate IS the vibration.
+	TELEPORT_SPEED_SLACK = 1.5,
 
 	-- Spectacle: while flung/spun (TNT, BlackHole) the camera stops chasing the
 	-- spin, pulls way back and up, orbits lazily, and adds a comedic dutch wobble.
@@ -298,11 +303,27 @@ local Sm = {
 	groundLift = 0, -- studs the ground clamp is currently raising the lens by
 }
 
+-- Ceiling on the smoothing step, matching CameraShake / CameraPunch. A 300ms hitch otherwise drives
+-- every eased channel most of the way to its target in one frame, so the lens lurches on recovery
+-- instead of easing back in.
+local MAX_STEP_DT = 1 / 15
+
 -- Occlusion pull-in. The rig never checked geometry at all, which is survivable on a kart whose
 -- anchor sits ~3 studs up and is not on a board sitting half a stud up -- climbing a ramp put the
 -- lens inside it. Snap IN so the wall never clips, ease OUT so a ramp lip doesn't strobe the dolly.
+-- The occlusion probe is a SPHERE, not a ray. A ray grazing a kerb, a mesh seam or a ramp lip is a
+-- per-frame coin flip, and the pull-in is instant, so every flip popped the boom in and eased it back
+-- out -- barely visible at 60fps, a strobe at 20 where each flip holds for three times as long and
+-- the release is sampled three times less. A swept sphere reports a distance that varies smoothly as
+-- you slide past the same geometry instead of switching hit/miss.
+local OCCLUDE_PROBE_RADIUS = 0.5
 local OCCLUDE_SKIN = 1.2 -- keep the near plane off the surface
 local OCCLUDE_MIN = 3.0 -- never pull tighter than this, even in a corner
+-- Roblox refuses a shapecast longer than this, and throws out of the whole RenderStep callback when
+-- asked. The boom is ~18 studs, so the only way to reach it is a lens still sitting at the arena the
+-- kart just left (a rematch loads the next race in another slot, tens of thousands of studs away).
+-- Nothing can be occluding a view that long, so the probe is skipped rather than clamped.
+local OCCLUDE_MAX_PROBE = 1024
 local OCCLUDE_RELEASE_TAU = 0.28
 -- Above this |normal.Y| a hit is a floor, not a wall, and gets the ground clamp instead of a pull-in.
 -- 0.6 (~53°), not the 0.7 (~45.6°) this started at: Desert's ramps are built at exactly 45.0°, whose
@@ -328,6 +349,11 @@ local GROUND_NORMAL_MIN = 0.5 -- a downward ray grazing a wall face is not a flo
 -- the ray found nothing at all. Fast up (never leave the lens visibly under the road), slow down.
 local GROUND_LIFT_RISE_TAU = 0.08
 local GROUND_LIFT_FALL_TAU = 0.22
+-- `buried` moves the probe origin 8 studs, i.e. it can find a completely different surface, so it is
+-- a bistable switch on a single cast. Held briefly once set: a frame that happens to miss no longer
+-- teleports the probe back down and drops the lift target to 0.
+local BURIED_HOLD = 0.2
+local buriedUntil = 0
 local occludeParams = RaycastParams.new()
 occludeParams.FilterType = Enum.RaycastFilterType.Exclude
 occludeParams.RespectCanCollide = true -- decorative non-collidable art must not yank the camera
@@ -354,6 +380,18 @@ end
 local sizeMul = 1
 
 local prevYaw = 0
+local prevCamY = 0
+-- Kart_CAMERA_LOG bookkeeping. A line per frame at 60Hz buries the event in the Output cap -- the
+-- first capture held nothing but the settled tail -- so the trace triggers on the pathology instead:
+-- a SIGN REVERSAL in the lens's vertical velocity is what "shaking" physically is. A settled camera
+-- and a clean sweep both print nothing; each reversal opens a short burst that carries the context.
+local CAM_LOG_MIN_DY = 0.02 -- studs/frame below which a reversal is just arithmetic noise
+local CAM_LOG_BURST = 6
+local prevDY = 0
+local prevBoom = 0
+local prevDBoom = 0
+local logBurst = 0
+local revCount = 0
 local prevAirborne = false
 local prevBoosting = false
 local prevSpectacle = false
@@ -476,8 +514,8 @@ local function readPose(): (Vector3, number)
 	return pivot.Position, yaw
 end
 
-local function step(dt: number)
-	dt = math.max(0, dt)
+local function step(rawDt: number)
+	local dt = math.clamp(rawDt, 0, MAX_STEP_DT)
 	-- Every early return below means we aren't driving the lens this frame. Drop the shake state
 	-- with them, or a hit taken on the way into the garage fires when the chase cam comes back.
 	if matchHold then
@@ -514,7 +552,11 @@ local function step(dt: number)
 	local punchFov, punchDolly = CameraPunch.step(dt)
 
 	local pos, yaw = readPose()
-	local snap = (not primed) or ((pos - lastPos).Magnitude > TUNE.TELEPORT_THRESHOLD)
+	-- rawDt, not the clamped dt: the kart really did travel for the whole hitch.
+	local travelled = (math.abs(s.velocity) + math.abs(s.verticalVel or 0))
+		* math.max(rawDt, 0) * TUNE.TELEPORT_SPEED_SLACK
+	local snap = (not primed) or ((pos - lastPos).Magnitude > TUNE.TELEPORT_THRESHOLD + travelled)
+	if snap then buriedUntil = 0 end
 	lastPos = pos
 	lastAnchor = pos
 
@@ -767,10 +809,15 @@ local function step(dt: number)
 	local camDist = toCam.Magnitude
 	local occHit: RaycastResult? = nil
 	if camDist > 1e-3 then
-		occHit = Workspace:Raycast(anchor, toCam, occludeParams)
+		if camDist <= OCCLUDE_MAX_PROBE then
+			occHit = Workspace:Spherecast(anchor, OCCLUDE_PROBE_RADIUS, toCam, occludeParams)
+		end
 		local hit = occHit
+		-- Distance (how far the sphere's centre swept), not (Position - anchor): a spherecast's
+		-- Position is the contact point, a radius off the sweep axis. Radius comes back out of the
+		-- skin so the near-plane clearance is exactly what it was on the ray.
 		local allowed = if hit and not isRoadLike(hit.Normal, roadNormal)
-			then math.max((hit.Position - anchor).Magnitude - OCCLUDE_SKIN, OCCLUDE_MIN)
+			then math.max(hit.Distance - (OCCLUDE_SKIN - OCCLUDE_PROBE_RADIUS), OCCLUDE_MIN)
 			else camDist
 		if snap or allowed < Sm.occlude then
 			Sm.occlude = allowed
@@ -788,7 +835,10 @@ local function step(dt: number)
 	-- up and mistake a bridge deck or tunnel roof a few studs overhead for our road and slam the rig
 	-- onto it. The lift then rides an eased channel, so a probe that misses entirely (void,
 	-- unstreamed terrain, a ramp lip flickering in and out) decays instead of dropping in one frame.
-	local buried = occHit ~= nil and isRoadLike(occHit.Normal, roadNormal)
+	if occHit ~= nil and isRoadLike(occHit.Normal, roadNormal) then
+		buriedUntil = now + BURIED_HOLD
+	end
+	local buried = now < buriedUntil
 	local probeUp = if buried then GROUND_PROBE_UP else 0
 	local groundHit = Workspace:Raycast(
 		camPos + Vector3.yAxis * probeUp,
@@ -813,10 +863,44 @@ local function step(dt: number)
 
 	local finalLookAt = lookAt:Lerp(focus, blend)
 
-	if LOG_CAMERA and Log.isVerbose() then
-		Log.printf("[CAMERA] yaw=%.3f sm=%.3f d=%.3f pos=(%.1f,%.1f,%.1f)",
-			yaw, Sm.yaw, Sm.yaw - prevYaw, camPos.X, camPos.Y, camPos.Z)
+	-- Kart_CAMERA_LOG. Every channel that can move the lens VERTICALLY, plus the two per-frame casts
+	-- that feed them, because "the camera shakes up and down" has three candidate owners and the only
+	-- way to tell them apart is to watch dY against them: the anchor (the kart itself is moving), the
+	-- ground clamp (the probe is flickering), or the occlusion boom (a wall behind you is reeling the
+	-- rig in, which changes where the ground probe starts and so moves the lift too).
+	local dY = camPos.Y - prevCamY
+	-- BOTH axes, because the lens can throb without moving vertically at all: the boom reels in along
+	-- a sloped axis and the ground clamp, which targets an ABSOLUTE height, lifts it straight back --
+	-- pinning camY while the rig surges in and out. Measured that exact signature (camY range 0.00,
+	-- boom range 1.39) before this trigger existed, so a vertical-only test would print nothing.
+	local boom = math.min(camDist, Sm.occlude)
+	local dBoom = boom - prevBoom
+	if DebugFlags.read("CAMERA_LOG") then
+		local function flipped(d: number, prev: number): boolean
+			return math.abs(d) > CAM_LOG_MIN_DY and math.abs(prev) > CAM_LOG_MIN_DY
+				and ((d > 0) ~= (prev > 0))
+		end
+		local reversed = flipped(dY, prevDY) or flipped(dBoom, prevDBoom)
+		if reversed then
+			revCount += 1
+			logBurst = CAM_LOG_BURST
+		end
+		if logBurst > 0 then
+			logBurst -= 1
+			Log.printf(
+				"[CAMERA]%s rev=%3d dt=%3.0fms camY=%7.2f dY=%+6.2f boom=%5.1f dB=%+6.2f | anchorY=%7.2f lift=%5.2f"
+					.. " | occl=%5.1f/%5.1f hit=%-5s road=%-5s rn=(%+.2f,%+.2f,%+.2f) | dYaw=%+.3f%s",
+				if reversed then " REV" else "    ", revCount,
+				dt * 1000, camPos.Y, dY, boom, dBoom, Sm.anchorY, Sm.groundLift,
+				Sm.occlude, camDist, tostring(occHit ~= nil), tostring(buried),
+				(roadNormal or Vector3.zero).X, (roadNormal or Vector3.zero).Y, (roadNormal or Vector3.zero).Z,
+				Sm.yaw - prevYaw, if snap then " SNAP" else "")
+		end
 	end
+	prevDY = dY
+	prevDBoom = dBoom
+	prevBoom = boom
+	prevCamY = camPos.Y
 	prevYaw = Sm.yaw
 
 	-- Bake roll around the view axis so the horizon tips without changing the look
@@ -891,6 +975,8 @@ function KartCamera.start(model: Model, state: Types.KartState, stats: KartConfi
 	sizeMul = math.clamp((silhouette / TUNE.REF_SILHOUETTE) ^ TUNE.SIZE_COMPENSATION,
 		TUNE.SIZE_MUL_MIN, TUNE.SIZE_MUL_MAX)
 	prevYaw = 0
+	prevCamY = 0
+	prevDY, prevBoom, prevDBoom, logBurst, revCount = 0, 0, 0, 0, 0
 	filterAge = math.huge -- the mounted kart changed; rebuild the ignore list on the next step
 	revertToken += 1 -- cancel any pending stop() revert; this is a live handover
 

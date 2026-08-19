@@ -489,7 +489,7 @@ function ShopController:Start()
 
 	-- The server sends WHY a Volts purchase was refused; repainting alone made a refusal look
 	-- identical to a success minus the balance change.
-	Network.OnClientEvent("ShopResult"):Connect(function(action, ok, itemId, reason, qty)
+	Network.onClient("ShopResult", function(action, ok, itemId, reason, qty)
 		-- Crates are the WHEEL shelf's listings and it answers for them on this same remote. Both panels
 		-- would otherwise raise a toast each for one press; this one owns everything that is not a wheel.
 		if CrateConfig.isCrate(itemId) then

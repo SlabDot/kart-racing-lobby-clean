@@ -6,9 +6,10 @@
 	rigid assembly) or a single part.
 
 	Lives in two places: the training area (one fixed set, up for the session) and inside RACE MAPS,
-	where every match clones its own arena — so a prop is PER ROUND by construction (a fresh clone
-	each round, dropped when the arena is). Each prop is scoped to its arena's match layer, so it
-	only ever answers to the karts racing in ITS match, and registration is undone when the arena
+	where a prop is PER MATCH: matches sharing one arena clone each get their OWN copy of the
+	authored set (MapInstance lifts the originals into a stash at load and hands out copies), so
+	knocking a barrel over is something only your race sees. Each prop is scoped to its layer, so it
+	only ever answers to the karts racing in ITS match, and registration is undone when the copy
 	goes: without that, every round's props stayed in the scan lists for the life of the server.
 
 	Setup: each prop is unanchored, welded into one assembly, dropped into the kart-passthrough
@@ -106,6 +107,16 @@ local KINDS: { Kind } = {
 	},
 }
 
+-- Every Studio discovery tag, for the arena-prop stash (MapInstance): it has to find the authored
+-- set inside a fresh clone before the clone is parented, and this table is where the set is defined.
+function InteractiblePropService.tags(): { string }
+	local out: { string } = {}
+	for _, kind in KINDS do
+		table.insert(out, kind.tag)
+	end
+	return out
+end
+
 type Prop = {
 	part: BasePart,
 	model: Model?,
@@ -172,7 +183,11 @@ local function makeKnockable(prop: Prop)
 	local function prep(p: BasePart)
 		p.Anchored = false
 		p.CanQuery = true
-		KartCollisionGroups.setKartPassthrough(p)
+		if MatchLayer.isMatch(prop.layer) then
+			KartCollisionGroups.setLayeredPassthrough(p)
+		else
+			KartCollisionGroups.setKartPassthrough(p)
+		end
 	end
 	if prop.model then
 		for _, d in prop.model:GetDescendants() do
@@ -202,19 +217,25 @@ local function makeKnockable(prop: Prop)
 	end)
 end
 
--- Which match a prop answers to. Race props ride inside an arena clone, which MapInstance stamps
--- with its match id before parenting; anything else (the training set) is on the shared free-roam
--- layer. Resolved ONCE at registration — a prop never changes arena.
+-- Which match a prop answers to. A race prop rides inside its match's own copy of the authored set,
+-- which is stamped with the match id before it is parented (an exclusive arena stamps the whole
+-- clone instead); anything else (the training set) is on the shared free-roam layer. Resolved ONCE
+-- at registration — a prop never changes arena.
 local function layerOf(inst: Instance): string
 	local node: Instance? = inst
+	local inArena = false
 	while node and node ~= workspace do
 		local v = node:GetAttribute(MatchLayer.KART_ATTR)
 		if typeof(v) == "string" and v ~= "" then
 			return v
 		end
+		inArena = inArena or node.Name == "Arenas"
 		node = node.Parent
 	end
-	return ""
+	-- A prop sitting loose in a SHARED arena (no stamp anywhere above it) belongs to no match: it was
+	-- tagged after the stash was taken, so no match ever got a copy of it. Answering "" would hand it
+	-- to the lobby, half a world away. This id matches no scene, so it stays inert instead.
+	return if inArena then "shared-arena" else ""
 end
 
 -- Which karts a prop answers to. Scoping matters for cost more than for distance (arena slots are
@@ -286,7 +307,10 @@ local function register(inst: Instance, kind: Kind)
 			part = inst
 		end
 	end
-	if not part or byPart[part] then
+	-- A tag signal can fire while the instance is still off the DataModel (a prop copy being built
+	-- inside its container). Registering there would read the wrong layer -- the walk up finds no
+	-- arena -- and unanchor it early. The caller parents it, and the parenting registers it.
+	if not part or byPart[part] or not inst:IsDescendantOf(workspace) then
 		return
 	end
 	local prop: Prop = {
@@ -575,6 +599,22 @@ local function checkDetonate(prop: Prop, karts: { KartInfo }, prev: { [number]: 
 		if gap <= radius + CONTACT_PAD and vert <= prop.part.Size.Y / 2 + VERT_PAD then
 			fuse(prop)
 			return
+		end
+	end
+end
+
+-- Register everything tagged under `root`, for content that is BUILT and then parented in one go
+-- (a match's copy of an arena's props): whether the tag signal fires on the clone or on the parenting
+-- is not something a caller should have to know. Idempotent -- a prop already registered is skipped.
+function InteractiblePropService.scan(root: Instance)
+	for _, kind in KINDS do
+		for _, inst in root:GetDescendants() do
+			if CollectionService:HasTag(inst, kind.tag) then
+				register(inst, kind)
+			end
+		end
+		if CollectionService:HasTag(root, kind.tag) then
+			register(root, kind)
 		end
 	end
 end

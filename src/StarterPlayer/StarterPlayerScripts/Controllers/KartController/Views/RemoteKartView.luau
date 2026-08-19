@@ -175,7 +175,7 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 		-- LOD only toggles the expensive particle FX (KartFX). ChassisTilt is attached
 		-- permanently below: detaching it zeroes Body.PivotOffset and visibly flattens
 		-- the kart when the viewer crosses the LOD threshold on a ramp.
-		local fxHandle = KartFX.attach(kartModel, state, getInput)
+		local fxHandle = KartFX.attach(kartModel, state, getInput, stats.DriftMaxSlipAngle)
 		trove:Add(function() fxHandle.detach() end)
 		-- Pipe flames driven by replicated boost state (BoostActive -> boostTimer) + drift.
 		local nitroHandle = NitroFlames.attach(kartModel, state, false)

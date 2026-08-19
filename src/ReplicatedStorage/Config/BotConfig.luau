@@ -177,7 +177,9 @@ BotConfig.CastStagger = NumberRange.new(0, 7)
 -- ...and within one bot's own rack, slot N waits this much longer than slot N-1. Three abilities that
 -- all come up together are three casts in six seconds and then a quiet minute.
 BotConfig.RackStagger = 3.5
--- A targeted ability is only worth a cast with someone to aim it at. Studs.
+-- A targeted ability is only worth a cast with someone to aim it at. Studs -- and only a CEILING on
+-- how far a bot looks: each ability is then held to its own `Range` (BotDriver's rack), because a bot
+-- names its victim and force-casts, which skips the CanActivate range check a player's cast goes through.
 BotConfig.TargetRange = 260
 
 -- THE BOT RACK. A bot carries THREE abilities, one per role, the way a player does — it used to carry

@@ -729,7 +729,7 @@ function KartShowcaseController:Start()
 		Log.printf("[KartShowcase] %s refused for %s: %s", tostring(action), tostring(id), tostring(reason))
 	end
 	for _, remote in { "KartShopResult", "AbilitySkinResult" } do
-		Network.OnClientEvent(remote):Connect(function(action, ok, id, reason)
+		Network.onClient(remote, function(action, ok, id, reason)
 			if ok == false then
 				refused(action, id, reason)
 			end

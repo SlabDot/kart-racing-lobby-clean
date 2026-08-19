@@ -323,7 +323,7 @@ function GiftPickerController:Start()
 	Players.PlayerAdded:Connect(onRoster)
 	Players.PlayerRemoving:Connect(onRoster)
 
-	Network.OnClientEvent("InventoryResult"):Connect(function(action, ok, reason, extra)
+	Network.onClient("InventoryResult", function(action, ok, reason, extra)
 		if action == "gift" then
 			local item = if type(extra) == "table" then ItemConfig.get(extra.itemId) else nil
 			if ok then

@@ -513,7 +513,7 @@ end
 function TransitionCoverController:Start()
 	-- /cover [seconds] — the animation is otherwise only reachable by actually travelling between
 	-- areas, which is a slow way to look at a wipe.
-	Network.OnClientEvent("ZoneCover"):Connect(function(seconds)
+	Network.onClient("ZoneCover", function(seconds)
 		local hold = math.clamp(tonumber(seconds) or 3, 0.1, 30)
 		TransitionCoverController.show()
 		task.delay(hold, TransitionCoverController.hide)

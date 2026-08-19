@@ -145,7 +145,7 @@ end
 function VictorySequence:Init() end
 
 function VictorySequence:Start()
-	Network.OnClientEvent("WinnerShowcase"):Connect(onWinnerShowcase)
+	Network.onClient("WinnerShowcase", onWinnerShowcase)
 end
 
 return VictorySequence

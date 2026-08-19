@@ -623,9 +623,9 @@ end
 -- used to take the invite popup and every party answer down with it — the party still exists on the
 -- server, so the player was in one with no way to see it or leave it.
 function PartyController:Start()
-	Network.OnClientEvent("PartyState"):Connect(onPartyState)
-	Network.OnClientEvent("PartyInvited"):Connect(onInvited)
-	Network.OnClientEvent("PartyInviteResult"):Connect(onInviteResult)
+	Network.onClient("PartyState", onPartyState)
+	Network.onClient("PartyInvited", onInvited)
+	Network.onClient("PartyInviteResult", onInviteResult)
 	-- The hello. A player who arrives on a "party=" invite link is put in the party during their own
 	-- PlayerAdded, seconds before this file exists, so the PartyState announcing it lands on nobody —
 	-- they were in a party the server knew about and their screen didn't. Asking is what closes that.
@@ -636,7 +636,7 @@ function PartyController:Start()
 	end)
 	-- Being removed is otherwise indistinguishable from the leader disbanding: both arrive as a
 	-- PartyState that says you're solo.
-	Network.OnClientEvent("PartyKicked"):Connect(function(payload)
+	Network.onClient("PartyKicked", function(payload)
 		local by = if type(payload) == "table" then payload.byName else nil
 		Notice.fail(NoticeConfig.fill(NoticeConfig.Say.RemovedYou, { who = by or "The leader" }), { icon = IconConfig.FLAG })
 	end)

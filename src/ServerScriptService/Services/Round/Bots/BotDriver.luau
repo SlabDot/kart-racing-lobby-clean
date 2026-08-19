@@ -37,6 +37,7 @@ local Effects = require(ReplicatedStorage.Scripts.Abilities.Util.Effects)
 local AbilityConfigs = require(ReplicatedStorage.Scripts.Abilities)
 local MatchScene = require(ReplicatedStorage.Scripts.MatchScene)
 local MatchLayer = require(ReplicatedStorage.Scripts.MatchLayer)
+local Log = require(ReplicatedStorage.Scripts.Log)
 
 local KartService = require(ServerScriptService.Services.KartService.Main)
 local Import = require(script:FindFirstAncestor("Services").Import)
@@ -107,7 +108,7 @@ type Bot = {
 	-- THE RACK, boost/assist/fun (BotConfig.KitRoles). Each carries its OWN readiness, because three
 	-- abilities sharing one timer means the two with shorter cooldowns wait on the longest.
 	-- `targeted` = needs a victim; cast only with an enemy in range.
-	abilities: { { id: string, targeted: boolean, readyAt: number } },
+	abilities: { { id: string, targeted: boolean, range: number, readyAt: number } },
 	abilityId: string?, -- rack slot 1: what the spectator row leads with
 	targeted: boolean, -- slot 1's, kept so nothing that reads it has to learn about the rack
 	persona: BotPersona.Persona?, -- nil for training dummies, which are scenery, not racers
@@ -293,13 +294,15 @@ local function ensureWaypoints(layer: string, basePos: Vector3, checkpoints: { V
 	fallYByLayer[layer] = minY - FALL_BELOW
 end
 
--- The nearest kart on this bot's layer that isn't on its team, within `range`. What a targeted
--- ability is aimed at: without it a bot in a 2v2 fires at whoever the ability's own nearest-target
--- pick lands on, which is as often its own partner.
-local function nearestEnemy(b: Bot, range: number): number?
+-- The nearest kart on this bot's layer that isn't on its team, within `range`, and how far off it is.
+-- What a targeted ability is aimed at: without it a bot in a 2v2 fires at whoever the ability's own
+-- nearest-target pick lands on, which is as often its own partner. The distance comes back because a
+-- force-cast skips CanActivate, so this is the ONLY place a bot's reach is checked against the
+-- ability's own Range.
+local function nearestEnemy(b: Bot, range: number): (number?, number)
 	local kf = MatchScene.kartsFolder(b.layer)
 	if not kf then
-		return nil
+		return nil, math.huge
 	end
 	local from = b.inst.state.position
 	local bestId: number?, bestD = nil, range * range
@@ -320,12 +323,12 @@ local function nearestEnemy(b: Bot, range: number): number?
 		if not body then
 			continue
 		end
-		local d = (body.Position - from).Magnitude
-		if d * d < bestD then
-			bestD, bestId = d * d, oid
+		local d2 = (body.Position - from).Magnitude ^ 2
+		if d2 < bestD then
+			bestD, bestId = d2, oid
 		end
 	end
-	return bestId
+	return bestId, if bestId then math.sqrt(bestD) else math.huge
 end
 
 -- Publish the bot's whole rack (and each ability's own remaining cooldown) on its kart, the only
@@ -428,13 +431,17 @@ local function addBot(layer: string, cf: CFrame, locked: boolean, teamId: string
 	-- Staggered by slot on top of the bot's own offset, so its three do not all come up together and
 	-- turn into three casts in six seconds followed by a quiet minute.
 	local rackReady = os.clock() + BotConfig.CastGrace + castOffset
-	local rack: { { id: string, targeted: boolean, readyAt: number } } = {}
+	local rack: { { id: string, targeted: boolean, range: number, readyAt: number } } = {}
 	for _, id in (persona and persona.abilities or {}) do
 		local entryCfg = AbilityConfigs.get(id)
 		if entryCfg then
 			table.insert(rack, {
 				id = id,
 				targeted = entryCfg.CanActivate ~= nil,
+				-- The ability's OWN reach, never further than a bot ever engages from. A bot names its
+				-- victim and force-casts, which skips CanActivate -- so without this a 40-stud magnet
+				-- drags a kart from the far side of the map.
+				range = math.min(entryCfg.Range or BotConfig.TargetRange, BotConfig.TargetRange),
 				readyAt = rackReady + #rack * BotConfig.RackStagger,
 			})
 		end
@@ -553,12 +560,12 @@ end
 -- respawnNearestTrack): the road node nearest where it was LAST GROUNDED, facing down-track. Anchored
 -- to the grounded sample rather than to where it ended up, or a ramp-fling forward would pay the bot
 -- the track it skipped. A map with no road path has no known-good pose but the start pad.
-local function recoverToTrack(b: Bot)
+local function recoverToTrack(b: Bot, toPad: boolean?)
 	local state = b.inst.state
-	local anchor = b.lastRoadCF or b.spawnCF
+	local anchor = if toPad then b.spawnCF else (b.lastRoadCF or b.spawnCF)
 	local path = nodePathByLayer[b.layer]
 	local target: CFrame? = nil
-	if anchor and path and #path.positions >= 2 then
+	if anchor and not toPad and path and #path.positions >= 2 then
 		local idx = RoadPath.nearestIndex(path, anchor.Position)
 		local node = path.positions[idx]
 		local heading = RoadPath.headingAt(path, node)
@@ -598,16 +605,19 @@ local function stepBot(b: Bot)
 	-- Genuine fall off the map (usually an ability fling). Rare: the pilot keeps bots on the track, so
 	-- this is a safety net, not per-tick recovery.
 	local fallY = fallYFor(b)
-	if not b.locked and b.spawnCF and state.position.Y < fallY then
-		-- Once per bot. This is a safety net that should almost never fire, and when it fires wrongly
-		-- (a fall plane above the track) it is invisible from the outside: the bot simply keeps
-		-- reappearing. One line in the log is the difference between that and a mystery.
+	if b.spawnCF and state.position.Y < fallY then
+		-- Once per bot, and verbose-only: the plane is mostly road-relative, so a dip or a landing that
+		-- ducks under the node line trips it on perfectly ordinary track. It is still worth a line when
+		-- someone is looking, because a plane set ABOVE the road is invisible from the outside — the bot
+		-- simply keeps reappearing.
 		if not b.fellOnce then
 			b.fellOnce = true
-			warn(string.format("[BotDriver] %s fell below the layer plane (y=%.0f < %.0f) — put back on the track",
-				tostring(b.persona and b.persona.user or b.ownerId), state.position.Y, fallY))
+			Log.printf("[BotDriver] %s fell below the layer plane (y=%.0f < %.0f) — put back on the track",
+				tostring(b.persona and b.persona.user or b.ownerId), state.position.Y, fallY)
 		end
-		recoverToTrack(b)
+		-- A held bot goes back to its own pad, not to the nearest road node: the grid order is the
+		-- hold. Recovering it at all matters because nothing else ever will — it would fall forever.
+		recoverToTrack(b, b.locked)
 	end
 
 	b.tick += 1
@@ -937,8 +947,9 @@ local function ensureRunning()
 				-- still use, which is the whole reason a rack beats a single ability. The enemy is
 				-- resolved at most once per bot per frame, not once per candidate.
 				local victimId: number? = nil
+				local victimDist = math.huge
 				local victimChecked = false
-				local chosen: { id: string, targeted: boolean, readyAt: number }? = nil
+				local chosen: { id: string, targeted: boolean, range: number, readyAt: number }? = nil
 				local withheld = withheldByLayer[b.layer]
 				for _, entry in b.abilities do
 					if now < entry.readyAt then
@@ -952,9 +963,9 @@ local function ensureRunning()
 					if entry.targeted then
 						if not victimChecked then
 							victimChecked = true
-							victimId = nearestEnemy(b, BotConfig.TargetRange)
+							victimId, victimDist = nearestEnemy(b, BotConfig.TargetRange)
 						end
-						if not victimId then
+						if not victimId or victimDist > entry.range then
 							continue
 						end
 					end
@@ -965,7 +976,7 @@ local function ensureRunning()
 					b.nextCast = now + 1 -- nothing ready, or nothing to aim at yet
 					continue
 				end
-				local pickCast = chosen :: { id: string, targeted: boolean, readyAt: number }
+				local pickCast = chosen :: { id: string, targeted: boolean, range: number, readyAt: number }
 				-- Respect the ability's DECLARED cooldown (BotConfig.CastFloor is just a floor), so bots
 				-- don't spam abilities with effectively no cooldown.
 				local cfg = AbilityConfigs.get(pickCast.id)

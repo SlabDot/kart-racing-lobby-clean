@@ -67,6 +67,12 @@ AnalyticsConfig.Funnels = {
 	-- server the player is actually standing in.
 	--
 	-- The cost is that the race-to-lobby drop is a join across two funnels rather than one ladder.
+	-- ONE STEP PER THING THE PLAYER DOES. `Merchant` and `Queue` -- the two arrows GOING UP -- were
+	-- steps here and reported 100.00% for the whole of their life, because neither is a gate: the guide
+	-- raises the merchant arrow in the same tick as `Returned`, and the queue arrow in the same tick as
+	-- `Bought`, so they could never differ from the step before them by a single player. The same trap
+	-- as Tutorial's `AbilityUsed` below, one level worse: those were things the player could skip, these
+	-- were things the SERVER did. The guide's own beats are the only gates it has.
 	LobbyGuide = {
 		kind = "recurring",
 		steps = {
@@ -75,10 +81,8 @@ AnalyticsConfig.Funnels = {
 			-- picks them up on the hub, and a drop between them is a player the race lost on the way
 			-- home (a failed return teleport) rather than one who ignored the arrow.
 			"Returned",
-			"Merchant", -- the arrow to Armin's shelf went up
 			"Bought", -- they bought Mini Mode: they now own something they chose
-			"Queue", -- the arrow to the queue pads went up
-			"Queued", -- they stood on a pad; onboarding has handed off to the game loop
+			"Queued", -- they queued; onboarding has handed off to the game loop
 		},
 	},
 

@@ -98,6 +98,15 @@ local function formatTime(sec: number): string
 	return string.format("%d:%04.1f", m, sec - m * 60)
 end
 
+-- Every Volt the round paid, not just the placement payout: bolts and laps banked mid-race, plus the
+-- level-up and kart-level bonuses the finish granted.
+local function voltsEarned(entry: any): number
+	return (tonumber(entry.coins) or 0)
+		+ (tonumber(entry.raceVolts) or 0)
+		+ (tonumber(entry.levelVolts) or 0)
+		+ (tonumber(entry.kartVolts) or 0)
+end
+
 local function statValue(key: string, entry: any): string?
 	if key == "PLACE" then
 		return `#{tonumber(entry.position) or 0}`
@@ -106,7 +115,7 @@ local function statValue(key: string, entry: any): string?
 	elseif key == "LAPS" then
 		return Money.comma(tonumber(entry.lap) or 0)
 	elseif key == "VOLTS" then
-		return `+{Money.comma(tonumber(entry.coins) or 0)}`
+		return `+{Money.comma(voltsEarned(entry))}`
 	end
 	return nil -- a row we have no number for keeps whatever Studio put in it
 end
@@ -359,7 +368,7 @@ local function revealCard(entry: any, token: number, spectated: boolean)
 	end)
 
 	-- Only your own reward counts up; someone else's payout is a number to read, not a beat to land.
-	local coins = if spectated then 0 else tonumber(entry.coins) or 0
+	local coins = if spectated then 0 else voltsEarned(entry)
 	local volts = if coins > 0 then voltsRow() else nil
 	if volts then
 		volts.value.Text = "+0" -- fillCard wrote the total; the count-up starts from zero
@@ -530,7 +539,7 @@ function WinStatsController.revealTime(results: { any }?): number
 	if not entry then
 		return 0 -- nothing to show: don't hold the buttons back
 	end
-	local counting = not spectated and (tonumber(entry.coins) or 0) > 0 and voltsRow() ~= nil
+	local counting = not spectated and voltsEarned(entry) > 0 and voltsRow() ~= nil
 	return CARD_AT + CARD_FADE + (if counting then VOLTS_LEAD + VOLTS_COUNT_TIME else 0) + BUTTONS_BEAT
 end
 
@@ -623,8 +632,8 @@ function WinStatsController:Start()
 		return
 	end
 	suppressOldPanel()
-	Network.OnClientEvent("Scoreboard"):Connect(onScoreboard)
-	Network.OnClientEvent("RoundPhase"):Connect(onRoundPhase)
+	Network.onClient("Scoreboard", onScoreboard)
+	Network.onClient("RoundPhase", onRoundPhase)
 end
 
 return WinStatsController

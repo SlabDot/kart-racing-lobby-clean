@@ -283,7 +283,7 @@ function AbilitySwitchPanel:Init()
 end
 
 function AbilitySwitchPanel:Start()
-	Network.OnClientEvent("TrainingState"):Connect(function(state)
+	Network.onClient("TrainingState", function(state)
 		local wasInTraining = inTraining
 		inTraining = state == true
 		if not inTraining then

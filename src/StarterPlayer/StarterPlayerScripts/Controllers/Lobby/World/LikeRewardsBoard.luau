@@ -144,9 +144,7 @@ local function press()
 	UiSound.play(UiSound.TICK, 0.3, 1.35)
 
 	task.spawn(function()
-		local ok, result = pcall(function()
-			return Network:InvokeServer(Config.Remote)
-		end)
+		local ok, result = Network.invoke(Config.Remote)
 		busy = false
 		if not ok or type(result) ~= "table" then
 			if fresh("unreachable") then

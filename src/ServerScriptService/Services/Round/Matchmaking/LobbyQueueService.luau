@@ -33,6 +33,7 @@ local MatchService = Import("MatchService")
 local QueueDisplay = Import("QueueDisplay")
 local MatchLaunch = Import("MatchLaunch")
 local MatchmakingService = Import("MatchmakingService")
+local BotFill = require(script.Parent.BotFill)
 local ZoneService = Import("ZoneService")
 local Analytics = Import("Analytics")
 
@@ -500,18 +501,26 @@ local function launch(station: QueueLayout.Station)
 		table.insert(r.party, p.UserId)
 	end
 
-	-- AI racers in every seat the humans left empty, so a station that timed out short-handed still
-	-- runs the format it advertises rather than a 1v0. The tag is the team INDEX (one pad = one team),
-	-- which is what Match reads sides off — see docs/bots.md. A station that filled needs none.
+	-- AI racers in the seats the humans left empty, so a station that timed out short-handed still
+	-- races rather than running a 1v0. The tag is the team INDEX (one pad = one team), which is what
+	-- Match reads sides off — see docs/bots.md. A station that filled needs none.
+	--
+	-- The SHAPE shrinks to what the humans present can hold (MatchmakingConfig.MaxBotsPerHuman): one
+	-- player on a 2v2 station races a 1v1, not three bots. Each pad's occupants own their side — you
+	-- cannot be moved off the pad you are standing on — so the shape is pinned.
 	local botTeamIds: { string } = {}
+	local teamSize = station.teamSize
 	if MatchmakingConfig.PadBotFillSeconds > 0 then
-		for ti = 1, #station.pads do
-			local have = if teams[ti] then #teams[ti] else 0
-			-- A pad nobody is standing on is still a SIDE: without a row here its slot silently vanishes
-			-- and a 2v2 that timed out with one player becomes a 1v1 against one bot.
-			for _ = have + 1, station.teamSize do
-				table.insert(botTeamIds, "T" .. ti)
-			end
+		local sizes: { number } = {}
+		for _, side in teams do
+			table.insert(sizes, #side)
+		end
+		local shape = BotFill.shape(sizes, #station.pads, station.teamSize, true)
+		if shape then
+			teamSize = shape.teamSize
+			botTeamIds = BotFill.teamIds(shape, function(i)
+				return if teams[i] then #teams[i] else 0
+			end)
 		end
 	end
 
@@ -529,7 +538,7 @@ local function launch(station: QueueLayout.Station)
 		players = players,
 		teams = teams,
 		modeId = station.mode,
-		teamSize = station.teamSize,
+		teamSize = teamSize,
 		bots = if #botTeamIds > 0 then #botTeamIds else nil,
 		botTeamIds = if #botTeamIds > 0 then botTeamIds else nil,
 		-- The fill travels across a teleport too (MatchHost rebuilds it), so keeping it here is a

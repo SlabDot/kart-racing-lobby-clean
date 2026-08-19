@@ -118,8 +118,8 @@ end
 
 -- id: unique layer string; players: the party; candidates: the map ballot; teams: { { userId } };
 -- onEnd(self): called when the match is fully torn down; botCount: AI racers to fill the grid;
--- slotOffset: this match's arena-slot translation (where its own map instance is loaded);
 -- modeId: DuoConfig.ModeId turns each team into a driver + a back-seat gunner (see DuoMode).
+-- slotOffset: this match's arena-slot translation (where its own map instance is loaded);
 function Match.new(id: string, players: { Player }, candidates: { string }, teams: { { number } }, onEnd: (any) -> (), botCount: number?, slotOffset: Vector3?, botTeamIds: { string }?, modeId: string?)
 	local self = { id = id }
 	local fillBots = botCount or 0
@@ -129,6 +129,8 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 	self.mapName = nil :: string? -- set to the vote winner once resolved (read by GetActiveSnapshot)
 
 	local mapHandle: any = nil -- this match's MapInstance.Handle; loaded after the vote, destroyed on teardown
+	local releaseMarshal: (() -> ())? = nil -- set only on a SHARED arena, where the marshal rig is a per-match copy
+	local releaseProps: (() -> ())? = nil -- ditto for the arena's knock-props: this match's own copies
 
 	local teamOf: { [number]: number } = {}
 	local teamRoster: { [number]: { number } } = {}
@@ -250,6 +252,17 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 	-- during Selection and ack there, long before the gate asks.
 	local mapLoaded: { [number]: boolean } = {}
 
+	-- A REMATCH BEGINS BEFORE THIS MATCH HAS FINISHED TEARING DOWN, and it takes the same people.
+	-- Everything in teardown works per PLAYER rather than per layer, so without this test the ending
+	-- match despawns the new match's kart, clears the MatchId it just set (which unpins the player in
+	-- MatchStreaming, so the new arena never streams) and pivots them to the lobby mid-countdown.
+	-- A player already cleared to "" is still ours to finish tidying; one carrying another match's id
+	-- is not. Same guard `releasePlayer` gives the player who leaves the win screen early.
+	local function stillOurs(p: Player): boolean
+		local mid = p:GetAttribute(MatchLayer.KART_ATTR)
+		return mid == nil or mid == "" or mid == id
+	end
+
 	local function members(): { Player }
 		local out = {}
 		for _, p in players do
@@ -315,7 +328,11 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 
 	local function send(remoteName: string, payload: any)
 		for _, p in members() do
-			Network:FireClient(remoteName, p, payload)
+			-- Teardown's last phase() must not reach someone the rematch has already put on a new grid:
+			-- it would reset their race HUD to the lobby mid-countdown. No-op while a match is running.
+			if stillOurs(p) then
+				Network:FireClient(remoteName, p, payload)
+			end
 		end
 	end
 
@@ -369,6 +386,12 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 		-- folder, which replicates to anyone the match is streamed to.
 		local scene = sceneFolder()
 		if scene then
+			-- Which MODE is racing here. Constant for the match's life, written on every phase because
+			-- this is the one place that reliably has both the scene and `modeId`. It is what lets a
+			-- watcher tell a first race from a 2v2 without a remote (SpectateService's filter).
+			if scene:GetAttribute("Mode") ~= modeId then
+				scene:SetAttribute("Mode", modeId)
+			end
 			scene:SetAttribute("Phase", name)
 			local endsAt = if name == Enums.Phase.Racing and duration
 				then workspace:GetServerTimeNow() + duration
@@ -434,18 +457,38 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 	-- MatchId stays set through PostRace (it's what the scene + HUDs key off), and tryActivate treats
 	-- "in a match" as castable — so without this flag a cast during the podium would re-spawn the
 	-- ability VFX the win-screen sweep just cleared.
+	-- The flag carries the match id, not `true`: a rematch starts while this match is still tearing
+	-- down, so a lock left behind by THIS race would otherwise refuse every cast in the NEXT one as
+	-- "race-over". AbilityService only honours a lock that names the player's current match.
 	local function lockAbilities(locked: boolean)
 		for _, p in players do
-			p:SetAttribute("AbilitiesLocked", if locked then true else nil)
+			if locked then
+				p:SetAttribute("AbilitiesLocked", id)
+			elseif p:GetAttribute("AbilitiesLocked") == id then
+				p:SetAttribute("AbilitiesLocked", nil)
+			end
 		end
 	end
 
 	local function setLayer(active: boolean)
 		for _, p in players do
-			p:SetAttribute(MatchLayer.VIEW_ATTR, if active then id else "")
-			p:SetAttribute(MatchLayer.KART_ATTR, if active then id else "") -- read by kart spawn
-			if not active then
-				p:SetAttribute("MatchGridPos", nil) -- a grid this match no longer owns; see the stamp in run()
+			if active then
+				-- Taking the layer clears the lock outright, whatever raised it. A lock is only ever
+				-- valid for the match that set it, so anything still on the player at the moment this
+				-- race claims them is by definition stale -- and the race must not have to trust the
+				-- previous one's teardown to have cleaned up after itself.
+				p:SetAttribute("AbilitiesLocked", nil)
+				p:SetAttribute(MatchLayer.VIEW_ATTR, id)
+				p:SetAttribute(MatchLayer.KART_ATTR, id) -- read by kart spawn
+			else
+				-- Each attribute tested on its own: a spectator's view layer is not their match layer.
+				if p:GetAttribute(MatchLayer.VIEW_ATTR) == id then
+					p:SetAttribute(MatchLayer.VIEW_ATTR, "")
+				end
+				if p:GetAttribute(MatchLayer.KART_ATTR) == id then
+					p:SetAttribute(MatchLayer.KART_ATTR, "")
+					p:SetAttribute("MatchGridPos", nil) -- a grid this match no longer owns; see the stamp in run()
+				end
 			end
 		end
 		lockAbilities(false)
@@ -456,14 +499,21 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 	-- pin them too — an invisible avatar that can still be walked around the lobby is worse than a
 	-- visible one. DriverMount unanchors on the way into the seat; teardown covers everyone it never
 	-- reached (a sat-out racer, an abandoned vote).
+	local function pinCharacter(p: Player, pinned: boolean)
+		local character = p.Character
+		local hrp = character and character:FindFirstChild("HumanoidRootPart")
+		if hrp and hrp:IsA("BasePart") then
+			hrp.AssemblyLinearVelocity = Vector3.zero
+			hrp.Anchored = pinned
+		end
+	end
+
 	local function pinCharacters(pinned: boolean)
 		for _, p in players do
-			local character = p.Character
-			local hrp = character and character:FindFirstChild("HumanoidRootPart")
-			if hrp and hrp:IsA("BasePart") then
-				hrp.AssemblyLinearVelocity = Vector3.zero
-				hrp.Anchored = pinned
+			if not pinned and not stillOurs(p) then
+				continue -- their new match owns their body now
 			end
+			pinCharacter(p, pinned)
 		end
 	end
 
@@ -724,6 +774,15 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			else
 				MatchLog.event(id, "SPAWN FAILED for %s at %s — no kart, player not moved onto the grid",
 					a.player.Name, tostring(a.floor.Position))
+				-- Only the mount unpins, and there is no mount: leaving them pinned is what made a
+				-- kartless racer hang anchored in mid-air for the whole race. Let them stand instead.
+				pinCharacter(a.player, false)
+			end
+		end
+		-- Same for anyone the grid had no pad for: they sit the race out, they do not float through it.
+		for _, p in ordered do
+			if spawnFloors[p.UserId] == nil then
+				pinCharacter(p, false)
 			end
 		end
 		MatchLog.event(id, "grid spawned: %d/%d placed @ %s", placed, #ordered, tostring(pads[1] and pads[1].Position))
@@ -812,7 +871,9 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 
 	local function despawnAll()
 		for _, p in players do
-			KartService:DespawnFor(p)
+			if stillOurs(p) then
+				KartService:DespawnFor(p)
+			end
 		end
 	end
 
@@ -821,7 +882,9 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 	-- race/ability HUD controllers survive. MatchId is already "" here via setLayer(false).
 	local function returnToLobby()
 		for _, p in players do
-			LobbySpawnService.returnToLobby(p)
+			if stillOurs(p) then
+				LobbySpawnService.returnToLobby(p)
+			end
 		end
 	end
 
@@ -993,6 +1056,9 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			local bonus = if raced and entry.finished then math.floor((rates.finishBonus or Rewards.FinishBonus or 0) * mult) else 0
 			local coins = base + bonus
 			entry.coins = coins
+			-- Laps, overtime and bolts already banked mid-race. Paid at the time, so it is only carried
+			-- here for the win screen's total.
+			entry.raceVolts = RaceVolts.earned(entry.userId)
 			if coins > 0 then
 				DataService:Increment(p, "Coins", coins)
 			else
@@ -1197,34 +1263,70 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 				return
 			end
 			tornDown = true
+			-- EVERY step is protected. Teardown is what gives the players back — their body unpinned,
+			-- their MatchId cleared, their podium ability lock dropped — and a throw in any one line
+			-- used to skip every line after it, which is how a party ended up anchored in mid-air,
+			-- still "in" a dead match, refused every cast as race-over.
+			local function step(what: string, fn: () -> ())
+				local ok, err = pcall(fn)
+				if not ok then
+					MatchLog.warn(id, "teardown step %s failed: %s", what, tostring(err))
+				end
+			end
+
 			if duo then
-				pcall(duo.stop) -- unweld every gunner before the karts and the arena go
+				step("duo.stop", duo.stop) -- unweld every gunner before the karts and the arena go
 			end
 			for _, c in conns do
 				c:Disconnect()
 			end
 			table.clear(conns)
 			if lap then
-				pcall(lap.stop)
+				step("lap.stop", lap.stop)
 			end
-			despawnAll()
-			pinCharacters(false)
-			BotDriver.clearLayer(id) -- remove this match's AI racers before the scene is dropped
-			setStreamFocus(nil) -- release any Selection-time stream focus (e.g. an early-error teardown)
-			setLayer(false)
-			clearWatchers()
-			KartService:SetFallRescueYForLayer(id, nil) -- drop this layer's per-match rescue plane
-			BotDriver.setMapFallY(id, nil)
-			KartService:SetRoadNodesForLayer(id, nil) -- drop this layer's scoped RoadNodes
+			step("despawn", despawnAll)
+			step("unpin", function()
+				pinCharacters(false)
+			end)
+			step("bots", function()
+				BotDriver.clearLayer(id) -- remove this match's AI racers before the scene is dropped
+			end)
+			step("streamFocus", function()
+				setStreamFocus(nil) -- release any Selection-time stream focus (e.g. an early-error teardown)
+			end)
+			step("layer", function()
+				setLayer(false)
+			end)
+			step("watchers", clearWatchers)
+			step("layerState", function()
+				KartService:SetFallRescueYForLayer(id, nil) -- drop this layer's per-match rescue plane
+				BotDriver.setMapFallY(id, nil)
+				KartService:SetRoadNodesForLayer(id, nil) -- drop this layer's scoped RoadNodes
+			end)
 			task.wait(0.15) -- let the kart unmount settle, else the pivot below gets stomped
-			pcall(returnToLobby)
+			step("returnToLobby", returnToLobby)
 			task.wait(0.2) -- returnToLobby pivots off a deferred thread; don't delete the arena under them
-			MatchScene.destroyScene(id) -- karts despawned + players cleared → drop the empty scene
+			step("scene", function()
+				MatchScene.destroyScene(id) -- karts despawned + players cleared → drop the empty scene
+			end)
+			if releaseMarshal then
+				step("marshal", releaseMarshal)
+				releaseMarshal = nil
+			end
+			if releaseProps then
+				step("props", releaseProps)
+				releaseProps = nil
+			end
 			if mapHandle then
-				pcall(mapHandle.destroy) -- free this match's arena instance + its slot (below)
+				-- Releases the slot too, and only destroys the arena when no other match still shares it.
+				step("arena", function()
+					Import("MatchManager"):ReleaseArena(id)
+				end)
 				mapHandle = nil
 			end
-			phase(Enums.Phase.Intermission, nil, nil) -- clears the client race HUD back to lobby
+			step("phase", function()
+				phase(Enums.Phase.Intermission, nil, nil) -- clears the client race HUD back to lobby
+			end)
 			MatchLog.event(id, "ended")
 			if onEnd then
 				onEnd(self)
@@ -1284,12 +1386,15 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 				Analytics.funnel(p, "Match", "MapChosen", { mapName = winner })
 			end
 
-			-- Load THIS match's own map instance at its arena slot. On a failed load, fall back to any
-			-- other candidate that loads (the slot is empty, so a duplicate translate is fine).
-			mapHandle = MapService:LoadInstance(winner, slotOffset, id)
+			-- The arena for this match: its own clone at its own slot, or a share of one already loaded
+			-- for this map when MatchShareArenas is on. On a failed load, fall back to any other candidate
+			-- that loads (the slot is empty, so a duplicate translate is fine).
+			-- Lazy require: MatchManager requires Match to build one, so this cannot be a top-level dep.
+			local MatchManager = Import("MatchManager")
+			mapHandle = MatchManager:AcquireArena(winner, slotOffset, id)
 			if not mapHandle then
 				for _, name in candidates do
-					mapHandle = MapService:LoadInstance(name, slotOffset, id)
+					mapHandle = MatchManager:AcquireArena(name, slotOffset, id)
 					if mapHandle then
 						winner = name
 						self.mapName = name
@@ -1418,7 +1523,31 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			-- Flag marshal walks out and raises the flag; the 3-2-1 only starts once it's UP (real
 			-- start-line feel). Still "Loading" on the client while he raises, so no numbers tick early.
 			-- nil when the map ships no FlagMarshal folder — then it's just the plain countdown.
-			local marshal = FlagMarshal.begin((mapHandle.getFlagMarshal and mapHandle.getFlagMarshal()) or nil)
+			local marshalNodes, marshalCleanup = mapHandle.acquireFlagMarshal(id)
+			if marshalNodes and marshalCleanup then
+				-- The copy is PersistentPerPlayer, so it reaches nobody until it is pinned. Hand it to
+				-- MatchStreaming rather than pinning members here: spectators are on this layer too.
+				local MatchStreaming = Import("MatchStreaming")
+				local rig = marshalNodes.rig
+				MatchStreaming.registerLayerModel(id, rig)
+				releaseMarshal = function()
+					MatchStreaming.unregisterLayerModel(id, rig)
+					marshalCleanup()
+				end
+			end
+			-- Same deal for the knock-props: on a shared arena this match gets its own copy of the
+			-- authored set, so a barrel it knocks over is still standing for the race beside it.
+			local propContainer, propCleanup = mapHandle.acquireProps(id)
+			if propContainer and propCleanup then
+				local MatchStreaming = Import("MatchStreaming")
+				MatchStreaming.registerLayerModel(id, propContainer)
+				releaseProps = function()
+					MatchStreaming.unregisterLayerModel(id, propContainer)
+					propCleanup()
+				end
+			end
+
+			local marshal = FlagMarshal.begin(marshalNodes)
 			if marshal and not dev.rush then
 				marshal.awaitFlagUp(8)
 			end
@@ -1526,7 +1655,6 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 				end
 				local racer = Players:GetPlayerByUserId(userId)
 				if racer then
-					RaceVolts.lap(racer, lapNo - prev)
 					-- A custom event and NOT a funnel step: this is a time race, so a player who never
 					-- moves still reaches the results screen -- as a step every one of them would have
 					-- been credited with a lap by the steps that follow.

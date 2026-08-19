@@ -706,7 +706,7 @@ function InGameHud:Init()
 	-- Connected here in Init (before any Start-phase RoundPhaseSyncRequest) so a mid-race join's replayed
 	-- RoundPhase is caught. The whole driving HUD drops at PostRace; the lap/timer + board are race-only.
 	task.spawn(function()
-		Network.OnClientEvent("RoundPhase"):Connect(function(payload)
+		Network.onClient("RoundPhase", function(payload)
 			if type(payload) == "table" then
 				raceActive = RACE_ACTIVE_PHASES[payload.phase] == true
 				refreshAll()

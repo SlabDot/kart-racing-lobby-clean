@@ -18,7 +18,6 @@ local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local DisplayName = Import("Scripts/DisplayName")
 local Network = Import("Scripts/Network")
 local MatchScene = Import("Scripts/MatchScene")
-local MatchLayer = Import("Scripts/MatchLayer")
 local UI = Import("UI")
 local UIAnim = Import("UIAnim")
 local KartController = Import("KartController")
@@ -41,6 +40,9 @@ local spectating = false
 local currentTargetId: number? = nil
 local currentMatchId: string? = nil
 local spectateGen = 0 -- bumped on each (re)entry so a stale "wait for karts" task can't hijack
+-- The racer a caller asked for BY NAME (the admin panel's roster rows). Consumed by the first
+-- stream-in that finds them, because until their kart arrives there is nobody to point the camera at.
+local pendingFocus: number? = nil
 
 -- Authored SpectateUI label refs (bound once in Init). The display name is drawn twice — a Shadow
 -- label behind the DisplayName label — so both must be set together or the shadow shows stale text.
@@ -91,7 +93,15 @@ local function targetsInMatch(matchId: string): { Target }
 			end
 		end
 	end
+	-- PEOPLE FIRST, then bots, each by id. Bots own NEGATIVE user ids (docs/bots.md), so a plain
+	-- ascending sort put every AI racer ahead of every human -- and since every entry path follows
+	-- list[1], opening a tutorial always landed the camera on a bot. Cycling walks the same order, so
+	-- the arrows now reach the people before the field.
 	table.sort(list, function(a, b)
+		local aHuman, bHuman = a.userId > 0, b.userId > 0
+		if aHuman ~= bHuman then
+			return aHuman
+		end
 		return a.userId < b.userId
 	end)
 	return list
@@ -107,7 +117,7 @@ local function anyMatchScene(): boolean
 		return false
 	end
 	for _, scene in root:GetChildren() do
-		if MatchLayer.isMatch(scene.Name) then
+		if MatchScene.isMatchScene(scene.Name) then
 			return true
 		end
 	end
@@ -270,9 +280,14 @@ local function beginSpectate(matchId: string?, action: string?)
 	local serverAction = action or (if matchId then "watchMatch" else "watchAny")
 	Network:FireServer("Spectate", serverAction, matchId)
 	task.spawn(function()
-		for _ = 1, 80 do
+		for i = 1, 80 do
 			if not spectating or spectateGen ~= gen then
 				return
+			end
+			-- A named racer is worth waiting for, but not the whole window: if their kart never streams
+			-- (they left between the click and the pin) take whoever is there rather than nobody.
+			if i > 40 then
+				pendingFocus = nil
 			end
 			-- For watchAny/watchNext we don't know the match up front — trust the ViewMatchId the server
 			-- stamps. For a "switch", wait until it actually moves off the match we were just watching.
@@ -288,8 +303,21 @@ local function beginSpectate(matchId: string?, action: string?)
 			if mid then
 				currentMatchId = mid
 				local list = targetsInMatch(mid)
-				if #list > 0 then
-					follow(list[1])
+				local pick = list[1]
+				if pendingFocus then
+					-- Hold out for the racer we were told to watch rather than settling for the first
+					-- kart to stream in, which on a tutorial grid is three bots against one person.
+					pick = nil
+					for _, entry in list do
+						if entry.userId == pendingFocus then
+							pick = entry
+							break
+						end
+					end
+				end
+				if pick then
+					pendingFocus = nil
+					follow(pick)
 					return
 				end
 			end
@@ -337,11 +365,13 @@ function MatchSpectateController.WatchAny()
 	beginSpectate(nil)
 end
 
--- Spectate a SPECIFIC match — used by the world Matches board's per-row Spectate button.
-function MatchSpectateController.WatchMatch(matchId: string)
+-- Spectate a SPECIFIC match — the world Matches board's per-row button, and the admin panel, which
+-- also names WHO in it to follow.
+function MatchSpectateController.WatchMatch(matchId: string, focusOwner: number?)
 	if typeof(matchId) ~= "string" or matchId == "" then
 		return
 	end
+	pendingFocus = focusOwner
 	beginSpectate(matchId)
 end
 
@@ -431,7 +461,15 @@ function MatchSpectateController:Start()
 	-- The server refuses a spectate request with nothing behind it (dead board row, match emptied out
 	-- between the click and the request). Drop straight back to the lobby instead of sitting in an
 	-- empty spectate view until the 8s stream-in wait gives up.
-	Network.OnClientEvent("Spectate"):Connect(function(reason)
+	Network.onClient("Spectate", function(reason, layer, focusOwner)
+		-- The server started a watch for us (`/spectate`): it can pin the layer, but the camera, the bar
+		-- and the cycle keys all live here, so it has to say so rather than just setting the attributes.
+		if reason == "watch" then
+			if typeof(layer) == "string" and layer ~= "" then
+				task.spawn(MatchSpectateController.WatchMatch, layer, focusOwner)
+			end
+			return
+		end
 		if reason ~= "none" then
 			return
 		end

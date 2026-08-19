@@ -116,6 +116,11 @@ export type PerKart = {
 	DriftYawMultiplier: number,
 	DriftMaxSlipAngle: number,
 	DriftReleaseTau: number,
+	DriftExitTau: number,
+	DriftExitAlignBias: number,
+	DriftExitAlignTime: number,
+	DriftFlipSteerThreshold: number,
+	DriftFlipHoldTime: number,
 	-- Studs/sec added to the cap while the powerslide is active, so a drifted corner
 	-- beats the same corner taken straight instead of only paying out on release.
 	-- The per-tier term rewards holding the slide.

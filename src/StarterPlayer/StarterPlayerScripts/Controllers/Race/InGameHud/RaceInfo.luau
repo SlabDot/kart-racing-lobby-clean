@@ -848,10 +848,10 @@ function RaceInfo.start()
 	end
 	-- Off the loader Start barrier: the match remotes are server-created and may land after boot.
 	task.spawn(function()
-		Network.OnClientEvent("RoundPhase"):Connect(onRoundPhase)
-		Network.OnClientEvent("LapUpdated"):Connect(onLapUpdated)
-		Network.OnClientEvent("RacePositions"):Connect(onRacePositions)
-		Network.OnClientEvent("RaceOvertime"):Connect(onOvertime)
+		Network.onClient("RoundPhase", onRoundPhase)
+		Network.onClient("LapUpdated", onLapUpdated)
+		Network.onClient("RacePositions", onRacePositions)
+		Network.onClient("RaceOvertime", onOvertime)
 	end)
 	task.spawn(function()
 		while true do

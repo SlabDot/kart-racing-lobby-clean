@@ -51,6 +51,7 @@ local Log = require(game:GetService("ReplicatedStorage").Scripts.Log)
 local Import = require(script:FindFirstAncestor("Services").Import)
 local MatchService = Import("MatchService")
 local MatchLaunch = Import("MatchLaunch")
+local BotFill = require(script.Parent.BotFill)
 local PartyService = Import("PartyService")
 local ZoneService = Import("ZoneService")
 local DataService = Import("DataService")
@@ -260,7 +261,9 @@ end
 
 -- `channel` is the player's CHOICE of where to play, not a capability: "lobby" always runs here,
 -- "global" reserves a server when one is configured (MatchLaunch falls back to here when it isn't).
-local function startMatch(party: { number }, teams: { { number } }, mode: MatchModes.Mode, channel: string, botTeamIds: { string }?, onboarding: boolean?)
+-- `teamSize` is the shape actually launched, which a bot fill may have shrunk below the mode's own
+-- (BotFill.shape). nil = the mode's.
+local function startMatch(party: { number }, teams: { { number } }, mode: MatchModes.Mode, channel: string, botTeamIds: { string }?, onboarding: boolean?, teamSize: number?)
 	notifyStarting(party, mode, channel)
 	local bots = if botTeamIds then #botTeamIds else 0
 	-- Spends one of this player's onboarding matches. Counted on the LAUNCH rather than on the finish:
@@ -275,7 +278,7 @@ local function startMatch(party: { number }, teams: { { number } }, mode: MatchM
 		players = playersFrom(party),
 		teams = teams,
 		modeId = mode.id,
-		teamSize = mode.teamSize,
+		teamSize = teamSize or mode.teamSize,
 		-- The AI fill travels either way now (MatchHost rebuilds it on a reserved server), so this is a
 		-- POLICY not a limitation: reserving a whole server for one human and three bots costs an
 		-- instance and a teleport to gain nothing. Flip BotFillRunsHere to push them out too.
@@ -301,14 +304,14 @@ end
 
 -- Lay `groups` out across teamCount teams of teamSize, keeping each group on one team when it
 -- fits, splitting only an oversized group across teams.
-local function assignTeams(groups: { Group }, mode: MatchModes.Mode): { { number } }
+local function assignTeams(groups: { Group }, teamCount: number, teamSize: number): { { number } }
 	local teams: { { number } } = {}
-	for _ = 1, mode.teamCount do
+	for _ = 1, teamCount do
 		table.insert(teams, {})
 	end
 	local function placeLoose(uid: number)
 		for _, team in teams do
-			if #team < mode.teamSize then
+			if #team < teamSize then
 				table.insert(team, uid)
 				return
 			end
@@ -317,7 +320,7 @@ local function assignTeams(groups: { Group }, mode: MatchModes.Mode): { { number
 	for _, g in groups do
 		local placed = false
 		for _, team in teams do
-			if #team + #g.members <= mode.teamSize then
+			if #team + #g.members <= teamSize then
 				for _, uid in g.members do
 					table.insert(team, uid)
 				end
@@ -385,7 +388,7 @@ local function tryLaunch(channel: string, modeId: string)
 				ticket[uid] = nil
 			end
 		end
-		startMatch(party, assignTeams(picked, mode), mode, channel)
+		startMatch(party, assignTeams(picked, mode.teamCount, mode.teamSize), mode, channel)
 	end
 	broadcastQueue(channel, modeId)
 end
@@ -422,16 +425,24 @@ local function fillWithBots(channel: string, modeId: string)
 		end
 	end
 
-	-- Teams first, then a bot for each seat the humans left empty. The tag is the team INDEX, which is
-	-- what Match reads sides off (see docs/bots.md) — so a lone player queuing 2v2 gets a partner on
-	-- T1 and two opponents on T2, not three loose bots.
-	local teams = assignTeams(picked, mode)
-	local botTeamIds: { string } = {}
-	for ti, team in teams do
-		for _ = #team + 1, mode.teamSize do
-			table.insert(botTeamIds, "T" .. ti)
-		end
+	-- THE SHAPE the humans who turned up can actually hold: the fill may never outnumber them
+	-- (MatchmakingConfig.MaxBotsPerHuman), so one player who queued 5v5 races a 1v1 rather than nine
+	-- bots. Resolved before the teams are dealt, because it decides how many sides there are to deal
+	-- into.
+	local sizes: { number } = {}
+	for _, g in picked do
+		table.insert(sizes, #g.members)
 	end
+	local shape = BotFill.shape(sizes, mode.teamCount, mode.teamSize)
+	-- Then a bot for each seat the humans left empty. The tag is the team INDEX, which is what Match
+	-- reads sides off (see docs/bots.md) — so a lone player queuing 2v2 gets an opponent on T2, not a
+	-- loose bot.
+	local teams = if shape then assignTeams(picked, shape.teamCount, shape.teamSize) else {}
+	local botTeamIds: { string } = if shape
+		then BotFill.teamIds(shape, function(i)
+			return if teams[i] then #teams[i] else 0
+		end)
+		else {}
 	if #botTeamIds == 0 then
 		-- Nothing to fill (a full lobby that raced the ticker): let the normal path have it back.
 		for _, g in picked do
@@ -444,9 +455,11 @@ local function fillWithBots(channel: string, modeId: string)
 		return
 	end
 
-	Log.printf("[MatchmakingService] %s %s filling%s — starting with %d human(s) + %d bot(s)",
-		channel, modeId, if onboarding then " (onboarding)" else "", #party, #botTeamIds)
-	startMatch(party, teams, mode, channel, botTeamIds, onboarding)
+	local formed = shape :: BotFill.Shape
+	Log.printf("[MatchmakingService] %s %s filling%s — starting as %s with %d human(s) + %d bot(s)",
+		channel, modeId, if onboarding then " (onboarding)" else "",
+		BotFill.label(formed), #party, #botTeamIds)
+	startMatch(party, teams, mode, channel, botTeamIds, onboarding, formed.teamSize)
 	broadcastQueue(channel, modeId)
 end
 

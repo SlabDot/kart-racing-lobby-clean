@@ -1,10 +1,11 @@
 --@title: MatchManager
 --[[@description:
-	Drives the in-lobby (instanced) matches. All matches share ONE physical map (loaded once,
-	never unloaded while matches run); each match is a layer on it (see MatchLayer / Match). The
-	lobby queue calls MatchManager:Begin(party) when a station fills — no teleport, the race runs
-	right here. Caps concurrency. Not the legacy auto-loop RoundService (which stays disabled in
-	the lobby); this is on-demand, party-formed matches.
+	Drives the in-lobby (instanced) matches. Each match loads its OWN copy of the map it voted for,
+	into its own arena slot far from the lobby and from every other match (see MapInstance) — two
+	matches racing the same map are two clones, not one shared one. The lobby queue calls
+	MatchManager:Begin(party) when a station fills — no teleport, the race runs right here. Caps
+	concurrency. Not the legacy auto-loop RoundService (which stays disabled in the lobby); this is
+	on-demand, party-formed matches.
 
 	party = { players: { Player }, teams: { { userId } }?, bots: number? }   -- teams nil ⇒ FFA; bots fill the grid
 ]]
@@ -31,7 +32,11 @@ local MatchLog = Import("MatchLog")
 local RematchService = Import("RematchService")
 local Log = require(Shared.Log)
 
-local MAX_CONCURRENT = 6
+-- Raised from 6 on 2026-08-19: a full lobby was hitting the cap and every party past it was dropped
+-- with "begin-failed" rather than queued. The grid below holds 66 slots, so this is a perf ceiling
+-- rather than a geometry one -- and an UNMEASURED one. The biggest map is ~7000 instances, so 50
+-- live arenas is ~350k; measure with /matchmaking before trusting it.
+local MAX_CONCURRENT = 50
 
 local MatchManager = {}
 
@@ -42,10 +47,34 @@ local counter = 0
 
 -- Arena slots: each live match loads its own map instance translated far from the lobby (and from
 -- every other match) into empty space, so concurrent matches on different maps never overlap.
-local ARENA_ORIGIN = Vector3.new(0, 0, 100000)
+-- Laid out as a grid rather than the old single line, and handed out NEAREST THE ORIGIN FIRST.
+-- Distance from the origin is the thing that matters: float32 resolution at 140k studs out is
+-- coarser than the epsilons the collide-and-slide sweep works in (leftover=0.001), and a kart there
+-- sits on the track with the throttle down and does not move. A line starting at x=0,z=100000 only
+-- reached that corner on its sixth match; a raw grid put the FIRST match in it. Sorting by magnitude
+-- means slot 0 is now closer in than the old layout's was, and the bad corners are load-only.
+-- Spacing is unchanged: 20000 is 2.5x the widest authored map (Underwater, 8051 studs).
 local SLOT_SPACING = 20000
+local SLOT_HALF_SPAN = 4 -- columns run -4..4 * spacing, so x stays inside +/-80000
+local SLOT_ROWS_Z = { 50000, 70000, 90000, -50000, -70000, -90000 }
 local VOTE_CANDIDATES = 4 -- ballot size (matches the authored 2x2 vote grid)
 local usedSlots: { [number]: boolean } = {}
+
+local slotPositions: { Vector3 } = {}
+for _, z in SLOT_ROWS_Z do
+	for col = -SLOT_HALF_SPAN, SLOT_HALF_SPAN do
+		table.insert(slotPositions, Vector3.new(col * SLOT_SPACING, 0, z))
+	end
+end
+table.sort(slotPositions, function(a, b)
+	return a.Magnitude < b.Magnitude
+end)
+
+assert(MAX_CONCURRENT <= #slotPositions, "MAX_CONCURRENT exceeds the arena grid")
+
+local function slotPosition(i: number): Vector3
+	return slotPositions[i + 1]
+end
 
 local function allocSlot(): (number, Vector3)
 	local i = 0
@@ -53,11 +82,86 @@ local function allocSlot(): (number, Vector3)
 		i += 1
 	end
 	usedSlots[i] = true
-	return i, ARENA_ORIGIN + Vector3.new(i * SLOT_SPACING, 0, 0)
+	return i, slotPosition(i)
 end
 
 local function freeSlot(i: number)
 	usedSlots[i] = nil
+end
+
+-- SHARED ARENAS (ON; set the workspace attribute "MatchShareArenas" to false for the old
+-- clone-per-match behaviour). One loaded map serves every match that voted for it: three matches on
+-- Underwater cost one ~7000-instance arena rather than three. Safe because the dynamic half of a
+-- match is already scoped -- karts are PersistentPerPlayer and pinned per layer by MatchStreaming,
+-- ability VFX/props live in the match's own MatchScene folder, and the podium only reads spot
+-- CFrames. The arena keeps NO layer stamp in this mode (it has no single owner); the matches on it
+-- tag themselves instead, which is what MatchLayer.arenaFor reads.
+local SHARE_ATTR = "MatchShareArenas"
+local sharedArenas: { [string]: { handle: any, refs: number, slot: number } } = {}
+
+local function sharingEnabled(): boolean
+	return workspace:GetAttribute(SHARE_ATTR) ~= false
+end
+
+-- A match owns its own slot from Begin (see release()); only a SHARED arena owns one here, because
+-- it outlives whichever match happened to load it.
+local heldBy: { [string]: any } = {} -- matchId -> the handle it is currently holding
+
+-- `slotOffset` is the match's own slot, and is where an exclusive arena loads. A shared one ignores
+-- it and takes a slot of its own.
+function MatchManager:AcquireArena(mapName: string, slotOffset: Vector3?, matchId: string): any
+	self:ReleaseArena(matchId) -- a retry after a failed load must not strand the first attempt
+	local handle
+	if sharingEnabled() then
+		local entry = sharedArenas[mapName]
+		if entry then
+			entry.refs += 1
+			handle = entry.handle
+		else
+			local slot, offset = allocSlot()
+			handle = MapService:LoadInstance(mapName, offset, nil)
+			if not handle then
+				freeSlot(slot)
+				return nil
+			end
+			sharedArenas[mapName] = { handle = handle, refs = 1, slot = slot }
+		end
+	else
+		handle = MapService:LoadInstance(mapName, slotOffset, matchId)
+		if not handle then
+			return nil
+		end
+	end
+	heldBy[matchId] = handle
+	if handle.root then
+		handle.root:SetAttribute(MatchLayer.arenaTag(matchId), true)
+	end
+	return handle
+end
+
+-- Idempotent, and called from BOTH the match's own teardown and the manager's release(): teardown
+-- runs unprotected, so an error on the way out must not strand an arena in the world forever.
+-- Which arena a match holds is looked up rather than passed, because a match whose first-choice map
+-- failed to load is holding a different one than it asked for.
+function MatchManager:ReleaseArena(matchId: string)
+	local handle = heldBy[matchId]
+	if not handle then
+		return
+	end
+	heldBy[matchId] = nil
+	if handle.root and handle.root.Parent then
+		handle.root:SetAttribute(MatchLayer.arenaTag(matchId), nil)
+	end
+	local entry = sharedArenas[handle.name]
+	if entry and entry.handle == handle then
+		entry.refs -= 1
+		if entry.refs > 0 then
+			return
+		end
+		sharedArenas[handle.name] = nil
+		freeSlot(entry.slot)
+	end
+	pcall(handle.destroy)
 end
 
 -- A shuffled ballot of up to VOTE_CANDIDATES loadable maps for one match's vote.
@@ -257,6 +361,7 @@ function MatchManager:Begin(party: { players: { Player }, teams: { { number } }?
 			active[id] = nil
 			activeCount -= 1
 		end
+		MatchManager:ReleaseArena(id) -- no-op once the match's own teardown has done it
 		freeSlot(slotIndex)
 		-- After freeSlot: a rematch relaunches straight into the slot this match just gave up.
 		RematchService.close(id)

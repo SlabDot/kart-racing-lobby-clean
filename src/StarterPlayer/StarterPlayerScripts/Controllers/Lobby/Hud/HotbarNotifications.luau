@@ -312,30 +312,22 @@ function HotbarNotifications:Start()
 		end
 	end)
 
-	-- The shelves arrive on their own threads: both remotes resolve through a WaitForChild, and a place
-	-- with no stock service at all must leave the rest of the badges working rather than stall Start.
-	task.spawn(function()
-		Network.OnClientEvent("KartShelfUpdate"):Connect(function(payload)
-			onShelf("Garage", "kartId", "OwnedKarts", payload)
-		end)
+	Network.onClient("KartShelfUpdate", function(payload)
+		onShelf("Garage", "kartId", "OwnedKarts", payload)
 	end)
-	task.spawn(function()
-		Network.OnClientEvent("StockShelfUpdate"):Connect(function(payload)
-			onShelf("Shop", "abilityId", "OwnedAbilities", payload)
-		end)
+	Network.onClient("StockShelfUpdate", function(payload)
+		onShelf("Shop", "abilityId", "OwnedAbilities", payload)
 	end)
+	-- The first fetch stays on its own thread: a place with no stock service at all must leave the
+	-- rest of the badges working rather than wait out the invoke.
 	task.spawn(function()
-		local ok, payload = pcall(function()
-			return Network:InvokeServer("KartShelf")
-		end)
+		local ok, payload = Network.invoke("KartShelf")
 		if ok then
 			onShelf("Garage", "kartId", "OwnedKarts", payload)
 		end
 	end)
 	task.spawn(function()
-		local ok, payload = pcall(function()
-			return Network:InvokeServer("StockShelf")
-		end)
+		local ok, payload = Network.invoke("StockShelf")
 		if ok then
 			onShelf("Shop", "abilityId", "OwnedAbilities", payload)
 		end

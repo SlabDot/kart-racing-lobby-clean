@@ -24,6 +24,7 @@ local Telemetry = require(SharedUI:WaitForChild("Telemetry"))
 local Monetization = require(Controllers:WaitForChild("Monetization"):WaitForChild("MonetizationController"))
 local DataController = require(Controllers:WaitForChild("DataController"))
 local ShopAudio = require(script.Parent:WaitForChild("ShopAudio"))
+local ShopGift = require(script.Parent:WaitForChild("ShopGift"))
 
 local ShopBundles = {}
 
@@ -143,6 +144,10 @@ function ShopBundles.refreshPrices()
 	-- An unknown card still paints (as unowned, which is what it looks like anyway); it just remembers
 	-- nothing, so the first paint that KNOWS is the one that seeds the seen-set.
 	local known = DataController:IsReady()
+	-- OWNED is about YOU, and in gift mode the card is not about you: a pass you already have is one you
+	-- can still send, so the chip stays and the plate stands down. Whether the RECIPIENT owns it is the
+	-- server's answer, and it words that refusal itself.
+	local gifting = ShopGift.active()
 	for _, card in cards do
 		local owned = known and owns(card.pass)
 		if owned and ownedSeen[card.pass] == false then
@@ -167,17 +172,17 @@ function ShopBundles.refreshPrices()
 		-- the authored plate takes its place, so a bundle you have offers nothing to press. The chip
 		-- reading "OWNED" left a button that still looked pressable and still prompted the pass.
 		if card.chip then
-			(card.chip :: GuiObject).Visible = not owned
+			(card.chip :: GuiObject).Visible = gifting or not owned
 		end
 		if card.ownedPlate then
-			(card.ownedPlate :: GuiObject).Visible = owned
+			(card.ownedPlate :: GuiObject).Visible = owned and not gifting
 		end
 		-- The art greys with it, on the same OWNED_TINT the ability wall and the hourly cards use. A
 		-- TINT, not a fade: transparency reads as half-loaded, where desaturating reads as spent.
 		if card.icon and card.icon:IsA("ImageLabel") then
 			(card.icon :: ImageLabel).ImageColor3 = if owned then OWNED_TINT else WHITE
 		end
-		if card.label and not owned then
+		if card.label and (gifting or not owned) then
 			local price = robuxFor(card.pass)
 			-- A price we cannot charge must not be printed: an off-sale pass publishes 0, and 0 on a
 			-- card reads as free.
@@ -289,7 +294,8 @@ local function bindCard(root: GuiObject, pass: string, index: number)
 		lights = if sheen and sheen:IsA("GuiObject") then { sheen } else nil,
 	})
 	hit.Activated:Connect(function()
-		if owns(pass) then
+		local giftTo = ShopGift.to()
+		if not giftTo and owns(pass) then
 			Notice.ok(NoticeConfig.fill(NoticeConfig.Say.AlreadyYours, { name = row and row.title or pass }), { icon = IconConfig.SHOP })
 			return
 		end
@@ -302,6 +308,12 @@ local function bindCard(root: GuiObject, pass: string, index: number)
 		UIAnim.punch(root, 1.05)
 		UiSound.play(UiSound.TICK, 0.45, 1.6)
 		Telemetry.step("Purchase", "ItemViewed", { itemId = pass })
+		-- A pass cannot be bought for someone else, so the gift path prompts the paired gift PRODUCT
+		-- instead (ShopConfig.giftProductId); the server owns that resolution and every refusal.
+		if giftTo then
+			Monetization:GiftGamepass(giftTo.userId, pass)
+			return
+		end
 		Monetization:PromptGamepass(pass)
 	end)
 end

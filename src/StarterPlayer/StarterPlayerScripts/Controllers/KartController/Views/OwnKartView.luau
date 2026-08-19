@@ -52,6 +52,7 @@ local CameraShake = Import("CameraShake")
 local CameraPunch = Import("CameraPunch")
 local ChassisTilt = Import("ChassisTilt")
 local KartFX = Import("KartFX")
+local SpeedBlur = Import("SpeedBlur")
 local NitroFlames = Import("NitroFlames")
 local WheelTrails = Import("WheelTrails")
 local RevFX = Import("RevFX")
@@ -387,6 +388,8 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 		state.driftCharge = 0
 		state.driftTier = 0
 		state.prevDriftInput = false
+		state.driftFlipTicks = 0
+		state.driftExitTicks = 0
 		state.wallHitFlag = false
 		state.pendingImpulse = Vector3.zero
 		state.pendingSeparation = Vector3.zero
@@ -612,7 +615,8 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 	local renderBasePose = rootPart.CFrame
 	-- neverThrottle: the own kart is always full-rate (LOD throttle is for other karts only).
 	local tiltHandle = ChassisTilt.attach(kartModel, state, function() return renderBasePose end, true)
-	local fxHandle = KartFX.attach(kartModel, state, getInput)
+	local fxHandle = KartFX.attach(kartModel, state, getInput, stats.DriftMaxSlipAngle)
+	local speedBlurHandle = SpeedBlur.attach(kartModel, state)
 	-- Pipe flames: boost state burns the skin's colours, a drift burns the charge tier's.
 	local nitroHandle = NitroFlames.attach(kartModel, state, true)
 	local wheelTrailsHandle = WheelTrails.attach(kartModel, state, kartId)
@@ -643,6 +647,7 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 	viewTrove:Add(function() gripIkHandle.detach() end)
 	viewTrove:Add(function() tiltHandle.detach() end)
 	viewTrove:Add(function() fxHandle.detach() end)
+	viewTrove:Add(function() speedBlurHandle.detach() end)
 	viewTrove:Add(function() nitroHandle.detach() end)
 	viewTrove:Add(function() wheelTrailsHandle.detach() end)
 	viewTrove:Add(function() fumesHandle.detach() end)

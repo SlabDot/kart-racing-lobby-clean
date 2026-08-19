@@ -417,11 +417,7 @@ function LightingController:Start()
 	Players.LocalPlayer:GetAttributeChangedSignal(Zones.GARAGE_ATTR):Connect(sync)
 	-- Not sync(): the preset hasn't changed, only whether we're allowed to run its expensive half.
 	PerfMode.onChanged(applyPerfPostFx)
-	-- RoundPhase WaitForChilds on the client; keep it off the loader thread so a late remote can't
-	-- stall startup. sync() below applies the lobby look immediately in the meantime.
-	task.spawn(function()
-		Network.OnClientEvent("RoundPhase"):Connect(onRoundPhase)
-	end)
+	Network.onClient("RoundPhase", onRoundPhase)
 	task.spawn(function()
 		while true do
 			local elapsed = workspace:GetServerTimeNow() % LOBBY_PHASE_SECONDS

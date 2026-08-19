@@ -3,11 +3,10 @@
 	The first race. Two jobs, and which one it does depends on where it is running.
 
 	IN THE HUB it decides who needs a tutorial and launches it. A first-time profile is handed to
-	MatchLaunch as a preset party — one human plus three bots in the hidden `beginners` mode — and
-	MatchLaunch does what it always does: reserves a private server and teleports them when
-	MatchmakingConfig.MatchPlaceId is armed, or runs it as an in-lobby arena when it isn't. That is
-	the whole "tutorial hub": Roblox has no way to filter who joins a PUBLIC server, so a reserved one
-	is the only server whose roster you control. See docs/tutorial.md.
+	MatchLaunch as a preset party — one human plus three bots in the hidden `beginners` mode — which
+	as shipped runs as an in-lobby arena on this server (MatchmakingConfig.TutorialPlaceId and
+	MatchPlaceId are both 0), and reserves a private server and teleports them if either is armed.
+	See docs/tutorial.md.
 
 	WHEREVER THE MATCH RUNS it coaches. A polling loop reads the player's own kart — the attributes
 	LapTracker and AbilityService already stamp — and says the line that matches what just happened.
@@ -132,9 +131,9 @@ type Coach = {
 }
 local coaches: { [Player]: Coach } = {}
 
--- THE FIRST RACE, SAID OUT LOUD IN THE SERVER LOG. Plain print/warn rather than Log.printf: these are
--- the lines someone reads off a LIVE tutorial server to answer "did this player finish, and if not,
--- where did they stop" — and Log is muted outside Studio. One line per milestone, one on the way out.
+-- THE FIRST RACE, SAID OUT LOUD IN THE SERVER LOG. The milestones go through Log (Studio only): a line
+-- per beat per player buries the one line anyone actually searches a live server for, which is the
+-- player who BAILED. Live keeps exactly that -- the ABANDONED/EARLY LEAVE warns, nothing else.
 type Audit = {
 	player: Player,
 	joinedAt: number,
@@ -142,6 +141,7 @@ type Audit = {
 	stepIndex: number,
 	stepAt: number,
 	completed: boolean,
+	stalled: boolean,
 }
 local audits: { [Player]: Audit } = {}
 
@@ -197,7 +197,8 @@ local function auditOf(player: Player): Audit
 	local a = audits[player]
 	if not a then
 		local now = os.clock()
-		a = { player = player, joinedAt = now, step = "Joined", stepIndex = 1, stepAt = now, completed = false }
+		a = { player = player, joinedAt = now, step = "Joined", stepIndex = 1, stepAt = now,
+			completed = false, stalled = false }
 		audits[player] = a
 	end
 	return a
@@ -207,23 +208,37 @@ local function who(player: Player): string
 	return string.format("%s (%d)", player.Name, player.UserId)
 end
 
+-- A BARE print, deliberately outside the Log mute: "who just went into a first race" is the one line
+-- from this audit worth a LIVE server's console, and Log is silent there (Scripts/Log). Not a warn
+-- either -- nothing has gone wrong, and an orange row for the happy path devalues the ones beside it
+-- that mean something.
+--
+-- NAMED, unlike the leave rows below. Those drop the name so the log view can collapse them into a
+-- tally ("6 quit at the lessons"); this one is asked per PERSON and there is exactly one per new
+-- player, so there is no tally to protect.
 local function auditJoin(player: Player)
 	local a = auditOf(player)
 	a.joinedAt = os.clock()
-	print(string.format("[Tutorial] JOIN %s | %s | job=%s", who(player),
-		if MatchService:IsHubServer() then "in-lobby first race" else "reserved tutorial server", game.JobId))
+	print(string.format("[Tutorial] %s went to the tutorial — %s", who(player),
+		if MatchService:IsHubServer() then "in-lobby, watchable from this server" else "reserved tutorial server"))
+	Log.printf("[Tutorial] JOIN %s | job=%s", who(player), game.JobId)
 end
+
+-- A first race that stops moving. Longer than any phase takes on a healthy server: Selection and the
+-- map load are the slow ones and neither is close. Reported ONCE per step, and any milestone re-arms it.
+local STALL_SECONDS = 120
 
 local function mark(player: Player, step: string, detail: string?)
 	local a = auditOf(player)
 	local now = os.clock()
 	a.stepAt = now
+	a.stalled = false
 	local order = STEP_ORDER[step] or 0
 	if order > a.stepIndex then
 		a.step, a.stepIndex = step, order
 	end
-	print(string.format("[Tutorial] %s %s%s | %.1fs in",
-		who(player), step, if detail then " " .. detail else "", now - a.joinedAt))
+	Log.printf("[Tutorial] %s %s%s | %.1fs in",
+		who(player), step, if detail then " " .. detail else "", now - a.joinedAt)
 end
 
 local function auditLeave(player: Player)
@@ -235,15 +250,26 @@ local function auditLeave(player: Player)
 	local secs = os.clock() - a.joinedAt
 	local where = string.format("%s: %s", a.step, STEP_MEANING[a.step] or a.step)
 	if a.completed then
-		print(string.format("[Tutorial] LEAVE %s after finishing | %.0fs on this server", who(player), secs))
+		Log.printf("[Tutorial] LEAVE %s after finishing | %.0fs on this server", who(player), secs)
 	elseif a.stepIndex >= STEP_DONE then
-		print(string.format("[Tutorial] LEAVE %s | %s | %.0fs on this server", who(player), where, secs))
-	elseif a.stepIndex >= STEP_RACING then
-		warn(string.format("[Tutorial] EARLY LEAVE %s | %s | %.0fs at that step, %.0fs on this server",
-			who(player), where, os.clock() - a.stepAt, secs))
+		Log.printf("[Tutorial] LEAVE %s | %s | %.0fs on this server", who(player), where, secs)
 	else
-		warn(string.format("[Tutorial] ABANDONED %s | %s | %.0fs at that step, %.0fs on this server",
-			who(player), where, os.clock() - a.stepAt, secs))
+		-- NO NAME AND NO TIMINGS in the warn: the log view collapses identical messages into one row
+		-- with a count, which is the only way to read "how many quit at the lap" off a live server.
+		-- Anything per-player makes every line unique and the tally is gone. Who and how long is the
+		-- Log line beside it.
+		local raced = a.stepIndex >= STEP_RACING
+		Log.printf("[Tutorial] %s %s | %s | %.0fs at that step, %.0fs on this server",
+			if raced then "EARLY LEAVE" else "ABANDONED",
+			who(player), where, os.clock() - a.stepAt, secs)
+		if raced then
+			warn(string.format("[Tutorial] EARLY LEAVE | %s", where))
+		else
+			-- Quitting before the lights is the failure worth an ERROR row: they never raced at all.
+			-- Thrown on its own thread with level 0 -- this is a report, not a fault in the caller, and
+			-- PlayerRemoving must still finish.
+			task.spawn(error, string.format("[Tutorial] ABANDONED | %s", where), 0)
+		end
 	end
 end
 
@@ -904,7 +930,10 @@ local function runLessons(coach: Coach, kart: Instance)
 	coach.watch = (coach.watch or 0) + 1
 	coach.lesson += 1
 	coach.lessonOpenedAt = nil
-	coach.nextLessonAt = os.clock() + TutorialConfig.LessonGap
+	-- The INCOMING lesson's gap, not the one just finished: `coach.lesson` has already moved on, and
+	-- the wait belongs to the beat it is buying room for.
+	local incoming = TutorialConfig.Lessons[coach.lesson]
+	coach.nextLessonAt = os.clock() + ((incoming and incoming.gap) or TutorialConfig.LessonGap)
 	coach.staged, coach.stagedAt, coach.stageMark, coach.stageLog = false, nil, nil, nil
 	coach.cued, coach.cuedAt = false, nil
 	if TutorialConfig.Lessons[coach.lesson] then
@@ -1196,9 +1225,26 @@ local function watchPhase(coach: Coach)
 	end
 end
 
+-- The stall the leave warns cannot see: a player who is STILL HERE and has not moved a step in two
+-- minutes is stuck on something, and nothing else in this file says so until they finally quit.
+local function watchStall(coach: Coach)
+	local a = audits[coach.player]
+	if not a or a.stalled or a.completed or a.stepIndex >= STEP_DONE then
+		return
+	end
+	if os.clock() - a.stepAt < STALL_SECONDS then
+		return
+	end
+	a.stalled = true
+	Log.printf("[Tutorial] STALLED %s at %s | %.0fs on this server", who(coach.player), a.step,
+		os.clock() - a.joinedAt)
+	task.spawn(error, string.format("[Tutorial] STALLED | %s: stuck here, still in the server", a.step), 0)
+end
+
 local function poll(coach: Coach)
 	local player = coach.player
 	watchPhase(coach)
+	watchStall(coach)
 	local kart = matchKartOf(player)
 	if not kart then
 		-- A missing kart is NOT the end of the race: a beginner who wipes out has theirs destroyed and
@@ -1312,6 +1358,36 @@ local function poll(coach: Coach)
 	end
 end
 
+-- WHERE THE COACH HAS THEM, for the admin plates (Controllers/Match/SpectatePlates, reached through
+-- LobbyGuideService's roster remote). Nil for anyone not being coached right now, which is what makes
+-- it the plate's "is this a first race" test as well as its detail line.
+--
+-- Read-only and derived: it holds nothing of its own, so a plate that is never opened costs nothing
+-- and a coach field that is renamed breaks here rather than quietly reporting a stale number.
+function TutorialService.debugOf(player: Player): { lesson: number, of: number, taught: number,
+	ability: string?, waiting: string, done: boolean }?
+	local coach = coaches[player]
+	if not coach or coach.stop then
+		return nil
+	end
+	-- `coach.lesson` is the CURSOR, and runLessons walks it one past the end when the sequence finishes
+	-- (that is how the loop knows it is over). So it is only an index while a lesson exists -- reading
+	-- it as one either way is what printed "lesson 4/3" for the rest of the race.
+	local lesson = TutorialConfig.Lessons[coach.lesson]
+	local waiting = if not coach.raceStarted then "before GO"
+		elseif not lesson then "lessons done"
+		elseif not coach.cued then "staging the threat"
+		else "waiting for the press"
+	return {
+		lesson = coach.lesson,
+		of = #TutorialConfig.Lessons,
+		taught = coach.taught,
+		ability = if lesson then lesson.ability else nil,
+		waiting = waiting,
+		done = lesson == nil,
+	}
+end
+
 -- Start coaching `player` through the race they are about to run.
 function TutorialService.coach(player: Player)
 	if coaches[player] then
@@ -1367,7 +1443,7 @@ function TutorialService.complete(player: Player)
 		a.completed = true
 		mark(player, "Finished", string.format("lessons answered %d/%d",
 			if coach then coach.taught else 0, #TutorialConfig.Lessons))
-		print(string.format("[Tutorial] COMPLETE %s | first race done in %.0fs", who(player), os.clock() - a.joinedAt))
+		Log.printf("[Tutorial] COMPLETE %s | first race done in %.0fs", who(player), os.clock() - a.joinedAt)
 	end
 	Analytics.funnel(player, "Tutorial", "Finished")
 	Analytics.onboarding(player, "FirstRaceFinish")
@@ -1492,6 +1568,38 @@ function TutorialService.launch(player: Player, simulate: boolean?): boolean
 	return launched
 end
 
+-- A first race nobody ever closed the book on. `Completed` is stamped in exactly one place, and both
+-- of that place's callers live on the race server: quit mid-race, or come home fast enough that the
+-- coach's poll loses to the teardown, and the profile keeps Done=true with Completed=false. `Done`
+-- then stops them ever being offered another first race to be marked by, so the flag is wrong for the
+-- life of the account -- the lobby roster reads FIRST RACE (unfinished) for a player a hundred races
+-- deep, and the lobby beats, which gate on Completed, never run for them either.
+--
+-- A finished race in the profile is the proof. The Tutorial funnel is deliberately NOT re-fired: the
+-- moment it measures was some other session, and a Finished landing days late would be a worse lie
+-- than the missing one.
+local function repairUnfinishedFirstRace(player: Player)
+	if profile(player, "Done") ~= true or profile(player, "Completed") == true then
+		return
+	end
+	local races = tonumber(DataService:Get(player, "Races")) or 0
+	if races < 1 then
+		return
+	end
+	setProfile(player, "Completed", true)
+	Log.printf("[Tutorial] repaired %s: first race left unfinished, %d races on the profile",
+		who(player), races)
+	-- The tutorial race counts as a race, so exactly one means the end screen is the last thing they
+	-- saw: the beats are still the next thing that should happen to them. Anyone past that is already
+	-- playing, and an arrow pointing at the shelf is a walkthrough for a game they know.
+	local guide = Import("LobbyGuideService")
+	if races <= 1 then
+		guide.start(player)
+	else
+		guide.dismiss(player)
+	end
+end
+
 -- Does this player need a first race? Never on a match server: its players are mid-race, and the one
 -- being coached is already being coached.
 local function shouldOffer(player: Player): boolean
@@ -1556,6 +1664,10 @@ local function onPlayer(player: Player)
 		if tutorialArrival then
 			TutorialService.coach(player) -- objectives + lessons; the flag above is already up
 			return
+		end
+
+		if MatchService:IsHubServer() then
+			repairUnfinishedFirstRace(player)
 		end
 
 		-- THE DEV WALK-THROUGH. Studio can never be reserved, so the tutorial place cannot be joined
@@ -1727,7 +1839,7 @@ local function validateConfig()
 	-- abilities locked for the rest of the race.
 	local budget = TutorialConfig.FirstLessonDelay
 	for _, lesson in TutorialConfig.Lessons do
-		budget += (TutorialConfig.LessonTimeout or TutorialConfig.LessonHold) + TutorialConfig.LessonGap
+		budget += (TutorialConfig.LessonTimeout or TutorialConfig.LessonHold) + (lesson.gap or TutorialConfig.LessonGap)
 		if lesson.stageAbility then
 			budget += TutorialConfig.StageTimeout
 		end

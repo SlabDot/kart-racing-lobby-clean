@@ -699,7 +699,7 @@ local function reveal(userId: number, displayName: string?, username: string?)
 	userLabel.Text = if username then DisplayName.user(username) else ""
 
 	task.spawn(function()
-		local data = Network:InvokeServer("ProfileRequest", userId)
+		local _, data = Network.invoke("ProfileRequest", userId)
 		if not (cardOpen and data) then
 			return
 		end
@@ -778,7 +778,7 @@ function PlayerProfileController:Start()
 	camera = workspace.CurrentCamera
 	dprint("Start: hover/click listeners active")
 
-	Network.OnClientEvent("DuelChallengeResult"):Connect(onDuelResult)
+	Network.onClient("DuelChallengeResult", onDuelResult)
 
 	local acc = 0
 	RunService.RenderStepped:Connect(function(dt)

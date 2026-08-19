@@ -434,9 +434,10 @@ end
 
 -- Refusals were invisible from both ends: the server returned a reason, the client dropped it, and the
 -- player got a dead key. Log it here, where the reason and the state that produced it are both in hand.
--- The two routine gates fire on ordinary presses, so they only speak under Kart_AbilityLog; every other
--- reason is a real "why can't I cast" and always logs. Rate-limited per player+reason.
-local ROUTINE_REFUSAL: { [string]: boolean } = { cooldown = true, ["no-target"] = true }
+-- The routine gates fire on ordinary presses -- a key held through the countdown is a player being
+-- early, not a fault -- so they only speak under Kart_AbilityLog; every other reason is a real
+-- "why can't I cast" and always logs. Rate-limited per player+reason.
+local ROUTINE_REFUSAL: { [string]: boolean } = { cooldown = true, ["no-target"] = true, parked = true, ["race-over"] = true }
 local REFUSAL_LOG_GAP = 2
 local lastRefusal: { [string]: number } = {}
 
@@ -468,8 +469,9 @@ function AbilityService.tryActivate(player: Player, abilityId: string, act: any?
 		return refuse(player, abilityId, "not-racing", 0)
 	end
 	-- Set by Match when the race ends: MatchId (and so `inMatch`) outlives the racing phase, and a cast
-	-- during the podium would dirty the victory shot.
-	if player:GetAttribute("AbilitiesLocked") == true then
+	-- during the podium would dirty the victory shot. The flag names the match that raised it, so a
+	-- lock stranded by a match that failed to tear down cannot refuse casts in the player's next race.
+	if inMatch and player:GetAttribute("AbilitiesLocked") == matchId then
 		return refuse(player, abilityId, "race-over", 0)
 	end
 	-- The showroom is up. The gate above passes for the whole time it is open from training (Training

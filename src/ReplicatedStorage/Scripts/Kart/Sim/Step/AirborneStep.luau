@@ -39,6 +39,11 @@ end
 -- as a direction flip.
 local FLIP_WARN_DEG = 25
 
+-- Terminal fall speed. A kart that leaves the world falls until something recovers it, and
+-- unbounded gravity eventually asks for a per-tick sweep longer than a shapecast accepts. Well
+-- above the ~500 studs/s a real void plunge reaches, so nothing that lands is affected.
+local TERMINAL_FALL = 1200
+
 -- Landing anticipation: wheel-height above the surface at which the body starts squaring up to it,
 -- how hard the blend is smoothed, and the flattest normal still treated as a landing surface (above
 -- a wall face, so nosing past a barrier can't roll the kart).
@@ -176,7 +181,7 @@ function AirborneStep.run(state, input, surface, stats, dt, world, ctx): boolean
 			gravMul = gravMul * LiveAttr.num("Kart_FallGravityScale", stats.FallGravityScale)
 		end
 	end
-	state.verticalVel = state.verticalVel - stats.Gravity * gravMul * dt
+	state.verticalVel = math.max(state.verticalVel - stats.Gravity * gravMul * dt, -TERMINAL_FALL)
 
 	-- Ability-driven air control: throttle thrusts forward along yaw and bends
 	-- horizontal velocity toward yaw so steering re-aims the flight path. Capped

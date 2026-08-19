@@ -5,7 +5,8 @@
 	OrderedDataStore; present players' stats are pushed on join/leave/periodically, the global top N
 	is fetched on a cadence and cached, and the display auto-rotates through the tabs (with a
 	"Loading…" state until the first fetch lands). The Duels board renders the live 1v1 queue.
-	Every DataStore call is pcall-guarded.
+	Every DataStore call is pcall-guarded, every value is read before the first (yielding) write, and a
+	stat that can only climb is written with UpdateAsync(max) so a rank can never be written DOWN.
 
 	The STAT board's art now lives in StarterGui (a SurfaceGui adorned to the board part), so it is
 	per-player and out of this service's reach: the data and the rotation stay here and go out over
@@ -16,12 +17,12 @@
 local Players = game:GetService("Players")
 local DataStoreService = game:GetService("DataStoreService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
 local ServerScriptService = game:GetService("ServerScriptService")
 local UserService = game:GetService("UserService")
 
 local Config = require(ReplicatedStorage.Config.LeaderboardConfig)
 local MatchScene = require(ReplicatedStorage.Scripts.MatchScene)
-local MatchLayer = require(ReplicatedStorage.Scripts.MatchLayer)
 local Network = require(ReplicatedStorage.Scripts.Network)
 local RateLimit = require(ReplicatedStorage.Scripts.RateLimit)
 local Zones = require(ReplicatedStorage.Scripts.Zones)
@@ -351,8 +352,8 @@ local function matchesSnapshot(): { MatchSnap }
 	local root = workspace:FindFirstChild(MatchScene.MATCHES_ROOT)
 	if root then
 		for _, scene in root:GetChildren() do
-			if not MatchLayer.isMatch(scene.Name) then
-				continue -- Lobby and the training area are scenes, not matches
+			if not MatchScene.isMatchScene(scene.Name) then
+				continue -- the Lobby and the training area are scenes, not matches
 			end
 			local kf = scene:FindFirstChild("Karts")
 			local players: { number } = {}
@@ -371,6 +372,11 @@ local function matchesSnapshot(): { MatchSnap }
 						end
 					end
 				end
+			end
+			-- A match everyone has left is not something to spectate. Its scene outlives the last kart
+			-- by a phase or two, and the row it kept painting had nothing to put in Players but a dash.
+			if #players == 0 and bots == 0 then
+				continue
 			end
 			table.insert(out, { id = scene.Name, players = players, bots = bots, phase = phaseById[scene.Name] })
 		end
@@ -562,7 +568,7 @@ local function buildEmptySlot(refs: MatchesRefs)
 	local row = refs.rowTemplate:Clone()
 	row.Name = "Row_Empty"
 	row.Visible = true
-	setStacked(row, "Round", "—")
+	setStacked(row, "Round", "") -- a dash here reads as a match with no name, not as an idle panel
 	setStacked(row, "Players", "No matches running<br/>queue up to start one!")
 	local btn = row:FindFirstChild("UseButton", true) :: GuiObject?
 	if btn then
@@ -624,47 +630,89 @@ end
 
 -- DATA ----------------------------------------------------------------------
 
+-- userId -> stat -> the number this server last got into the store. A profile saves far more often
+-- than its ranked stats change, and an unchanged rewrite still spends write budget.
+local lastWritten: { [number]: { [string]: number } } = {}
+
+local function writeValue(board, key: string, value: number): boolean
+	local store = stores[board.store]
+	if not store then
+		return false
+	end
+	return (pcall(function()
+		if board.monotonic then
+			-- nil cancels the update, so a value another server already beat costs no write.
+			store:UpdateAsync(key, function(old)
+				return if (tonumber(old) or -1) >= value then nil else value
+			end)
+		else
+			store:SetAsync(key, value)
+		end
+	end))
+end
+
+-- Every value is read BEFORE the first write, because a write YIELDS. Read inside the write loop, the
+-- profile could be released across that yield -- which is exactly what happens on the closing save --
+-- and the boards not yet written read nil, fell to `or 0`, and overwrote a real rank with zero. That
+-- emptied the Level board (last in the list, so hit every time) of everyone who had ever left.
+-- Nothing here writes a value it did not actually read.
 local function pushFor(player: Player)
 	if not DataService:GetProfile(player) then
 		return
 	end
+	local userId = player.UserId
+	if userId <= 0 then
+		return -- Studio's anonymous local player; a negative id is a bot's, never a rank
+	end
+
+	local values: { [string]: number } = {}
 	for _, board in Config.Boards do
-		local value = tonumber(DataService:Get(player, board.path or board.stat)) or 0
-		local store = stores[board.store]
-		if store then
-			pcall(function()
-				store:SetAsync(tostring(player.UserId), value)
-			end)
+		local raw = tonumber(DataService:Get(player, board.path or board.stat))
+		if raw then
+			values[board.stat] = math.floor(raw) -- an OrderedDataStore rejects a fractional value
+		end
+	end
+
+	local key = tostring(userId)
+	local written = lastWritten[userId] or {}
+	lastWritten[userId] = written
+	for _, board in Config.Boards do
+		local value = values[board.stat]
+		if value and written[board.stat] ~= value and writeValue(board, key, value) then
+			written[board.stat] = value
 		end
 	end
 end
 
 local function fetchAll()
 	for _, board in Config.Boards do
-		local rows: { { userId: number, value: number } } = {}
 		local store = stores[board.store]
+		local ok, pages = false, nil
 		if store then
-			local ok, pages = pcall(function()
+			ok, pages = pcall(function()
 				return store:GetSortedAsync(false, Config.TopN)
 			end)
-			if ok and pages then
-				local min = board.min or 1
-				for _, entry in pages:GetCurrentPage() do
-					local uid = tonumber(entry.key)
-					-- Dropped here rather than never pushed: the value has to keep being written even when
-					-- it is worthless, or a streak that broke would rank on the number it broke from.
-					if uid and entry.value >= min then
-						table.insert(rows, { userId = uid, value = entry.value })
-					end
+		end
+		-- A failed read leaves the last good top N up. Assigned unconditionally, one throttled fetch
+		-- blanked the board for a whole refresh cycle.
+		if ok and pages then
+			local rows: { { userId: number, value: number } } = {}
+			local min = board.min or 1
+			for _, entry in pages:GetCurrentPage() do
+				local uid = tonumber(entry.key)
+				-- Dropped here rather than never pushed: the value has to keep being written even when
+				-- it is worthless, or a streak that broke would rank on the number it broke from.
+				if uid and uid > 0 and entry.value >= min then
+					table.insert(rows, { userId = uid, value = entry.value })
 				end
 			end
+			cachedRows[board.stat] = rows
+			local ids: { number } = {}
+			for _, r in rows do
+				table.insert(ids, r.userId)
+			end
+			cacheNames(ids)
 		end
-		cachedRows[board.stat] = rows
-		local ids: { number } = {}
-		for _, r in rows do
-			table.insert(ids, r.userId)
-		end
-		cacheNames(ids)
 	end
 	-- The shown tab is holding whatever the last fetch gave it (or "Loading…" on the first pass), and
 	-- with the rotation now deadline-driven nothing else repaints it until it changes.
@@ -685,9 +733,13 @@ local function duelsSnapshot(): { [string]: any }
 end
 
 function LeaderboardService:Init()
+	-- DataService already keeps Studio on its own profile store ("Test"), so a playtest ranks a fresh
+	-- test profile. Pointed at the live stores that overwrote real accounts with test numbers -- the
+	-- stray userId -1 sitting on the Level board came in that way.
+	local suffix = if RunService:IsStudio() then "_studio" else ""
 	for _, board in Config.Boards do
 		local ok, store = pcall(function()
-			return DataStoreService:GetOrderedDataStore(board.store)
+			return DataStoreService:GetOrderedDataStore(board.store .. suffix)
 		end)
 		stores[board.store] = if ok then store else nil
 	end
@@ -745,8 +797,15 @@ function LeaderboardService:Start()
 	task.spawn(function()
 		while true do
 			task.wait(Config.PushSeconds)
+			local present: { [number]: true } = {}
 			for _, p in Players:GetPlayers() do
+				present[p.UserId] = true
 				pushFor(p)
+			end
+			for userId in lastWritten do
+				if not present[userId] then
+					lastWritten[userId] = nil
+				end
 			end
 		end
 	end)

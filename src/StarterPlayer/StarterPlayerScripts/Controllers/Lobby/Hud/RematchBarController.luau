@@ -598,9 +598,9 @@ function RematchBarController:Start()
 		end,
 	})
 
-	Network.OnClientEvent("RematchStatus"):Connect(onRematchStatus)
-	Network.OnClientEvent("Scoreboard"):Connect(onScoreboard)
-	Network.OnClientEvent("RoundPhase"):Connect(onRoundPhase)
+	Network.onClient("RematchStatus", onRematchStatus)
+	Network.onClient("Scoreboard", onScoreboard)
+	Network.onClient("RoundPhase", onRoundPhase)
 end
 
 return RematchBarController

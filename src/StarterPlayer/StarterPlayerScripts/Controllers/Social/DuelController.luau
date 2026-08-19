@@ -56,8 +56,8 @@ end
 function DuelController:Init() end
 
 function DuelController:Start()
-	Network.OnClientEvent("DuelChallenged"):Connect(onChallenged)
-	Network.OnClientEvent("DuelChallengeResult"):Connect(onResult)
+	Network.onClient("DuelChallenged", onChallenged)
+	Network.onClient("DuelChallengeResult", onResult)
 end
 
 return DuelController

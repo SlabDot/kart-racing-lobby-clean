@@ -144,12 +144,9 @@ local function armAutoClose(item: string)
 	end)
 end
 
--- ONE THING AT A TIME. While a beat is live every other panel is refused: the garage, the backpack,
--- the settings and the rest are all screens the arrow is not on, and a first-timer who opens one has
--- no way back to the beat except the arrow they just walked away from.
---
--- The refusal SAYS SO. A button that does nothing reads as broken, which is a worse first minute than
--- a button that tells you why.
+-- The refusal SAYS SO, wherever one is still made. A button that does nothing reads as broken, which
+-- is a worse first minute than a button that tells you why. With LobbyGuideConfig.HoldLobby off this
+-- fires for nothing client-side, and the remote below is the server's own half.
 local lastRefusalAt = 0
 local function refused(what: string?)
 	-- Throttled: a player mashing the hotbar would otherwise stack a column of identical toasts.
@@ -161,27 +158,28 @@ local function refused(what: string?)
 	Log.printf("[LobbyGuide] refused %s: a beat is still live", tostring(what))
 end
 
-local function holdMenus(on: boolean)
-	if not LobbyGuideConfig.HoldLobby then
-		return
-	end
-	if not on then
+-- ARMED ONLY WHERE IT HAS A JOB, which with the holds off is the last beat alone: THE BEAT ANSWERS ITS
+-- OWN PANEL where it names a mode, so pressing PLAY queues outright rather than handing a player who
+-- has raced once a wall of nine modes. In the guard and not on the button, because it is the only door
+-- every way in goes through -- the press, and the pad's ButtonX, which opens the picker directly.
+-- MenuManager holds exactly one open guard, so a beat with nothing to say leaves the slot empty.
+--
+-- Inside, the step is read at call time rather than captured: the guard outlives the step that raised it.
+local function holdMenus(step: LobbyGuideConfig.Step?)
+	if not (step and (LobbyGuideConfig.HoldLobby or step.queueMode)) then
 		MenuManager.setOpenGuard(nil)
 		return
 	end
-	-- The live beat's own menu, read at call time rather than captured: the guard outlives the step
-	-- that raised it, and the shelf and the picker are unlocked by different beats.
 	MenuManager.setOpenGuard(function(id: string): boolean
-		local step = liveStepDef()
-		if step and step.allowMenu == id then
-			-- THE BEAT ANSWERS THE PANEL ITSELF where it names a mode: pressing PLAY on a first race
-			-- queues it outright rather than handing a player who has raced once a wall of nine modes.
-			-- Done in the guard, not on the button, because it is the only door every way in goes
-			-- through -- the press, and the pad's ButtonX, which opens the picker directly.
-			if step.queueMode then
-				Import("PlayMenuController").Queue(step.queueMode)
+		local live = liveStepDef()
+		if live and live.allowMenu == id then
+			if live.queueMode then
+				Import("PlayMenuController").Queue(live.queueMode)
 				return false
 			end
+			return true
+		end
+		if not LobbyGuideConfig.HoldLobby then
 			return true
 		end
 		refused(id)
@@ -411,8 +409,17 @@ local function ensureLoop()
 		while liveStep do
 			local root = rootPart()
 			local step = liveStepDef()
-			-- A UI beat draws no beam; refresh() already took the previous beat's down.
-			if root and step and not step.ui then
+			-- QUIET BEHIND A PANEL. The beats no longer hold the lobby shut, so the player opens the
+			-- garage, the backpack or the settings mid-beat -- and a beam still running underneath one
+			-- is pointing at a lobby they cannot see (in the garage, at a lobby 2000 studs behind the
+			-- camera). It comes down and is drawn again on the way out, which is the whole deal the
+			-- beat now offers: it waits. updatePointer drops the click icon for the same reason.
+			if MenuManager.anyOpen() then
+				if beam then
+					liveTarget = nil
+					clearVisuals()
+				end
+			elseif root and step and not step.ui then
 				local target = resolveTarget(step, root)
 				local stale = beam == nil
 					or (liveTarget ~= nil and liveTarget.Parent == nil)
@@ -439,17 +446,17 @@ local function refresh()
 	if typeof(stepId) ~= "string" or stepId == "" then
 		liveStep = nil
 		-- Dropped with the beat, which the server also clears whenever the player is not lobby-side --
-		-- so a race or the garage lifts this on its own rather than needing to know about it.
-		holdMenus(false)
+		-- so a race or training lifts this on its own rather than needing to know about it.
+		holdMenus(nil)
 		updatePointer()
 		return
 	end
-	holdMenus(true)
 	local step = LobbyGuideConfig.stepById(stepId)
 	if not step then
 		Log.printf("[LobbyGuide] unknown step %q", stepId)
 		return
 	end
+	holdMenus(step)
 	if stepId ~= liveStep then
 		liveStep = stepId
 		liveTarget = nil
@@ -466,9 +473,7 @@ function LobbyGuideController:Start()
 	-- The server refuses things this side never sees: the training pad and the queue pads are
 	-- walk-into triggers, so the only thing the player would otherwise notice is a pad that did
 	-- nothing.
-	task.spawn(function()
-		Network.OnClientEvent("LobbyGuideBlocked"):Connect(refused)
-	end)
+	Network.onClient("LobbyGuideBlocked", refused)
 	-- Immediate, where the loop below is only the safety net: the icon has to be on the card by the
 	-- time the open animation settles, not up to a second later.
 	MenuManager.observe(function()

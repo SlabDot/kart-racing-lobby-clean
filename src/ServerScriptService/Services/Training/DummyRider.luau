@@ -180,6 +180,10 @@ function DummyRider.seat(kart: Model, kartId: string, rigName: string?, look: Lo
 	if look and not prebuilt then
 		applyLook(rig, look)
 	end
+	-- The layer, on the RIG. Client layer scoping (LayerVisibilityController) reads MatchId off the
+	-- thing it is hiding, and a rider parked in Riders/ rather than inside the kart carried none — so
+	-- every other match's drivers sat visible in mid-air on karts we had already hidden.
+	rig:SetAttribute("MatchId", if typeof(layer) == "string" then layer else "")
 	rig.Parent = holder
 
 	if not DriverMount.mount(seat, rig) then

@@ -29,6 +29,12 @@ KartCollisionGroups.Groups = table.freeze({
 	-- on it. The sim's wall/ground casts run on the Kart group ("Probes"); making Water
 	-- non-collidable with it means those casts skip water (raycasts honour the group).
 	Water = "Water",
+	-- Knock-props that belong to ONE match. Several matches share a map clone, so each gets its own
+	-- copy of the authored prop set standing in the same spot; they must pass through each other or
+	-- the copies blow apart on the first physics step. Same kart-passthrough deal as BounceBall,
+	-- minus prop-vs-prop contact -- a group per match is impossible (the engine allows 32, matches
+	-- go to 50), so two props in ONE match don't bump each other either.
+	LayeredProp = "ArenaProp",
 	-- Authored in Studio, hand-assigned: surfaces a Volt must never be laid on. The lobby queue
 	-- areas are roofed by a full-size invisible collision slab, and a drop's ground ray landed on
 	-- top of it -- 160 studs of air above the floor, which is where the bolts appeared.
@@ -71,6 +77,7 @@ function KartCollisionGroups.setup()
 	ensureGroup(G.Ramps)
 	ensureGroup(G.MagnetActive)
 	ensureGroup(G.BounceBall)
+	ensureGroup(G.LayeredProp)
 	ensureGroup(G.Water)
 
 	setPair(G.KartVisual, G.KartVisual, false)
@@ -113,6 +120,14 @@ function KartCollisionGroups.setup()
 	setPair(G.BounceBall, G.MagnetActive, false)
 	setPair(G.BounceBall, G.PickupTrigger, false)
 
+	setPair(G.LayeredProp, G.Kart, false)
+	setPair(G.LayeredProp, G.KartVisual, false)
+	setPair(G.LayeredProp, G.PlayerCharacter, false)
+	setPair(G.LayeredProp, G.MagnetActive, false)
+	setPair(G.LayeredProp, G.PickupTrigger, false)
+	setPair(G.LayeredProp, G.LayeredProp, false)
+	setPair(G.LayeredProp, G.BounceBall, false)
+
 	-- The kart sim casts on G.Kart ("Probes"); non-collidable here means the wall sweep, ground
 	-- ray and overlap probe all skip water, so a kart falls through it. Leaves (Water, "Default")
 	-- collidable so a plain overlap detector still sees the water.
@@ -129,6 +144,13 @@ end
 function KartCollisionGroups.setKartPassthrough(part: BasePart)
 	ensureGroup(G.BounceBall)
 	part.CollisionGroup = G.BounceBall
+end
+
+-- The per-match variant of the above: everything setKartPassthrough does, plus invisibility to the
+-- other matches' copies of the same prop standing in the same place.
+function KartCollisionGroups.setLayeredPassthrough(part: BasePart)
+	ensureGroup(G.LayeredProp)
+	part.CollisionGroup = G.LayeredProp
 end
 
 function KartCollisionGroups.prepareKartVisualPart(part: BasePart)
@@ -183,7 +205,42 @@ export type ClassifyOptions = {
 	sceneRoot: Instance?,
 }
 
--- Classify static MAP parts into a collision group. Skips dynamic scene parts (karts/VFX).
+-- Groups this pass must never overwrite. Everything here was assigned deliberately by the system that
+-- owns the part, and the anchored-and-collidable branch at the bottom would happily fold any of them
+-- into Track. A PLAYER is the case that bit: a match pins the body (anchored HRP) while the grid is
+-- built, the Humanoid re-enables CanCollide on the limbs it owns, and the next classify pass stamped
+-- that character Track -- solid to every kart AND to everyone standing beside it, with nothing to ever
+-- put it back. That is the "ghost player" you walk into in the lobby and on the start grid.
+local NEVER_RECLASSIFY: { [string]: true } = table.freeze({
+	[G.PlayerCharacter] = true,
+	[G.KartVisual] = true,
+	[G.Kart] = true,
+	[G.MagnetActive] = true,
+	[G.PickupTrigger] = true,
+	[G.BounceBall] = true,
+	[G.LayeredProp] = true,
+	[G.Water] = true,
+	[G.NoVoltSpawn] = true,
+})
+
+-- A part inside a rig with a Humanoid is a BODY, not scenery, whoever it belongs to -- and a body is
+-- never track. Covers the window before bindCharacterCollision has run (limbs replicate into Workspace
+-- one at a time) and the NPCs/dummies that never get a group at all.
+local function isRigPart(part: BasePart): boolean
+	local node: Instance? = part.Parent
+	for _ = 1, 4 do -- limbs sit 1 deep, accessory handles 2; stop well before the workspace root
+		if not node or node == workspace then
+			return false
+		end
+		if node:IsA("Model") and node:FindFirstChildOfClass("Humanoid") then
+			return true
+		end
+		node = node.Parent
+	end
+	return false
+end
+
+-- Classify static MAP parts into a collision group. Skips dynamic scene parts (karts/VFX) and bodies.
 function KartCollisionGroups.classifyTrackPart(part: BasePart, opts: ClassifyOptions)
 	-- Before the scene-root skip: water is map content that also lives under a match scene when a
 	-- map is instanced, and it must be classified there too (unclassified parts stay in Default,
@@ -204,10 +261,11 @@ function KartCollisionGroups.classifyTrackPart(part: BasePart, opts: ClassifyOpt
 		part.Transparency = 1
 		return
 	end
-	-- Hand-assigned in Studio and the whole point of the group, so it must survive this pass: it is an
-	-- anchored CanCollide slab, which is exactly what the branch at the bottom folds into Track. Losing
-	-- it there is silent -- the volt ray goes back to landing on the roof and the group looks ignored.
-	if part.CollisionGroup == G.NoVoltSpawn then return end
+	-- NoVoltSpawn is the illustrative member: hand-assigned in Studio, and an anchored CanCollide slab,
+	-- which is exactly what the branch at the bottom folds into Track. Losing it there is silent -- the
+	-- volt ray goes back to landing on the roof and the group looks ignored.
+	if NEVER_RECLASSIFY[part.CollisionGroup] then return end
+	if isRigPart(part) then return end
 	if opts.sceneRoot and part:IsDescendantOf(opts.sceneRoot) then return end
 	if part.Name == "_overlapProbe" then return end
 	if CollectionService:HasTag(part, "Ramp") then

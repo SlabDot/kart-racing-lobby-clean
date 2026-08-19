@@ -34,10 +34,13 @@ local LOG_FX = false
 
 local STEER_DEADZONE = 0.1
 local MOVING_SPEED = 5
--- Slip thresholds with hysteresis gating Drifting/Forward over Drifting/Back.
--- Slip pins near the drift cap when committed, so Forward only lights up there.
-local FORWARD_ON_SLIP = math.rad(58)
-local FORWARD_OFF_SLIP = math.rad(51)
+-- Slip thresholds with hysteresis gating Drifting/Forward over Drifting/Back, as
+-- FRACTIONS of the kart's own DriftMaxSlipAngle: slip pins near the cap when committed,
+-- so Forward only lights up there. Absolute angles went dark the moment the cap was
+-- tightened, taking the whole Forward plume with them.
+local FORWARD_ON_FRAC = 0.78
+local FORWARD_OFF_FRAC = 0.69
+local DEFAULT_SLIP_CAP = math.rad(74)
 
 export type Handle = {
 	detach: () -> (),
@@ -75,7 +78,8 @@ end
 function KartFX.attach(
 	kartModel: Model,
 	state: Types.KartState,
-	getInput: () -> Types.Input?
+	getInput: () -> Types.Input?,
+	slipCap: number?
 ): Handle
 	local container = kartModel:WaitForChild("VFXContainer", 10)
 	if not container then
@@ -140,6 +144,10 @@ function KartFX.attach(
 	local alive = true
 	local suppressedNow = false
 	local trove = ModuleUtils.Trove.new()
+
+	local cap = if slipCap and slipCap > 0 then slipCap else DEFAULT_SLIP_CAP
+	local FORWARD_ON_SLIP = cap * FORWARD_ON_FRAC
+	local FORWARD_OFF_SLIP = cap * FORWARD_OFF_FRAC
 
 	local function slipAngle(): number
 		return math.abs(MathUtil.shortestArcDelta(state.yaw, state.velDirAngle))

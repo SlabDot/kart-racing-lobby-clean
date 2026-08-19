@@ -410,10 +410,10 @@ function GunnerController:Start()
 	end)
 
 	task.spawn(function()
-		Network.OnClientEvent(GunnerConfig.StateRemote):Connect(onState)
+		Network.onClient(GunnerConfig.StateRemote, onState)
 	end)
 	task.spawn(function()
-		Network.OnClientEvent(GunnerConfig.ShotRemote):Connect(onShot)
+		Network.onClient(GunnerConfig.ShotRemote, onShot)
 	end)
 
 	RunService.RenderStepped:Connect(function()

@@ -381,25 +381,22 @@ function ActionFeedController:Start()
 	if #slots == 0 then
 		return
 	end
-	-- Off the loader's Start barrier: OnClientEvent waits for a remote the server creates.
-	task.spawn(function()
-		Network.OnClientEvent(ActionFeed.EVENT):Connect(function(casterId, casterName, victimId, victimName, abilityId, skinId)
-			if type(casterId) ~= "number" or type(victimId) ~= "number" or type(abilityId) ~= "string" then
-				return
-			end
-			table.insert(queue, {
-				casterId = casterId,
-				casterName = tostring(casterName),
-				victimId = victimId,
-				victimName = if type(victimName) == "string" then victimName else nil,
-				abilityId = abilityId,
-				skinId = if type(skinId) == "string" then skinId else nil,
-			})
-			while #queue > QUEUED do
-				table.remove(queue, 1)
-			end
-			pump()
-		end)
+	Network.onClient(ActionFeed.EVENT, function(casterId, casterName, victimId, victimName, abilityId, skinId)
+		if type(casterId) ~= "number" or type(victimId) ~= "number" or type(abilityId) ~= "string" then
+			return
+		end
+		table.insert(queue, {
+			casterId = casterId,
+			casterName = tostring(casterName),
+			victimId = victimId,
+			victimName = if type(victimName) == "string" then victimName else nil,
+			abilityId = abilityId,
+			skinId = if type(skinId) == "string" then skinId else nil,
+		})
+		while #queue > QUEUED do
+			table.remove(queue, 1)
+		end
+		pump()
 	end)
 
 	-- A match ends with lines still on screen; they would be the first thing the next one shows.

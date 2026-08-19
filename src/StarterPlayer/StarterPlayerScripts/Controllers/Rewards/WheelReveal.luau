@@ -1065,7 +1065,7 @@ function WheelReveal:Start()
 	-- Server-only: a crate open (InventoryService, for everyone standing around the opener) and the
 	-- admin /wheel. Your OWN crate reveal does not come through here — it rides the InventoryResult
 	-- reply, which is the message that also knows about the duplicate and the refund.
-	Network.OnClientEvent("WheelReveal"):Connect(function(reward, owner, info)
+	Network.onClient("WheelReveal", function(reward, owner, info)
 		if type(reward) == "table" then
 			WheelReveal.play(
 				reward,

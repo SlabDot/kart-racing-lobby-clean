@@ -204,23 +204,19 @@ function GarageStock.start()
 	-- and leave every control bound after it (the CTA, the mode tabs, the stock widgets) dead.
 	-- Stock is optional decoration on the garage; it must never be able to hold the garage up.
 	local function follow(updateEvent: string, fetch: string, what: string, apply: (any) -> ())
-		task.spawn(function()
-			Network.OnClientEvent(updateEvent):Connect(function(payload)
-				if type(payload) == "table" then
-					apply(payload)
-					repaint()
-				end
-			end)
+		Network.onClient(updateEvent, function(payload)
+			if type(payload) == "table" then
+				apply(payload)
+				repaint()
+			end
 		end)
 
 		task.spawn(function()
-			local ok, payload = pcall(function()
-				return Network:InvokeServer(fetch)
-			end)
-			if ok and type(payload) == "table" then
+			local ok, payload = Network.invoke(fetch)
+			if type(payload) == "table" then
 				apply(payload)
 				repaint()
-			else
+			elseif not ok and payload ~= nil then
 				warn(`[GarageStock] could not fetch the {what} shelf: {payload}`)
 			end
 		end)

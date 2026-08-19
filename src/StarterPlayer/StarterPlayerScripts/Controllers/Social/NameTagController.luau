@@ -23,6 +23,7 @@ local SafeWait = Import("SafeWait")
 local UIAnim = Import("UIAnim")
 local PlayerCard = Import("Scripts/PlayerCard")
 local Zones = Import("Scripts/Zones")
+local MatchLayer = Import("Scripts/MatchLayer")
 
 local NameTagController = {}
 
@@ -56,6 +57,7 @@ type Entry = {
 
 local entries: { [Player]: Entry } = {}
 local conns: { [Player]: { RBXScriptConnection } } = {}
+local pending: { [Player]: Model } = {}
 local folder: Folder? = nil
 local template: BillboardGui? = nil
 
@@ -230,9 +232,30 @@ end
 
 -- Karting players wear the kart nameplate instead; everyone else standing in the lobby world gets
 -- this one. An unset Zone (a player mid-join) counts as lobby rather than as nothing.
+-- Nothing overhead while WE are in a race or watching one: the plate is drawn AlwaysOnTop out of a
+-- ScreenGui, so LayerVisibilityController hiding the body underneath leaves the name floating over
+-- the track. Kart plates cover everyone we should see from there.
 local function wantsPlate(player: Player): boolean
+	local me = Players.LocalPlayer
+	if MatchLayer.isMatch(MatchLayer.kartLayer(me)) or MatchLayer.isMatch(MatchLayer.viewLayer(me)) then
+		return false
+	end
 	local zone = player:GetAttribute(Zones.ATTR)
 	return type(zone) ~= "string" or Zones.isLobbySide(zone)
+end
+
+-- Streaming replicates a distant player's character model before (and sometimes long before) its
+-- parts, so a fixed timeout here would permanently drop their plate. Waits out the character
+-- instead: this ends when they respawn, leave, or stream in.
+local function awaitHead(player: Player, character: Model): BasePart?
+	while player.Character == character and character.Parent do
+		local head = character:FindFirstChild("Head")
+		if head and head:IsA("BasePart") then
+			return head
+		end
+		task.wait(0.5)
+	end
+	return nil
 end
 
 local function refresh(player: Player)
@@ -251,9 +274,11 @@ local function refresh(player: Player)
 	clear(player)
 
 	-- Head/Humanoid can lag the CharacterAdded fire; off the caller's thread so nothing blocks on it.
+	pending[player] = character
 	task.spawn(function()
-		local head = SafeWait.child(character, "Head", 8) :: BasePart?
-		if not head or player.Character ~= character or not wantsPlate(player) then return end
+		local head = awaitHead(player, character)
+		if not head or pending[player] ~= character or not wantsPlate(player) then return end
+		pending[player] = nil
 		local entry = build(player, head)
 		if not entry then return end
 		entries[player] = entry
@@ -296,6 +321,7 @@ local function forget(player: Player)
 		c:Disconnect()
 	end
 	conns[player] = nil
+	pending[player] = nil
 	clear(player)
 end
 
@@ -320,6 +346,15 @@ function NameTagController:Start()
 		Players.PlayerRemoving:Connect(forget)
 		for _, p in Players:GetPlayers() do
 			track(p)
+		end
+
+		-- Entering or leaving a race (or a spectate) flips the answer for every plate at once.
+		for _, attr in { MatchLayer.VIEW_ATTR, MatchLayer.KART_ATTR } do
+			Players.LocalPlayer:GetAttributeChangedSignal(attr):Connect(function()
+				for _, p in Players:GetPlayers() do
+					refresh(p)
+				end
+			end)
 		end
 	end)
 end

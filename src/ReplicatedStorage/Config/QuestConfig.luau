@@ -15,7 +15,8 @@
 		crates               InventoryService:OpenCrate
 		abilities            AbilityService.tryActivate, on a cast that passed every gate
 		playtime             PlaytimeService, in whole minutes connected
-		levels               Analytics.levelUp — account levels and per-kart levels alike
+		levels               Analytics.levelUp, kart scope — a kart's own level, not the account's
+		playerlevels         Analytics.levelUp, account scope
 
 	Everything but the race family is reachable solo in the lobby, which is what makes a daily set
 	completable on a place that has no round loop.
@@ -104,8 +105,10 @@ local QuestConfig = {
 		-- (Analytics.earnedVolts skips quest payouts), so one can never finish itself.
 		{ id = "earn150", icon = "⚡", title = "Cashing In", desc = "Earn 150 Volts", stat = "earn", target = 150, volts = 8 },
 		{ id = "earn400", icon = "⚡", title = "Good Day's Work", desc = "Earn 400 Volts", stat = "earn", target = 400, volts = 14 },
-		{ id = "level2", icon = "⭐", title = "Levelling Up", desc = "Gain 2 levels", stat = "levels", target = 2, volts = 8 },
-		{ id = "level5", icon = "⭐", title = "Grinder", desc = "Gain 5 levels", stat = "levels", target = 5, volts = 16 },
+		{ id = "level2", icon = "🏎️", title = "Tuning Up", desc = "Gain 2 kart levels", stat = "levels", target = 2, volts = 8 },
+		{ id = "level5", icon = "🏎️", title = "Grinder", desc = "Gain 5 kart levels", stat = "levels", target = 5, volts = 16 },
+		{ id = "plevel1", icon = "⭐", title = "Levelling Up", desc = "Gain a player level", stat = "playerlevels", target = 1, volts = 8 },
+		{ id = "plevel3", icon = "⭐", title = "Climbing", desc = "Gain 3 player levels", stat = "playerlevels", target = 3, volts = 16 },
 	} :: { Quest },
 
 	-- How many quests make up a day's set.
@@ -250,7 +253,7 @@ local QuestConfig = {
 			-- The shallowest ramp of the nine (~1.6x a step, not 2.5x). A level is slower to come by than
 			-- a race or a lap — it takes several of each — so this ladder gets more, closer steps rather
 			-- than the same six spread over the same span.
-			stat = "levels", icon = "⭐", title = "Tuned Up", desc = "Gain %d levels",
+			stat = "levels", icon = "⭐", title = "Tuned Up", desc = "Gain %d kart levels",
 			tiers = {
 				{ target = 3, volts = 5 },
 				{ target = 6, volts = 10 },
@@ -264,6 +267,23 @@ local QuestConfig = {
 				{ target = 250, volts = 800 },
 			},
 			endless = { every = 50, volts = 200 },
+		},
+		{
+			-- Tops out far below the kart ladder despite sounding like the same stat: a kart level is one
+			-- kart's XP and there are eight of them, while an account level costs 25 XP more than the last
+			-- one forever (Progression.xpToNext), so level 100 here is the harder side of the pair.
+			stat = "playerlevels", icon = "⭐", title = "Levelling Up", desc = "Gain %d player levels",
+			tiers = {
+				{ target = 3, volts = 6 },
+				{ target = 6, volts = 12 },
+				{ target = 10, volts = 25 },
+				{ target = 20, volts = 0, crate = "crate_basic" },
+				{ target = 35, volts = 90 },
+				{ target = 60, volts = 200 },
+				{ target = 100, volts = 0, crate = "crate_basic", crateQty = 3 },
+				{ target = 150, volts = 600 },
+			},
+			endless = { every = 25, volts = 200 },
 		},
 	} :: { Ladder },
 
@@ -285,8 +305,8 @@ local QuestConfig = {
 --
 -- Every mark in a list has to be DISTINCT or two rows read as the same stat twice, which is why the
 -- two Volts quests take the two different bolt drawings we own (the currency mark for spending it, the
--- glyph for earning it, direction carried by the label) and why abilities takes the burst rather than
--- the star — `levels` already has the star, under its LEVEL name.
+-- glyph for earning it, direction carried by the label), why abilities takes the burst rather than the
+-- star, and why the two level stats split the star and the kart mark between them.
 QuestConfig.StatIcons = {
 	races = IconConfig.RACES,
 	wins = IconConfig.TROPHY,
@@ -296,7 +316,8 @@ QuestConfig.StatIcons = {
 	crates = IconConfig.CRATE,
 	abilities = IconConfig.BUMP,
 	playtime = IconConfig.HOURGLASS,
-	levels = IconConfig.LEVEL,
+	levels = IconConfig.KART,
+	playerlevels = IconConfig.LEVEL,
 } :: { [string]: string }
 
 -- When today's set rolls over. QuestService rolls on the UTC DATE, and a UTC day starts on an exact
@@ -322,7 +343,8 @@ QuestConfig.Objectives = {
 	crates = "Open Wheels",
 	abilities = "Use Abilities",
 	playtime = "Play Minutes",
-	levels = "Gain Levels",
+	levels = "Gain Kart Levels",
+	playerlevels = "Gain Player Levels",
 } :: { [string]: string }
 
 -- Falls back to the full sentence rather than to a blank row: a stat added above without an objective

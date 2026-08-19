@@ -128,20 +128,7 @@ local proxyFolder: Folder?
 -- The arena we're racing/spectating in, or nil when we're not in one: the legacy single map
 -- (Workspace.CurrentMap), training, the lobby, or a match whose arena hasn't been parented yet.
 local function myArena(): Instance?
-	local layer = MatchLayer.viewLayer(player)
-	if not MatchLayer.isMatch(layer) then
-		return nil
-	end
-	local arenas = workspace:FindFirstChild("Arenas")
-	if not arenas then
-		return nil
-	end
-	for _, arena in arenas:GetChildren() do
-		if arena:GetAttribute(MatchLayer.KART_ATTR) == layer then
-			return arena
-		end
-	end
-	return nil
+	return MatchLayer.arenaFor(MatchLayer.viewLayer(player))
 end
 
 -- Every currently-live shield wall we could actually reach (skip the tagged map TEMPLATES sitting in

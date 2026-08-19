@@ -645,7 +645,7 @@ function PlayMenuController:Start()
 		end
 	end)
 
-	Network.OnClientEvent("MatchmakeStatus"):Connect(onStatus)
+	Network.onClient("MatchmakeStatus", onStatus)
 end
 
 return PlayMenuController

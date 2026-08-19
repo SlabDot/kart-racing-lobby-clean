@@ -59,6 +59,21 @@ return {
 	-- recovery (how fast motion direction returns to facing). Also the NORMAL steering
 	-- lag, so it doubles as the grip knob: lower = the kart goes where it points.
 	DriftReleaseTau = 0.07,
+	-- Drift EXIT is its own re-follow, slower than DriftReleaseTau so the last of the slip
+	-- unwinds as an arc rather than a 70ms snap. Bias splits the correction: 0 swings the
+	-- MOTION onto the nose (predictable, but the trajectory jerks), 1 swings the BODY onto
+	-- the slide line (smooth, but you leave the corner away from where the camera points --
+	-- at 0.75 that got reported as the boost firing off at random). Players override it
+	-- per-taste on the Drift Exit slider; this is only the starting point.
+	DriftExitTau = 0.12,
+	DriftExitAlignBias = 0.5,
+	DriftExitAlignTime = 0.2,
+	-- Mid-drift flip commitment. A keyboard steer is only ever -1/0/+1, but a touch stick
+	-- and a gamepad sweep THROUGH zero on the way out of a turn -- a bare sign test flipped
+	-- the locked slide on a thumb wobble and threw the kart across the corner. A flip must
+	-- be a deliberate push, held.
+	DriftFlipSteerThreshold = 0.55,
+	DriftFlipHoldTime = 0.1,
 	-- Drifting pays WHILE you slide, not only on release: +12 at tier 0 rising to +24
 	-- at tier 3, on top of a sustain bonus the slide no longer bleeds off.
 	DriftTopSpeedBonus = 12,

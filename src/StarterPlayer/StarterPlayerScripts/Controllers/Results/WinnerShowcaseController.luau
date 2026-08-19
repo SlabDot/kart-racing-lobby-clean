@@ -219,10 +219,10 @@ function WinnerShowcaseController.dismiss()
 end
 
 function WinnerShowcaseController:Start()
-	Network.OnClientEvent("WinnerShowcase"):Connect(onWinnerShowcase)
+	Network.onClient("WinnerShowcase", onWinnerShowcase)
 	-- Release on the actual match-end: once the match leaves PostRace
 	-- (-> Intermission/lobby) the camera bind + freeze must drop or the view stays stranded on the podium.
-	Network.OnClientEvent("RoundPhase"):Connect(function(payload)
+	Network.onClient("RoundPhase", function(payload)
 		if type(payload) == "table" and payload.phase ~= Enums.Phase.PostRace then
 			teardown(true)
 		end

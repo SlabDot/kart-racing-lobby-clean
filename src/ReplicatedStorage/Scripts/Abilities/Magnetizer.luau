@@ -31,6 +31,7 @@ return Runtime.compile({
 	Description = "A magnet that boosts nearby allies and drags down nearby enemies.",
 	Cooldown = MagnetRig.CONFIG.Cooldown,
 	Config = MagnetRig.CONFIG,
+	Range = MagnetRig.CONFIG.EngageRange,
 
 	CanActivate = MagnetRig.canActivate,
 	OnServerActivated = MagnetRig.onServerActivated,

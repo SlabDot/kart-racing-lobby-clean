@@ -25,6 +25,7 @@
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local ServerScriptService = game:GetService("ServerScriptService")
+local HttpService = game:GetService("HttpService")
 
 local Network = require(ReplicatedStorage.Scripts.Network)
 local Enums = require(ReplicatedStorage.Scripts.Enums)
@@ -56,6 +57,7 @@ export type Deps = {
 		Get: (self: any, player: Player, path: any) -> any,
 		Set: (self: any, player: Player, path: any, value: any) -> (),
 		GetProfile: (self: any, player: Player) -> any,
+		PeekAsync: (self: any, userId: number) -> any?,
 		Wipe: (self: any, player: Player, keep: { [string]: true }?) -> boolean,
 	},
 }
@@ -382,6 +384,267 @@ local function cmdLobbyGuide(_deps: Deps, player: Player, args: { string })
 	end
 	LobbyGuide.start(player, true)
 	print(string.format("%s /lobbyguide — replaying the beats from the top", tag(player)))
+end
+
+-- Onboarding roster: where every player in this server sits on the walkthrough (before the first
+-- race / mid-race / which beat / done), plus the two things the beats are about — Mini Mode ownership
+-- and Volts. The funnel says how many were lost; this says who is being lost right now.
+local function cmdOnboarding(_deps: Deps, player: Player, _args: { string })
+	print(string.format("%s /onboarding — %d players", tag(player), #Players:GetPlayers()))
+	for _, row in Import("LobbyGuideService").roster() do
+		print("  " .. row)
+	end
+end
+
+-- /profile [player|userId] [key|json] — read a profile back OFF a live server: the summary lands on
+-- the caller's screen, everything lands in the console (F9 -> Server, where the text can be selected
+-- and copied out). Reading someone who is NOT here is the point of it — the accounts that stall on an
+-- onboarding beat are rarely the ones standing next to you — so an unknown name or a bare userId is
+-- fetched read-only through PeekAsync rather than refused.
+local JSON_CHUNK = 900
+local DUMP_WORDS: { [string]: true } = { json = true, full = true, raw = true, dump = true }
+
+local function countAny(value: any): number
+	if type(value) ~= "table" then return 0 end
+	local n = 0
+	for _ in value do n += 1 end
+	return n
+end
+
+local function onlineByUserId(userId: number): Player?
+	for _, p in Players:GetPlayers() do
+		if p.UserId == userId then return p end
+	end
+	return nil
+end
+
+local function profileSnapshot(deps: Deps, caller: Player, who: string?): (any?, string)
+	local userId = tonumber(who)
+	local online = if userId then onlineByUserId(userId) else resolveTarget(caller, who)
+	if online then
+		local profile = deps.DataService:GetProfile(online)
+		if not profile then
+			return nil, string.format("%s is in this server but their profile has not loaded", online.Name)
+		end
+		return profile.Data, string.format("%s (%d) — live", online.Name, online.UserId)
+	end
+	if not who or who == "" then
+		return nil, "no target"
+	end
+	if not userId then
+		local ok, found = pcall(function()
+			return Players:GetUserIdFromNameAsync(who)
+		end)
+		userId = if ok then found else nil
+	end
+	if not userId then
+		return nil, string.format("nobody here matches %q, and Roblox has no account by that name", who)
+	end
+	local data = deps.DataService:PeekAsync(userId)
+	if not data then
+		return nil, string.format("userId %d has never saved a profile (or the read failed)", userId)
+	end
+	return data, string.format("userId %d — OFFLINE snapshot, stale the moment they play again", userId)
+end
+
+-- Chunked because a whole profile is several KB on one line and the console truncates a long one.
+local function dumpJson(label: string, value: any)
+	local ok, encoded = pcall(function()
+		return HttpService:JSONEncode(value)
+	end)
+	if not ok then
+		warn(string.format("  %s could not be encoded: %s", label, tostring(encoded)))
+		return
+	end
+	local parts = math.max(1, math.ceil(#encoded / JSON_CHUNK))
+	print(string.format("  %s — %d chars in %d part(s):", label, #encoded, parts))
+	for i = 1, parts do
+		print(string.format("  [%d/%d] %s", i, parts, string.sub(encoded, (i - 1) * JSON_CHUNK + 1, i * JSON_CHUNK)))
+	end
+end
+
+local function atPath(data: any, path: string): (any, boolean)
+	local value: any = data
+	for key in string.gmatch(path, "[^%.]+") do
+		if type(value) ~= "table" then return nil, false end
+		local child = value[key]
+		if child == nil then
+			local index = tonumber(key)
+			child = if index then value[index] else nil
+		end
+		if child == nil then return nil, false end
+		value = child
+	end
+	return value, true
+end
+
+local function cmdProfile(deps: Deps, player: Player, args: { string })
+	local data, label = profileSnapshot(deps, player, args[1])
+	if not data then
+		warn(string.format("%s /profile — %s", tag(player), label))
+		return
+	end
+	print(string.format("%s /profile %s", tag(player), label))
+
+	local section = args[2]
+	if section and not DUMP_WORDS[string.lower(section)] then
+		local value, found = atPath(data, section)
+		if not found then
+			warn(string.format("  no field %q on this profile", section))
+			return
+		end
+		dumpJson(section, value)
+		return
+	end
+	if section then
+		dumpJson("profile", data)
+		return
+	end
+
+	local LobbyGuideConfig = require(ReplicatedStorage.Config.LobbyGuideConfig)
+	local tutorial = data.Tutorial or {}
+	local steps = AnalyticsConfig.Funnels.Onboarding.steps
+	local step = tonumber(data.Onboarding and data.Onboarding.Step) or 0
+	local owns = table.find(data.OwnedAbilities or {}, LobbyGuideConfig.ShopItem) ~= nil
+
+	print(string.format("  tutorial: launched=%s completed=%s attempts=%s · lobby beats=%q",
+		tostring(tutorial.Done), tostring(tutorial.Completed), tostring(tutorial.Attempts),
+		tostring(tutorial.Guide)))
+	print(string.format("  onboarding funnel: step %d/%d (%s) · %s %s",
+		step, #steps, steps[step] or "none",
+		if owns then "OWNS" else "never bought", LobbyGuideConfig.ShopItem))
+	print(string.format("  races=%s matchmade=%s wins=%s laps=%s streak=%s · volts=%s level=%s xp=%s",
+		tostring(data.Races), tostring(data.MatchmadeRaces), tostring(data.Wins), tostring(data.Laps),
+		tostring(data.WinStreak), tostring(data.Coins), tostring(data.Level), tostring(data.XP)))
+	print(string.format("  owns %d karts, %d abilities, %d paints, %d model skins, %d ability skins, %d item stacks",
+		countAny(data.OwnedKarts), countAny(data.OwnedAbilities), countAny(data.OwnedKartSkins),
+		countAny(data.OwnedKartModelSkins), countAny(data.OwnedAbilitySkins), countAny(data.Inventory)))
+	print(string.format("  playtime=%dm robux=%s botSkill=%.2f · equipped %s + [%s]",
+		math.floor((tonumber(data.Playtime) or 0) / 60), tostring(data.RobuxSpent),
+		tonumber(data.BotSkill) or 0, tostring(data.EquippedKart),
+		if type(data.EquippedAbilities) == "table" then table.concat(data.EquippedAbilities, ", ") else "none"))
+
+	local who = args[1] or "me"
+	print(string.format("  /profile %s json — the whole thing, in the console · /profile %s Quests — one field",
+		who, who))
+end
+
+-- Drop yourself under the world and watch LobbySpawnService put you back. This is the on-FOOT rescue
+-- (a kart in a match or in training has its own fall watchdog, on its own map-relative plane), and it
+-- is what stands between a landing that missed the floor and a character destroyed out of the world --
+-- which reloads the character, which re-copies every ScreenGui out from under its controllers.
+--
+-- The drop lands under the RESCUE plane and well above the engine's destroy height: a character past
+-- that is deleted before anything can catch it, which tests nothing. `status` just prints the planes.
+local function cmdVoid(_deps: Deps, player: Player, args: { string })
+	local Lobby = Import("LobbySpawnService")
+	local character = player.Character
+	local rootInst = character and character:FindFirstChild("HumanoidRootPart")
+	local root = if rootInst and rootInst:IsA("BasePart") then rootInst :: BasePart else nil
+	if not (character and root) then
+		warn(string.format("%s /void — no character to drop", tag(player)))
+		return
+	end
+	local rescueY = Lobby.voidRescueY()
+	local landing = Lobby.lobbyLanding()
+	local owned = Lobby.ownsPlacement(player)
+	if string.lower(args[1] or "") == "status" then
+		print(string.format("%s /void status — you Y=%.0f · rescue plane Y=%.0f · destroy height Y=%.0f · spawn %s · on-foot rescue owns you: %s",
+			tag(player), root.Position.Y, rescueY, workspace.FallenPartsDestroyHeight,
+			if landing then string.format("Y=%.0f", landing.Position.Y) else "MISSING",
+			tostring(owned)))
+		return
+	end
+	if not landing then
+		warn(string.format("%s /void — no lobby spawn in Workspace, so there is nothing to be put back on", tag(player)))
+		return
+	end
+	if not owned then
+		warn(string.format("%s /void — you are on a kart layer (match/training), whose own fall watchdog owns this; leave it first", tag(player)))
+		return
+	end
+	character:PivotTo(CFrame.new(root.Position.X, rescueY - 25, root.Position.Z))
+	print(string.format("%s /void — dropped to Y=%.0f (plane Y=%.0f); waiting for the rescue",
+		tag(player), rescueY - 25, rescueY))
+	task.spawn(function()
+		local started = os.clock()
+		while os.clock() - started < 8 do
+			task.wait(0.25)
+			if player.Character ~= character or not character.Parent then
+				warn(string.format("%s /void — the character was reloaded after %.1fs: NOT rescued",
+					tag(player), os.clock() - started))
+				return
+			end
+			if character:GetPivot().Position.Y > rescueY then
+				print(string.format("%s /void — rescued after %.1fs, back at Y=%.0f",
+					tag(player), os.clock() - started, character:GetPivot().Position.Y))
+				return
+			end
+		end
+		warn(string.format("%s /void — still under the world after 8s: the rescue did NOT fire", tag(player)))
+	end)
+end
+
+-- Reload your own character, which is the one thing normal play cannot do (the Esc-menu reset is
+-- disabled and the lobby avatar is unkillable) and the one thing that used to cost a session: a reload
+-- re-copies every ScreenGui authored ResetOnSpawn = true, and the controllers holding the old ones
+-- spend the rest of the session writing to instances nobody can see.
+--
+-- So this REPORTS rather than just reloads. PlayerGui is replicated, so the identity of each screen
+-- before and after is readable from here: a name whose instance changed is a screen that came back as a
+-- copy, and it is named. Anything it names is a screen still authored ResetOnSpawn = true that UI's pin
+-- did not reach -- which is the bug, not the reload.
+local function cmdReset(_deps: Deps, player: Player, args: { string })
+	local pg = player:FindFirstChildOfClass("PlayerGui")
+	if not pg then
+		warn(string.format("%s /reset — no PlayerGui yet", tag(player)))
+		return
+	end
+	local before: { [string]: Instance } = {}
+	local count = 0
+	for _, node in pg:GetDescendants() do
+		if node:IsA("ScreenGui") then
+			before[node:GetFullName()] = node
+			count += 1
+		end
+	end
+	local Lobby = Import("LobbySpawnService")
+	local landing = Lobby.lobbyLanding()
+	if not Lobby.ownsPlacement(player) then
+		print(string.format("%s /reset — note: you are on a kart layer, so the match/training owns where you land",
+			tag(player)))
+	end
+	print(string.format("%s /reset — reloading your character; %d screens on watch", tag(player), count))
+	player:LoadCharacter()
+	task.spawn(function()
+		-- Long enough for the landing AND its settle watchdog to have had their say.
+		task.wait(tonumber(args[1]) or 8)
+		if player.Parent ~= Players then
+			return
+		end
+		local recopied = {}
+		for path, node in before do
+			if not node.Parent then
+				table.insert(recopied, path)
+			end
+		end
+		if #recopied > 0 then
+			warn(string.format("%s /reset — %d screen(s) were RE-COPIED (their controllers now hold orphans): %s",
+				tag(player), #recopied, table.concat(recopied, ", ")))
+		else
+			print(string.format("%s /reset — all %d screens survived the reload", tag(player), count))
+		end
+		local character = player.Character
+		local at = if character then character:GetPivot().Position else nil
+		if not at then
+			warn(string.format("%s /reset — no character came back", tag(player)))
+		elseif landing then
+			print(string.format("%s /reset — landed at Y=%.0f, %.0f studs from the lobby spawn",
+				tag(player), at.Y, (at - landing.Position).Magnitude))
+		else
+			print(string.format("%s /reset — landed at Y=%.0f (no lobby spawn to measure against)", tag(player), at.Y))
+		end
+	end)
 end
 
 -- Pretend this session is the TUTORIAL PLACE, for walking through what a first-timer arrives into.
@@ -2301,6 +2564,11 @@ local HELP: { { title: string, lines: { string } } } = {
 		"/tutorial [reset]                             run the first-race tutorial",
 		"/tutorialplace [on|off|status]                join AS a teleported first-timer (rejoin to see it)",
 		"/lobbyguide [reset|status|off]                the post-race arrows: merchant, then the queue pads",
+		"/onboarding                                   where every player in this server sits on the walkthrough",
+		"/spectate [tutorial|<mode>|all|list]          watch a live match; the filter pins V + Switch to one mode",
+		"/spectate <player>                            follow ONE person — their race, or the lobby if they are in it",
+		"/void [status]                                drop under the world; the on-foot rescue should put you back",
+		"/reset [seconds]                              reload your character and report which screens survived it",
 		"/botperf [reset]                              ms/frame the AI costs this server",
 		"/matchstatus  /matchcheck  /matchsplit  /matchverbose [on|off]",
 		"/duo [2|3|4]  driver + gunner pairs race (2v2 … 2v2v2v2)   ·   /duo status",
@@ -2320,6 +2588,8 @@ local HELP: { { title: string, lines: { string } } } = {
 		"/tag <player> <role>   ·   /untag <player>   ·   /tags",
 		"/hidetag [player]   ·   /showtag [player]     keep the rank, drop the plate",
 		"/plate <streak|level> [n] [player]   what the overhead plate shows (streak 0 = level badge back)",
+		"/profile [player|userId] [key|json]   dump a profile: summary on screen, all of it in the console",
+		"                               reads someone NOT in this server too — name or userId, read-only",
 	} },
 	{ title = "ALL", lines = {
 		"<any command> everyone|server|*|@a   run it for EVERY player in the server",
@@ -2472,8 +2742,63 @@ local function cmdCodes(_deps: Deps, player: Player, args: { string })
 	end
 end
 
+-- /spectate — ADMIN. Drop into a live match from wherever you are, and decide which matches the V key
+-- and the spectate bar's Switch button are allowed to land on.
+--
+-- The FILTER is the point of it. Watching first races on a busy server otherwise means cycling through
+-- every 2v2 in between, and the one you wanted has ended by the time you get back to it. `tutorial` is
+-- an alias for TutorialConfig.ModeId, so it keeps up if the mode is ever renamed.
+local function cmdSpectate(_deps: Deps, player: Player, args: { string })
+	if not isAdmin(player) then
+		return
+	end
+	local Spectate = Import("SpectateService")
+	local sub = string.lower(args[1] or "")
+
+	if sub == "list" then
+		local live = Spectate.live()
+		print(string.format("%s %d live match(es):", tag(player), #live))
+		for _, m in live do
+			print(string.format("  %s  mode %s  %s  %d racer(s)", m.layer, m.mode or "?", m.phase or "?", m.racers))
+		end
+		return
+	end
+
+	if sub ~= "" then
+		local id, ok = Spectate.setFilter(player, sub)
+		if not ok then
+			-- Not a mode, so try it as a PERSON: `/spectate bob` is the thing anyone types first, and
+			-- it works whether they are racing or standing in the lobby.
+			local who = resolveTarget(player, args[1])
+			if who and who ~= player then
+				local followed, why = Spectate.followPlayer(player, who)
+				if followed then
+					print(string.format("%s %s", tag(player), why))
+				else
+					warn(why)
+				end
+				return
+			end
+			warn(string.format("no mode or player called %q — try `tutorial`, `all`, a MatchModes id, or a"
+				.. " username (/spectate list says what is running)", sub))
+			return
+		end
+		print(string.format("%s spectate filter: %s", tag(player), id or "every match"))
+	end
+
+	local layer = Spectate.watchFirst(player)
+	if layer then
+		print(string.format("%s watching %s — arrows cycle racers, Switch hops matches, K leaves", tag(player), layer))
+	else
+		local filter = Spectate.filterOf(player)
+		warn(string.format("nothing to watch%s", if filter then " in mode " .. filter else ""))
+	end
+end
+
 handlers = {
 	help = cmdHelp,
+	spectate = cmdSpectate,
+	spec = cmdSpectate,
 	code = cmdCode,
 	redeem = cmdCode,
 	codes = cmdCodes,
@@ -2573,6 +2898,16 @@ handlers = {
 	firstrace = cmdTutorial,
 	lobbyguide = cmdLobbyGuide,
 	lobbytutorial = cmdLobbyGuide,
+	onboarding = cmdOnboarding,
+	funnel = cmdOnboarding,
+	profile = cmdProfile,
+	dumpprofile = cmdProfile,
+	profiledump = cmdProfile,
+	playerdata = cmdProfile,
+	reset = cmdReset,
+	reloadcharacter = cmdReset,
+	void = cmdVoid,
+	voidtest = cmdVoid,
 	tutorialplace = cmdTutorialPlace,
 	tutorialhub = cmdTutorialPlace,
 	raceserver = cmdTutorialPlace,

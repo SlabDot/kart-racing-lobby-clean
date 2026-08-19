@@ -162,11 +162,7 @@ function MatchHudController:Start()
 	end
 	buildUI()
 
-	-- Off the loader's Start barrier: OnClientEvent waits for the remotes (created by
-	-- MatchManager) and we must never stall the loader on that.
-	task.spawn(function()
-
-	Network.OnClientEvent("RoundPhase"):Connect(function(data)
+	Network.onClient("RoundPhase", function(data)
 		if type(data) ~= "table" then
 			return
 		end
@@ -197,7 +193,7 @@ function MatchHudController:Start()
 			break
 		end
 	end
-	Network.OnClientEvent("Countdown"):Connect(function(n)
+	Network.onClient("Countdown", function(n)
 		if type(n) ~= "number" or hasOverlay then
 			return
 		end
@@ -209,13 +205,13 @@ function MatchHudController:Start()
 		end
 	end)
 
-	Network.OnClientEvent("LapUpdated"):Connect(function(data)
+	Network.onClient("LapUpdated", function(data)
 		if type(data) == "table" and data.userId == player.UserId then
 			lapLabel.Text = LapDisplay.counter(data.lap)
 		end
 	end)
 
-	Network.OnClientEvent("RacePositions"):Connect(function(data)
+	Network.onClient("RacePositions", function(data)
 		if type(data) ~= "table" or type(data.order) ~= "table" then
 			return
 		end
@@ -227,12 +223,10 @@ function MatchHudController:Start()
 		end
 	end)
 
-	Network.OnClientEvent("Scoreboard"):Connect(function(list)
+	Network.onClient("Scoreboard", function(list)
 		if type(list) == "table" then
 			showResults(list)
 		end
-	end)
-
 	end)
 
 	-- Race clock: count the (server-sent) race duration down while racing.

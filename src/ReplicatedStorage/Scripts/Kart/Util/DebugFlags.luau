@@ -19,6 +19,9 @@
 	               (SimViz; also drawn by the server bot sim)
 	  STOP_LOG     fires when velocity drops >0.5 studs/sec in one tick with reason
 	               + contact info. THE ONE FOR "kart stuck, velocity dropped".
+	  CAMERA_LOG   per-frame chase-camera trace: lens height and its delta against the three
+	               channels that can move it (anchor / ground clamp / occlusion boom), plus dt.
+	               THE ONE FOR "the camera shakes up and down".
 	  AIR_LOG      airborne momentum trace (takeoff / wall re-aim / landing) +
 	               [AIR-FLIP] warns when the heading jumps >25 deg in one tick.
 	               THE ONE FOR "kart switched direction mid-air / on landing".

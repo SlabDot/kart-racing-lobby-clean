@@ -417,7 +417,7 @@ function OtherPlayersController:Start()
 		return
 	end
 
-	Network.OnClientEvent("RoundPhase"):Connect(function(payload)
+	Network.onClient("RoundPhase", function(payload)
 		racing = type(payload) == "table" and payload.phase == Enums.Phase.Racing
 	end)
 

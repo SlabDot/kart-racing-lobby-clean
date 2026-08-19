@@ -36,6 +36,7 @@ local RateLimit = require(Shared.RateLimit)
 local MatchLayer = require(Shared.MatchLayer)
 local Import = require(script:FindFirstAncestor("Services").Import)
 local MatchLog = Import("MatchLog")
+local BotFill = require(script.Parent.BotFill)
 
 local RematchService = {}
 
@@ -176,6 +177,34 @@ local function relaunch(session: Session, players: { Player }, teams: { { number
 	-- Lazy: MatchLaunch -> MatchManager -> here, so requiring it at the top is a require cycle.
 	local MatchLaunch = Import("MatchLaunch")
 
+	-- The AI fill is re-shaped around whoever ACCEPTED rather than replayed: a 3v3 that two humans
+	-- declined out of would otherwise come back as one player against five bots. Same cap as the queue
+	-- fill (MatchmakingConfig.MaxBotsPerHuman), and the sides are pinned because a survivor keeps the
+	-- team they raced on.
+	local teamSize = session.teamSize or #players
+	local bots, botTeamIds = session.bots, session.botTeamIds
+	if (session.bots or 0) > 0 then
+		local sizes: { number } = {}
+		for _, side in teams do
+			table.insert(sizes, #side)
+		end
+		-- The shape the session RAN, which the surviving sides alone no longer describe: a side that
+		-- lost every human is gone from `teams` but its bots still name it.
+		local sides = #teams
+		for _, tag in (session.botTeamIds or {}) do
+			sides = math.max(sides, tonumber(string.match(tag, "%d+")) or 0)
+		end
+		local shape = BotFill.shape(sizes, sides, teamSize, true)
+		if shape then
+			teamSize = shape.teamSize
+			botTeamIds = BotFill.teamIds(shape, function(i)
+				return if teams[i] then #teams[i] else 0
+			end)
+			bots = #botTeamIds
+			MatchLog.event(session.id, "rematch → %s with %d bot(s)", BotFill.label(shape), bots)
+		end
+	end
+
 	MatchLog.event(session.id, "rematch → relaunching with %d player(s)", #players)
 	for _, p in players do
 		Import("Analytics").funnel(p, "Match", "Requeued")
@@ -186,9 +215,9 @@ local function relaunch(session: Session, players: { Player }, teams: { { number
 		-- The REAL mode, not a "rematch" label: it is what the next session requeues on if that one
 		-- fails to fill, and it lands in Analytics as the match's mode either way.
 		modeId = session.modeId,
-		teamSize = session.teamSize or #players,
-		bots = session.bots,
-		botTeamIds = session.botTeamIds,
+		teamSize = teamSize,
+		bots = if bots and bots > 0 then bots else nil,
+		botTeamIds = if bots and bots > 0 then botTeamIds else nil,
 		runHere = true, -- these matches ran as lobby arenas; a rematch stays where the players are
 	}, function(ok, reason)
 		if not ok then

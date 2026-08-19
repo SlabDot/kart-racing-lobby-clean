@@ -358,12 +358,8 @@ function MusicController:Init()
 end
 
 function MusicController:Start()
-	Network.OnClientEvent("RoundPhase"):Connect(onRoundPhase)
-	-- Server-created remote: it doesn't exist until the first overtime, and OnClientEvent
-	-- WaitForChilds it — so this can never sit on the loader's Start chain.
-	task.spawn(function()
-		Network.OnClientEvent("RaceOvertime"):Connect(onOvertime)
-	end)
+	Network.onClient("RoundPhase", onRoundPhase)
+	Network.onClient("RaceOvertime", onOvertime)
 	-- Before the first phase broadcast lands (fresh join mid-intermission),
 	-- default to the lobby mood instead of silence.
 	switchToSet(MusicConfig.PhaseSets.Intermission)

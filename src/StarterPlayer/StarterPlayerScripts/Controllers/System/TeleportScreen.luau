@@ -270,11 +270,7 @@ function TeleportScreen:Init()
 end
 
 function TeleportScreen:Start()
-	-- Spawned: OnClientEvent resolves the remote with a WaitForChild, and no lifecycle thread may
-	-- block on one.
-	task.spawn(function()
-		Network.OnClientEvent("MatchLaunchStatus"):Connect(onLaunchStatus)
-	end)
+	Network.onClient("MatchLaunchStatus", onLaunchStatus)
 
 	-- The attribute and the remote are two views of the same trip, and either can arrive first: the
 	-- tutorial marks a player pending before it launches anything, while a queue's launch fires the

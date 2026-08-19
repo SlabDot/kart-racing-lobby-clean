@@ -580,6 +580,9 @@ function Runtime.compile(spec: any): any
 	local ability: any = {
 		Id = spec.Id, Name = spec.Name, Icon = spec.Icon, Image = spec.Image,
 		Description = spec.Description, Cooldown = spec.Cooldown, Shape = shape,
+		-- Kept on the compiled table because a caster that is not a player has to read it: a bot picks
+		-- its victim itself and force-casts, which skips CanActivate and with it the range check.
+		Range = range,
 	}
 	if spec.ActiveSeconds ~= nil then ability.ActiveSeconds = spec.ActiveSeconds end
 	if spec.ReportsFinish ~= nil then ability.ReportsFinish = spec.ReportsFinish end
