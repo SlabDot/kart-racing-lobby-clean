@@ -242,12 +242,41 @@ local MAP_HOLD = 15
 -- grid means no match has reached its arena yet — an ordinary join to a match server between races,
 -- where there is nothing to warm and no reason to keep anyone.
 local GRID_WAIT = 6
-local MAP_RADIUS = 250
+-- Deliberately a tight ring around the grid rather than "the track". Roblox's own performance
+-- guidance names preloading more than you need — "loading the entire Workspace" — as the mistake that
+-- makes joins slow, and every asset asked for here is one the engine is not spending on the geometry
+-- actually arriving. What a driver sees in the first seconds is the grid and the first corner; the
+-- rest of the lap has a whole countdown to turn up in, and the round's own gate (Match.awaitMapLoaded)
+-- is what guarantees it.
+local MAP_RADIUS = 120
+local MAP_MAX_PARTS = 300
 local MAP_STREAM_WAIT = 10
 
 local mapWarm = false
 local warmStarted = false
 local mapWaitAt: number? = nil -- when the hold started, so it times out rather than trapping anyone
+
+-- Is our own bit of lobby here yet? A downward ray from the character is the cheapest honest test that
+-- the floor has replicated — cheaper and more direct than counting parts, and it asks the only
+-- question that matters to someone about to be dropped into the world. RequestStreamAroundAsync is not
+-- the answer here: it errors on the client (see GarageStreaming), so a client-side wait on it is a
+-- silent no-op. Bounded by GROUND_HOLD, because a player must never be trapped on this screen —
+-- a lobby that is genuinely never coming is still better seen than not played.
+local GROUND_HOLD = 8
+local GROUND_RAY = 200
+local groundAt: number? = nil
+
+local function groundReady(): boolean
+	local char = player.Character
+	local root = char and char:FindFirstChild("HumanoidRootPart")
+	if not root or not root:IsA("BasePart") then
+		return false
+	end
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	params.FilterDescendantsInstances = { char :: Instance }
+	return workspace:Raycast((root :: BasePart).Position, Vector3.new(0, -GROUND_RAY, 0), params) ~= nil
+end
 
 local function contentOf(parts: { BasePart }): { Instance }
 	local items: { Instance } = {}
@@ -264,24 +293,18 @@ end
 
 local function warmMap(gridPos: Vector3)
 	warmStarted = true
-	local startedAt = os.clock()
 	pcall(function()
 		player:RequestStreamAroundAsync(gridPos, MAP_STREAM_WAIT)
 	end)
 	local params = OverlapParams.new()
-	params.MaxParts = 1000
+	params.MaxParts = MAP_MAX_PARTS
 	local parts = workspace:GetPartBoundsInRadius(gridPos, MAP_RADIUS, params)
 	local items = contentOf(parts)
-	-- Batched: one dead or private id stalls its own batch and not the rest of the track. PreloadAsync
-	-- has no timeout of its own, which is why the loop below stops waiting on its own clock instead.
-	local BATCH = 32
-	for i = 1, #items, BATCH do
-		-- The click gets them out of this too: a player who has asked to skip is not made to sit
-		-- through the rest of a preload they just declined.
-		if skipped or os.clock() - startedAt >= MAP_HOLD then
-			break
-		end
-		pcall(ContentProvider.PreloadAsync, ContentProvider, table.move(items, i, math.min(i + BATCH - 1, #items), 1, {}))
+	-- One call with the whole list rather than a loop of small ones: several concurrent request
+	-- streams is what starves the geometry still arriving underneath. The outer boot loop owns the
+	-- deadline (MAP_HOLD) and opens without us if this runs long, so there is nothing to break out of.
+	if not skipped and #items > 0 then
+		pcall(ContentProvider.PreloadAsync, ContentProvider, items)
 	end
 	logPrint(`[LoadingScreen] track warmed: {#parts} part(s), {#items} asset(s) around the grid`)
 	mapWarm = true
@@ -388,7 +411,25 @@ task.spawn(function()
 			-- from the join, so a slow boot doesn't spend the warm's budget before the warm has anything
 			-- to do. Workspace has replicated by now (ready() waits on game:IsLoaded), so this is the
 			-- earliest point the answer can be trusted.
-			if mapWarm or not raceServer() then
+			if not raceServer() then
+				-- THE FLOOR WE ARE ABOUT TO STAND ON. Nothing above this waits for the world: game
+				-- :IsLoaded() means the initial DataModel arrived, which under StreamingEnabled says
+				-- nothing about whether the lobby around the spawn has. Lifting on it alone is how a
+				-- slow join lands in a grey void with a few props floating in it — the geometry does
+				-- catch up, but the player has already been shown the hole.
+				if groundReady() then
+					break
+				end
+				groundAt = groundAt or os.clock()
+				if os.clock() - (groundAt :: number) >= GROUND_HOLD then
+					warn("[LoadingScreen] opening onto a lobby that has not finished streaming"
+						.. ` (waited {GROUND_HOLD}s for ground under the character)`)
+					break
+				end
+				task.wait(0.1)
+				continue
+			end
+			if mapWarm then
 				break
 			end
 			-- Also asked here, not only on the attribute signal: the stamp and the RaceServer flag land

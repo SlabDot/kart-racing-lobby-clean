@@ -20,7 +20,6 @@ local SharedUI = Controllers:WaitForChild("Shared")
 local UIAnim = require(SharedUI:WaitForChild("UIAnim"))
 local UI = require(SharedUI:WaitForChild("UI"))
 local UiSound = require(SharedUI:WaitForChild("UiSound"))
-local ShadowText = require(SharedUI:WaitForChild("ShadowText"))
 local Transitions = require(SharedUI:WaitForChild("Transitions"))
 
 local RequestPrompt = {}
@@ -45,10 +44,13 @@ local live: ((accept: boolean) -> ())? = nil
 
 -- The two sides, by what pressing them means. Keyed on the answer rather than the name so the bind
 -- below is one loop and neither side can be wired to the wrong verb.
-local BUTTONS = {
-	[true] = { holder = "AcceptButtonHolder", button = "AcceptButton" },
-	[false] = { holder = "DeclineButtonHolder", button = "DeclineButton" },
-}
+local BUTTONS = { [true] = "Accept", [false] = "Decline" }
+
+local function setLabel(label: Instance?, text: string)
+	if label and label:IsA("TextLabel") then
+		label.Text = text
+	end
+end
 
 local function answer(accept: boolean)
 	local respond = live
@@ -69,30 +71,23 @@ local function resolve(): Frame?
 	end
 	frame = found
 	found.Visible = false
-	message = found:FindFirstChild("MainTxt", true) :: TextLabel?
+	message = found:FindFirstChild("Title") :: TextLabel?
 
 	if bound then
 		return frame
 	end
 	bound = true
-	local holders = found:FindFirstChild("ButtonsHolder")
-	for accept, names in BUTTONS do
-		local holder = holders and holders:FindFirstChild(names.holder)
-		local button = holder and holder:FindFirstChild(names.button)
+	local buttons = found:FindFirstChild("Buttons")
+	for accept, name in BUTTONS do
+		local button = buttons and buttons:FindFirstChild(name)
 		if button and button:IsA("GuiButton") then
-			-- The label is a shadow twin INSIDE the button, so it is the button that carries the press;
-			-- Glow is the authored sheen each side already ships.
-			local glow = holder and holder:FindFirstChild("Glow")
-			labels[accept] = button:FindFirstChild("MainTxt[Shadow]")
-			UIAnim.bindButton(button, {
-				target = holder :: GuiObject,
-				lights = if glow and glow:IsA("GuiObject") then { glow } else nil,
-			})
+			labels[accept] = button:FindFirstChild("Title")
+			UIAnim.bindButton(button)
 			button.Activated:Connect(function()
 				answer(accept)
 			end)
 		else
-			warn(`[RequestPrompt] {names.holder}.{names.button} missing; that answer can't be given`)
+			warn(`[RequestPrompt] Buttons.{name} missing; that answer can't be given`)
 		end
 	end
 	return frame
@@ -128,8 +123,8 @@ function RequestPrompt.show(request: Request)
 	if message then
 		message.Text = request.text
 	end
-	ShadowText.set(labels[true], request.accept or DEFAULT_ACCEPT)
-	ShadowText.set(labels[false], request.decline or DEFAULT_DECLINE)
+	setLabel(labels[true], request.accept or DEFAULT_ACCEPT)
+	setLabel(labels[false], request.decline or DEFAULT_DECLINE)
 
 	UIAnim.popIn(f)
 	UiSound.play(UiSound.OPEN, 0.55)

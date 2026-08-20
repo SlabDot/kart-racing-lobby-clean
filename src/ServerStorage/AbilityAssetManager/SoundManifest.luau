@@ -241,9 +241,10 @@ return {
 		{ name = "Wheel Open", id = "rbxassetid://121342521566914", volume = 0.5, folder = "Summon" },
 		{ name = "Wheel Obtain", id = "rbxassetid://89232301178142", volume = 0.5, folder = "Summon" },
 
-		-- ── Music (MusicConfig track names) ──────────────────────────────────────
-		{ name = "Music Race Forest", id = "rbxassetid://118568009919315", volume = 0.5, folder = "Music" },
-		{ name = "Music Race Studs", id = "rbxassetid://72825310175155", volume = 0.5, folder = "Music" },
+		-- ── Music ────────────────────────────────────────────────────────────────
+		-- Deliberately NOT in the library: a Sound replicated to the client is downloaded and decoded
+		-- whether or not it ever plays (~10 MB per stereo minute), so music lives as raw ids in
+		-- MusicConfig.Sets only and the client builds one Sound for the playing track.
 
 		-- ── Misc (kept so the ids aren't lost; rehome when wired) ────────────────
 		{ name = "TNT Fuse", id = "rbxassetid://103607738665997", folder = "Misc" },

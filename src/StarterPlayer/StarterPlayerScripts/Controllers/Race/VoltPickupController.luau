@@ -1,15 +1,17 @@
 --!strict
 --@title: VoltPickupController
 --[[@description:
-	The look of a Volt lying on the track (VoltDropService drops them, server-side, and owns what
-	they pay). A pickup pops in from nothing with a small overshoot, then spins and bobs; the instant
-	the server stamps it collected it is kicked upward, snaps open, spins and dissolves, with the coin
-	cue and the fly-to-wallet hint for whoever took it.
+	The look of a Volt lying on the track. VoltDropService owns the LIST -- where each bolt is, what it
+	pays, whose match it belongs to -- and sends this client the rows it is allowed to collect; the
+	models are built HERE, from the template, and exist on no other machine. A pickup pops in from
+	nothing with a small overshoot, then spins and bobs; the instant the server says it was collected
+	it is kicked upward, snaps open, spins and dissolves, with the coin cue and the fly-to-wallet hint
+	for whoever took it.
 
-	Everything here is local: the models are anchored and the server reads its own stored spawn
-	position, so a client moving one moves only what it sees. Animation is range-gated and the glow
-	Highlights are capped to the nearest few — Roblox renders about 31 of them at once, and a
-	scattered lap has more pickups than that.
+	Because a bolt never replicates, another match's drops cannot appear on our road -- they are simply
+	not sent. Nothing here can move what is paid: a claim is the server's proximity test against its
+	own stored position. Animation is range-gated and the glow Highlights are capped to the nearest few
+	— Roblox renders about 31 of them at once, and a scattered lap has more pickups than that.
 
 	A finale lap puts a few hundred of these in the world at once, so the per-frame budget is the
 	design: everything that does not change frame to frame (the claim, the layer, the allowance, the
@@ -18,21 +20,21 @@
 	every third frame on a stagger. What is left per frame is one distance and the part writes — and
 	Size is only written when the scale it derives from actually moved.
 
-	SIZING GOES THROUGH `place`, NEVER Model:ScaleTo. The server already scaled these, and a client
-	ScaleTo on top resolves against a Model.Scale baseline that has not necessarily replicated yet:
-	the server held every pickup at 1.67 studs while this client had them at 13-31, each a different
-	multiple, with GetScale() still cheerfully reporting the server's factor. Each part's replicated
-	rest size and its offset from the pivot are captured once, and every frame writes Size + CFrame
-	from those — a baseline this side owns outright.
+	ANIMATED SIZING GOES THROUGH `place`, NEVER Model:ScaleTo. The one ScaleTo is on the fresh clone,
+	before anything is captured — that one is ours and resolves against a baseline we just created.
+	Per-frame it would not: ScaleTo compounds against Model.Scale, and the rest pose is what every
+	animation is a fraction of. Each part's rest size and its offset from the pivot are captured once,
+	and every frame writes Size + CFrame from those.
 ]]
 
-local CollectionService = game:GetService("CollectionService")
 local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 local Workspace = game:GetService("Workspace")
 
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local Config = Import("Config/VoltDropConfig")
+local Network = Import("Scripts/Network")
 local PerfMode = Import("PerfMode")
 local SoundKit = Import("Scripts/SoundKit")
 local VoltFly = Import("VoltFly")
@@ -41,8 +43,11 @@ local VoltPickupController = {}
 
 local player = Players.LocalPlayer
 
-local RESWEEP_INTERVAL = 2
 local RANK_INTERVAL = 0.2
+-- The hello is re-asked until the server answers: this controller can be up before VoltDropService's
+-- listener is, and a lost hello would leave us blind to everything already lying on the road.
+local HELLO_RETRY = 2
+local HELLO_TRIES = 5
 -- Past this fraction of RenderRange a bolt is a glint at the end of the straight: posed on one frame
 -- in FAR_SKIP, spread over the entry's stagger slot so the cost lands evenly instead of in a spike.
 local NEAR_FRACTION = 0.35
@@ -65,6 +70,7 @@ type Piece = {
 type Effect = { inst: Instance, rest: boolean }
 
 type Live = {
+	id: number, -- the server's name for this bolt; every message is keyed by it
 	model: Model,
 	origin: CFrame,
 	pieces: { Piece },
@@ -80,15 +86,18 @@ type Live = {
 	claimedBy: number?,
 	parked: boolean, -- out of animation range, left sitting at rest size
 	hidden: boolean, -- a bolt this race can no longer pay us: shown as gone, still there for everyone else
-	conn: RBXScriptConnection,
 }
 
 local live: { [Model]: Live } = {}
+local byId: { [number]: Live } = {}
 local lit: { [Live]: true } = {} -- who is holding a Highlight slot right now
 local maxGlows = Config.MaxHighlights
 local spent = false
 local frame = 0
 local rankIn = 0
+local holder: Folder? = nil
+local template: Model? = nil
+local heard = false
 
 local function cameraPosition(): Vector3
 	local camera = Workspace.CurrentCamera
@@ -150,14 +159,14 @@ end
 -- able to snapshot the rest pose too.
 local capture: (entry: Live) -> boolean
 
-local function collected(entry: Live)
-	entry.claimedBy = entry.model:GetAttribute(Config.ClaimedAttr) :: number?
+local function collected(entry: Live, by: number?)
+	entry.claimedBy = by
 	if entry.collecting then
 		return
 	end
 	entry.collecting = 0
 	if #entry.pieces == 0 then
-		capture(entry) -- taken before its parts finished replicating; nothing to dissolve otherwise
+		capture(entry) -- taken in the frame it was built; nothing to dissolve otherwise
 	end
 
 	-- Forced on for the flash regardless of the render budget: the one being taken is the one worth a
@@ -178,10 +187,8 @@ local function collected(entry: Live)
 	end
 end
 
--- Snapshot the rest pose. Returns false while the model has no parts yet: a tagged model replicates to
--- the client BEFORE its children do, so the tag-added signal routinely fires on an empty shell. Bailing
--- out there (rather than retrying) is what left most of a scatter correctly sized and frozen forever —
--- only the few whose mesh happened to arrive first were ever registered.
+-- Snapshot the rest pose. False means the template had no parts at all — a broken asset rather than
+-- the timing race this used to guard against, since a clone has its children the moment we make it.
 capture = function(entry: Live): boolean
 	local model = entry.model
 	local parts: { BasePart } = {}
@@ -201,7 +208,6 @@ capture = function(entry: Live): boolean
 	end
 	entry.effects = effects
 	entry.glow = glow
-	entry.layered = ((model:GetAttribute(Config.LayerAttr) or "") :: string) ~= ""
 	local origin = model:GetPivot()
 	local pieces: { Piece } = {}
 	for _, part in parts do
@@ -224,7 +230,7 @@ end
 -- First frame with a rest pose in hand: it either gets the pop, or — out where the pop would never be
 -- seen and nothing would scale it back up — arrives already at rest.
 local function admit(entry: Live)
-	if (entry.origin.Position - cameraPosition()).Magnitude <= Config.RenderRange then
+	if entry.age < Config.PopTime and (entry.origin.Position - cameraPosition()).Magnitude <= Config.RenderRange then
 		place(entry, entry.origin, 0.01)
 	else
 		entry.age = Config.PopTime
@@ -233,46 +239,97 @@ local function admit(entry: Live)
 	end
 end
 
-local function track(model: Instance)
-	if not model:IsA("Model") or live[model] then
+-- Our own folder, our own clone. Every part is forced inert: these sit in the same Workspace the kart
+-- casts its wall and ground rays into, and a decorative bolt that answers a raycast is a bolt that
+-- steers the car.
+local function ours(): Model?
+	if not template then
+		local assets = ReplicatedStorage:FindFirstChild("Assets")
+		local templates = assets and assets:FindFirstChild("Templates")
+		local found = templates and templates:FindFirstChild(Config.Template)
+		if not (found and found:IsA("Model")) then
+			return nil
+		end
+		template = found :: Model
+	end
+	local model = (template :: Model):Clone()
+	model:ScaleTo(Config.Scale)
+	for _, d in model:GetDescendants() do
+		if d:IsA("BasePart") then
+			d.Anchored = true
+			d.CanCollide = false
+			d.CanQuery = false
+			d.CanTouch = false
+		end
+	end
+	return model
+end
+
+local function folder(): Folder
+	local existing = holder
+	if existing and existing.Parent then
+		return existing
+	end
+	local made = Instance.new("Folder")
+	made.Name = Config.ClientFolder
+	made.Parent = Workspace
+	holder = made
+	return made
+end
+
+-- One row off the wire: {i = id, p = position, v = amount, m = match bolt, r = already resting}.
+local function spawn(row: any)
+	local id = tonumber(row.i)
+	local at = row.p
+	if not id or byId[id] or typeof(at) ~= "Vector3" then
 		return
 	end
+	local model = ours()
+	if not model then
+		warn(`[VoltPickupController] no Assets.Templates.{Config.Template} — nothing to draw`)
+		return
+	end
+	model.Name = "VoltPickup"
+	model:PivotTo(CFrame.new(at))
+	model.Parent = folder()
+
 	local entry: Live = {
+		id = id,
 		model = model,
-		origin = CFrame.identity,
+		origin = CFrame.new(at),
 		pieces = {},
 		effects = {},
 		sparking = true,
 		phase = math.random() * math.pi * 2,
 		slot = math.random(0, FAR_SKIP - 1),
-		age = 0,
+		age = if row.r then Config.PopTime else 0, -- lying there before we arrived: no pop
 		mult = -1,
 		collecting = nil,
-		layered = ((model:GetAttribute(Config.LayerAttr) or "") :: string) ~= "",
-		claimedBy = model:GetAttribute(Config.ClaimedAttr) :: number?,
+		layered = row.m == true,
+		claimedBy = nil,
 		parked = false,
 		hidden = false,
-		conn = nil :: any,
 	}
-	entry.conn = model:GetAttributeChangedSignal(Config.ClaimedAttr):Connect(function()
-		collected(entry)
-	end)
 	live[model] = entry
+	byId[id] = entry
 	if capture(entry) then
 		admit(entry)
-	end
-	if entry.claimedBy ~= nil then
-		collected(entry)
 	end
 end
 
 local function untrack(model: Instance)
 	local entry = live[model :: Model]
 	if entry then
-		entry.conn:Disconnect()
 		lit[entry] = nil
 		live[model :: Model] = nil
+		byId[entry.id] = nil
 	end
+end
+
+-- Gone for good: the collect animation has played out, or the server swept it.
+local function remove(entry: Live)
+	untrack(entry.model)
+	entry.model:Destroy()
 end
 
 -- Grow past full size, then settle back — the overshoot is what makes a drop land rather than
@@ -353,6 +410,11 @@ local function step(dt: number)
 			setHidden(entry, hide)
 		end
 		if hide then
+			-- Somebody else took a bolt we had already hidden: there is no animation to play it out, so
+			-- nothing else would ever sweep the model.
+			if entry.collecting then
+				remove(entry)
+			end
 			continue
 		end
 		local away = entry.origin.Position - camera
@@ -390,6 +452,9 @@ local function step(dt: number)
 				glow.FillTransparency = 1 - (1 - dissolve) * 0.45
 				glow.OutlineTransparency = dissolve
 			end
+			if k >= 1 then
+				remove(entry)
+			end
 			continue
 		end
 
@@ -409,7 +474,7 @@ local function step(dt: number)
 			table.insert(candidates, entry)
 			dists[entry] = dist2
 			if not entry.glow then
-				entry.glow = model:FindFirstChildOfClass("Highlight") -- replicated after its parts did
+				entry.glow = model:FindFirstChildOfClass("Highlight")
 			end
 		end
 		if dist2 > near2 and (frame + entry.slot) % FAR_SKIP ~= 0 then
@@ -438,27 +503,52 @@ function VoltPickupController:Start()
 	resolveBudget()
 	PerfMode.onChanged(resolveBudget)
 
-	for _, model in CollectionService:GetTagged(Config.Tag) do
-		track(model)
-	end
-	CollectionService:GetInstanceAddedSignal(Config.Tag):Connect(track)
-	-- Not untrack: the tag comes OFF at the moment of collection, which is exactly when the model
-	-- still has an animation to play. Removal is driven by the model leaving the world instead.
-	RunService.RenderStepped:Connect(step)
-
-	-- The world streams (StreamingEnabled), so a pickup left behind is removed from the DataModel and
-	-- later put back. `track` is idempotent and this is a walk over a handful of models, so re-sweeping
-	-- is far cheaper than reasoning about whether the added signal fires on every stream-in.
-	task.spawn(function()
-		while true do
-			task.wait(RESWEEP_INTERVAL)
-			for _, model in CollectionService:GetTagged(Config.Tag) do
-				if not live[model :: Model] then
-					track(model)
-				end
+	-- `reset` first: it is the server saying "forget what you have, here is the world as it is now",
+	-- which is what arriving, joining a match and leaving one all look like from here.
+	Network.onClient(Config.Remote, function(msg: any)
+		if type(msg) ~= "table" then
+			return
+		end
+		heard = true
+		if msg.reset then
+			for _, entry in live do
+				entry.model:Destroy()
+			end
+			live = {}
+			byId = {}
+			lit = {}
+		end
+		for _, row in msg.add or {} do
+			spawn(row)
+		end
+		local take = msg.take
+		if take then
+			local entry = byId[tonumber(take.i) or -1]
+			if entry then
+				collected(entry, tonumber(take.by))
+			end
+		end
+		for _, id in msg.gone or {} do
+			local entry = byId[tonumber(id) or -1]
+			if entry then
+				remove(entry)
 			end
 		end
 	end)
+	-- The hello. This controller can start long after a drop was laid (a rejoin, a slow boot), and the
+	-- server answers with everything we should be able to see. OFF the Start thread: FireServer waits
+	-- for the remote to exist, and a service switched off in this place would hang the boot on it.
+	task.spawn(function()
+		for _ = 1, HELLO_TRIES do
+			Network:FireServer(Config.Remote)
+			task.wait(HELLO_RETRY)
+			if heard then
+				return
+			end
+		end
+	end)
+
+	RunService.RenderStepped:Connect(step)
 end
 
 return VoltPickupController

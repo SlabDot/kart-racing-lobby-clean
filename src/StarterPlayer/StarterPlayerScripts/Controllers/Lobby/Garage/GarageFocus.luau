@@ -81,6 +81,7 @@ function GarageFocus.replaceSkin(skinId: string, animate: boolean?)
 	if pad.kart:GetAttribute("GarageLocked") == true then
 		return
 	end
+	GarageShowroom.markRestyled(pad.kart)
 	if animate and GarageFocus.sprayTo(skinId) then
 		return
 	end
@@ -102,6 +103,7 @@ function GarageFocus.sprayTo(skinId: string): boolean
 	if not (pad and pad.kart and pad.kart:GetAttribute("GarageLocked") ~= true) then
 		return false
 	end
+	GarageShowroom.markRestyled(pad.kart)
 	if pending and pending ~= skinId then
 		KartShopConfig.applySkin(pad.kart, pending)
 	end

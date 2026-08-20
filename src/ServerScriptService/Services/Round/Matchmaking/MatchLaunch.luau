@@ -94,7 +94,7 @@ export type Request = {
 MatchLaunch.Lobby = "lobby"
 MatchLaunch.Teleport = "teleport"
 
-local warnedLobbyFallback = false
+local loggedLobbyFallback = false
 
 -- Which place a launch of this mode reserves on. The tutorial has its own, so a first race never
 -- shares a server with people who already know how to play; everything else uses the match place.
@@ -128,9 +128,9 @@ function MatchLaunch.destination(runHere: boolean?, modeId: string?): string
 	end
 	-- Once per server, not per launch: with MatchPlaceId unset this branch is EVERY match, and
 	-- "why did nobody teleport?" has no other answer in the log.
-	if not warnedLobbyFallback then
-		warnedLobbyFallback = true
-		warn(string.format(
+	if not loggedLobbyFallback then
+		loggedLobbyFallback = true
+		Log.print(string.format(
 			"[MatchLaunch] matches run IN-LOBBY (no teleport): %s. Set MatchmakingConfig.MatchPlaceId to teleport to a reserved server.",
 			if RunService:IsStudio() then "Studio can't reserve servers" else "MatchmakingConfig.MatchPlaceId is 0/unset"
 		))

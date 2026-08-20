@@ -37,11 +37,23 @@ local active = false -- this is the chosen steer mode right now
 local twoAxis = false
 local dragging: InputObject? = nil
 local mouseDrag = false -- PC testing: mouse has no persistent per-drag InputObject to match
+-- Floating mode (MobileAssist scheme "custom"): the stick is grabbed anywhere in the lower-left of the
+-- screen and jumps under the thumb, instead of the thumb having to find the authored base. `home` is
+-- the authored spot it returns to on release, captured before we ever move it.
+local floating = false
+local grabZone: TextButton? = nil
+local home: { pos: UDim2, anchor: Vector2 }? = nil
 
 local DEADZONE = 0.06 -- ignore a sliver around centre so a resting thumb doesn't creep
--- Y zones. Wider than the steering deadzone because a thumb sweeping left/right across a stick also
--- rides up and down, and a stray 10% of vertical travel must not cut the gas mid-corner.
-local THROTTLE_ON = 0.22
+-- Pedals read the stick's ANGLE, not its raw Y. A thumb swept sideways for a full-lock corner sits at
+-- fracY ~= 0, so a bare `fracY >= threshold` cut the gas exactly when the player committed to a turn --
+-- which is exactly when they are drifting, so a phone drift coasted the whole slide and dropped out of
+-- it under the speed gate with no boost. Anything past the centre band and above a downward cone is
+-- throttle now; you have to pull the thumb properly DOWN to coast or reverse.
+local PEDAL_ENGAGE = 0.22 -- deflection needed to leave the coasting centre
+local THROTTLE_CONE = 0.35 -- gas survives this much downward tilt per unit of deflection...
+local THROTTLE_CONE_HELD = 0.55 -- ...and this much once it is already on, so a thumb riding the edge
+                                -- of the cone doesn't stutter the engine
 local BRAKE_ON = -0.45 -- past coasting: you have to mean it to go backwards
 local CENTRE = UDim2.fromScale(0.5, 0.5)
 local RETURN_SPRING = { 0.55, 9 } -- lively enough to read as sprung, damped enough not to wobble
@@ -98,6 +110,27 @@ local function recenter(instant: boolean?)
 	end
 	dragging = nil
 	mouseDrag = false
+	if home and frame then
+		frame.Position = home.pos
+		frame.AnchorPoint = home.anchor
+	end
+end
+
+-- Put the BASE's centre under `pos`. The base sits somewhere inside its wrapper, so the wrapper moves
+-- by the base's own inset rather than to the touch point itself; without that the stick lands off to
+-- one side by however far the art offsets it.
+local function floatTo(pos: Vector2)
+	local f = frame
+	local b = base
+	if not (f and b and home) then
+		return
+	end
+	local parent = f.Parent
+	-- A ScreenGui has no AbsolutePosition; only a GuiObject wrapper shifts the origin.
+	local origin = if parent and parent:IsA("GuiObject") then parent.AbsolutePosition else Vector2.zero
+	local inset = (b.AbsolutePosition + b.AbsoluteSize * 0.5) - f.AbsolutePosition
+	f.AnchorPoint = Vector2.zero
+	f.Position = UDim2.fromOffset(pos.X - origin.X - inset.X, pos.Y - origin.Y - inset.Y)
 end
 
 -- Taking hold: kill any in-flight return spring first, or it keeps writing Position underneath the
@@ -111,6 +144,18 @@ end
 
 local function vec2(p: Vector3): Vector2
 	return Vector2.new(p.X, p.Y)
+end
+
+local function pedals(x: number, y: number, wasThrottle: boolean): (boolean, boolean)
+	local mag = math.min(math.sqrt(x * x + y * y), 1)
+	if mag < PEDAL_ENGAGE then
+		return false, false
+	end
+	if y <= BRAKE_ON then
+		return false, true
+	end
+	local cone = if wasThrottle then THROTTLE_CONE_HELD else THROTTLE_CONE
+	return y >= -mag * cone, false
 end
 
 local function updateFrom(pos: Vector2)
@@ -128,8 +173,7 @@ local function updateFrom(pos: Vector2)
 		local radiusY = math.max(1, base.AbsoluteSize.Y * 0.5)
 		fracY = math.clamp((centre.Y - pos.Y) / radiusY, -1, 1) -- screen Y grows downward
 		local t = InputGather.touch
-		t.throttle = fracY >= THROTTLE_ON
-		t.brake = fracY <= BRAKE_ON
+		t.throttle, t.brake = pedals(frac, fracY, t.throttle)
 	end
 
 	if knob then
@@ -196,7 +240,59 @@ function Joystick.mount(ctx: any)
 			recenter()
 		end
 	end)
+	home = { pos = frame.Position, anchor = frame.AnchorPoint }
+
+	-- The catcher for floating mode. Lower-left quadrant only, and at the BOTTOM of the ZIndex stack so
+	-- the ability bar, the gas pedal and every other authored control still win the touch that lands on
+	-- them -- this only ever picks up the road-facing empty space beside the stick.
+	local zone = Instance.new("TextButton")
+	zone.Name = "StickGrabZone"
+	zone.AnchorPoint = Vector2.new(0, 1)
+	zone.Position = UDim2.fromScale(0, 1)
+	zone.Size = UDim2.fromScale(0.5, 0.62)
+	zone.BackgroundTransparency = 1
+	zone.Text = ""
+	zone.Active = false
+	zone.Visible = false
+	zone.ZIndex = 1
+	-- The SCREEN, not the joystick's wrapper: the size below is a fraction of the parent, and a wrapper
+	-- only as big as the stick would make the catch area the stick itself. Same ScreenGui, so its
+	-- coordinates and a touch position share an origin.
+	zone.Parent = frame:FindFirstAncestorWhichIsA("ScreenGui") or frame.Parent
+	grabZone = zone
+	zone.InputBegan:Connect(function(io)
+		if not (active and floating) or dragging or mouseDrag then
+			return
+		end
+		if io.UserInputType == Enum.UserInputType.Touch then
+			dragging = io
+		elseif io.UserInputType == Enum.UserInputType.MouseButton1 then
+			mouseDrag = true
+		else
+			return
+		end
+		-- No updateFrom here: AbsolutePosition has not caught up with the move we just made, so the
+		-- reading would be against the base's OLD spot. A fresh grab is centred by construction anyway,
+		-- and the next InputChanged reads the settled layout.
+		floatTo(vec2(io.Position))
+		grab()
+	end)
+
 	recenter(true)
+end
+
+-- Floating grab, from TouchControls (MobileAssist scheme). Off restores the authored spot immediately
+-- rather than at the next release, so a mode change never strands the stick mid-screen.
+function Joystick.setFloating(on: boolean)
+	floating = on
+	if grabZone then
+		grabZone.Visible = on
+		grabZone.Active = on
+	end
+	if not on and home and frame then
+		frame.Position = home.pos
+		frame.AnchorPoint = home.anchor
+	end
 end
 
 -- The widget itself, for anything that has to POINT at it rather than name a key (the tutorial on a

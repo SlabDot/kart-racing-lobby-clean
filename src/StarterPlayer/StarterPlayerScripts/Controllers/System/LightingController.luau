@@ -60,6 +60,53 @@ local function bloomTarget(preset: number?): number?
 	return preset
 end
 
+-- Atmosphere is a full-frame per-pixel pass and Haze is the half of it that reads as a soft wash
+-- rather than as depth. The lobby presets ship Haze ~2 / Glare ~5, tuned at desktop resolution; a
+-- phone renders the 3D buffer below native and upscales, so that wash lands on top of an already
+-- soft image and the whole game reads as out of focus. Clamped -- never raised -- so a preset that
+-- already sits under these keeps its own look. Device rule, like bloomTarget: this is what the
+-- hardware needs, not what the perf-mode toggle asked for.
+local TOUCH_ATMOSPHERE = { Density = 0.1, Haze = 0, Glare = 0 }
+local NO_ATMOSPHERE = { Density = 0, Haze = 0, Glare = 0 }
+
+-- Staff override of the clamp, from Settings > Karts (see KartTuning.ROWS). "preset" is the whole
+-- point of the row: the clamp only ever fires on a phone, so judging it means seeing both looks on
+-- the phone. Absent = auto = the device rule.
+local ATMOSPHERE_PREF = "Setting_Atmosphere"
+
+-- What the ACTIVE preset asked for, captured before the clamp writes over it, so switching the row
+-- back to "preset" restores the authored numbers instead of whatever the clamp left behind. Cleared
+-- on every preset swap: applyPreset rebuilds the Atmosphere instance from scratch.
+local presetAtmos: { [string]: number }? = nil
+
+local function atmosphereCeilings(): { [string]: number }?
+	local mode = Players.LocalPlayer:GetAttribute(ATMOSPHERE_PREF)
+	if mode == "preset" then
+		return nil
+	elseif mode == "off" then
+		return NO_ATMOSPHERE
+	end
+	return if InputMode.isTouchDevice() then TOUCH_ATMOSPHERE else nil
+end
+
+local function applyAtmosphere()
+	local atmos = Lighting:FindFirstChildOfClass("Atmosphere")
+	if not atmos then
+		presetAtmos = nil
+		return
+	end
+	local authored = presetAtmos
+	if not authored then
+		authored = { Density = atmos.Density, Haze = atmos.Haze, Glare = atmos.Glare }
+		presetAtmos = authored
+	end
+	local ceilings = atmosphereCeilings()
+	for prop, value in authored do
+		local ceiling = ceilings and ceilings[prop]
+		;(atmos :: any)[prop] = if ceiling and value > ceiling then ceiling else value
+	end
+end
+
 -- Lobby only: alternate the night ("Lobby") and day ("LobbyDay") presets on this period. Phased off
 -- server time so everyone in a server sees the same half of the cycle.
 local LOBBY_PHASE_SECONDS = 8 * 60
@@ -227,6 +274,8 @@ local function applyPreset(name: string)
 	if bloom then
 		bloom.Intensity = bloomTarget(bloom.Intensity) or bloom.Intensity
 	end
+	presetAtmos = nil
+	applyAtmosphere()
 end
 
 -- The FLAG, not the zone: the garage is reachable from training too, and there Training outranks
@@ -411,6 +460,8 @@ function LightingController:Start()
 	-- Fires both when the player picks an option and when the saved profile hydrates on join.
 	Players.LocalPlayer:GetAttributeChangedSignal(LOBBY_TIME_PREF):Connect(sync)
 	Players.LocalPlayer:GetAttributeChangedSignal(QUALITY_PREF):Connect(applyShadows)
+	-- Not sync() either: the preset is unchanged, this only re-decides the clamp over it.
+	Players.LocalPlayer:GetAttributeChangedSignal(ATMOSPHERE_PREF):Connect(applyAtmosphere)
 	Players.LocalPlayer:GetAttributeChangedSignal(Zones.CRUISE_ATTR):Connect(sync)
 	-- Opening the garage from training never changes the zone, so PlayerState.Changed alone would
 	-- never fire for that route.

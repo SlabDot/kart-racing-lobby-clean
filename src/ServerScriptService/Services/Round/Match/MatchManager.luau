@@ -152,6 +152,8 @@ function MatchManager:ReleaseArena(matchId: string)
 	if handle.root and handle.root.Parent then
 		handle.root:SetAttribute(MatchLayer.arenaTag(matchId), nil)
 	end
+	-- A shared arena outlives the match, so nothing else takes its bolts with it.
+	Import("VoltDropService").sweepLayer(matchId)
 	local entry = sharedArenas[handle.name]
 	if entry and entry.handle == handle then
 		entry.refs -= 1
@@ -190,13 +192,22 @@ local function ensureMap(): boolean
 	end
 	for _, name in MapConfig.GetAll() do
 		if MapService:Exists(name) then
-			local model = MapService:Load(name)
+			-- On a slot, not at baked coords. Bot-only SIM matches race on this map, and the authored
+			-- coordinates put it ~700 studs from the lobby (Desert overlaps Training) — close enough
+			-- that every lobby player streamed in the map and the sim's bots, which is both a bandwidth
+			-- leak and a false negative for the isolation the sim exists to test. The slot is never
+			-- freed: the shared map latches for the server's life.
+			local slot, offset = allocSlot()
+			local model = MapService:Load(name, offset)
 			if model then
 				sharedMap = name
 				KartService:SetFallRescueY(MapService:GetFallRescueY())
+				local _, _, gameLogic = MapService:GetCurrent()
+				KartService:SetKillVolumes(gameLogic)
 				Log.print(`[MatchManager] shared map loaded: {name}`)
 				return true
 			end
+			freeSlot(slot)
 		end
 	end
 	warn("[MatchManager] no loadable map (MapConfig entry with a matching folder in the map library)")

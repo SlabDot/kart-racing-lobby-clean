@@ -101,6 +101,34 @@ function AdminPanel.attach(): Handle
 		toggleBtn.Visible = false
 	end
 
+	-- DELIVERED, NOT SHIPPED. The panel is 1105 instances and only staff can open it, so it no longer
+	-- rides StarterGui into everyone's PlayerGui — AdminAuth clones it in for admins alone. Its absence
+	-- is therefore the correct and silent case for almost every player, and for an admin it only means
+	-- the clone has not landed yet. Re-attach off a signal rather than hold the boot thread waiting:
+	-- this runs on KartController's Init. Everything above still had to run — the dead legacy frame
+	-- ships Visible and this is what puts it away.
+	if not gui then
+		local handle: Handle = { detach = function()
+			for _, c in conns do
+				c:Disconnect()
+			end
+			conns = {}
+		end }
+		if debugUi then
+			local conn: RBXScriptConnection
+			conn = debugUi.ChildAdded:Connect(function(child)
+				if child.Name == "Admin" then
+					conn:Disconnect()
+					handle = AdminPanel.attach()
+				end
+			end)
+			table.insert(conns, conn)
+		end
+		return { detach = function()
+			handle.detach()
+		end }
+	end
+
 	local header = gui and gui:FindFirstChild("Header") :: Frame?
 	local closeBtn = header and header:FindFirstChild("Close") :: GuiObject?
 	local rail = gui and gui:FindFirstChild("Categories") :: Frame?

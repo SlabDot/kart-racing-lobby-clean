@@ -242,10 +242,12 @@ end
 -- unanchored or their Motor6Ds can't pose them and the Idle clip does nothing. (A weld to the seat
 -- would also carry the rig, but only via the physics solver — a frame behind the turntable's PivotTo,
 -- which reads as the driver sliding around in the seat while the kart spins.)
+-- AnimationConstraint counts: since AvatarJointUpgrade a real avatar has ZERO Motor6D and animates
+-- perfectly off constraints, so a Motor6D-only count called every working mannequin jointless.
 local function jointCount(model: Model): number
 	local n = 0
 	for _, d in model:GetDescendants() do
-		if d:IsA("Motor6D") then
+		if d:IsA("Motor6D") or d:IsA("AnimationConstraint") then
 			n += 1
 		end
 	end
@@ -375,7 +377,7 @@ local function makeInert(model: Model)
 		end
 	end
 	if joints == 0 then
-		warn("[GarageDriver] rig has NO Motor6D joints — the idle will play and advance but pose nothing")
+		warn("[GarageDriver] rig has no animatable joints — the idle will play and advance but pose nothing")
 	else
 		Log.print(`[GarageDriver] rig ready: {joints} joints`)
 	end

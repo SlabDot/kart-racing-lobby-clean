@@ -42,6 +42,7 @@ local function clearTouch()
 	local t = InputGather.touch
 	t.steer = 0
 	t.throttle = false
+	t.throttleBtn = false
 	t.brake = false
 	t.drift = false
 	t.slow = false

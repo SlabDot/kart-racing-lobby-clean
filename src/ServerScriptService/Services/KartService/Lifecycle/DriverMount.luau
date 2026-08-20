@@ -26,6 +26,17 @@ local SEAT_WELD_NAME = "KartSeatWeld"
 local SAVED_WALKSPEED_ATTR = DriverSeat.SAVED_WALKSPEED_ATTR
 local SAVED_JUMPPOWER_ATTR = DriverSeat.SAVED_JUMPPOWER_ATTR
 
+-- A MOUNTED RIDER IS NOT WHERE YOU SEE IT. The server stopped writing Body.CFrame per tick
+-- (Net/Inbound: the Body is anchored, so writing it auto-replicated to everyone for nothing), and the
+-- rider is welded to that Body -- so server-side the whole assembly stands on its start pad for the
+-- entire race, while every client draws it moving by writing Body.CFrame locally. A parked body that
+-- still collides and still answers raycasts is the "ghost player" you walk into on the grid.
+--
+-- The fix is a GROUP swap, not a flag: CanCollide cannot be held false on a limb the Humanoid owns.
+-- KartCollisionGroups owns both halves (see setRiderMounted) so there is one place that decides what
+-- group a body is in, and one attribute saying which.
+local CollisionGroups = require(script.Parent.Parent.Physics.Groups)
+
 local function findHRP(character: Model): BasePart?
 	local hrp = character:FindFirstChild("HumanoidRootPart")
 	if hrp and hrp:IsA("BasePart") then return hrp end
@@ -66,6 +77,7 @@ function KartDriverMount.unmount(character: Model)
 		local legacy = hrp:FindFirstChild("KartWeld")
 		if legacy then legacy:Destroy() end
 	end
+	CollisionGroups.setRiderMounted(character, false)
 	local hum = findHumanoid(character)
 	if hum then
 		hum.PlatformStand = false
@@ -143,6 +155,9 @@ function KartDriverMount.mount(seatPart: BasePart, character: Model): boolean
 	weld.C0 = seatPart.CFrame:Inverse() * sit
 	weld.C1 = CFrame.new()
 	weld.Parent = seatPart
+
+	-- After the internal unmount above (which restores), never before it.
+	CollisionGroups.setRiderMounted(character, true)
 
 	return true
 end

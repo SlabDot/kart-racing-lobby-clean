@@ -16,6 +16,7 @@ local Workspace = game:GetService("Workspace")
 local InputGather = require(script:WaitForChild("Input"):WaitForChild("InputGather"))
 local DebugHUD = require(script:WaitForChild("Debug"):WaitForChild("DebugHUD"))
 local ClockDebug = require(script:WaitForChild("Debug"):WaitForChild("ClockDebug"))
+local StreamDebug = require(script:WaitForChild("Debug"):WaitForChild("StreamDebug"))
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local AbilityHUD = Import("AbilityHUD")
 local AbilityFX = Import("AbilityFX")
@@ -37,6 +38,7 @@ local MatchScene = Import("Scripts/MatchScene")
 local MatchLayer = Import("Scripts/MatchLayer")
 local Zones = Import("Scripts/Zones")
 local RemoteKartNet = Import("RemoteKartNet")
+local KartVisualGraft = require(script:WaitForChild("KartVisualGraft"))
 
 local FALLBACK_KART_ID = "Default"
 local IDENTITY_WAIT = 5
@@ -86,10 +88,32 @@ end
 local bindView -- forward decl so the retry closure can call it
 local unfreezeViews: () -> () -- forward decl; defined with KartController.unfreeze below
 
+-- Racing wins over spectating, the order MatchStreaming and LayerVisibilityController both resolve in.
+local function perceivedLayer(): string
+	local lp = Players.LocalPlayer
+	if not lp then return "" end
+	local own = MatchLayer.kartLayer(lp)
+	return if own ~= "" then own else MatchLayer.viewLayer(lp)
+end
+
+-- Same predicate LayerVisibilityController hides on, so a kart we cannot see never carries a view
+-- either. Stricter than MatchLayer.shares(), which calls free roam visible to everyone.
+local function perceives(layer: string): boolean
+	local view = perceivedLayer()
+	return layer == view or not (MatchLayer.isMatch(layer) or MatchLayer.isMatch(view))
+end
+
 function bindView(model: Model, ownerUserId: number, kartId: string)
 	if byModel[model] or not model.Parent then return end
 	-- Spectating: don't re-grab the camera by rebinding our own kart while it's suspended.
 	if ownSuspended and Players.LocalPlayer and ownerUserId == Players.LocalPlayer.UserId then return end
+	-- A kart on someone else's layer costs a full view (ground raycasts, tilt, wheels, the LOD thread)
+	-- to draw something LayerVisibilityController has already made invisible. Our OWN kart is exempt:
+	-- a viewless own kart is never written to at all, which is the worst failure available.
+	local lp = Players.LocalPlayer
+	if (not lp or ownerUserId ~= lp.UserId) and not perceives(MatchLayer.kartLayer(model)) then
+		return
+	end
 
 	-- One kart per owner: if this owner already had a different model, drop it.
 	local prev = byOwner[ownerUserId]
@@ -98,7 +122,6 @@ function bindView(model: Model, ownerUserId: number, kartId: string)
 		prev.handle.detach()
 	end
 
-	local lp = Players.LocalPlayer
 	local isOwn = lp ~= nil and ownerUserId == lp.UserId
 	local handle: ViewHandle = if isOwn
 		then OwnKartView.attach(model, kartId)
@@ -121,6 +144,9 @@ function bindView(model: Model, ownerUserId: number, kartId: string)
 end
 
 local function onKartAdded(model: Model)
+	-- Before anything binds: a ThinKart replicates as Body/Seat/probes only, and the views, the
+	-- nameplate and chassisBounds all expect the full bodywork to be standing in the model.
+	KartVisualGraft.ensure(model)
 	-- A kart on a layer other than the one we froze for means the cinematic that freeze belonged to is
 	-- over. A REMATCH never passes through the lobby, so the Zone stays Match (no transition exit fires)
 	-- and the only other release is the Intermission phase packet from a teardown that may not have got
@@ -230,6 +256,28 @@ function KartController.resumeOwn()
 	end
 end
 
+-- Bring the bound set in line with the layer we now perceive, in BOTH directions: drop the views for
+-- karts we no longer see, bind the ones we now do. Idempotent, so it is safe on every layer change.
+local function reconcileLayer()
+	if frozen then return end -- the freeze owns the bound set; unfreezeViews rebinds through onKartAdded
+	for model, entry in byModel do
+		if not entry.isOwn and not perceives(MatchLayer.kartLayer(model)) then
+			byModel[model] = nil
+			if byOwner[entry.ownerUserId] == entry then
+				byOwner[entry.ownerUserId] = nil
+			end
+			entry.handle.detach()
+		end
+	end
+	-- A kart can also become perceivable without being re-parented (we started spectating its match),
+	-- and ChildAdded already fired for it, so nothing else would ever bind it.
+	for _, model in MatchScene.eachKart() do
+		if model.Parent and not byModel[model] then
+			onKartAdded(model)
+		end
+	end
+end
+
 -- EVERY RACE STARTS FROM A KNOWN STATE. Both latches that stop a kart getting a view -- the podium
 -- freeze and the spectate suspend -- are released by the thing that raised them, and each of those
 -- releases can be missed (a teardown that threw before its phase packet; a spectated match destroyed
@@ -250,12 +298,25 @@ local function watchOwnLayer()
 	end
 	-- Off the caller's thread: the rebind inside resumeOwn can yield on kart parts, and the first call
 	-- below runs on Init's.
+	-- SPECTATING COUNTS AS TAKING A LAYER. A spectator is handed ViewMatchId and never touches MatchId,
+	-- so watching our own layer alone left the one case the console keeps reporting uncovered: a podium
+	-- freeze outlives its release, we go and watch a match, and every kart on it replicates with no view
+	-- (`[KartController/audit] ... replicated but has NO VIEW ... frozen=true`). Nothing then writes
+	-- their Body.CFrame, so the whole grid hangs in the air.
 	local function onLayer()
-		if MatchLayer.isMatch(MatchLayer.kartLayer(lp)) then
+		if MatchLayer.isMatch(MatchLayer.kartLayer(lp)) or MatchLayer.isMatch(MatchLayer.viewLayer(lp)) then
 			task.spawn(assertClean)
 		end
+		-- ...and the other direction, which nothing covered: LEAVING a layer (spectate stop, match
+		-- teardown) leaves us holding a view per kart on it. Dropping them was the server's job by
+		-- implication -- unpinning the karts (MatchStreaming) unstreams the models, which is what fires
+		-- onKartRemoved -- but that is replication timing we do not control, and until it lands every
+		-- one of those karts is still raycasting the ground and driving its chassis every frame.
+		task.spawn(reconcileLayer)
 	end
-	lp:GetAttributeChangedSignal(MatchLayer.KART_ATTR):Connect(onLayer)
+	for _, attr in { MatchLayer.KART_ATTR, MatchLayer.VIEW_ATTR } do
+		lp:GetAttributeChangedSignal(attr):Connect(onLayer)
+	end
 	onLayer() -- a layer already set before this controller started (a rejoin into a live match)
 end
 
@@ -268,6 +329,11 @@ function KartController:Init()
 	-- Deliberately NOT behind UiConfig.Debug: the point of the clock readout is diagnosing a live
 	-- server, where flipping one workspace boolean has to be the whole procedure. Inert until then.
 	ClockDebug.start()
+	-- Same one-boolean procedure, for the other half of the picture: what the server SENT us, next to
+	-- what we are drawing. The only readout that can see karts we were never meant to have.
+	StreamDebug.start(function(model)
+		return byModel[model] ~= nil
+	end)
 	AbilityFX.start() -- spectator ability VFX; independent of any authored ability HUD frame
 	HitVignette.start() -- screen-edge tint while a hostile effect rides your own kart
 	AbilityHUD.attach() -- authored cards + dev panel where that frame ships (no-op under the InGameHUD)
@@ -340,6 +406,34 @@ function KartController.audit(reason: string?): number
 	if seen == 0 then
 		problems += 1
 		warn(head .. ": no karts replicated on this layer at all (server: MatchStreaming pin / kart MatchId)")
+	end
+
+	-- ...and the opposite question, which nothing asked until karts started arriving from matches we
+	-- have nothing to do with. A kart is PersistentPerPlayer, so it reaches only a player MatchStreaming
+	-- pinned it to -- anything resident here from a layer we do not perceive was sent to us anyway, and
+	-- names the server as the place to look. `bound` is the client's own half: before the bind gate
+	-- every one of these also carried a view, raycasting the ground for something drawn invisible.
+	local strangers, byStrangerLayer, bound = 0, {}, 0
+	for _, model in MatchScene.eachKart() do
+		local kartLayer = MatchLayer.kartLayer(model)
+		if model:GetAttribute("OwnerUserId") ~= lp.UserId and not perceives(kartLayer) then
+			strangers += 1
+			byStrangerLayer[kartLayer] = (byStrangerLayer[kartLayer] or 0) + 1
+			if byModel[model] then bound += 1 end
+		end
+	end
+	if strangers > 0 then
+		problems += 1
+		local parts = {}
+		for l, n in byStrangerLayer do
+			table.insert(parts, string.format("%s=%d", l, n))
+		end
+		table.sort(parts)
+		warn(string.format("%s: %d kart(s) on %d layer(s) we do not perceive are RESIDENT on this client"
+			.. " [%s], %d of them still bound -- they are PersistentPerPlayer, so the server replicated"
+			.. " them to us unpinned (server: MatchStreaming; set workspace Kart_StreamLog=true and call"
+			.. " MatchStreaming.dump())",
+			head, strangers, #parts, table.concat(parts, " "), bound))
 	end
 	if Zones.isKarting(tostring(lp:GetAttribute(Zones.ATTR))) and not byOwner[lp.UserId] then
 		problems += 1

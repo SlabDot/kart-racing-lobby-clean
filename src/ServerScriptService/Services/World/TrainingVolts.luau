@@ -23,14 +23,15 @@ local C = Config.Training
 local FIND_TIMEOUT = 20
 
 local spots: { BasePart } = {}
-local live: { [BasePart]: Model } = {}
+local live: { [BasePart]: number } = {}
 
--- Also the sweep: a spot whose bolt has been collected (the model is destroyed once the client has
--- played the take) is free again from here on.
+-- Also the sweep: a spot whose bolt has been collected is free again from here on. The bolt itself is
+-- a row in VoltDropService, not an instance, so `alive` is the only thing that knows.
 local function liveCount(): number
+	local VoltDrops = Import("VoltDropService")
 	local n = 0
-	for spot, model in live do
-		if model.Parent then
+	for spot, id in live do
+		if VoltDrops.alive(id) then
 			n += 1
 		else
 			live[spot] = nil
@@ -96,9 +97,9 @@ function TrainingVolts:Start()
 		while true do
 			task.wait(C.Every)
 			local spot = if liveCount() < math.min(C.Live, #spots) then freeSpot() else nil
-			local model = spot and Import("VoltDropService").dropAt(spot.Position, C.Volts, C.Zone)
-			if spot and model then
-				live[spot] = model
+			local id = spot and Import("VoltDropService").dropAt(spot.Position, C.Volts, C.Zone)
+			if spot and id then
+				live[spot] = id
 			end
 		end
 	end)

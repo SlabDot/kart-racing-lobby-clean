@@ -29,16 +29,27 @@ function DriverSeat.part(kart: Model): BasePart?
 end
 
 -- Ignored when it sits nowhere near the kart: Kart1 shipped a SeatAnchor ~800 studs away, and
--- seating a driver in the sky is worse than quietly falling back to the Seat part.
+-- seating a driver in the sky is worse than quietly falling back to the Seat part. Measured against
+-- the Body (or the Seat), NEVER GetBoundingBox/GetPivot: a thin bot kart's probe is parked far off
+-- the arena, so any whole-model measure spans the map and calls every sane anchor "off the kart".
+local ANCHOR_REACH = 50
 function DriverSeat.anchor(kart: Model): Attachment?
 	local found = kart:FindFirstChild(DriverSeat.AnchorName, true)
 	if not (found and found:IsA("Attachment")) then
 		return nil
 	end
 	local att = found :: Attachment
-	local _, size = kart:GetBoundingBox()
-	local reach = math.max(size.X, size.Y, size.Z)
-	if (att.WorldPosition - kart:GetPivot().Position).Magnitude > reach then
+	local ref: BasePart? = nil
+	local body = kart:FindFirstChild("Body")
+	if body and body:IsA("BasePart") then
+		ref = body
+	else
+		ref = DriverSeat.part(kart)
+	end
+	if not ref then
+		return att
+	end
+	if (att.WorldPosition - ref.Position).Magnitude > ANCHOR_REACH then
 		warn(`[DriverSeat] {kart.Name} SeatAnchor is off the kart; using the Seat part`)
 		return nil
 	end

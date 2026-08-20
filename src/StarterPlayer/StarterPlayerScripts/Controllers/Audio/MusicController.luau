@@ -103,6 +103,9 @@ end
 
 -- Resolve one config entry to an owned, unparented Sound (nil if unplayable).
 local function resolveTrack(entry: string): Sound?
+	if type(entry) ~= "string" then
+		return nil
+	end
 	if entry:match("^rbxassetid://") then
 		local s = Instance.new("Sound")
 		s.SoundId = entry
@@ -112,21 +115,59 @@ local function resolveTrack(entry: string): Sound?
 	return SoundKit.get(entry)
 end
 
-local function pickNextIndex(count: number): number
-	if count <= 1 then
-		return 1
+local sessionStart = os.clock()
+
+local function entryName(entry: any): string
+	if type(entry) == "table" then
+		return entry.track
 	end
-	if not MusicConfig.Shuffle then
-		return (currentTrackIndex % count) + 1
+	return entry
+end
+
+-- A staged entry ({ track =, after = seconds }) joins the rotation only once the session is that
+-- old: a played track's decoded audio stays resident, so early sessions pay for one track, not all.
+local function entryReady(entry: any): boolean
+	if type(entry) == "table" and type(entry.after) == "number" then
+		return os.clock() - sessionStart >= entry.after
 	end
-	if currentTrackIndex == 0 then
-		return math.random(1, count)
+	return true
+end
+
+-- Play order for this pick: eligible indices, shuffled (or rotated from the current index), never
+-- opening on the track that just played when there is any alternative.
+local function pickOrder(tracks: { any }): { number }
+	local order: { number } = {}
+	for i, entry in tracks do
+		if entryReady(entry) then
+			table.insert(order, i)
+		end
 	end
-	local idx = math.random(1, count - 1)
-	if idx >= currentTrackIndex then
-		idx += 1
+	if #order == 0 then
+		return { 1 }
 	end
-	return idx
+	if MusicConfig.Shuffle then
+		for i = #order, 2, -1 do
+			local j = math.random(i)
+			order[i], order[j] = order[j], order[i]
+		end
+		if #order > 1 and order[1] == currentTrackIndex then
+			order[1], order[2] = order[2], order[1]
+		end
+	else
+		local startPos = 1
+		for pos, i in order do
+			if i > currentTrackIndex then
+				startPos = pos
+				break
+			end
+		end
+		local rotated: { number } = {}
+		for k = 0, #order - 1 do
+			table.insert(rotated, order[((startPos - 1 + k) % #order) + 1])
+		end
+		order = rotated
+	end
+	return order
 end
 
 local function fadeOutAndStop(sound: Sound)
@@ -149,17 +190,14 @@ playTrack = function(setName: string)
 	-- Try every track once, starting from the shuffled pick, so one bad entry
 	-- doesn't silence a set that has playable siblings.
 	local myGen = generation
-	local count = #tracks
 	-- A one-track set loops NATIVELY instead of restarting through Ended. The restart path rebuilds
 	-- the Sound and fades it up from silence over CrossfadeTime, which lands as a hole in the music --
 	-- and every race track is shorter than a race (Forest is 72s against 120s + 30s of overtime), so
 	-- that hole reliably fell in the final stretch. Multi-track sets still advance on Ended, which is
-	-- what makes them shuffle.
-	local loopSingle = count == 1
-	local idx = pickNextIndex(count)
-	for attempt = 1, count do
-		local tryIdx = ((idx + attempt - 2) % count) + 1
-		local sound = resolveTrack(tracks[tryIdx])
+	-- what makes them shuffle -- and what lets a staged sibling join once its window opens.
+	local loopSingle = #tracks == 1
+	for _, tryIdx in pickOrder(tracks) do
+		local sound = resolveTrack(entryName(tracks[tryIdx]))
 		if sound then
 			currentTrackIndex = tryIdx
 			local targetVolume = sound.Volume
@@ -272,7 +310,7 @@ local function sameTracks(a: string?, b: string?): boolean
 		return false
 	end
 	for i, entry in ta do
-		if tb[i] ~= entry then
+		if entryName(tb[i]) ~= entryName(entry) then
 			return false
 		end
 	end

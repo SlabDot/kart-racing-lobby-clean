@@ -155,6 +155,7 @@ return {
 		Attempts = 0,
 		Guide = "",
 		GuideTries = 0,
+		GuideToppedUp = false,
 	},
 
 	-- Consecutive-UTC-days-played streak; multiplies quest rewards.

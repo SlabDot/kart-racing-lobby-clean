@@ -17,21 +17,22 @@
 	A global event is carried by Broadcast to the servers running when it is armed, and by a store
 	record to the ones that boot during it — a server that missed the message still joins in.
 
-	Server-authoritative, like every other volt source: pickups are anchored, non-query decor, and a
-	claim is a proximity test against the kart position KartRegistry already tracks. The pop / spin /
-	collect animation belongs to the client (VoltPickupController) and can't move what's paid.
+	NOTHING HERE IS AN INSTANCE. A bolt is a row in `pickups` -- where it is, what it pays, whose match
+	it belongs to -- and the models are built by each client off that list (VoltPickupController). The
+	server stays authoritative exactly where it was: a claim is a proximity test against the kart
+	position KartRegistry already tracks, and the client's pop / spin / collect can't move what's paid.
 
-	A map drop is parented under the map instance, so a match teardown sweeps it. A lobby drop goes
-	in Workspace.<LooseFolder> and is collected on foot as well as on a kart.
+	Scoping is a SEND, not a visibility trick. A match's bolts go to the players who perceive that
+	match and to nobody else, so a co-located match on a shared arena cannot see them however streaming
+	feels that day -- which is what a per-player-streamed Model kept failing to guarantee. It is also
+	cheaper: a 300-bolt scatter is one table, not 300 replicated model trees.
 ]]
 
-local CollectionService = game:GetService("CollectionService")
 local DataStoreService = game:GetService("DataStoreService")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 local ServerScriptService = game:GetService("ServerScriptService")
-local Debris = game:GetService("Debris")
 
 local Config = require(ReplicatedStorage.Config.VoltDropConfig)
 local AnalyticsConfig = require(ReplicatedStorage.Config.AnalyticsConfig)
@@ -40,12 +41,13 @@ local MatchScene = require(ReplicatedStorage.Scripts.MatchScene)
 local RoadPath = require(ReplicatedStorage.Scripts.RoadPath)
 local KartRegistry = require(ServerScriptService.Services.KartService.Registry)
 local CollisionGroups = require(ServerScriptService.Services.KartService.Physics.Groups)
+local Network = require(ReplicatedStorage.Scripts.Network)
 local Import = require(script:FindFirstAncestor("Services").Import)
-local MatchStreaming = Import("MatchStreaming")
 
 local VoltDropService = {}
 
 local CHECK_INTERVAL = 0.1
+local HELLO_EVERY = 1 -- seconds; the client's snapshot request is a remote a player can fire
 local RAY_UP = 25 -- start the ground ray this far above the node, so an uphill node still finds floor
 local RAY_DOWN = 400
 -- Arena slots sit tens of thousands of studs apart, so "which map is this kart in" is decided by
@@ -53,13 +55,15 @@ local RAY_DOWN = 400
 local ARENA_RADIUS = 2000
 
 type Pickup = {
-	model: Model,
+	id: number, -- what the wire calls it; the client keys its models off this
 	position: Vector3,
 	amount: number,
 	layer: string,
 	armAt: number, -- claimable from here on; a drop taken mid-pop never gets to play its animation
 	zone: string, -- which place it was scattered at, so an event can restock that place alone
+	map: string?, -- the map it was scattered on, so an event can top THAT map up
 	event: boolean, -- placed by the global event: swept when the clock runs out
+	taken: boolean,
 }
 
 -- A live global drop. `endsAt` is os.time (wall clock), not os.clock: it is compared against a
@@ -74,37 +78,103 @@ type Event = {
 }
 
 local pickups: { Pickup } = {}
+local byId: { [number]: Pickup } = {}
+local nextId = 0
 local event: Event? = nil
 -- Where each claimer was on the previous tick, so collection is a SWEPT test: at race speed a kart
 -- covers more than a pickup's radius between ticks and a point test would drive straight through.
 local lastSeen: { [string]: Vector3 } = {}
-local looseFolder: Folder? = nil
+local helloAt: { [Player]: number } = {}
 
-local function template(): Model?
+-- Where the bolt RESTS, which is the position a claim is tested against. The template is only read
+-- for its height: the client builds the model, but both sides have to agree where the thing sits.
+local hover: number? = nil
+local function hoverOffset(): number
+	if hover then
+		return hover
+	end
 	local assets = ReplicatedStorage:FindFirstChild("Assets")
 	local templates = assets and assets:FindFirstChild("Templates")
 	local model = templates and templates:FindFirstChild(Config.Template)
-	if model and model:IsA("Model") then
-		return model
+	local primary = if model and model:IsA("Model") then model.PrimaryPart else nil
+	if not primary then
+		warn(`[VoltDropService] no Assets.Templates.{Config.Template} with a PrimaryPart — bolts will sit low`)
 	end
-	warn(`[VoltDropService] no Assets.Templates.{Config.Template} — nothing to drop`)
-	return nil
+	hover = Config.Hover + (if primary then primary.Size.Y * Config.Scale * 0.5 else 0)
+	return hover
 end
 
-local function holder(): Folder
-	if looseFolder and looseFolder.Parent then
-		return looseFolder
+-- Who a bolt on `layer` is FOR: the players racing that match plus the ones spectating it. An
+-- unlayered drop (lobby, training) is everybody's. This is the whole of the scoping -- there is no
+-- second mechanism to disagree with it.
+local function viewersOf(layer: string): { Player }
+	if layer == "" then
+		return Players:GetPlayers()
 	end
-	local existing = workspace:FindFirstChild(Config.LooseFolder)
-	if existing and existing:IsA("Folder") then
-		looseFolder = existing
-		return existing
+	local out: { Player } = {}
+	for _, player in Players:GetPlayers() do
+		if MatchLayer.viewLayer(player) == layer then
+			table.insert(out, player)
+		end
 	end
-	local folder = Instance.new("Folder")
-	folder.Name = Config.LooseFolder
-	folder.Parent = workspace
-	looseFolder = folder
-	return folder
+	return out
+end
+
+local function fire(layer: string, payload: any)
+	for _, player in viewersOf(layer) do
+		Network:FireClient(Config.Remote, player, payload)
+	end
+end
+
+-- Adds are BATCHED to the end of the tick: a scatter lays up to 300 in one call and a finale tops up
+-- a dozen at a time, and neither is worth a remote each.
+local pendingAdd: { [string]: { any } } = {}
+local flushQueued = false
+
+local function flushAdds()
+	flushQueued = false
+	local queued = pendingAdd
+	pendingAdd = {}
+	for layer, list in queued do
+		fire(layer, { add = list })
+	end
+end
+
+local function wireRow(pickup: Pickup, rest: boolean?): any
+	return {
+		i = pickup.id,
+		p = pickup.position,
+		v = pickup.amount,
+		m = MatchLayer.isMatch(pickup.layer), -- a match bolt hides itself once the allowance is spent
+		r = rest, -- already lying there when we arrived: no pop
+	}
+end
+
+local function queueAdd(pickup: Pickup)
+	local list = pendingAdd[pickup.layer]
+	if not list then
+		list = {}
+		pendingAdd[pickup.layer] = list
+	end
+	table.insert(list, wireRow(pickup))
+	if not flushQueued then
+		flushQueued = true
+		task.defer(flushAdds)
+	end
+end
+
+-- Everything on the layers this player perceives, as they are right now. Sent when they ask (the
+-- client's hello) and whenever the match they are watching changes -- arriving mid-race, spectating,
+-- going back to the lobby are all the same event as far as this is concerned.
+local function sendSnapshot(player: Player)
+	local layer = MatchLayer.viewLayer(player)
+	local add: { any } = {}
+	for _, pickup in pickups do
+		if not pickup.taken and (pickup.layer == "" or pickup.layer == layer) then
+			table.insert(add, wireRow(pickup, true))
+		end
+	end
+	Network:FireClient(Config.Remote, player, { reset = true, add = add })
 end
 
 -- Every live map root: one per running match (Workspace.Arenas), plus the legacy single map.
@@ -139,16 +209,19 @@ local function layerOf(path: RoadPath.Path): string
 	return ""
 end
 
--- An arena stamps itself with the match it belongs to (MapInstance), and that is the answer even
--- BEFORE the grid spawns -- a drop laid during the vote used to come out unlayered, which pays it
--- through the lobby path: outside the race allowance, outside the race total, and collectable by a
--- driver who has already swept the road clean. The kart guess is only for the unstamped legacy map.
-local function mapLayer(root: Instance, path: RoadPath.Path): string
-	local stamped = root:GetAttribute(MatchLayer.KART_ATTR)
-	if type(stamped) == "string" and stamped ~= "" then
-		return stamped
+-- EVERY match racing on this map. A SHARED arena (MatchShareArenas) carries several at once and each
+-- needs its own bolts, or a drop is worth per MAP what it is meant to be worth per MATCH -- the
+-- matches that were not guessed see an empty road. The arena answers before the grid spawns too: a
+-- drop laid during the vote used to come out unlayered, which pays it through the lobby path,
+-- outside the race allowance and collectable by a driver who has already swept the road clean. The
+-- kart guess is only for the unstamped legacy map.
+local function mapLayers(root: Instance): { string }
+	local serves = MatchLayer.arenaLayers(root)
+	if #serves > 0 then
+		return serves
 	end
-	return layerOf(path)
+	local path = RoadPath.read(root:FindFirstChild("GameLogic"))
+	return { if path then layerOf(path) else "" }
 end
 
 -- Karts and other pickups are excluded so a drop lands on the ROAD rather than on whatever happened
@@ -161,11 +234,9 @@ local function groundHit(position: Vector3, up: number?): Vector3?
 	params.CollisionGroup = CollisionGroups.Groups.VoltProbe
 	params.FilterType = Enum.RaycastFilterType.Exclude
 	local skip: { Instance } = {}
-	for _, name in { MatchScene.MATCHES_ROOT, Config.LooseFolder } do
-		local folder = workspace:FindFirstChild(name)
-		if folder then
-			table.insert(skip, folder)
-		end
+	local matches = workspace:FindFirstChild(MatchScene.MATCHES_ROOT)
+	if matches then
+		table.insert(skip, matches)
 	end
 	params.FilterDescendantsInstances = skip
 	local hit = workspace:Raycast(position + Vector3.new(0, up or RAY_UP, 0), Vector3.new(0, -RAY_DOWN, 0), params)
@@ -176,32 +247,55 @@ local function groundAt(position: Vector3): Vector3
 	return groundHit(position) or position
 end
 
-local function spawnOne(position: Vector3, amount: number, parent: Instance, layer: string, source: Model, zone: string, event: boolean?)
-	local model = source:Clone()
-	model:ScaleTo(Config.Scale)
-	local half = if model.PrimaryPart then model.PrimaryPart.Size.Y * 0.5 else 0
-	local at = position + Vector3.new(0, Config.Hover + half, 0)
-	model:PivotTo(CFrame.new(at))
-	model:SetAttribute(Config.ValueAttr, amount)
-	model:SetAttribute(Config.LayerAttr, layer)
-	CollectionService:AddTag(model, Config.Tag)
-	model.Parent = parent
-	-- A match's bolts belong to that match. Collection was always layer-scoped, but on a SHARED arena
-	-- (MatchShareArenas) every co-located match would SEE the others' bolts and drive through them, so
-	-- they stream like a kart: only to the layer they were laid for. Lobby drops stay distance-streamed.
-	if MatchLayer.isMatch(layer) then
-		model.ModelStreamingMode = Enum.ModelStreamingMode.PersistentPerPlayer
-		MatchStreaming.registerLayerModel(layer, model)
-	end
-	table.insert(pickups, {
-		model = model,
-		position = at,
+local function spawnOne(position: Vector3, amount: number, layer: string, zone: string, event: boolean?, map: string?): Pickup
+	nextId += 1
+	local pickup: Pickup = {
+		id = nextId,
+		position = position + Vector3.new(0, hoverOffset(), 0),
 		amount = amount,
 		layer = layer,
 		armAt = os.clock() + Config.ArmTime,
 		zone = zone,
+		map = map,
 		event = event == true,
-	})
+		taken = false,
+	}
+	table.insert(pickups, pickup)
+	byId[pickup.id] = pickup
+	queueAdd(pickup)
+	return pickup
+end
+
+-- Off the list and off every screen that has it. `taken` survives on the row until collectTick sweeps
+-- it, so a second claim in the same tick can't pay twice.
+local function retire(pickup: Pickup, takenBy: number?)
+	if pickup.taken then
+		return
+	end
+	pickup.taken = true
+	byId[pickup.id] = nil
+	if takenBy then
+		fire(pickup.layer, { take = { i = pickup.id, by = takenBy } })
+	end
+end
+
+local function retireMany(doomed: { Pickup })
+	local byLayer: { [string]: { number } } = {}
+	for _, pickup in doomed do
+		if not pickup.taken then
+			pickup.taken = true
+			byId[pickup.id] = nil
+			local list = byLayer[pickup.layer]
+			if not list then
+				list = {}
+				byLayer[pickup.layer] = list
+			end
+			table.insert(list, pickup.id)
+		end
+	end
+	for layer, ids in byLayer do
+		fire(layer, { gone = ids })
+	end
 end
 
 local function rollAmount(min: number, max: number): number
@@ -209,29 +303,32 @@ local function rollAmount(min: number, max: number): number
 end
 
 -- Scatter along a map's racing line: nodes evenly spaced round the lap, each pickup pushed a random
--- distance off the line so a lap doesn't read as a single file of bolts down the centre.
-local function scatterOnMap(root: Instance, count: number, min: number, max: number, source: Model, event: boolean?): number
+-- distance off the line so a lap doesn't read as a single file of bolts down the centre. A nil
+-- `layer` lays a set for every match on the map; naming one restocks that match alone.
+local function scatterOnMap(root: Instance, count: number, min: number, max: number, layer: string?, event: boolean?): number
 	local path = RoadPath.read(root:FindFirstChild("GameLogic"))
 	if not path then
 		return 0
 	end
-	local layer = mapLayer(root, path)
 	local nodes = #path.positions
-	for i = 1, count do
-		local idx = math.clamp(math.floor((i - 1) / count * nodes) + 1, 1, nodes)
-		local node = path.positions[idx]
-		local heading = RoadPath.headingAt(path, node) or Vector3.new(0, 0, 1)
-		local side = Vector3.new(-heading.Z, 0, heading.X)
-		local offset = side * (math.random() * 2 - 1) * Config.Spread
-		spawnOne(groundAt(node + offset), rollAmount(min, max), root, layer, source, "maps", event)
+	local placed = 0
+	for _, on in (if layer then { layer } else mapLayers(root)) do
+		for i = 1, count do
+			local idx = math.clamp(math.floor((i - 1) / count * nodes) + 1, 1, nodes)
+			local node = path.positions[idx]
+			local heading = RoadPath.headingAt(path, node) or Vector3.new(0, 0, 1)
+			local side = Vector3.new(-heading.Z, 0, heading.X)
+			local offset = side * (math.random() * 2 - 1) * Config.Spread
+			spawnOne(groundAt(node + offset), rollAmount(min, max), on, "maps", event, root.Name)
+		end
+		placed += count
 	end
-	return count
+	return placed
 end
 
 -- Scatter in a ring around a point — the lobby / training drop, and the fallback when an admin runs
 -- the command with no race in progress.
-local function scatterAround(center: Vector3, count: number, min: number, max: number, source: Model, zone: string?, radius: number?, event: boolean?): number
-	local parent = holder()
+local function scatterAround(center: Vector3, count: number, min: number, max: number, zone: string?, radius: number?, event: boolean?): number
 	local placed = 0
 	for _ = 1, count do
 		local angle = math.random() * math.pi * 2
@@ -242,7 +339,7 @@ local function scatterAround(center: Vector3, count: number, min: number, max: n
 		-- the edge of the world, and a pickup left hanging there is unreachable.
 		local ground = groundHit(at)
 		if ground then
-			spawnOne(ground, rollAmount(min, max), parent, "", source, zone or "here", event)
+			spawnOne(ground, rollAmount(min, max), "", zone or "here", event)
 			placed += 1
 		end
 	end
@@ -299,7 +396,7 @@ local function mapRootsFor(mapName: string?): { Instance }
 	return out
 end
 
-type Target = { kind: string, zone: string, root: Instance?, center: Vector3?, radius: number? }
+type Target = { kind: string, zone: string, root: Instance?, layer: string?, center: Vector3?, radius: number? }
 
 -- Flatten a place into the things to actually scatter on, here, right now. An empty list means the
 -- place doesn't exist on this server (no such map running, no lobby on a match server) — not an error.
@@ -315,7 +412,9 @@ local function targetsOf(key: string, spec: Config.Place, here: Vector3?): { Tar
 	end
 	if spec.Maps then
 		for _, root in mapRootsFor(spec.MapName) do
-			table.insert(out, { kind = "map", zone = "maps", root = root })
+			for _, layer in mapLayers(root) do
+				table.insert(out, { kind = "map", zone = "maps", root = root, layer = layer })
+			end
 		end
 	end
 	if spec.Anchors then
@@ -341,15 +440,15 @@ local function labelOf(target: Target, spec: Config.Place): string
 	return if sub then sub.Label else spec.Label
 end
 
-local function scatterTarget(target: Target, count: number, min: number, max: number, source: Model, here: Vector3?, event: boolean?): number
+local function scatterTarget(target: Target, count: number, min: number, max: number, here: Vector3?, event: boolean?): number
 	if target.kind == "map" and target.root then
-		return scatterOnMap(target.root, count, min, max, source, event)
+		return scatterOnMap(target.root, count, min, max, target.layer, event)
 	end
 	local center = target.center or here
 	if not center then
 		return 0
 	end
-	return scatterAround(center, count, min, max, source, target.zone, target.radius, event)
+	return scatterAround(center, count, min, max, target.zone, target.radius, event)
 end
 
 -- Where the caller is looking from: their kart if they're driving (forward is -RightVector on these
@@ -400,11 +499,9 @@ local function pay(player: Player, pickup: Pickup): boolean
 		DataService:Increment(player, "Coins", amount)
 		Import("Analytics").earnedVolts(player, amount, AnalyticsConfig.Transaction.VoltPickup)
 	end
-	-- Claimed, not destroyed: the client needs the beat to play the collect animation, and the
-	-- attribute is what tells it who took it. Untagged so nothing re-animates it as a fresh drop.
-	pickup.model:SetAttribute(Config.ClaimedAttr, player.UserId)
-	CollectionService:RemoveTag(pickup.model, Config.Tag)
-	Debris:AddItem(pickup.model, Config.CollectTime + 0.2)
+	-- The take carries who took it: every client on the layer plays the bolt out (it is their road too),
+	-- and the one who took it gets the cue and the fly-to-wallet hint.
+	retire(pickup, player.UserId)
 	return true
 end
 
@@ -419,7 +516,7 @@ local function claimers(): { Claimer }
 		local position = if player then KartRegistry.positionByUserId(userId :: number) else nil
 		if player and position then
 			seen[player] = true
-			local layer = kart:GetAttribute(Config.LayerAttr)
+			local layer = kart:GetAttribute(MatchLayer.KART_ATTR)
 			table.insert(out, {
 				player = player,
 				position = position,
@@ -455,7 +552,7 @@ local function collectTick()
 		local from = lastSeen[claimer.key] or claimer.position
 		lastSeen[claimer.key] = claimer.position
 		for _, pickup in pickups do
-			if taken[pickup] or not pickup.model.Parent or now < pickup.armAt then
+			if taken[pickup] or pickup.taken or now < pickup.armAt then
 				continue
 			end
 			-- A match drop belongs to that match; an unlayered one is fair game for anybody.
@@ -469,7 +566,7 @@ local function collectTick()
 	end
 
 	for _, pickup in pickups do
-		if not taken[pickup] and pickup.model.Parent then
+		if not pickup.taken then
 			table.insert(live, pickup)
 		end
 	end
@@ -482,24 +579,20 @@ end
 -- (or a map with no racing line) it falls back to a ring around `fallback`, if one was given.
 -- Returns how many landed and how many maps were used.
 function VoltDropService.scatter(count: number?, min: number?, max: number?, fallback: Vector3?): (number, number)
-	local source = template()
-	if not source then
-		return 0, 0
-	end
 	local n = math.clamp(math.floor(count or Config.Count), 1, Config.MaxCount)
 	local lo = math.clamp(math.floor(min or Config.MinVolts), 1, Config.MaxVoltsPerPickup)
 	local hi = math.clamp(math.floor(max or Config.MaxVolts), lo, Config.MaxVoltsPerPickup)
 
 	local placed, maps = 0, 0
 	for _, root in liveMaps() do
-		local landed = scatterOnMap(root, n, lo, hi, source)
+		local landed = scatterOnMap(root, n, lo, hi, nil)
 		if landed > 0 then
 			placed += landed
 			maps += 1
 		end
 	end
 	if placed == 0 and fallback then
-		placed = scatterAround(fallback, n, lo, hi, source)
+		placed = scatterAround(fallback, n, lo, hi)
 	end
 	return placed, maps
 end
@@ -509,35 +602,32 @@ end
 -- outside the collect radius (and armed on the same delay every drop gets) so standing still doesn't
 -- swallow it before the pop has played. Returns how many landed.
 function VoltDropService.dropInFront(player: Player, count: number?, min: number?, max: number?): number
-	local source = template()
 	local from = facing(player)
-	if not source or not from then
+	if not from then
 		return 0
 	end
 	local n = math.clamp(math.floor(count or 3), 1, 24)
 	local lo = math.clamp(math.floor(min or Config.MinVolts), 1, Config.MaxVoltsPerPickup)
 	local hi = math.clamp(math.floor(max or Config.MaxVolts), lo, Config.MaxVoltsPerPickup)
-	local parent = holder()
 
 	for i = 1, n do
 		local spread = if n > 1 then (i - 1) / (n - 1) - 0.5 else 0
 		local at = from * CFrame.Angles(0, -spread * Config.PreviewArc, 0)
 		local point = at.Position + at.LookVector * Config.PreviewDistance
-		spawnOne(groundAt(point), rollAmount(lo, hi), parent, "", source, "here")
+		spawnOne(groundAt(point), rollAmount(lo, hi), "", "here")
 	end
 	return n
 end
 
 -- ONE pickup on an authored spot rather than scattered in a ring: the training drip (TrainingVolts)
--- picks its own places and needs the model back to tell when that spot has been swept. Returns nil
--- only when there is no template to clone.
-function VoltDropService.dropAt(position: Vector3, amount: number, zone: string): Model?
-	local source = template()
-	if not source then
-		return nil
-	end
-	spawnOne(groundAt(position), math.max(math.floor(amount), 1), holder(), "", source, zone)
-	return pickups[#pickups].model
+-- picks its own places and asks `alive` whether that spot has been swept yet.
+function VoltDropService.dropAt(position: Vector3, amount: number, zone: string): number
+	return spawnOne(groundAt(position), math.max(math.floor(amount), 1), "", zone).id
+end
+
+-- Is that bolt still lying there? False once it has been collected or swept.
+function VoltDropService.alive(id: number?): boolean
+	return id ~= nil and byId[id] ~= nil
 end
 
 -- Scatter at a NAMED place — "lobby", "training", "maps", a map name, or "here" (a ring around
@@ -545,8 +635,7 @@ end
 -- human list of what was hit; 0 with an empty list means the place isn't on this server right now.
 function VoltDropService.scatterAt(place: string, count: number?, min: number?, max: number?, here: Vector3?, event: boolean?): (number, string)
 	local key, spec = Config.place(place)
-	local source = template()
-	if not (key and spec) or not source then
+	if not (key and spec) then
 		return 0, ""
 	end
 	local n = math.clamp(math.floor(count or spec.Count or Config.Count), 1, Config.MaxCount)
@@ -555,11 +644,16 @@ function VoltDropService.scatterAt(place: string, count: number?, min: number?, 
 
 	local placed = 0
 	local hit: { string } = {}
+	local named: { [string]: boolean } = {}
 	for _, target in targetsOf(key, spec, here) do
-		local landed = scatterTarget(target, n, lo, hi, source, here, event)
+		local landed = scatterTarget(target, n, lo, hi, here, event)
 		if landed > 0 then
 			placed += landed
-			table.insert(hit, labelOf(target, spec))
+			local label = labelOf(target, spec)
+			if not named[label] then
+				named[label] = true
+				table.insert(hit, label)
+			end
 		end
 	end
 	return placed, table.concat(hit, ", ")
@@ -570,11 +664,12 @@ end
 local function liveAt(target: Target): number
 	local n = 0
 	for _, pickup in pickups do
-		if not (pickup.event and pickup.model.Parent) then
+		if not (pickup.event and not pickup.taken) then
 			continue
 		end
 		if target.kind == "map" then
-			if pickup.model.Parent == target.root then
+			-- Per match, not per map: co-located matches each keep their own count topped up.
+			if target.root and pickup.map == target.root.Name and pickup.layer == (target.layer or "") then
 				n += 1
 			end
 		elseif pickup.zone == target.zone then
@@ -590,31 +685,26 @@ end
 local function restock()
 	local live = event
 	local key, spec = Config.place(if live then live.place else nil)
-	local source = template()
-	if not (live and key and spec and source) then
+	if not (live and key and spec) then
 		return
 	end
 	for _, target in targetsOf(key, spec, nil) do
 		local missing = live.count - liveAt(target)
 		if missing > 0 then
-			scatterTarget(target, missing, live.min, live.max, source, nil, true)
+			scatterTarget(target, missing, live.min, live.max, nil, true)
 		end
 	end
 end
 
 local function sweepEventDrops(): number
-	local n = 0
-	local live: { Pickup } = {}
+	local doomed: { Pickup } = {}
 	for _, pickup in pickups do
-		if pickup.event then
-			pickup.model:Destroy()
-			n += 1
-		else
-			table.insert(live, pickup)
+		if pickup.event and not pickup.taken then
+			table.insert(doomed, pickup)
 		end
 	end
-	pickups = live
-	return n
+	retireMany(doomed)
+	return #doomed
 end
 
 -- The one place `event` is written. Arming restocks immediately; ending sweeps what nobody took,
@@ -745,6 +835,12 @@ end
 
 local FINALE = Config.Finale
 
+-- Layers with a finale thread alive, so it can be stopped from outside the match that started it.
+-- On an EXCLUSIVE arena a dead race's bolts go when the map does; a SHARED one is never torn down,
+-- so a match that ends the hard way (an error before finale.stop(), a server closing the round out)
+-- would leave its thread laying bolts for a race nobody is in. MatchManager sweeps on arena release.
+local finaleLive: { [string]: boolean } = {}
+
 -- Where each human driver on `layer` who can still BANK one is. Bots are left out (a bolt laid for a
 -- driver who can never collect it is a bolt nobody chases) and so is anyone who has spent this race's
 -- allowance — the road stops generating for a racer it can no longer pay.
@@ -752,7 +848,7 @@ local function finaleRacers(layer: string): { Vector3 }
 	local RaceVolts = Import("RaceVolts")
 	local out: { Vector3 } = {}
 	for _, kart in MatchScene.eachKart() do
-		if kart:GetAttribute(Config.LayerAttr) ~= layer then
+		if kart:GetAttribute(MatchLayer.KART_ATTR) ~= layer then
 			continue
 		end
 		local userId = kart:GetAttribute("OwnerUserId")
@@ -772,7 +868,7 @@ end
 -- others' drops until only the first match's finale had any bolts.
 local function crowded(at: Vector3, gap: number, layer: string): boolean
 	for _, pickup in pickups do
-		if pickup.layer == layer and pickup.model.Parent and (pickup.position - at).Magnitude < gap then
+		if pickup.layer == layer and not pickup.taken and (pickup.position - at).Magnitude < gap then
 			return true
 		end
 	end
@@ -782,14 +878,14 @@ end
 local function liveFinale(layer: string): number
 	local n = 0
 	for _, pickup in pickups do
-		if pickup.zone == FINALE.Zone and pickup.layer == layer and pickup.model.Parent then
+		if pickup.zone == FINALE.Zone and pickup.layer == layer and not pickup.taken then
 			n += 1
 		end
 	end
 	return n
 end
 
-local function layFinale(root: Instance, path: RoadPath.Path, layer: string, amount: number, source: Model)
+local function layFinale(root: Instance, path: RoadPath.Path, layer: string, amount: number)
 	local cap = if Config.rushActive() then FINALE.RushLiveCap else FINALE.LiveCap
 	local live = liveFinale(layer)
 	for _, pos in finaleRacers(layer) do
@@ -804,7 +900,7 @@ local function layFinale(root: Instance, path: RoadPath.Path, layer: string, amo
 			local side = Vector3.new(-heading.Z, 0, heading.X)
 			local ground = groundHit(node + side * (math.random() * 2 - 1) * FINALE.Spread)
 			if ground and not crowded(ground, FINALE.MinGap, layer) then
-				spawnOne(ground, amount, root, layer, source, FINALE.Zone)
+				spawnOne(ground, amount, layer, FINALE.Zone, nil, root.Name)
 				live += 1
 			end
 		end
@@ -820,20 +916,19 @@ function VoltDropService.startFinale(mapRoot: Instance?, layer: string): Finale?
 	if not mapRoot then
 		return nil
 	end
-	local source = template()
 	local path = RoadPath.read(mapRoot:FindFirstChild("GameLogic"))
-	if not source or not path then
+	if not path then
 		return nil
 	end
-	local root, model, road = mapRoot, source, path
-	local running = true
+	local root, road = mapRoot, path
 	local amount = if Config.rushActive() then FINALE.RushVolts else FINALE.Volts
+	finaleLive[layer] = true
 
 	task.spawn(function()
-		while running and root.Parent do
-			layFinale(root, road, layer, amount, model)
+		while finaleLive[layer] and root.Parent do
+			layFinale(root, road, layer, amount)
 			local waited = 0
-			while running and waited < FINALE.Refresh do
+			while finaleLive[layer] and waited < FINALE.Refresh do
 				task.wait(0.25)
 				waited += 0.25
 			end
@@ -845,24 +940,39 @@ function VoltDropService.startFinale(mapRoot: Instance?, layer: string): Finale?
 			amount = math.max(amount, FINALE.OvertimeVolts)
 		end,
 		stop = function()
-			running = false
-			for _, pickup in pickups do
-				if pickup.zone == FINALE.Zone and pickup.layer == layer then
-					pickup.model:Destroy()
-				end
-			end
+			VoltDropService.sweepLayer(layer)
 		end,
 	}
 end
 
-function VoltDropService.clear(): number
-	local n = 0
-	for _, model in CollectionService:GetTagged(Config.Tag) do
-		model:Destroy()
-		n += 1
+-- Everything a match still owns on the road: its finale thread, and every bolt laid for it whatever
+-- laid them. Idempotent -- the match's own stop() and the arena release both come through here, and
+-- a bolt on a finished match's layer is unreachable by anyone regardless.
+function VoltDropService.sweepLayer(layer: string): number
+	if not MatchLayer.isMatch(layer) then
+		return 0
 	end
+	finaleLive[layer] = nil
+	local doomed: { Pickup } = {}
+	for _, pickup in pickups do
+		if pickup.layer == layer and not pickup.taken then
+			table.insert(doomed, pickup)
+		end
+	end
+	retireMany(doomed)
+	return #doomed
+end
+
+function VoltDropService.clear(): number
+	local doomed: { Pickup } = {}
+	for _, pickup in pickups do
+		if not pickup.taken then
+			table.insert(doomed, pickup)
+		end
+	end
+	retireMany(doomed)
 	pickups = {}
-	return n
+	return #doomed
 end
 
 function VoltDropService.count(): number
@@ -874,6 +984,11 @@ end
 -- free; setting RaycastParams.CollisionGroup to an unregistered group is what this avoids.
 function VoltDropService:Init()
 	CollisionGroups.ensureVoltGroups()
+	-- Created here so the client's hello has something to fire at: Network.onClient binds late, but
+	-- FireServer on a remote that does not exist yet is a hard error on the client.
+	if RunService:IsServer() then
+		Network.getRemoteEvent(Config.Remote)
+	end
 end
 
 function VoltDropService:Start()
@@ -891,7 +1006,32 @@ function VoltDropService:Start()
 	Players.PlayerRemoving:Connect(function(player)
 		lastSeen[`kart:{player.UserId}`] = nil
 		lastSeen[`foot:{player.UserId}`] = nil
+		helloAt[player] = nil
 	end)
+
+	-- The client asks once its controller is up (it can boot after a drop was laid), and again is
+	-- cheap enough that a stuck client re-asking costs a table walk. Throttled all the same: it is a
+	-- remote a player can fire.
+	Network.OnServerEvent(Config.Remote):Connect(function(player)
+		local now = os.clock()
+		if now - (helloAt[player] or 0) < HELLO_EVERY then
+			return
+		end
+		helloAt[player] = now
+		sendSnapshot(player)
+	end)
+
+	-- Racing, spectating, back in the lobby: the set of bolts a player can see changes with the match
+	-- they perceive, and a snapshot is the whole answer.
+	local function watch(player: Player)
+		player:GetAttributeChangedSignal(MatchLayer.VIEW_ATTR):Connect(function()
+			sendSnapshot(player)
+		end)
+	end
+	for _, player in Players:GetPlayers() do
+		watch(player)
+	end
+	Players.PlayerAdded:Connect(watch)
 
 	Import("Broadcast").subscribe(Config.Event.Topic, function(msg)
 		if type(msg) ~= "table" then

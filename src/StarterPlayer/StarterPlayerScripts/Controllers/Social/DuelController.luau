@@ -23,9 +23,9 @@ local function onChallenged(payload: any)
 	end
 	local fromUserId = payload.fromUserId
 	RequestPrompt.show({
-		text = `{payload.fromName or "A player"} challenged you to a 1v1`,
+		text = `{payload.fromName or "A player"} challenged you to a 1v1 race!`,
 		ttl = CHALLENGE_TTL,
-		accept = "Fight",
+		accept = "Accept",
 		-- `pressed` rides along so the challenger only hears "declined" for an answer somebody gave. A
 		-- prompt that ran out its TTL still reports back, to clear the pending invite, but silently.
 		respond = function(accept, pressed)

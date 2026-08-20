@@ -39,12 +39,12 @@ type Entry = {
 	ping: number?,
 }
 
--- A bound scoreboard variant. enemyContent is nil on the solo board (it has no enemy column).
+-- A bound scoreboard variant. enemyRows is nil on the solo board (it has no enemy column).
 type Board = {
 	gui: ScreenGui,
-	localContent: Frame,
+	localRows: { Frame },
 	localTitle: Instance,
-	enemyContent: Frame?,
+	enemyRows: { Frame }?,
 }
 
 local teamBoard: Board?
@@ -158,10 +158,8 @@ local function pingLevel(ping: number?): (number, Color3)
 end
 
 local function setPing(cell: Instance, ping: number?)
-	local icon = cell:FindFirstChild("Icon")
-	if not icon then
-		return
-	end
+	-- The bars sit straight in the cell on the re-authored boards; older art wraps them in an `Icon`.
+	local icon = cell:FindFirstChild("Icon") or cell
 	local lit, color = pingLevel(ping)
 	for i, name in PING_BARS do
 		local bar = icon:FindFirstChild(name)
@@ -257,16 +255,13 @@ local function fillRow(row: Frame, e: Entry)
 	setPing(base.Stats.Ping, e.ping)
 end
 
-local function fillTeam(content: Frame, list: { Entry })
+local function fillTeam(rows: { Frame }, list: { Entry })
 	table.sort(list, byPlace)
-	for i = 1, ROWS_PER_TEAM do
-		local row = content:FindFirstChild("LB" .. i) :: Frame?
-		if row then
-			if list[i] then
-				fillRow(row, list[i])
-			else
-				row.Visible = false
-			end
+	for i, row in rows do
+		if list[i] then
+			fillRow(row, list[i])
+		else
+			row.Visible = false
 		end
 	end
 end
@@ -286,9 +281,9 @@ local function populate(matchId: string)
 	end
 
 	setText(board.localTitle, "Title", if teamed then "YOUR TEAM" else "SCOREBOARD")
-	fillTeam(board.localContent, left)
-	if teamed and right and board.enemyContent then
-		fillTeam(board.enemyContent, right)
+	fillTeam(board.localRows, left)
+	if teamed and right and board.enemyRows then
+		fillTeam(board.enemyRows, right)
 	end
 
 	-- Show only the chosen board.
@@ -357,20 +352,50 @@ end
 -- "Scoreboard"), it hangs this thread for the whole session with nothing in the log but an infinite-yield
 -- warning, and the board is never cached. A board that isn't authored the way we expect is a warning
 -- and a nil, not a stall.
+-- The art authors as many rows as it feels like -- one on the team board, five identically named `LB1`s
+-- on the solo one -- so the seats are normalised here instead of looked up by name. Named LB1..LB5
+-- because the column's UIListLayout sorts by Name.
+local function buildRows(content: Frame?): { Frame }?
+	if not content then
+		return nil
+	end
+	local authored: { Frame } = {}
+	for _, c in content:GetChildren() do
+		if c:IsA("Frame") and c:FindFirstChild("Base") then
+			table.insert(authored, c)
+		end
+	end
+	if #authored == 0 then
+		return nil
+	end
+	local rows: { Frame } = {}
+	for i = 1, ROWS_PER_TEAM do
+		local row = authored[i] or authored[1]:Clone()
+		row.Name = "LB" .. i
+		row.Parent = content
+		rows[i] = row
+	end
+	for i = ROWS_PER_TEAM + 1, #authored do
+		authored[i]:Destroy()
+	end
+	return rows
+end
+
 local function cacheBoard(g: GuiObject): Board?
 	local main = g:FindFirstChild("Main")
 	local content = if main then main:FindFirstChild("ContentLocalTeam") else nil
 	local header = if main then main:FindFirstChild("LocalTeamHeader") else nil
 	local title = if header then header:FindFirstChild("Title") else nil
-	if not (main and content and title) then
-		warn(`[ScoreboardController] {g:GetFullName()} is not a board (Main/ContentLocalTeam/LocalTeamHeader.Title); ignored`)
+	local rows = buildRows(content :: Frame?)
+	if not (main and rows and title) then
+		warn(`[ScoreboardController] {g:GetFullName()} is not a board (Main/ContentLocalTeam rows/LocalTeamHeader.Title); ignored`)
 		return nil
 	end
 	return {
 		gui = g,
-		localContent = content :: Frame,
+		localRows = rows,
 		localTitle = title,
-		enemyContent = main:FindFirstChild("ContentEnemyTeam") :: Frame?,
+		enemyRows = buildRows(main:FindFirstChild("ContentEnemyTeam") :: Frame?),
 	}
 end
 

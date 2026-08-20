@@ -5,11 +5,12 @@
 	Claim to be walked through joining the group and liking the game, once, for 50 Volts and two Basic
 	Skin Wheels.
 
-	Every decision belongs to SocialRewardService -- this presses, opens the group page when told to, and
-	toasts whatever came back. The "Error!" beat is a real server answer rather than a client-side
+	Every decision belongs to SocialRewardService -- this presses, raises Roblox's join sheet when told
+	to, and toasts whatever came back. The "Error!" beat is a real server answer rather than a client-side
 	counter, so it survives a rejoin and cannot be skipped by pressing twice quickly.
 ]]
 
+local GroupService = game:GetService("GroupService")
 local GuiService = game:GetService("GuiService")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -37,6 +38,8 @@ local GUI_NAME = "LikeRewards"
 local TV_NAME = "TvRewards"
 local SCREEN_NAME = "Screen"
 local BIND_TRIES = 30
+-- Cadence after the fast tries run out; the board is cosmetic, so a slow heartbeat is plenty.
+local RETRY_SLOW = 10
 
 local CLAIM_LABEL = "Claim"
 local CLAIMED_LABEL = "Claimed"
@@ -101,6 +104,60 @@ local function claimedLine(result: any): string
 		else NoticeConfig.Text.RewardClaimed
 end
 
+local press: () -> ()
+
+-- Membership the server cannot see YET: Player:IsInGroup answers from a cache that outlives the join
+-- by up to a minute, so the presses that follow the sheet are spaced out and capped rather than
+-- reopening a sheet that would only answer AlreadyMember again.
+local SYNC_GAP = 3
+local SYNC_TRIES = 4
+local joinConfirmed = false
+local syncTries = 0
+
+local function retrySync()
+	syncTries += 1
+	if syncTries > SYNC_TRIES then
+		Notice.fail(NoticeConfig.Text.GroupSyncing, { icon = IconConfig.HOURGLASS })
+		return
+	end
+	task.wait(SYNC_GAP)
+	lastState = ""
+	press()
+end
+
+-- Roblox's own join sheet, in front of the game. The browser hop this replaces took a phone out of the
+-- app to a login page most players never came back from, and it told us nothing -- the sheet answers
+-- with the membership status, so the press that carries on the flow is ours to make rather than theirs
+-- to remember.
+local function joinFlow()
+	local ok, status = pcall(function()
+		return GroupService:PromptJoinAsync(Config.GroupId)
+	end)
+
+	if not ok then
+		Notice.fail(NoticeConfig.Text.JoinGroup, { icon = IconConfig.GIFT })
+		-- No sheet on this client, and the only thing left to point at is the page itself.
+		pcall(function()
+			GuiService:OpenBrowserWindow(Config.groupUrl())
+		end)
+		return
+	end
+
+	if status == Enum.GroupMembershipStatus.Joined or status == Enum.GroupMembershipStatus.AlreadyMember then
+		joinConfirmed = true
+		-- Clears the server's press cooldown, which an instant AlreadyMember would otherwise land inside.
+		task.wait(Config.RateSeconds)
+		lastState = ""
+		press()
+	elseif status == Enum.GroupMembershipStatus.JoinRequestPending then
+		UiSound.play(UiSound.TICK, 0.3)
+		Notice.ok(NoticeConfig.Text.GroupRequestSent, { icon = IconConfig.GIFT })
+	else
+		UiSound.play(UiSound.DENIED, 0.35)
+		Notice.fail(NoticeConfig.Text.JoinGroup, { icon = IconConfig.GIFT })
+	end
+end
+
 local function answer(result: any)
 	if result.ok then
 		UiSound.play(UiSound.REWARD, 0.6)
@@ -119,15 +176,17 @@ local function answer(result: any)
 		return
 	end
 
-	UiSound.play(UiSound.DENIED, 0.35)
 	if result.state == Config.State.Group then
-		Notice.fail(NoticeConfig.Text.JoinGroup, { icon = IconConfig.GIFT })
-		-- Not every platform has the in-experience browser, and there is nothing to fall back to: the
-		-- toast above already said what to do.
-		pcall(function()
-			GuiService:OpenBrowserWindow(Config.groupUrl())
-		end)
-	elseif result.state == Config.State.Like then
+		if joinConfirmed then
+			retrySync()
+		else
+			joinFlow()
+		end
+		return
+	end
+
+	UiSound.play(UiSound.DENIED, 0.35)
+	if result.state == Config.State.Like then
 		Notice.fail(NoticeConfig.Text.LikeFirst, { icon = IconConfig.GIFT })
 	elseif result.state == Config.State.Claimed then
 		Notice.fail(NoticeConfig.Text.AlreadyClaimed, { icon = IconConfig.GIFT })
@@ -136,7 +195,7 @@ local function answer(result: any)
 	end
 end
 
-local function press()
+function press()
 	if done or busy or WorldPanelInput.blocked() then
 		return
 	end
@@ -213,7 +272,10 @@ local function wireGui(gui: SurfaceGui): boolean
 	end
 	claim, label = button, text
 	UIAnim.bindButton(button, { target = button, hover = HOVER, press = PRESS })
-	button.Activated:Connect(press)
+	button.Activated:Connect(function()
+		syncTries = 0
+		press()
+	end)
 	PlayerData.onSocialRewardChanged(paint)
 	wired = true
 	return true
@@ -224,7 +286,8 @@ end
 -- one until they are pointed at this one.
 local function watch()
 	task.spawn(function()
-		for _ = 1, BIND_TRIES do
+		local tries = 0
+		while true do
 			local pg = player:FindFirstChildOfClass("PlayerGui")
 			local found = pg and pg:FindFirstChild(GUI_NAME, true)
 			local gui = if found and found:IsA("SurfaceGui") then found :: SurfaceGui else nil
@@ -245,7 +308,16 @@ local function watch()
 				end)
 				return
 			end
-			task.wait(1)
+			tries += 1
+			-- The tries run fast for the first half minute, when a player arriving into the lobby is most
+			-- likely to be near the TV, and then slowly FOREVER. Bounded, this gave up after 30s -- and
+			-- someone who joined straight into a match or the tutorial is nowhere near the screen for far
+			-- longer than that, so the board was dead for the rest of their session. The re-arm below only
+			-- covers a screen we already bound once; this covers never having seen it.
+			if tries >= BIND_TRIES and not Workspace:FindFirstChild("Lobby") then
+				return -- no lobby in this place, so there is no TV coming
+			end
+			task.wait(if tries < BIND_TRIES then 1 else RETRY_SLOW)
 		end
 	end)
 end

@@ -77,7 +77,7 @@ local function scrubCollision(inst: Instance)
 end
 
 -- Hidden entirely: nothing reads their look in play.
-local HIDDEN_MARKERS = { "KillPlane", "Checkpoints", "Showcase", "RoadNodes" }
+local HIDDEN_MARKERS = { "KillPlane", "KillVolumes", "Checkpoints", "Showcase", "RoadNodes" }
 -- Collision-only: an anchored CanCollide pad lands in the Track group (see classifyTrackPart) and
 -- becomes a wall on the grid / finish line, but their authored look can be real track art, so it
 -- stays. Lap + progress detection is position-based, never .Touched.
@@ -144,7 +144,7 @@ end
 
 -- Shift every part of an anchored map clone by `offset` (maps are baked + anchored, so moving
 -- each part by the same vector preserves all relative geometry — markers, decor, spawns ride along).
-local function translate(root: Instance, offset: Vector3)
+function MapInstance.translate(root: Instance, offset: Vector3)
 	if offset.Magnitude < 1e-3 then
 		return
 	end
@@ -203,7 +203,7 @@ end
 function MapInstance.new(template: Instance, parent: Instance, mapName: string, offset: Vector3?, layerId: string?): Handle?
 	local off = offset or Vector3.zero
 	local clone = template:Clone()
-	translate(clone, off)
+	MapInstance.translate(clone, off)
 	if layerId and layerId ~= "" then
 		clone:SetAttribute(MatchLayer.KART_ATTR, layerId)
 	end

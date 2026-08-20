@@ -43,8 +43,12 @@ type Lamp = {
 	settled: boolean,
 }
 
-local lamps: { [Instance]: Lamp } = {}
-local pending: { [Instance]: boolean } = {}
+-- Weak keyed, because these fixtures stream out and back in for the whole session and a bind ledger
+-- must not be what keeps a dead model alive. It does the real work for `pending`, whose value is a
+-- bare boolean; `lamps` is reclaimed by unbind below, since a Lamp holds its parts and a part holds
+-- its parent chain — the weak key there is a net under that, not a substitute for it.
+local lamps: { [Instance]: Lamp } = setmetatable({}, { __mode = "k" }) :: any
+local pending: { [Instance]: boolean } = setmetatable({}, { __mode = "k" }) :: any
 local wantRunning = false
 local stepConn: RBXScriptConnection? = nil
 
@@ -223,8 +227,20 @@ function bind(inst: Instance)
 			settled = if n >= MIN_PARTS and n == last then settled + 1 else 0
 			last = n
 			if settled < SETTLE_POLLS and os.clock() > deadline then
+				-- NOT A FAULT, and no longer warned. Under Legacy model streaming a Model container
+				-- replicates at join with NONE of its parts, so every fixture is a hollow shell until
+				-- the player goes near it — and these sit by the spawn, which someone who joined
+				-- straight into the garage or a match may not see for minutes. The old give-up called
+				-- that a broken fixture and then never looked again, so it stayed unanimated for the
+				-- session. Stand down and re-arm on the parts actually arriving.
 				pending[model] = nil
-				warn("[SpotlightWatcher] " .. model:GetFullName() .. " never streamed a whole fixture; not animating it")
+				local conn: RBXScriptConnection
+				conn = model.DescendantAdded:Connect(function(d)
+					if d:IsA("BasePart") then
+						conn:Disconnect()
+						bind(model)
+					end
+				end)
 				return
 			end
 			task.wait(POLL)
@@ -253,6 +269,11 @@ function bind(inst: Instance)
 end
 
 local function unbind(inst: Instance)
+	-- Cleared FIRST and unconditionally. A fixture that streams out while still settling has no lamp
+	-- yet, so the early return below skipped it and left `pending` set forever — bind() then refused
+	-- the model on every trip back in, and a lamp the player walked away from once never animated
+	-- again for the rest of the session.
+	pending[inst] = nil
 	local lamp = lamps[inst]
 	if not lamp then
 		return

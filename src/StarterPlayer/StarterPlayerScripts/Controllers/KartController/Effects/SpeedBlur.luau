@@ -23,8 +23,8 @@ local Types = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Ka
 local SpeedBlur = {}
 
 local player = Players.LocalPlayer
--- Opt-OUT: an unstamped attribute means on, which is how the panel spells "never touched" and how
--- Haptics reads its own row. Only an explicit false switches it off.
+-- Opt-IN: an unstamped attribute means off, so the effect only runs for a player who went and asked
+-- for it. Note this is the opposite sense to Haptics and the other Video rows.
 local SETTING = "Setting_SpeedBlur"
 
 -- Studs/s, and the speedometer prints studs/s as km/h 1:1 -- so these ARE the numbers on the HUD.
@@ -73,7 +73,7 @@ function SpeedBlur.attach(kartModel: Model, state: Types.KartState): Handle
 			return
 		end
 		local speed = math.abs(state.velocity or 0)
-		local target = if player:GetAttribute(SETTING) == false
+		local target = if player:GetAttribute(SETTING) ~= true
 			then 0
 			else math.clamp((speed - SPEED_START) / (SPEED_FULL - SPEED_START), 0, 1)
 		amount += (target - amount) * (1 - math.exp(-dt / TAU))

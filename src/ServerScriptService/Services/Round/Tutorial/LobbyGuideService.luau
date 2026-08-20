@@ -44,6 +44,7 @@ local ATTR = LobbyGuideConfig.ATTR
 local PROFILE_KEY = "Tutorial"
 local PROFILE_FIELD = "Guide"
 local TRIES_FIELD = "GuideTries"
+local TOPPED_FIELD = "GuideToppedUp"
 local DONE = "done"
 local POLL = 1
 -- Told to the client so it can say WHY the server refused something (the training pad and the queue
@@ -80,6 +81,8 @@ type Guide = {
 	-- in when TutorialService.complete hands over here is not read as the beat's own answer.
 	originMatchId: string?,
 	stop: boolean,
+	autoQueueAt: number?,
+	autoQueueRetry: number?,
 }
 local guides: { [Player]: Guide } = {}
 -- Given up for THIS session only (see `defer`). Session-local rather than a profile field because
@@ -167,13 +170,15 @@ local function reportAnswered(guide: Guide)
 	end
 end
 
--- "Go buy it" has to be advice they can take. One top-up per session, and only on the beat that
--- needs it: a player who spends their way back under the floor is not handed it twice.
+-- "Go buy it" has to be advice they can take. ONCE PER PROFILE, not once per session: the guide is
+-- re-offered on the next join (up to MaxSessions), so a session-scoped flag paid a player who took the
+-- top-up, spent it on the wheel the same shelf sells, and rejoined -- three times over.
 local function ensureVolts(guide: Guide)
-	if guide.toppedUp then
+	if guide.toppedUp or profile(guide.player, TOPPED_FIELD) == true then
 		return
 	end
 	guide.toppedUp = true
+	setProfile(guide.player, TOPPED_FIELD, true)
 	local volts = tonumber(DataService:Get(guide.player, "Coins")) or 0
 	local short = LobbyGuideConfig.MinVolts - volts
 	if short <= 0 then
@@ -237,6 +242,24 @@ local function tick(guide: Guide)
 		return
 	end
 
+	-- THE ROUND FINDS THEM (LobbyGuideConfig.AutoQueue): no arrow, no button lesson -- once the
+	-- merchant beat is answered the server queues the player itself. The beat still answers the same
+	-- way (`satisfied` sees the ticket), so a formed match walks the guide to finish exactly as a
+	-- press would have. Enqueue is retried on a throttle rather than trusted: a refusal (a duel
+	-- prompt up, a queue the player just left) costs one quiet retry, never a stuck guide.
+	if (step.id :: string) == "queue" and LobbyGuideConfig.AutoQueue then
+		player:SetAttribute(ATTR, nil)
+		local now = os.clock()
+		if not guide.autoQueueAt then
+			guide.autoQueueAt = now + LobbyGuideConfig.AutoQueueDelay
+		end
+		if now >= (guide.autoQueueAt :: number) and now >= (guide.autoQueueRetry or 0) then
+			guide.autoQueueRetry = now + 5
+			Import("MatchmakingService").EnqueueGroup({ player }, LobbyGuideConfig.QueueMode)
+		end
+		return
+	end
+
 	player:SetAttribute(ATTR, step.id)
 end
 
@@ -272,8 +295,20 @@ function LobbyGuideService.start(player: Player, force: boolean?)
 		return
 	end
 	task.spawn(function()
-		if not waitForProfile(player) then
-			return
+		-- KEPT WAITING, not given up on. This was a single 20s window, and missing it ended the guide for
+		-- that player's whole session: `start` is called once on PlayerAdded, nothing calls it again, and
+		-- the tries counter is only spent further down — so a profile that arrived at 21 seconds read
+		-- afterwards as "guide never ran", with no record of why. On a busy server a slow profile load is
+		-- exactly the thing that runs long. The player leaving is the only exit (waitForProfile returns
+		-- false the moment `player.Parent` goes nil), so this cannot spin on nobody.
+		local waited = 0
+		while not waitForProfile(player) do
+			if not player.Parent then
+				return
+			end
+			waited += PROFILE_WAIT
+			warn(string.format("[LobbyGuide] %s profile still not loaded after %ds; the beats are waiting",
+				player.Name, waited))
 		end
 		-- The guide is the tutorial's tail, so it needs the tutorial to have happened. `force` is the
 		-- admin command replaying it.
@@ -452,7 +487,7 @@ function LobbyGuideService.refuse(player: Player, what: string)
 end
 
 export type Stage = { name: string, stage: string, owns: boolean, races: number, matchmade: number,
-	volts: number, lesson: string?, lessonShort: string?, racing: boolean }
+	volts: number, lesson: string?, lessonShort: string?, racing: boolean, session: string }
 
 -- Where onboarding thinks this player is: profile first, live guide on top. Answers for a player who
 -- never started a guide as well as one stood mid-beat, which is what makes it a roster row rather
@@ -496,15 +531,20 @@ function LobbyGuideService.stageOf(player: Player): Stage
 			elseif coached.done then string.format("done %d/%d", coached.taught, coached.of)
 			else string.format("lesson %d/%d %s", coached.lesson, coached.of, coached.ability or ""),
 		racing = MatchLayer.isMatch(player:GetAttribute(MatchLayer.KART_ATTR)),
+		-- HOW THE SESSION IS GOING, next to where onboarding has them. "Left at the shelf" means one
+		-- thing from someone who has been here twenty minutes and another from someone whose client
+		-- took half a minute to load and then saw two races -- and answering that used to mean reading
+		-- the WatchDog lines and this roster side by side.
+		session = Import("WatchDog").sessionLine(player),
 	}
 end
 
 function LobbyGuideService.summaryOf(player: Player): string
 	local row = LobbyGuideService.stageOf(player)
-	return string.format("%s — %s%s | %s %s | races %d (matchmade %d) | %d Volts", row.name, row.stage,
-		if row.lesson then " | " .. row.lesson else "",
+	return string.format("%s — %s%s | %s %s | races %d (matchmade %d) | %d Volts | %s", row.name,
+		row.stage, if row.lesson then " | " .. row.lesson else "",
 		LobbyGuideConfig.ShopItem, if row.owns then "owned" else "NOT owned", row.races, row.matchmade,
-		row.volts)
+		row.volts, row.session)
 end
 
 function LobbyGuideService.roster(): { string }

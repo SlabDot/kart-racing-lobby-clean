@@ -120,8 +120,28 @@ local function afterIntro(warm: () -> ())
 end
 afterIntro(AssetPreload.warm)
 -- The authored beats (countdown, result panels) wait on their own screens landing, so they are a
--- separate thread rather than a step inside warm() — which the join screen holds on.
+-- separate thread rather than a step inside warm().
 afterIntro(AssetPreload.warmAuthored)
+-- The kart we will actually race in, warmed while we are still in the lobby: its meshes otherwise
+-- only start downloading when the grid spawns it, which is the one moment they cannot be late.
+afterIntro(function()
+	local DataController = require(script.Parent.Controllers:WaitForChild("DataController"))
+	local function warmEquipped()
+		local kartId = DataController:Get("EquippedKart")
+		if typeof(kartId) ~= "string" or kartId == "" then
+			return
+		end
+		local modelSkins = DataController:Get("EquippedKartModelSkins")
+		local modelName = if typeof(modelSkins) == "table" then modelSkins[kartId] else nil
+		AssetPreload.warmKart(kartId, if typeof(modelName) == "string" and #modelName > 0 then modelName else nil)
+	end
+	DataController:OnReady(function()
+		warmEquipped()
+		DataController:OnChange("EquippedKart", warmEquipped)
+		DataController:OnChange("EquippedKartModelSkins", warmEquipped)
+	end)
+end)
+AssetPreload.watchKarts()
 
 ModuleLoader.Start(script.Parent.Controllers)
 

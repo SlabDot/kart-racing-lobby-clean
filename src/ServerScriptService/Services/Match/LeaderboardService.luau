@@ -43,12 +43,20 @@ local WHITE = Color3.fromRGB(245, 247, 255)
 type StatState = {
 	tab: number,
 	loading: boolean,
+	-- Bumped when a fetch replaces a stat's rows. The rotation re-sends the same hundred rows every
+	-- six seconds while the fetch behind them only moves once a minute, so this is how the client
+	-- knows the tab changed but its contents did not, and can skip the row pass entirely.
+	rev: number,
 	rows: { { userId: number, display: string, user: string, text: string } },
 }
 
 local stores: { [string]: OrderedDataStore } = {}
+-- Read and write are the same store everywhere but Studio; see Init.
+local writeStores: { [string]: OrderedDataStore } = {}
 local nameCache: { [number]: { display: string, user: string } } = {}
 local cachedRows: { [string]: { { userId: number, value: number } } } = {}
+local rowsRev: { [string]: number } = {}
+local revSeq = 0
 local statBoard = false -- this place has the stat board model (a match server has none)
 local statState: StatState? = nil
 local duelsHolder: Frame? = nil
@@ -238,7 +246,12 @@ local function buildState(loading: boolean): StatState
 			})
 		end
 	end
-	return { tab = currentTab, loading = loading, rows = rows }
+	return {
+		tab = currentTab,
+		loading = loading,
+		rev = if loading then 0 else rowsRev[board.stat] or 0,
+		rows = rows,
+	}
 end
 
 -- Lobby-side only. The board is a prop in the hub: a racer cannot see it, and on a busy server that
@@ -328,7 +341,7 @@ end
 
 -- MATCHES (live instanced races) --------------------------------------------
 
-type MatchSnap = { id: string, players: { number }, bots: number, phase: string? }
+type MatchSnap = { id: string, players: { number }, bots: number, phase: string?, endsAt: number?, overtime: boolean }
 
 -- One entry per live match scene (real M* matches + debug SIM* ones): id, the connected players'
 -- user ids, the AI-racer count, and (for real matches) the current phase from MatchManager.
@@ -378,7 +391,17 @@ local function matchesSnapshot(): { MatchSnap }
 			if #players == 0 and bots == 0 then
 				continue
 			end
-			table.insert(out, { id = scene.Name, players = players, bots = bots, phase = phaseById[scene.Name] })
+			-- The scene carries the phase and the race deadline for anyone the match is streamed to
+			-- (Match.setPhase stamps them), so a panel does not need MatchManager to say when a race ends.
+			local endsAt = scene:GetAttribute("RaceEndsAt")
+			table.insert(out, {
+				id = scene.Name,
+				players = players,
+				bots = bots,
+				phase = phaseById[scene.Name] or scene:GetAttribute("Phase"),
+				endsAt = if typeof(endsAt) == "number" then endsAt :: number else nil,
+				overtime = scene:GetAttribute("Overtime") == true,
+			})
 		end
 	end
 	table.sort(out, function(a, b)
@@ -389,7 +412,7 @@ end
 
 type MatchesRefs = {
 	layout: "Board" | "Slots",
-	rows: Frame,
+	rows: GuiObject,
 	rowTemplate: Frame,
 	header: TextLabel?,
 	count: TextLabel?,
@@ -416,6 +439,38 @@ local function refsFromHolder(holder: Instance?): MatchesRefs?
 	}
 end
 
+-- The authored DisplayHolder is a plain Frame, so a sixth live match simply spilled off the bottom of
+-- the panel with no way to reach it. Rows go into a scroller built once inside it instead; the
+-- authored art keeps its own layout and its template slot. Named `Rows` because that is what the
+-- client binder looks for.
+local SCROLLER_NAME = "Rows"
+
+local function scrollerFor(holder: Instance): ScrollingFrame
+	local existing = holder:FindFirstChild(SCROLLER_NAME)
+	if existing and existing:IsA("ScrollingFrame") then
+		return existing
+	end
+	local sf = Instance.new("ScrollingFrame")
+	sf.Name = SCROLLER_NAME
+	sf.Size = UDim2.fromScale(1, 1)
+	sf.BackgroundTransparency = 1
+	sf.BorderSizePixel = 0
+	sf.ClipsDescendants = true
+	sf.ScrollingDirection = Enum.ScrollingDirection.Y
+	sf.AutomaticCanvasSize = Enum.AutomaticSize.Y
+	sf.CanvasSize = UDim2.new()
+	sf.ScrollBarThickness = 6
+	sf.ScrollBarImageTransparency = 0.35
+	sf.Active = true -- a world SurfaceGui only scrolls a frame that takes input
+	local layout = holder:FindFirstChildOfClass("UIListLayout")
+	if layout then
+		local copy = layout:Clone()
+		copy.Parent = sf
+	end
+	sf.Parent = holder
+	return sf
+end
+
 -- The authored Spectate panel art: a DisplayHolder list whose single UserSlot is the row template.
 -- No header, live count or empty state — the slot list is the whole design.
 local function refsFromDisplayHolder(holder: Instance?): MatchesRefs?
@@ -424,7 +479,7 @@ local function refsFromDisplayHolder(holder: Instance?): MatchesRefs?
 		return nil
 	end
 	slot.Visible = false
-	return { layout = "Slots", rows = holder :: Frame, rowTemplate = slot }
+	return { layout = "Slots", rows = scrollerFor(holder), rowTemplate = slot }
 end
 
 -- Every AUTHORED SurfaceGui (designed in Studio, visible in edit) that renders the live-match list:
@@ -473,24 +528,59 @@ local function phaseColor(phase: string?): Color3
 	return Color3.fromRGB(90, 100, 130)
 end
 
+local ROW_PREFIX = "Row_"
+
 -- The client spectate-binder (MatchesBoardController) reads this attribute to know which match a
 -- click landed on, so every painted row carries it whatever the layout.
-local function newRow(refs: MatchesRefs, id: string, order: number): Frame
+local function newRow(refs: MatchesRefs, id: string): Frame
 	local row = refs.rowTemplate:Clone()
-	row.Name = "Row_" .. id
-	row.LayoutOrder = order
+	row.Name = ROW_PREFIX .. id
 	row.Visible = true
 	row:SetAttribute("MatchId", id)
+	row.Parent = refs.rows
 	return row
 end
 
-local function buildBoardRow(refs: MatchesRefs, m: MatchSnap, order: number)
-	local row = newRow(refs, m.id, order)
-
-	local idL = row:FindFirstChild("MatchId") :: TextLabel?
-	if idL then
-		idL.Text = m.id
+-- What a row's clock says. A running race stamps its deadline on the row and the CLIENT ticks it
+-- down from there (MatchesBoardController), so the panel counts in real time without the server
+-- repainting a label every second; this is the text it starts from, and the whole text for a match
+-- that has no clock to show.
+local function phaseText(m: MatchSnap): string
+	local p = string.lower(m.phase or "")
+	if m.overtime then
+		return "OT"
+	elseif p:find("count") then
+		return "GO!"
+	elseif p:find("load") or p:find("vote") or p:find("select") then
+		return "SOON"
+	elseif p:find("post") or p:find("inter") then
+		return "OVER"
 	end
+	return "LIVE"
+end
+
+local function clockText(endsAt: number): string
+	local left = math.max(0, math.floor(endsAt - workspace:GetServerTimeNow() + 0.5))
+	return string.format("%d:%02d", left // 60, left % 60)
+end
+
+-- The match id ("M30") is a server-side handle, not something a player can act on; what they want off
+-- a panel is how much of the race is left.
+local function timeText(m: MatchSnap): string
+	return if m.endsAt then clockText(m.endsAt) else phaseText(m)
+end
+
+local function setClock(row: Frame, label: TextLabel?, m: MatchSnap)
+	row:SetAttribute("RaceEndsAt", m.endsAt)
+	if not label then
+		return
+	end
+	label.Text = timeText(m)
+	label.TextScaled = true -- "M3" fitted at a fixed size; "12:04" does not
+end
+
+local function fillBoardRow(row: Frame, m: MatchSnap)
+	setClock(row, row:FindFirstChild("MatchId") :: TextLabel?, m)
 	local names: { string } = {}
 	for _, uid in m.players do
 		table.insert(names, infoFor(uid).display)
@@ -517,7 +607,6 @@ local function buildBoardRow(refs: MatchesRefs, m: MatchSnap, order: number)
 	if bar then
 		bar.BackgroundColor3 = color
 	end
-	row.Parent = refs.rows
 end
 
 local SLOT_NAMES_PER_LINE = 2
@@ -541,9 +630,8 @@ local function slotPlayersText(m: MatchSnap): string
 	return table.concat(lines, ",<br/>")
 end
 
-local function buildSlotRow(refs: MatchesRefs, m: MatchSnap, order: number)
-	local row = newRow(refs, m.id, order)
-	setStacked(row, "Round", m.id)
+local function fillSlotRow(row: Frame, m: MatchSnap)
+	setClock(row, row:FindFirstChild("Round", true) :: TextLabel?, m)
 	setStacked(row, "Players", slotPlayersText(m))
 
 	-- The art has no phase pill, so the slot's divider carries the phase colour instead. The divider is
@@ -559,14 +647,18 @@ local function buildSlotRow(refs: MatchesRefs, m: MatchSnap, order: number)
 			line.BackgroundColor3 = color
 		end
 	end
-	row.Parent = refs.rows
 end
 
 -- The authored art has no Empty state, and a panel with nothing painted on it reads as broken rather
 -- than idle. Borrow a slot for the message; no MatchId, so a click falls through to the browse list.
+local EMPTY_ROW = ROW_PREFIX .. "Empty"
+
 local function buildEmptySlot(refs: MatchesRefs)
+	if refs.rows:FindFirstChild(EMPTY_ROW) then
+		return
+	end
 	local row = refs.rowTemplate:Clone()
-	row.Name = "Row_Empty"
+	row.Name = EMPTY_ROW
 	row.Visible = true
 	setStacked(row, "Round", "") -- a dash here reads as a match with no name, not as an idle panel
 	setStacked(row, "Players", "No matches running<br/>queue up to start one!")
@@ -580,11 +672,30 @@ end
 -- nil (not "") so the first paint always runs — clearing the edit-time sample rows.
 local lastMatchesSig: string? = nil
 
+-- Rows are POOLED: a match that was already on the panel keeps its row (and with it the client's hit
+-- target, its hover pose and any press in flight), and only the text inside it changes. The previous
+-- pass destroyed and re-cloned every row on each repaint, which killed the buttons under the player's
+-- cursor and made a panel someone was reading flicker.
 local function paintMatches(refs: MatchesRefs, snapshot: { MatchSnap })
-	-- Slots layout keeps its template inside the list it paints into, so never destroy it.
+	local live: { [string]: boolean } = {}
+	for i, m in snapshot do
+		live[m.id] = true
+		local existing = refs.rows:FindFirstChild(ROW_PREFIX .. m.id)
+		local row = if existing and existing:IsA("Frame") then existing else newRow(refs, m.id)
+		row.LayoutOrder = i
+		if refs.layout == "Slots" then
+			fillSlotRow(row, m)
+		else
+			fillBoardRow(row, m)
+		end
+	end
+	-- Anything left: a match that ended, plus the authored sample rows on the first paint. The Slots
+	-- template lives outside the scroller, so it is never in reach here.
 	for _, c in refs.rows:GetChildren() do
-		if c:IsA("Frame") and c ~= refs.rowTemplate then
-			c:Destroy()
+		if c:IsA("Frame") and c ~= refs.rowTemplate and not live[string.sub(c.Name, #ROW_PREFIX + 1)] then
+			if not (c.Name == EMPTY_ROW and #snapshot == 0) then
+				c:Destroy()
+			end
 		end
 	end
 	if refs.empty then
@@ -593,17 +704,8 @@ local function paintMatches(refs: MatchesRefs, snapshot: { MatchSnap })
 	if refs.count then
 		refs.count.Text = string.format("%d LIVE", #snapshot)
 	end
-	if refs.layout == "Slots" then
-		if #snapshot == 0 then
-			buildEmptySlot(refs)
-		end
-		for i, m in snapshot do
-			buildSlotRow(refs, m, i)
-		end
-	else
-		for i, m in snapshot do
-			buildBoardRow(refs, m, i)
-		end
+	if refs.layout == "Slots" and #snapshot == 0 then
+		buildEmptySlot(refs)
 	end
 end
 
@@ -615,7 +717,10 @@ local function renderMatchesBoard(snapshot: { MatchSnap })
 	-- rebuilt under the player's cursor every tick.
 	local parts = {}
 	for _, m in snapshot do
-		table.insert(parts, m.id .. "|" .. (m.phase or "") .. "|" .. table.concat(m.players, ",") .. "|" .. m.bots)
+		table.insert(
+			parts,
+			string.format("%s|%s|%s|%d|%d", m.id, m.phase or "", table.concat(m.players, ","), m.bots, math.floor(m.endsAt or 0))
+		)
 	end
 	local sig = table.concat(parts, ";")
 	if sig == lastMatchesSig then
@@ -635,7 +740,7 @@ end
 local lastWritten: { [number]: { [string]: number } } = {}
 
 local function writeValue(board, key: string, value: number): boolean
-	local store = stores[board.store]
+	local store = writeStores[board.store]
 	if not store then
 		return false
 	end
@@ -707,6 +812,8 @@ local function fetchAll()
 				end
 			end
 			cachedRows[board.stat] = rows
+			revSeq += 1
+			rowsRev[board.stat] = revSeq
 			local ids: { number } = {}
 			for _, r in rows do
 				table.insert(ids, r.userId)
@@ -733,15 +840,21 @@ local function duelsSnapshot(): { [string]: any }
 end
 
 function LeaderboardService:Init()
-	-- DataService already keeps Studio on its own profile store ("Test"), so a playtest ranks a fresh
-	-- test profile. Pointed at the live stores that overwrote real accounts with test numbers -- the
-	-- stray userId -1 sitting on the Level board came in that way.
+	-- Studio READS the live boards, so a playtest shows the board every player sees rather than the
+	-- two or three test profiles a playtest has ever ranked. It WRITES to a copy: DataService already
+	-- keeps Studio on its own profile store ("Test"), so those numbers belong to a fresh test profile
+	-- and have no business on a real account -- the stray userId -1 that sat on the Level board came
+	-- in exactly that way. Live is one store doing both.
 	local suffix = if RunService:IsStudio() then "_studio" else ""
-	for _, board in Config.Boards do
+	local function open(name: string): OrderedDataStore?
 		local ok, store = pcall(function()
-			return DataStoreService:GetOrderedDataStore(board.store .. suffix)
+			return DataStoreService:GetOrderedDataStore(name)
 		end)
-		stores[board.store] = if ok then store else nil
+		return if ok then store else nil
+	end
+	for _, board in Config.Boards do
+		stores[board.store] = open(board.store)
+		writeStores[board.store] = if suffix == "" then stores[board.store] else open(board.store .. suffix)
 	end
 	-- The board MODEL is the only thing left to look for: the art moved to StarterGui, so its presence
 	-- says nothing about whether this place has a board to feed.

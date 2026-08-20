@@ -32,6 +32,7 @@ local Import = require(script:FindFirstAncestor("Services").Import)
 local MapService = Import("MapService")
 local GridCamera = Import("GridCamera")
 local KartProgress = Import("KartProgress")
+local WatchDog = Import("WatchDog")
 local RaceVolts = Import("RaceVolts")
 local ItemStats = Import("ItemStatsService")
 local KartWager = Import("KartWager")
@@ -126,6 +127,7 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 	self.players = players -- the party roster (read by MatchManager:GetActiveSnapshot for the board)
 	self.bots = fillBots
 	self.phase = nil :: string?
+	self.kartUnlockWatch = nil :: RBXScriptConnection?
 	self.mapName = nil :: string? -- set to the vote winner once resolved (read by GetActiveSnapshot)
 
 	local mapHandle: any = nil -- this match's MapInstance.Handle; loaded after the vote, destroyed on teardown
@@ -307,6 +309,41 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			return false
 		end
 		return racersOnTrack() < 2
+	end
+
+	-- THE IN-RACE ABORT: not "is the grid empty" but "has it STAYED empty". A kart model is destroyed
+	-- and rebuilt on every death, fall, /unstuck and Selection kart swap, so racersOnTrack() dips for a
+	-- beat as a matter of routine -- and the racing loop used to end the race on whichever poll landed
+	-- in that dip. Everyone actually leaving is not transient and still ends it on the spot.
+	-- In seconds, since the two callers poll at different rates; long enough to outlast a death, which
+	-- waits out a whole LoadCharacter round-trip before the new kart exists.
+	local ABANDON_GRACE = 6
+	local abandonSince: number? = nil
+	local function thinFor(): number
+		return if abandonSince then os.clock() - (abandonSince :: number) else 0
+	end
+	local function abandonedForReal(): boolean
+		if #members() == 0 then
+			return true
+		end
+		if not abandoned() then
+			if abandonSince then
+				MatchLog.event(id, "grid recovered after %.1fs — %d racer(s) back on track",
+					os.clock() - (abandonSince :: number), racersOnTrack())
+				abandonSince = nil
+			end
+			return false
+		end
+		local now = os.clock()
+		if not abandonSince then
+			abandonSince = now
+			-- Logged the moment the grid THINS, not when the abort fires: by then the picture has moved
+			-- on, and "which one of them vanished" is the whole question. Bots are counted off the
+			-- driver rather than the scene, so a bot missing from the folder shows up as the mismatch.
+			MatchLog.event(id, "grid thinned — %d kart(s) on track, %d member(s), %d bot(s) alive; %ds to abort",
+				racersOnTrack(), #members(), #BotDriver.roster(id), ABANDON_GRACE)
+		end
+		return now - (abandonSince :: number) >= ABANDON_GRACE
 	end
 
 	local function layerAttr(p: Player, name: string): string
@@ -537,6 +574,21 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 				KartService:SetLockedForRound(kart, locked)
 			end
 		end
+		-- NOBODY RACES PARKED. Every spawn path stamps Parked=true, and the GO sweep above only
+		-- reaches karts that exist at that instant -- a kart (re)entering the folder mid-race (a
+		-- respawn, a retry racing the GO beat) stayed locked forever and every cast refused
+		-- "parked" for the rest of the race. One watcher for the whole match's life mops that up.
+		if not locked and not self.kartUnlockWatch then
+			self.kartUnlockWatch = folder.ChildAdded:Connect(function(kart)
+				if kart:IsA("Model") and self.phase == Enums.Phase.Racing then
+					task.defer(function()
+						if kart.Parent then
+							KartService:SetLockedForRound(kart, false)
+						end
+					end)
+				end
+			end)
+		end
 	end
 
 	-- StreamingEnabled streams around each player's character; during Selection the character is still
@@ -549,17 +601,26 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 	-- leaves the property itself nil so MatchStreaming's kart focus (which only seeds when it is nil)
 	-- still takes effect once the grid spawns.
 	local streamFocus: BasePart? = nil
+	-- Released against WHO WE GAVE IT TO, never against who is still a member. A player dropped from the
+	-- roster between the add and the release -- a rematch decline, an early abort, a teardown that
+	-- reassigns them -- would otherwise keep a focus on an arena a hundred thousand studs away for the
+	-- rest of their session, splitting their streaming budget with empty space so the lobby only ever
+	-- half-fills. Removing a focus a player no longer holds is a no-op, so this stays safe on someone
+	-- who has already been moved into the next match.
+	local focusHeldBy: { [Player]: BasePart } = {}
 	local function setStreamFocus(part: BasePart?)
-		for _, p in members() do
-			if streamFocus then
-				pcall(function()
-					p:RemoveReplicationFocus(streamFocus :: BasePart)
-				end)
-			end
-			if part then
+		for p, held in focusHeldBy do
+			pcall(function()
+				p:RemoveReplicationFocus(held)
+			end)
+			focusHeldBy[p] = nil
+		end
+		if part then
+			for _, p in members() do
 				pcall(function()
 					p:AddReplicationFocus(part)
 				end)
+				focusHeldBy[p] = part
 			end
 		end
 		streamFocus = part
@@ -988,6 +1049,11 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 
 	-- forcedTeam: sudden death / a dev-forced winner already decided it; their team takes the match
 	-- whatever the lap credit says.
+	-- Set when the race is cut short by an empty grid: a full win payout for a race that lasted
+	-- twenty seconds against nobody is the cheapest farm in the game. Volts banked DURING those
+	-- seconds (laps, bolts) still stand -- this only caps the end-of-race placement pay.
+	local EARLY_VOLTS_PER_SECOND = 5 / 60
+	local earlyPayoutCap: number? = nil
 	local function payout(results: { any }, forcedTeam: number?)
 		local winnerTeam = forcedTeam
 		if winnerTeam == nil then
@@ -1055,6 +1121,12 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			local base = if raced then math.floor(rate * mult) else 0
 			local bonus = if raced and entry.finished then math.floor((rates.finishBonus or Rewards.FinishBonus or 0) * mult) else 0
 			local coins = base + bonus
+			if earlyPayoutCap and coins > earlyPayoutCap then
+				coins = earlyPayoutCap
+				base = math.min(base, coins)
+				bonus = coins - base
+				entry.earlyEnd = true
+			end
 			entry.coins = coins
 			-- Laps, overtime and bolts already banked mid-race. Paid at the time, so it is only carried
 			-- here for the win screen's total.
@@ -1117,6 +1189,10 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 				DataService:Increment(p, { "MapPlays", self.mapName }, 1)
 			end
 
+			-- Paid out = they were still here when the race ended, which is the half of "matches played"
+			-- worth separating from "matches joined" (WatchDog's leave line prints both).
+			WatchDog.matchFinished(p)
+
 			local kartId = DataService:Get(p, "EquippedKart")
 			if type(kartId) == "string" and kartId ~= "" then
 				DataService:Increment(p, { "KartPlays", kartId }, 1)
@@ -1147,7 +1223,7 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			return false
 		end
 		dead = true
-		MatchLog.event(id, "abandoned during %s — %d player(s), %d racer(s) on track; calling it off",
+		MatchLog.warn(id, "CALLED OFF during %s — %d player(s), %d racer(s) on track",
 			where, #members(), racersOnTrack())
 		return true
 	end
@@ -1263,6 +1339,10 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 				return
 			end
 			tornDown = true
+			if self.kartUnlockWatch then
+				self.kartUnlockWatch:Disconnect()
+				self.kartUnlockWatch = nil
+			end
 			-- EVERY step is protected. Teardown is what gives the players back — their body unpinned,
 			-- their MatchId cleared, their podium ability lock dropped — and a throw in any one line
 			-- used to skip every line after it, which is how a party ended up anchored in mid-air,
@@ -1302,6 +1382,7 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 				KartService:SetFallRescueYForLayer(id, nil) -- drop this layer's per-match rescue plane
 				BotDriver.setMapFallY(id, nil)
 				KartService:SetRoadNodesForLayer(id, nil) -- drop this layer's scoped RoadNodes
+				KartService:SetKillVolumesForLayer(id, nil) -- ...and its scoped kill volumes
 			end)
 			task.wait(0.15) -- let the kart unmount settle, else the pivot below gets stomped
 			step("returnToLobby", returnToLobby)
@@ -1409,6 +1490,7 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			KartService:SetFallRescueYForLayer(id, mapHandle.getFallRescueY())
 			BotDriver.setMapFallY(id, mapHandle.getFallRescueY())
 			KartService:SetRoadNodesForLayer(id, mapHandle.gameLogic())
+			KartService:SetKillVolumesForLayer(id, mapHandle.gameLogic())
 
 			-- Camera pose + grid centre framing this arena's start grid, sent to members so the match
 			-- view swings onto the real spawn (the grid centre is also the client's stream anchor).
@@ -1683,7 +1765,8 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			end
 
 			local devEnded = false
-			local deadline = os.clock() + raceDuration
+			local raceStart = os.clock()
+			local deadline = raceStart + raceDuration
 			-- The finale: the last stretch of the clock lays Volts down the road ahead of the field, so
 			-- the closing lap is worth driving from anywhere in the order. It runs on through sudden
 			-- death and is swept when the racing stops.
@@ -1698,8 +1781,12 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 				-- common case run its full length: the last opponent quits (or was never on the grid)
 				-- and the survivor drives a solo lap for two minutes. Falling out here lands on the
 				-- normal results path, so they still get the win and the payout for what they raced.
-				if abandoned() then
-					MatchLog.event(id, "race ended early — %d racer(s) left on track", racersOnTrack())
+				if abandonedForReal() then
+					-- The breakdown is the diagnosis -- karts vs members vs bots says WHICH side
+					-- vanished, which is the question the old one-number line could not answer.
+					earlyPayoutCap = math.max(1, math.floor((os.clock() - raceStart) * EARLY_VOLTS_PER_SECOND))
+					MatchLog.event(id, "RACE ENDED EARLY after %.1fs thin — %d kart(s) on track, %d member(s), %d bot(s) alive; payout capped at %d",
+						thinFor(), racersOnTrack(), #members(), #BotDriver.roster(id), earlyPayoutCap)
 					break
 				end
 				if dev.endRace or dev.rush or dev.skip or dev.abort then
@@ -1766,7 +1853,7 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 						BotDriver.concede(id, (os.clock() - otStart) / RoundConfig.OvertimeDuration)
 					end
 					task.wait(0.1)
-					if abandoned() then
+					if abandonedForReal() then
 						break -- sudden death with one racer left is decided already
 					end
 				end

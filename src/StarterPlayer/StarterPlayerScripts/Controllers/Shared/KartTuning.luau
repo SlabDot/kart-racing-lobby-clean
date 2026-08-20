@@ -14,6 +14,7 @@ local Players = game:GetService("Players")
 
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local RoleConfig = Import("Config/RoleConfig")
+local InputMode = Import("InputMode")
 
 local KartTuning = {}
 
@@ -24,6 +25,24 @@ local ATTR_PREFIX = "Setting_"
 -- reads as "run the measured/adaptive path". A sentinel string rather than an absent option because
 -- the dropdown matches stored value against option value, and nil is how the panel spells "untouched".
 local AUTO = "auto"
+
+-- Device defaults for the Admin Mobile rows at the end of ROWS. They live HERE, not in MobileAssist,
+-- because that module already depends on this one (for the staff gate) and the panel has to paint the
+-- same value the module falls back to -- two copies of this policy would disagree the first time either
+-- was tuned.
+-- The HARDWARE, not the live input mode: one keypress on a phone flips the mode, and an assist that
+-- switches off mid-corner because you brushed a key is worse than no assist at all.
+local assisted = InputMode.isTouchDevice() or InputMode.isConsole()
+KartTuning.MobileDefaults = {
+	scheme = if assisted then "custom" else "off",
+	-- STRONG out of the box, not Full: it keeps a little authority through a full-lock thumb (floor
+	-- 0.15) without ever taking the corner off the player. Full is on the dropdown for anyone who
+	-- wants the kart held on the road outright.
+	assist = if assisted then "strong" else "off",
+	-- Touch has no drift for now -- it is being redesigned for a thumb, and a control that half works is
+	-- worse on the track than one that is not there. Console keeps its: real button, real stick.
+	drift = if InputMode.isTouchDevice() then "off" else "normal",
+}
 
 -- The netcode collapsed to ONE estimator + ONE policy constant (see RemoteKartNet), so the tab
 -- collapsed with it: the Coast Horizon and Adapt Rate rows tuned feedback loops that no longer exist,
@@ -87,6 +106,10 @@ KartTuning.ROWS = {
 	-- Kart_ClockDebug, which arms the existing ClockDebug overlay: per-kart draw lag, buffer depth and
 	-- measured trip. The readout is the point of the tab -- without it the sliders are guesswork.
 	{ kind = "toggle", inst = "ClockDebug", pref = "KartClockDebug", default = false },
+	-- Kart_StreamDebug, arming the StreamDebug overlay: how many karts the server actually sent us,
+	-- how many of those belong to a layer we do not perceive, what they cost, and an outline on the
+	-- nearest ones. ClockDebug measures the karts we are MEANT to have; this one finds the rest.
+	{ kind = "toggle", inst = "StreamDebug", pref = "KartStreamDebug", default = false },
 	-- Setting_FpsCap. Not a Kart_* knob and not applied here -- Shared/FpsCap owns the attribute and
 	-- does the limiting. It sits on this tab because this is where the staff-gated A/B knobs live, and
 	-- because what it exists to exercise (the sim's fixed-step accumulator, KartCamera's teleport and
@@ -104,10 +127,53 @@ KartTuning.ROWS = {
 		{ label = "10 FPS", value = 10 },
 	} },
 
+	-- Setting_Atmosphere, read by System/LightingController. Also not a Kart_* knob: the phone clamp
+	-- it overrides is invisible on a desktop, so the only way to judge it is to A/B the two looks on
+	-- the device that gets the clamp -- which is what this row is for.
+	{ kind = "dropdown", inst = "Atmosphere", pref = "Atmosphere", default = "auto", options = {
+		{ label = "Auto (clamped on phone)", value = "auto" },
+		{ label = "Preset — raw authored", value = "preset" },
+		{ label = "Off — no atmosphere", value = "off" },
+	} },
+
+	-- Setting_VfxOff, read by System/VfxKill. A blunt attribution tool, not a perf setting: kills
+	-- every world emitter at once so a frame-rate problem is either obviously theirs or obviously
+	-- not. PerfMode is the shippable version of this answer.
+	{ kind = "toggle", inst = "VfxOff", pref = "VfxOff", default = false },
+
 	-- NOT a netcode knob -- it rides here because this tab is the one thing in Settings already gated
 	-- on staff, and one overlay does not earn an authored tab of its own. Read by
 	-- Controllers/Tutorial/OnboardingDebug; F4 does the same thing as a hold.
 	{ kind = "toggle", inst = "OnboardingPlates", pref = "OnboardingPlates", default = false },
+
+	-- ADMIN MOBILE. The experimental touch scheme, read straight off these attributes by
+	-- Shared/MobileAssist -- no workspace knob and so no applyAll entry, the same way Atmosphere above
+	-- is the LightingController's. All three are independent: a stick can be swapped without touching
+	-- the drift, and the assist works on a keyboard too (which is how it gets read at a desk).
+	{ kind = "header", inst = "HeaderMobile" },
+	-- WHICH STICK answers the thumb. "Floating" is our authored one, grabbed anywhere in the lower-left
+	-- instead of only on the base; "Roblox" hands steering to the PlayerModule's own dynamic thumbstick.
+	{ kind = "dropdown", inst = "MobileScheme", pref = "MobileScheme", default = KartTuning.MobileDefaults.scheme, options = {
+		{ label = "Off - live pad", value = "off" },
+		{ label = "Floating stick", value = "custom" },
+		{ label = "Roblox stick", value = "roblox" },
+	} },
+	-- Steering pulled toward the map's RoadNodes line. Light only fills the lock the player left unused;
+	-- Full keeps authority even through a full-lock thumb, which is what holds a phone on the road.
+	{ kind = "dropdown", inst = "MobileAssist", pref = "MobileAssist", default = KartTuning.MobileDefaults.assist, options = {
+		{ label = "Off", value = "off" },
+		{ label = "Light", value = "light" },
+		{ label = "Strong", value = "strong" },
+		{ label = "Full", value = "full" },
+	} },
+	-- Off takes the control off the pad and puts a gas pedal in its slot. Tame keeps the drift and
+	-- softens it (half the slip angle, forgiving counter-steer); Auto lets the corner arm and release it.
+	{ kind = "dropdown", inst = "MobileDrift", pref = "MobileDrift", default = KartTuning.MobileDefaults.drift, options = {
+		{ label = "Off - gas pedal instead", value = "off" },
+		{ label = "Normal", value = "normal" },
+		{ label = "Tame + assist", value = "tame" },
+		{ label = "Auto - no button", value = "auto" },
+	} },
 }
 
 -- Any staff rank at all. Read live rather than cached: the Role attribute lands from the server after
@@ -178,6 +244,10 @@ function KartTuning.apply()
 	local dbg = pref("KartClockDebug")
 	if dbg ~= nil then
 		setKnob("Kart_ClockDebug", dbg == true)
+	end
+	local sdbg = pref("KartStreamDebug")
+	if sdbg ~= nil then
+		setKnob("Kart_StreamDebug", sdbg == true)
 	end
 end
 

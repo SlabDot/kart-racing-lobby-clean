@@ -62,7 +62,7 @@ local ROW_PRESS_LIFT = 0.40
 local ROW_HOVER_STROKE = 0.3 -- the rim rests at ~0.89 transparent; bring it in to frame the card
 
 type Row = { userId: number, display: string, user: string, text: string }
-type State = { tab: number, loading: boolean, rows: { Row } }
+type State = { tab: number, loading: boolean, rev: number?, rows: { Row } }
 
 local state: State? = nil
 local shown = false -- lobby-side; see the Transitions owner in Start
@@ -144,6 +144,12 @@ end
 
 -- ── painting ────────────────────────────────────────────────────────────────
 local RANK_TIERS = { "1st", "2nd", "3rd", "4th" }
+-- The podium is the reason a card ever had to change its look: places 1-3 wear their own gradient and
+-- everything below 4th wears 4th's. Ranks do not move between those groups -- 2nd place is 2nd place
+-- wherever the list is scrolled -- so three cards are RESERVED for the podium and the recycled pool
+-- below them is born wearing 4th. Three extra frames buys away every tier write at runtime.
+local PODIUM = 3
+local TIER_GRADIENT = "Tier"
 local ORDINALS = { "st", "nd", "rd" }
 
 local function ordinal(n: number): string
@@ -160,17 +166,90 @@ local TEXT_FIELDS = { "Place", "Displayname", "Username", SLOT_VALUE }
 -- Everything a repaint writes, resolved ONCE per cloned row. The art never moves, so the four
 -- recursive name lookups and the full descendant scan a repaint used to do — ten rows at a time,
 -- every six seconds, per client — were work with no answer that could change.
+type TierLook = { color: ColorSequence, transparency: NumberSequence }
+
 type RowCache = {
 	text: { [string]: { TextLabel } },
-	gradients: { UIGradient },
-	gradRest: { [UIGradient]: ColorSequence },
+	-- One gradient per element, wearing the only tier this card will ever wear (see PODIUM). `rest` is
+	-- the colour it sits at, kept so hover can lift it and put it back.
+	tierSets: { { grad: UIGradient, rest: ColorSequence } },
 	stroke: UIStroke?,
 	strokeRest: number,
 	badge: Instance?,
 	pose: string,
+	-- What this row is already wearing. A slot keeps its rank for life and most repaints hand it the
+	-- same strings back, so the writes are the part worth skipping: 100 rows x 8 labels of unchanged
+	-- text is the repaint, not a detail of it.
+	values: { [string]: string },
+	iconTab: number?,
 }
 
 local rowCache: { [Frame]: RowCache } = {}
+
+-- Element path inside a card -> tier -> the look the designer authored for it. Read ONCE from the
+-- template and kept here rather than carried by every card: twelve gradients on the art, four looks
+-- in this table, and one gradient per element on each of the twenty cards cloned from it.
+local tierLooks: { [string]: { [string]: TierLook } } = {}
+
+local function pathOf(root: Instance, node: Instance): string
+	local parts: { string } = {}
+	local cur: Instance? = node
+	while cur and cur ~= root do
+		table.insert(parts, 1, cur.Name)
+		cur = cur.Parent
+	end
+	return table.concat(parts, ".")
+end
+
+-- The template ships four gradients per element, one per podium tier, eleven of the twelve switched
+-- off. Read them out, delete the spares, and every clone taken afterwards is born light.
+local function prepareTemplate(template: Frame)
+	table.clear(tierLooks)
+	local byParent: { [Instance]: { [string]: UIGradient } } = {}
+	for _, d in template:GetDescendants() do
+		if d:IsA("UIGradient") and table.find(RANK_TIERS, d.Name) then
+			local set = byParent[d.Parent] or {}
+			byParent[d.Parent] = set
+			set[d.Name] = d :: UIGradient
+		end
+	end
+	for parent, set in byParent do
+		local keep: UIGradient? = nil
+		local looks: { [string]: TierLook } = {}
+		for _, tier in RANK_TIERS do
+			local g = set[tier]
+			if g then
+				looks[tier] = { color = g.Color, transparency = g.Transparency }
+				if keep then
+					g:Destroy()
+				else
+					keep = g
+				end
+			end
+		end
+		if keep then
+			local grad = keep :: UIGradient
+			-- Renamed off the tier it was authored as: a gradient still called "1st" while painting a
+			-- 40th place is a trap for the next reader.
+			grad.Name = TIER_GRADIENT
+			grad.Enabled = true
+			tierLooks[pathOf(template, parent)] = looks
+		end
+	end
+end
+
+-- Baked in at clone time, never at paint time: a card's tier is decided by which pool it belongs to.
+local function applyTier(row: Frame, tier: string)
+	for _, d in row:GetDescendants() do
+		if d:IsA("UIGradient") and d.Name == TIER_GRADIENT then
+			local look = (tierLooks[pathOf(row, d.Parent)] or {})[tier]
+			if look then
+				d.Color = look.color
+				d.Transparency = look.transparency
+			end
+		end
+	end
+end
 
 local function cacheOf(row: Frame): RowCache
 	local cached = rowCache[row]
@@ -194,12 +273,10 @@ local function cacheOf(row: Frame): RowCache
 	end
 	DisplayName.fit(text.Displayname and text.Displayname[1])
 	DisplayName.fit(text.Username and text.Username[1])
-	local gradients: { UIGradient } = {}
-	local gradRest: { [UIGradient]: ColorSequence } = {}
+	local tierSets: { { grad: UIGradient, rest: ColorSequence } } = {}
 	for _, d in row:GetDescendants() do
-		if d:IsA("UIGradient") and table.find(RANK_TIERS, d.Name) then
-			table.insert(gradients, d)
-			gradRest[d] = d.Color
+		if d:IsA("UIGradient") and d.Name == TIER_GRADIENT then
+			table.insert(tierSets, { grad = d :: UIGradient, rest = (d :: UIGradient).Color })
 		end
 	end
 	local stroke = row:FindFirstChildOfClass("UIStroke")
@@ -209,8 +286,8 @@ local function cacheOf(row: Frame): RowCache
 	local value = text[SLOT_VALUE] and text[SLOT_VALUE][1]
 	local built: RowCache = {
 		text = text,
-		gradients = gradients,
-		gradRest = gradRest,
+		values = {},
+		tierSets = tierSets,
 		stroke = stroke,
 		strokeRest = if stroke then stroke.Transparency else 1,
 		badge = value and value.Parent,
@@ -221,6 +298,10 @@ local function cacheOf(row: Frame): RowCache
 end
 
 local function setStacked(cache: RowCache, name: string, text: string)
+	if cache.values[name] == text then
+		return
+	end
+	cache.values[name] = text
 	for _, l in cache.text[name] or {} do
 		l.Text = text
 	end
@@ -235,28 +316,17 @@ local function liftSequence(seq: ColorSequence, alpha: number): ColorSequence
 end
 
 -- A full-width row swelling like a tab reads as the list lurching, so it lights instead of moving.
--- Every tier is written, not just the live one: the disabled gradients have to be handed their rest
--- colour back or a card that changes rank while hovered keeps the old tier's lift.
+-- The lift is applied to the tier this card is currently wearing, so a card that changes rank while
+-- hovered cannot keep the old tier's colour.
 local function setRowPose(cache: RowCache, pose: string)
 	cache.pose = pose
 	local lift = if pose == "press" then ROW_PRESS_LIFT elseif pose == "hover" then ROW_HOVER_LIFT else 0
-	for _, g in cache.gradients do
-		local rest = cache.gradRest[g]
-		g.Color = if lift > 0 and g.Enabled then liftSequence(rest, lift) else rest
+	for _, set in cache.tierSets do
+		set.grad.Color = if lift > 0 then liftSequence(set.rest, lift) else set.rest
 	end
 	if cache.stroke then
 		cache.stroke.Transparency = if lift > 0 then ROW_HOVER_STROKE else cache.strokeRest
 	end
-end
-
--- The slot card, its accent line and its place text each ship one gradient per podium tier, named
--- for it. Leave this row's tier enabled and switch the rest off; past 4th they all wear 4th's.
-local function applyRankTier(cache: RowCache, rank: number)
-	local tier = RANK_TIERS[math.min(rank, #RANK_TIERS)]
-	for _, g in cache.gradients do
-		g.Enabled = g.Name == tier
-	end
-	setRowPose(cache, cache.pose) -- the tier that just came on has to wear whatever pose is live
 end
 
 -- An Icon element is authored as either art or an emoji, per tab, and the two are mid-migration —
@@ -284,10 +354,25 @@ type TabRef = {
 	hovered: boolean,
 }
 
+type Slot = { frame: Frame, cache: RowCache, index: number?, key: string? }
+
 type Refs = {
 	gui: SurfaceGui,
 	list: ScrollingFrame,
 	template: Frame,
+	-- The recycled window. The card metrics are the AUTHORED ones (a scale of the board) resolved into
+	-- pixels: a child's scale inside a ScrollingFrame is relative to the CANVAS, not to the window, so
+	-- a canvas made tall enough to hold a hundred cards would stretch every card with it. Pixels are
+	-- the only unit that survives that, and they are recomputed whenever the board resizes.
+	pool: { Slot },
+	podium: { [number]: Slot },
+	byIndex: { [number]: Slot },
+	rowScale: number,
+	rowOffset: number,
+	gapScale: number,
+	gapOffset: number,
+	rowPx: number,
+	stepPx: number,
 	header: TextLabel?,
 	live: GuiObject?,
 	loading: GuiObject?,
@@ -364,32 +449,199 @@ local function bindRow(row: Frame)
 	hit.Activated:Connect(openProfile)
 end
 
--- Repaint the row already holding this rank rather than rebuilding it, so a tab switch or a fetch
--- doesn't pull the press target out from under the cursor or snap the scroll back to the top.
-local function slotFor(r: Refs, rank: number): Frame
-	local existing = r.list:FindFirstChild("Row" .. rank)
-	if existing and existing:IsA("Frame") and existing ~= r.template then
-		return existing
+-- The board asks for the global TOP 100 and its window shows five of them. Cloning a hundred cards to
+-- scroll past ninety-five is the whole cost, so the list is VIRTUAL: a pool of a dozen cards is moved
+-- to wherever the scroll is and repainted, and the canvas is sized by arithmetic instead of by the
+-- rows existing. Nothing below is per-entry work any more -- it is per-visible-card.
+-- Cards kept live either side of the window, plus a floor on how many the pool holds at all. The
+-- window itself only fits five, but five is a pool that runs dry the moment someone flicks the list:
+-- ~20 live cards means a fast scroll lands on something already painted, and 20 frames is nothing
+-- next to the hundred the board used to build.
+local BUFFER = 7
+local MIN_LIVE = 20
+
+-- The authored card height and gap, in pixels of the board as it is currently sized. Returns whether
+-- anything moved, so a resize can re-place the cards that are already out.
+local function measure(r: Refs): boolean
+	local windowY = r.list.AbsoluteSize.Y
+	if windowY <= 0 then
+		return false -- never rendered (a disabled SurfaceGui has no size); the next resize brings it
 	end
-	local row = r.template:Clone()
-	row.Name = "Row" .. rank
-	row.Parent = r.list
-	return row
+	local rowPx = r.rowScale * windowY + r.rowOffset
+	local stepPx = rowPx + r.gapScale * windowY + r.gapOffset
+	if math.abs(rowPx - r.rowPx) < 0.5 and math.abs(stepPx - r.stepPx) < 0.5 then
+		return false
+	end
+	r.rowPx, r.stepPx = rowPx, stepPx
+	return true
 end
 
-local function pruneRows(r: Refs, keep: number)
+local function placeSlot(r: Refs, slot: Slot)
+	local rank = slot.index
+	if not rank then
+		return
+	end
+	local x = r.template.Position.X
+	slot.frame.Size = UDim2.new(r.template.Size.X.Scale, r.template.Size.X.Offset, 0, r.rowPx)
+	slot.frame.Position = UDim2.new(x.Scale, x.Offset, 0, (rank - 1) * r.stepPx)
+end
+
+local function newSlot(r: Refs, name: string, tier: string): Slot
+	local existing = r.list:FindFirstChild(name)
+	local frame: Frame
+	if existing and existing:IsA("Frame") then
+		frame = existing :: Frame
+	else
+		frame = r.template:Clone()
+		frame.Name = name
+		applyTier(frame, tier)
+		frame.Parent = r.list
+	end
+	frame.Visible = false
+	local slot: Slot = { frame = frame, cache = cacheOf(frame), index = nil, key = nil }
+	bindRow(frame)
+	return slot
+end
+
+-- Places 1-3 have a card each, for life. Nothing about a podium card changes when the tab does except
+-- its text, so it never re-wears a look and never competes for a pooled one.
+local function podiumSlot(r: Refs, rank: number): Slot
+	local slot = r.podium[rank]
+	if not slot then
+		slot = newSlot(r, "Podium" .. rank, RANK_TIERS[rank])
+		r.podium[rank] = slot
+	end
+	return slot
+end
+
+-- Everything below the podium wears 4th's look, so a recycled card never needs repainting beyond its
+-- text: that is the whole reason the tier flip is gone.
+local function freeSlot(r: Refs): Slot
+	for _, slot in r.pool do
+		if not slot.index then
+			return slot
+		end
+	end
+	local slot = newSlot(r, "Slot" .. (#r.pool + 1), RANK_TIERS[#RANK_TIERS])
+	table.insert(r.pool, slot)
+	return slot
+end
+
+local function slotFor(r: Refs, rank: number): Slot
+	return if rank <= PODIUM then podiumSlot(r, rank) else freeSlot(r)
+end
+
+local function releaseSlot(r: Refs, slot: Slot)
+	if slot.index then
+		r.byIndex[slot.index] = nil
+	end
+	slot.index = nil
+	slot.frame.Visible = false
+end
+
+-- Both halves, wherever a loop has to touch every live card.
+local function eachSlot(r: Refs, fn: (Slot) -> ())
+	for _, slot in r.pool do
+		fn(slot)
+	end
+	for _, slot in r.podium do
+		fn(slot)
+	end
+end
+
+local function clearSlots(r: Refs)
+	eachSlot(r, function(slot)
+		releaseSlot(r, slot)
+	end)
+end
+
+-- The sample rows the place file ships, and any card from the pre-pool build. Bind time only.
+local function pruneRows(r: Refs)
 	for _, c in r.list:GetChildren() do
-		if c:IsA("Frame") and c ~= r.template then
-			local rank = tonumber(c.Name:match("^Row(%d+)$") or "")
-			if not rank or rank > keep then
-				rowCache[c] = nil
-				c:Destroy()
-			end
+		if c:IsA("Frame") and c ~= r.template and c.Name:match("^Row%d+$") then
+			rowCache[c] = nil
+			c:Destroy()
 		end
 	end
 end
 
 local paintTabs: () -> ()
+
+-- tab + the server's row revision: what the cards on screen are currently showing.
+local shownKey: string? = nil
+
+local function paintSlot(r: Refs, board: any, tab: number, key: string, slot: Slot, rank: number, entry: Row)
+	local cache = slot.cache
+	local frame = slot.frame
+	slot.index = rank
+	slot.key = key
+	r.byIndex[rank] = slot
+	-- Geometry is arithmetic rather than a layout: the cards are out of tree order the moment one is
+	-- recycled, and a UIListLayout would re-stack the pool by that order every time.
+	placeSlot(r, slot)
+	frame:SetAttribute("UserId", entry.userId)
+	frame:SetAttribute("DisplayName", entry.display)
+	frame:SetAttribute("Username", entry.user)
+	setStacked(cache, "Place", ordinal(rank))
+	setStacked(cache, "Displayname", DisplayName.text(entry.display))
+	setStacked(cache, "Username", DisplayName.user(entry.user))
+	setStacked(cache, SLOT_VALUE, entry.text)
+	if cache.iconTab ~= tab then
+		cache.iconTab = tab
+		paintIcon(cache.badge, board)
+	end
+	frame.Visible = true
+end
+
+-- Called by both a new state and a scroll. Idempotent: a card already holding this rank for this
+-- revision is left alone, so dragging the list one row only ever repaints the one card that rolled
+-- over from the far end.
+local function layoutWindow()
+	local r, s = refs, state
+	if not (r and s) or s.loading then
+		return
+	end
+	local board = Config.Boards[s.tab]
+	if not board then
+		return
+	end
+	local rows = s.rows
+	local n = #rows
+	local key = `{s.tab}/{s.rev or 0}`
+
+	local resized = measure(r)
+	local step = r.stepPx
+	r.list.CanvasSize = UDim2.new(0, 0, 0, math.max(0, n * step - (step - r.rowPx)))
+	if n == 0 then
+		clearSlots(r)
+		r.list.Visible = false
+		return
+	end
+	if resized then
+		eachSlot(r, function(slot)
+			placeSlot(r, slot)
+		end)
+	end
+
+	local perWindow = if step > 0 then math.ceil(r.list.AbsoluteSize.Y / step) else 1
+	local top = if step > 0 then math.floor(r.list.CanvasPosition.Y / step) + 1 else 1
+	local first = math.clamp(top - BUFFER, 1, n)
+	local live = math.max(perWindow + BUFFER * 2, MIN_LIVE)
+	local last = math.min(n, first + live - 1)
+
+	eachSlot(r, function(slot)
+		local i = slot.index
+		if i and (i < first or i > last or slot.key ~= key) then
+			releaseSlot(r, slot)
+		end
+	end)
+	for rank = first, last do
+		if not r.byIndex[rank] then
+			paintSlot(r, board, s.tab, key, slotFor(r, rank), rank, rows[rank])
+		end
+	end
+	r.list.Visible = true
+end
 
 local function paint()
 	local r, s = refs, state
@@ -419,32 +671,27 @@ local function paint()
 		r.loading.Visible = s.loading
 	end
 
-	-- Paint with the list hidden and reveal it once every row is final, so a tab swap can never be
-	-- seen half applied.
-	r.list.Visible = false
-	releaseHover() -- a row hidden under the cursor never sends MouseLeave
-	if not s.loading then
-		for rank, entry in s.rows do
-			local row = slotFor(r, rank)
-			local cache = cacheOf(row)
-			row.LayoutOrder = rank
-			row.Visible = true
-			row:SetAttribute("UserId", entry.userId)
-			row:SetAttribute("DisplayName", entry.display)
-			row:SetAttribute("Username", entry.user)
-			applyRankTier(cache, rank)
-			setStacked(cache, "Place", ordinal(rank))
-			setStacked(cache, "Displayname", DisplayName.text(entry.display))
-			setStacked(cache, "Username", DisplayName.user(entry.user))
-			setStacked(cache, SLOT_VALUE, entry.text)
-			paintIcon(cache.badge, board)
-			bindRow(row)
-		end
+	if s.loading then
+		releaseHover() -- a card hidden under the cursor never sends MouseLeave
+		clearSlots(r)
+		shownKey = nil
+		r.list.Visible = false
+		paintTabs()
+		return
 	end
-	pruneRows(r, if s.loading then 0 else #s.rows)
-	r.list.Visible = (not s.loading) and #s.rows > 0
+
+	-- A NEW tab starts at its own first place. Keyed on the content rather than on "a state arrived":
+	-- the rotation re-sends the tab it is already showing every six seconds, and snapping the canvas
+	-- back on each of those would drag the list out from under anyone reading it.
+	local key = `{s.tab}/{s.rev or 0}`
+	if key ~= shownKey then
+		shownKey = key
+		r.list.CanvasPosition = Vector2.zero
+	end
+	releaseHover()
+	layoutWindow()
 	paintTabs()
-	reacquireHover() -- the row the cursor is on is back; nothing moved, so no edge event will say so
+	reacquireHover() -- the card the cursor is on is back; nothing moved, so no edge event will say so
 end
 
 -- The rim moves, the tabs stay put. `sel` is the pending pick while one is in flight, so a press reads
@@ -470,6 +717,21 @@ function paintTabs()
 			paintIcon(tab.icon, Config.Boards[i], if active or tab.hovered then 0 else TAB_ICON_DIM)
 		end
 	end
+end
+
+-- Tapping through the tabs sends a state per tap, to everyone lobby-side, and the taps arrive faster
+-- than a frame. Only the last one is worth drawing.
+local paintQueued = false
+
+local function schedulePaint()
+	if paintQueued then
+		return
+	end
+	paintQueued = true
+	task.defer(function()
+		paintQueued = false
+		paint()
+	end)
 end
 
 -- Enabled is the whole gate: a disabled SurfaceGui neither renders nor takes the raycast, so there is
@@ -525,16 +787,45 @@ end
 
 -- The GUI and the part it is adorned to arrive independently: the GUI is cloned into PlayerGui at
 -- spawn, the part streams in. Both have to be present before there is anything to paint or press.
+local SURFACE_NAME = "DisplaySurface"
+
+local folder: Instance? = nil
+
+-- The Leaderboards FOLDER is not a streamed instance, so finding it once answers "does this place have
+-- a board" for the whole session; the model and the part inside it stream.
+local function boardFolder(): Instance?
+	if folder and folder:IsDescendantOf(Workspace) then
+		return folder
+	end
+	local scope: Instance = Workspace:FindFirstChild("Lobby") or Workspace
+	folder = scope:FindFirstChild(Config.StatBoardModel, true)
+	return folder
+end
+
+-- The authored Adornee is worth nothing and must not be trusted: it points at a STREAMED part, so it
+-- is already nil for anyone whose client had not received the lobby when StarterGui was copied, and
+-- it dies for good the first time the board streams out — the part that comes back is a new instance
+-- the copied reference cannot name. The part is found in the world and the Adornee re-pointed instead.
+local function boardPart(): BasePart?
+	local node = boardFolder()
+	-- The folder and the board model inside it carry the same name, so the find lands on either.
+	local model = node and (node:FindFirstChild(Config.StatBoardModel) or node)
+	local part = model and model:FindFirstChild(SURFACE_NAME)
+	return if part and part:IsA("BasePart") then part :: BasePart else nil
+end
+
 local function bindBoard(): boolean
 	local pg = player:FindFirstChildOfClass("PlayerGui")
-	local gui = pg and pg:FindFirstChild(GUI_NAME)
-	if not (gui and gui:IsA("SurfaceGui")) then
+	local found = pg and pg:FindFirstChild(GUI_NAME, true)
+	local gui = if found and found:IsA("SurfaceGui") then found :: SurfaceGui else nil
+	if not gui then
 		return false
 	end
-	local part = gui.Adornee
-	if not (part and part:IsA("BasePart") and part:IsDescendantOf(Workspace)) then
+	local part = boardPart()
+	if not part then
 		return false
 	end
+	gui.Adornee = part
 	local holder = gui:FindFirstChild("DisplayHolder")
 	local list = holder and holder:FindFirstChild("ScrollingFrame")
 	local template = list and list:FindFirstChild("UserSlot")
@@ -543,9 +834,31 @@ local function bindBoard(): boolean
 		return false
 	end
 	-- The template stays parented inside the list it is painted into, so it is the one child that is
-	-- never a row. Bar thickness is left exactly as authored (0) — the wheel scrolls without it.
+	-- never a card. Bar thickness is left exactly as authored (0) — the wheel scrolls without it.
 	template.Visible = false
 	list.ScrollingEnabled = true
+
+	-- One card plus the authored gap, in the template's own units. The UIListLayout that used to
+	-- provide that gap is dropped: a recycled card is out of tree order the moment it is reused, and
+	-- a layout would re-stack the pool by that order every frame. Padding and canvas height are the
+	-- only two things it was doing, and both are arithmetic here. Client-local, like every other edit
+	-- this controller makes to its own copy of the art.
+	local layout = list:FindFirstChildOfClass("UIListLayout")
+	local gap = if layout then layout.Padding else UDim.new(0, 0)
+	if layout then
+		layout:Destroy()
+	end
+	if template.Size.Y.Scale <= 0 and template.Size.Y.Offset <= 0 then
+		warn("[Leaderboard] UserSlot has no height; the board cannot lay its cards out")
+		return false
+	end
+	-- Auto canvas measures the CHILDREN, and the children are now a dozen recycled cards rather than
+	-- the whole table: the height has to be arithmetic or the scrollbar would only ever know about the
+	-- window it can see.
+	list.AutomaticCanvasSize = Enum.AutomaticSize.None
+	-- Read the podium looks out of the art and strip the spares BEFORE the first clone: prepared once
+	-- here rather than repeated on all twenty cards.
+	prepareTemplate(template :: Frame)
 
 	local tabsFrame = gui:FindFirstChild("Tabs")
 	local frames: { GuiObject? } = {}
@@ -590,6 +903,15 @@ local function bindBoard(): boolean
 		gui = gui :: SurfaceGui,
 		list = list :: ScrollingFrame,
 		template = template :: Frame,
+		pool = {},
+		podium = {},
+		byIndex = {},
+		rowScale = template.Size.Y.Scale,
+		rowOffset = template.Size.Y.Offset,
+		gapScale = gap.Scale,
+		gapOffset = gap.Offset,
+		rowPx = 0,
+		stepPx = 0,
 		header = gui:FindFirstChild("Header") :: TextLabel?,
 		live = gui:FindFirstChild("Live") :: GuiObject?,
 		loading = gui:FindFirstChild("Loading") :: GuiObject?,
@@ -597,7 +919,21 @@ local function bindBoard(): boolean
 	}
 	-- The place FILE ships whatever sample rows were saved into the art; wipe them so every row on the
 	-- board was painted from a state that actually arrived.
-	pruneRows(refs :: Refs, 0)
+	pruneRows(refs :: Refs)
+
+	-- Scrolling is the other half of a virtual list: the pool follows the canvas, and the cards that
+	-- rolled off one end are the cards repainted at the other. AbsoluteSize covers the first render
+	-- (a SurfaceGui that has never been enabled has no size to measure a window against) and any
+	-- later resize.
+	local r = refs :: Refs
+	local function relayout()
+		if shown then
+			layoutWindow()
+		end
+	end
+	list:GetPropertyChangedSignal("CanvasPosition"):Connect(relayout)
+	list:GetPropertyChangedSignal("AbsoluteSize"):Connect(relayout)
+	shownKey = nil
 
 	-- The whole point (see the header): input only exists while the part is queryable. Ownership of
 	-- that flag passes to WorldPanelInput, which drops it while a lobby menu is open so the board
@@ -612,13 +948,24 @@ end
 
 function LeaderboardTabsController:Init() end
 
+local askForState: () -> ()
+
 -- Re-armed rather than resolved once: the board streams (driving far enough away replaces the part),
 -- and the GUI is rebuilt on respawn unless ResetOnSpawn is off. Either loss leaves the old refs
--- holding dead instances, so watch both and rebind. Polling only ever runs while nothing is bound, so
--- a place with no leaderboard costs 30 lookups and then nothing.
+-- holding dead instances, so watch both and rebind.
+--
+-- The poll does NOT run out where there is a board to wait for. The part is streamed and the lobby can
+-- arrive at any point in a session (a slow join, a spawn away from the board, a return from a race),
+-- so a bounded retry meant one unlucky client sat in front of a dark board until it rejoined — which
+-- is exactly what "it doesn't load for some players" was. The bail-out is the FOLDER being absent,
+-- which is a place with no board (a match server) rather than a board that has not arrived yet.
+local BIND_TRIES = 30
+local IDLE_POLL = 2
+
 local function watch()
 	task.spawn(function()
-		for _ = 1, 30 do
+		local tries = 0
+		while true do
 			if bindBoard() then
 				local r = refs :: Refs
 				local part = r.gui.Adornee :: BasePart
@@ -635,16 +982,26 @@ local function watch()
 				end
 				table.insert(conns, part.AncestryChanged:Connect(lost))
 				table.insert(conns, r.gui.AncestryChanged:Connect(lost))
+				-- A board that binds after the zone enter has already run missed the only ask there
+				-- was; the rotation broadcast would fill it in, but not while the player is standing
+				-- at a board reading "Loading…".
+				if shown and not state then
+					askForState()
+				end
 				return
 			end
-			task.wait(1)
+			tries += 1
+			if tries >= BIND_TRIES and not boardFolder() then
+				return
+			end
+			task.wait(if tries < BIND_TRIES then 1 else IDLE_POLL)
 		end
 	end)
 end
 
 -- The remote only exists once LeaderboardService starts, and resolving one WAITS for it — in a place
 -- with no board (a match server) that wait never ends, so both directions stay off the caller.
-local function askForState()
+function askForState()
 	task.spawn(function()
 		Network:FireServer("LeaderboardStateRequest")
 	end)
@@ -658,7 +1015,8 @@ function LeaderboardTabsController:Start()
 			end
 			state = incoming :: State
 			pendingTab = nil -- the server has spoken; the rim follows it again
-			paint()
+			paintTabs() -- the rim is one write, so it never waits on the row pass
+			schedulePaint()
 		end)
 	end)
 

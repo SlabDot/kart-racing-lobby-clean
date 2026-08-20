@@ -67,10 +67,13 @@ return {
 
 	-- Set name -> track entries. Entries are a SoundLibrary Sound name OR a raw
 	-- "rbxassetid://<id>" (played at DefaultTrackVolume). Multiple entries shuffle.
+	-- An entry may instead be { track = <entry>, after = <seconds> }: it joins the shuffle only once
+	-- the session is that old. A played track's decoded audio (~10 MB/min) stays resident for the
+	-- session, so staging keeps a short session at one track's cost without losing long-session variety.
 	Sets = {
 		Lobby = {
 			"rbxassetid://70585660195571", -- Lobby theme
-			"rbxassetid://109104310033261", -- Race Lobby loop
+			{ track = "rbxassetid://109104310033261", after = 240 }, -- Race Lobby loop
 		},
 		-- Fallback race set for maps without a MapSets entry (e.g. Default):
 		-- a generic mix of the available race tracks instead of silence.
@@ -80,19 +83,19 @@ return {
 		},
 		RaceOcean = {
 			"rbxassetid://113532570663121", -- Water Race
-			"rbxassetid://138329871916448", -- Water Race (Underwater)
+			{ track = "rbxassetid://138329871916448", after = 480 }, -- Water Race (Underwater)
 		},
 		RaceDesert = {
 			"rbxassetid://121446233265216", -- Desert Race
 		},
 		RaceForest = {
-			"Music Race Forest",
+			"rbxassetid://118568009919315", -- Forest Race
 		},
 		RaceStuds = {
-			"Music Race Studs",
+			"rbxassetid://72825310175155", -- Studs Race
 		},
 		RaceFinale = {
-			"Music Race Forest",
+			"rbxassetid://118568009919315", -- Forest Race
 		},
-	} :: { [string]: { string } },
+	} :: { [string]: { string | { track: string, after: number? } } },
 }

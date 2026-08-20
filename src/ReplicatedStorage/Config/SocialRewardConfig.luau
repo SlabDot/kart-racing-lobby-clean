@@ -2,7 +2,7 @@
 --@title: SocialRewardConfig
 --[[@description:
 	The lobby TV's one-time "join the group, like the game" reward -- the LikeRewards SurfaceGui adorned
-	to Workspace.Lobby.TvRewards.Screen. Shared so the client builds the group link off the same id the
+	to Workspace.Lobby.TvRewards.Screen. Shared so the client raises the join sheet on the same id the
 	server checks membership against.
 ]]
 
@@ -37,6 +37,8 @@ SocialRewardConfig.State = table.freeze({
 	Error = "error",
 })
 
+-- The fallback for a client with no join sheet (GroupService:PromptJoinAsync); the sheet is the path
+-- everyone else takes, since a browser hop loses a phone player to the login page.
 function SocialRewardConfig.groupUrl(): string
 	return `https://www.roblox.com/groups/{SocialRewardConfig.GroupId}`
 end

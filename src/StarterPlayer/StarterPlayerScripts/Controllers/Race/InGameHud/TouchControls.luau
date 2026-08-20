@@ -17,6 +17,8 @@ local InputMode = Import("InputMode")
 local UIAnim = Import("UIAnim")
 local PressFx = require(script.Parent:WaitForChild("PressFx"))
 local Joystick = require(script.Parent:WaitForChild("Joystick"))
+local RobloxStick = require(script.Parent:WaitForChild("RobloxStick"))
+local MobileAssist = Import("MobileAssist")
 
 local TouchControls = {}
 
@@ -97,6 +99,7 @@ local function clearTouch()
 	local t = InputGather.touch
 	t.steer = 0
 	t.throttle = false
+	t.throttleBtn = false
 	t.brake = false
 	t.drift = false
 	t.slow = false
@@ -243,8 +246,10 @@ function TouchControls.mount(ctx: any)
 	local right = ctrl(arrowsFrame, "Right")
 
 	if gas then
-		bindHold(gas, function() InputGather.touch.throttle = true end,
-			function() InputGather.touch.throttle = false end)
+		-- throttleBtn, not throttle: the two-axis stick owns `throttle` and rewrites it every frame it
+		-- moves, so a shared field let the stick wipe this button between presses.
+		bindHold(gas, function() InputGather.touch.throttleBtn = true end,
+			function() InputGather.touch.throttleBtn = false end)
 	end
 	if brake then
 		bindHold(brake, function() InputGather.touch.brake = true end,
@@ -342,28 +347,46 @@ function TouchControls.mount(ctx: any)
 		local show = ctx.isTouch() and ctx.isHudActive()
 		local mode = TouchControls.steerMode()
 		local pedalsOnStick = mode == "stick"
+		-- The staff scheme picks WHICH stick answers the thumb; the steer mode still decides what is on
+		-- the pad beside it. "roblox" hands steering to the PlayerModule's own dynamic thumbstick, which
+		-- means the built-in controls have to stay switched on below.
+		local scheme = MobileAssist.scheme()
+		local useRoblox = show and scheme == "roblox"
 		setPad(buttonsFrame, show)
-		setPad(arrowsFrame, show and mode == "arrows")
+		setPad(arrowsFrame, show and mode == "arrows" and not useRoblox)
 		-- Drift stays on the pad in every mode; the stick only ever takes the pedals. Asserted rather than
 		-- left to the art: the pad is authored with Drift (and Brake) switched OFF so the other layouts can
 		-- be drawn, and nothing here ever turned it back on — the drift button was invisible on every phone.
-		if gas then gas.Visible = not pedalsOnStick end
+		-- No drift on this device: the Drift control comes off the pad and a GAS pedal takes the slot,
+		-- which is why gas ignores pedalsOnStick here. The stick still drives the throttle off its Y
+		-- axis -- they write different fields and are OR'd, so either thumb works.
+		-- Auto-drift also takes the button away, for the opposite reason: MobileAssist arms the slide off
+		-- the corner, so the control would do nothing.
+		local driftOff = MobileAssist.driftDisabled()
+		local driftOnPad = not driftOff and MobileAssist.driftMode() ~= "auto"
+		if gas then gas.Visible = (not pedalsOnStick) or driftOff end
 		if brake then brake.Visible = not pedalsOnStick end
-		if drift then drift.Visible = true end
-		placeDrift(pedalsOnStick)
+		if drift then drift.Visible = driftOnPad end
+		placeDrift(pedalsOnStick and driftOnPad)
 		-- Only on a real mode change: refresh() re-runs on every kart / zone / phase poke, and clearing
 		-- here unconditionally would drop the throttle of a thumb resting still on the stick (no
 		-- InputChanged is coming to put it back) every time one fired.
 		if pedalsOnStick and lastMode ~= nil and lastMode ~= mode then
 			-- A finger still down on Gas when the mode flips never gets its InputEnded read as a release.
 			InputGather.touch.throttle = false
+			InputGather.touch.throttleBtn = false
 			InputGather.touch.brake = false
 		end
 		lastMode = mode
-		Joystick.setActive(show and mode ~= "arrows", pedalsOnStick)
+		-- Joystick first, then RobloxStick: standing the authored stick down clears touch.stickPedals,
+		-- which the incoming one has to set again afterwards.
+		Joystick.setActive(show and mode ~= "arrows" and not useRoblox, pedalsOnStick)
+		Joystick.setFloating(show and scheme == "custom")
+		RobloxStick.setActive(useRoblox, pedalsOnStick)
 		InputGather.touch.active = show
-		-- Kill the built-in walk controls while our pad is up so the thumbstick/jump don't overlap it.
-		setDefaultMovement(not show)
+		-- Kill the built-in walk controls while our pad is up so the thumbstick/jump don't overlap it --
+		-- unless the built-in stick IS the control we are driving with.
+		setDefaultMovement(not show or useRoblox)
 		if not show then
 			clearTouch()
 		end
@@ -374,6 +397,7 @@ function TouchControls.mount(ctx: any)
 	ctx.onHud(refresh)
 	player:GetAttributeChangedSignal("SteerMode"):Connect(refresh)
 	player:GetAttributeChangedSignal(SETTING_ATTR):Connect(refresh)
+	MobileAssist.changed(refresh)
 	-- A respawn re-enables the default controls; re-assert if we'd disabled them.
 	player.CharacterAdded:Connect(function()
 		if defaultDisabled then

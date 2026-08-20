@@ -111,6 +111,9 @@ function AdminVehicleSabotage.removeWheels(uid: number, kart: Model, bypass: (Mo
 	for _, p in wheelParts(kart) do
 		hidePart(p)
 	end
+	-- A ThinKart's wheels only exist client-side (KartVisualGraft), so the hide above finds nothing
+	-- there; the attribute is what each client acts on for its own grafted parts.
+	kart:SetAttribute("Sabotage_NoWheels", true)
 	AdminVehicleSabotage.wheelless[uid] = true
 	AdminVehicleSabotage.stampImmobile(kart, bypass, dur)
 	return true
@@ -127,6 +130,7 @@ function AdminVehicleSabotage.addWheels(uid: number, kart: Model?): boolean
 		for _, p in wheelParts(kart) do
 			showPart(p)
 		end
+		kart:SetAttribute("Sabotage_NoWheels", nil)
 		Effects.clear(kart, "Slow")
 		Effects.clear(kart, "Stun")
 	end

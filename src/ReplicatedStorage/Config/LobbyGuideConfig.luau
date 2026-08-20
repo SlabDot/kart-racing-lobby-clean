@@ -80,11 +80,17 @@ LobbyGuideConfig.LockSeconds = 180
 -- by whatever the player does instead.
 LobbyGuideConfig.HoldLobby = false
 
--- WHAT PRESSING PLAY QUEUES. A first-timer answering the last beat is put straight into this mode
--- instead of being handed the mode picker: nine tiles is a decision, and the beat is teaching a
--- control. 1v1 because it is the smallest match in the game and so the one that fills fastest -- the
--- worst possible answer to "press Play" is a search that never finds anybody.
+-- WHAT THE QUEUE BEAT QUEUES. 1v1 because it is the smallest match in the game and so the one that
+-- fills fastest -- the worst possible answer to a first queue is a search that never finds anybody.
 LobbyGuideConfig.QueueMode = "1v1"
+
+-- THE ROUND FINDS THEM. On, the queue beat never points at the PLAY button at all: once the merchant
+-- beat is answered the server queues the player into QueueMode itself, after AutoQueueDelay of
+-- standing in the lobby. The queue card / ready check is the cue that something is happening; a
+-- first-timer's first two queues fill instantly (BotConfig onboarding), so the wait is seconds.
+-- Off restores the arrow-at-PLAY beat unchanged.
+LobbyGuideConfig.AutoQueue = true
+LobbyGuideConfig.AutoQueueDelay = 3
 
 -- ...and what PLAY AGAIN queues, which is NOT the same answer. That press is somebody who has just
 -- raced a 2v2 with a partner and asked for another one, so it gives them the mode they actually

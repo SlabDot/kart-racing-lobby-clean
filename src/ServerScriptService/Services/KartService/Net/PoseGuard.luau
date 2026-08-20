@@ -119,9 +119,9 @@ local function newGuard(position: Vector3, now: number, maxSpeed: number, refill
 	}
 end
 
--- Snap the kart back to `position` and tell the driver. The model PivotTo is what makes this land:
--- the driver's OwnKartView rebootstraps from rootPart.CFrame when UnstuckTick changes, and the server
--- no longer writes Body.CFrame per tick. Same mechanism as Unstuck, minus the safe-spot raycast --
+-- Snap the kart back to `position` and tell the driver. The Snap* attributes are what make this land:
+-- the driver's OwnKartView rebootstraps from them when UnstuckTick changes, so they must be written
+-- with every bump. Same mechanism as Unstuck, minus the safe-spot raycast --
 -- we already know this pose was good, because we accepted it.
 local function correct(inst: any, position: Vector3)
 	local state = inst.state

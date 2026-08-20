@@ -36,6 +36,10 @@ InputGather.touch = {
 	active = false,
 	steer = 0, -- -1 / 0 / +1
 	throttle = false,
+	-- The Gas BUTTON, kept apart from `throttle` (which the stick writes every frame it moves). One
+	-- field for both meant whichever wrote last won, so a pad carrying a gas pedal AND a two-axis stick
+	-- had the stick wipe the button between presses.
+	throttleBtn = false,
 	brake = false,
 	drift = false,
 	slow = false,
@@ -289,8 +293,9 @@ function InputGather.snapshot(): Types.Input
 	-- Merge the touch source on top of the keyboard; no-op unless touch.active.
 	local t = InputGather.touch
 	if t.active then
+		local touchThrottle = t.throttle or t.throttleBtn
 		steer = math.clamp(steer + t.steer, -1, 1)
-		throttle = throttle or t.throttle
+		throttle = throttle or touchThrottle
 		brake = brake or t.brake
 		drift = drift or t.drift
 		slow = slow or t.slow
@@ -298,7 +303,7 @@ function InputGather.snapshot(): Types.Input
 		local now = os.clock()
 		if t.stickPedals then
 			touchThrottleUntil = 0
-		elseif t.throttle then
+		elseif touchThrottle then
 			touchThrottleUntil = now + TOUCH_THROTTLE_GRACE
 		elseif brake or slow then
 			touchThrottleUntil = 0

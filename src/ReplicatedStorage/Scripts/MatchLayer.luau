@@ -89,6 +89,25 @@ function MatchLayer.arenaServes(arena: Instance, layer: string): boolean
 	return attr(arena, MatchLayer.KART_ATTR) == layer or arena:GetAttribute(MatchLayer.arenaTag(layer)) == true
 end
 
+-- EVERY match an arena serves, which on a shared one is more than one. Anything laid out per arena
+-- (pickups, props a match owns) has to be laid once per entry here, or the co-located matches split
+-- one map's worth between them.
+function MatchLayer.arenaLayers(arena: Instance): { string }
+	local own = attr(arena, MatchLayer.KART_ATTR)
+	if MatchLayer.isMatch(own) then
+		return { own }
+	end
+	local out: { string } = {}
+	local prefix = MatchLayer.ARENA_TAG_PREFIX
+	for name, value in arena:GetAttributes() do
+		if value == true and string.sub(name, 1, #prefix) == prefix then
+			table.insert(out, string.sub(name, #prefix + 1))
+		end
+	end
+	table.sort(out)
+	return out
+end
+
 -- The arena the given layer races in, or nil outside a match / before the arena is parented.
 function MatchLayer.arenaFor(layer: string): Instance?
 	local arenas = workspace:FindFirstChild("Arenas")

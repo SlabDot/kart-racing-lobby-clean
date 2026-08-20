@@ -225,15 +225,16 @@ function Network.attach(ctx: Context)
 		-- ...and the timed guard is only a floor: a driver slower than it to rebootstrap sends its
 		-- falling pose again the moment the guard lifts, which puts the kart straight back in the void
 		-- and re-fires the watchdog — the respawn loop. Keep refusing poses that are themselves below
-		-- the fall plane until the driver sends one that isn't (proof it applied the snap), bounded by
-		-- respawnHoldUntil so a driver that never acknowledges still gets its stream back.
-		if inst.respawnVoidY then
+		-- would re-trigger the watchdog (below the fall plane, or inside a kill volume) until the
+		-- driver sends one that wouldn't -- proof it applied the snap -- bounded by respawnHoldUntil
+		-- so a driver that never acknowledges still gets its stream back.
+		if inst.respawnRejectPose then
 			if os.clock() >= (inst.respawnHoldUntil or 0) then
-				inst.respawnVoidY = nil
-			elseif position.Y < inst.respawnVoidY then
+				inst.respawnRejectPose = nil
+			elseif inst.respawnRejectPose(position) then
 				return
 			else
-				inst.respawnVoidY = nil
+				inst.respawnRejectPose = nil
 			end
 		end
 		local body = inst.rootPart

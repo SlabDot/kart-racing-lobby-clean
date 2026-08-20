@@ -152,13 +152,38 @@ local function characterHidden(p: Player): boolean
 	if p:GetAttribute(TELEPORT_ATTR) == true then
 		return true
 	end
-	return p ~= player and not perceives(MatchLayer.kartLayer(p))
+	if p == player then
+		return false
+	end
+	-- IN a match but not yet ON the grid. Match claims its players (setLayer) before the vote, so the
+	-- body loiters in the lobby through the vote, the selection and the arena load -- and same-layer
+	-- members are exempt below, on the reasoning that they are the driver in the kart. Until the kart
+	-- exists there is no driver, just a body standing in the lobby wearing a name.
+	local layer = MatchLayer.kartLayer(p)
+	if MatchLayer.isMatch(layer) and not MatchScene.findByOwner(p.UserId) then
+		return true
+	end
+	return not perceives(layer)
 end
 
 local function applyCharacter(p: Player)
 	local character = p.Character
 	if character then
 		setHidden(character, characterHidden(p))
+	end
+end
+
+-- A kart arriving or leaving decides whether its owner's BODY should show: no kart = loitering in the
+-- lobby (hide), kart = the driver sitting in it (show). Nothing else re-runs applyCharacter at that
+-- moment -- the player's own attributes were set back when the match claimed them.
+local function refreshOwnerCharacter(kart: Instance)
+	local owner = kart:GetAttribute(OWNER_ATTR)
+	if typeof(owner) ~= "number" then
+		return
+	end
+	local p = Players:GetPlayerByUserId(owner)
+	if p then
+		applyCharacter(p)
 	end
 end
 
@@ -178,6 +203,7 @@ local function trackKart(kart: Instance)
 	end))
 	kartConns[kart] = conns
 	applyKart(kart)
+	refreshOwnerCharacter(kart)
 end
 
 local function applyRider(rig: Instance)
@@ -214,6 +240,7 @@ local function untrackKart(kart: Instance)
 		end
 		kartConns[kart] = nil
 	end
+	refreshOwnerCharacter(kart)
 end
 
 local function bindCharacter(p: Player, character: Model)

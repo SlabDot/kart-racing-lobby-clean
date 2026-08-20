@@ -526,6 +526,23 @@ end
 -- to the fill it reads as a halo against the room instead of disappearing into it.
 local LOCKED_FILL = Color3.fromRGB(0, 0, 0)
 
+-- What a placed kart is WEARING, stamped on the model so a reopen can tell an identical lineup from a
+-- changed one and skip re-cloning it. Cleared by the in-place repaints in GarageFocus, which change
+-- the look without going back through placeKart.
+local BUILD_ATTR = "GarageBuild"
+
+function GarageShowroom.buildKey(kartId: string, skinId: string?, modelSkinId: string?): string
+	return `{kartId}|{skinId or ""}|{modelSkinId or ""}|{GarageShowroom.lockedFor(kartId, modelSkinId)}`
+end
+
+-- A repaint that never went through placeKart (GarageFocus swaps a wrap onto the standing model)
+-- leaves the kart wearing something its stamp does not name, so the next open must not keep it.
+function GarageShowroom.markRestyled(kart: Model?)
+	if kart then
+		kart:SetAttribute(BUILD_ATTR, nil)
+	end
+end
+
 -- Whether what the podium is about to SHOW is unowned: the kart itself, or the MODEL skin swapped onto
 -- it — those are whole bodies, and rendering one before it's bought hands the product over, so the
 -- silhouette is the tease. WRAPS are deliberately excluded: a paint is a colour, it reads as nothing at
@@ -592,10 +609,12 @@ local function placeKart(kartId: string, pad: Pad, skinId: string?, modelSkinId:
 	-- decals stripped, SurfaceAppearance destroyed), so it cannot be undone by toggling anything —
 	-- refreshLocked compares this against live ownership to decide who needs placing again.
 	model:SetAttribute("GarageLocked", not owned)
+	model:SetAttribute(BUILD_ATTR, GarageShowroom.buildKey(kartId, skinId, modelSkinId))
 	for _, d in model:GetDescendants() do
-		-- The baked Highlight is the kart's own contour look, so an unlocked kart keeps it. Only a
-		-- LOCKED kart is stripped, so the grey locked overlay added below is the model's only one.
-		if d:IsA("Script") or d:IsA("LocalScript") or d:IsA("Humanoid") or (d:IsA("Highlight") and not owned) then
+		-- Every baked Highlight goes, owned or not: the templates carry a contour outline for the track,
+		-- and under the showroom lights it reads as a sticker traced round the kart. The only outline the
+		-- ring wears is the locked silhouette added below.
+		if d:IsA("Script") or d:IsA("LocalScript") or d:IsA("Humanoid") or d:IsA("Highlight") then
 			d:Destroy()
 		elseif d:IsA("BasePart") then
 			d.Anchored = true
@@ -855,6 +874,7 @@ function GarageShowroom.releaseSpotlight()
 end
 
 function GarageShowroom.build()
+	holder.Parent = Workspace -- back from the park (see clear)
 	highlightsOn = true -- a fresh build = back to browsing; never inherit a preview's "off" state
 	GarageShowroom.detachDriver()
 	-- Led Lights can arrive after the ring latched, or come back as fresh instances after a stream-out,
@@ -871,23 +891,34 @@ function GarageShowroom.build()
 		tintLights({ g }, DIM_LIGHT)
 	end
 	for i, pad in pads do
-		if pad.kart then
-			pad.kart:Destroy()
-			pad.kart = nil
-		end
 		-- The centre stand is equidistant from every ring fixture, so "left/right" is meaningless there
 		-- (its angle is atan2 of two near-zero offsets, which pointed it at whichever fixture rounding
-		-- favoured). It owns the fixture standing over it instead — outright, since nothing else can
+		-- favoured). It owns the fixture standing over it instead -- outright, since nothing else can
 		-- reach it.
 		pad.lights = if pad.isCentre then centreLights else flankingLights(pad.center)
 		local desc = roster[i]
 		if not desc then
+			if pad.kart then
+				pad.kart:Destroy()
+				pad.kart = nil
+			end
 			tintNeon(pad.neon, DIM_LIGHT) -- empty stand: dim
 			pad.rainbow = false
 			continue
 		end
+		local skin = Data.equippedSkinOf(desc.Id)
 		local modelSkin = Data.equippedModelSkinOf(desc.Id)
-		pad.kart, pad.baseHalfHeight = placeKart(desc.Id, pad, Data.equippedSkinOf(desc.Id), modelSkin)
+		-- Parked from the last visit wearing exactly this: keep it. Re-cloning the ring is the single
+		-- most expensive thing an open does (measured ~90-170ms for nine karts, nearly all of it the
+		-- parent into Workspace), and most opens change nothing about it.
+		local kept = pad.kart and pad.kart.Parent == holder
+			and pad.kart:GetAttribute(BUILD_ATTR) == GarageShowroom.buildKey(desc.Id, skin, modelSkin)
+		if not kept then
+			if pad.kart then
+				pad.kart:Destroy()
+			end
+			pad.kart, pad.baseHalfHeight = placeKart(desc.Id, pad, skin, modelSkin)
+		end
 		GarageShowroom.applyRarity(pad, desc.Id, modelSkin, desc.Rarity or "Common")
 		setDecalsHidden(pad, true)
 	end
@@ -929,17 +960,16 @@ function GarageShowroom.refreshLocked(focusIndex: number?, focusSkin: string?, f
 	return rebuilt
 end
 
+-- Closing PARKS the ring rather than tearing it down: the karts stay built, the holder just leaves the
+-- DataModel, so nothing renders and the next open re-attaches instead of re-cloning nine models. What
+-- each kart is wearing is stamped on it (BUILD_ATTR), so build() still replaces the ones that went
+-- stale while we were away -- a kart bought, a paint equipped, a model skin changed.
 function GarageShowroom.clear()
-	-- Not clearFlash/releaseSpotlight: the pads below are about to lose their karts anyway, and build()
-	-- re-tints the whole ring on the next visit.
+	-- Not clearFlash/releaseSpotlight: build() re-tints the whole ring on the next visit.
 	flashPad, spotPad, spotReleased = nil, nil, nil
 	GarageDriver.clear()
 	driverFocus, driverKart = -1, nil
 	for _, pad in pads do
-		if pad.kart then
-			pad.kart:Destroy()
-			pad.kart = nil
-		end
 		-- Snap the Upper Part back to rest in case we closed mid-reveal.
 		pad.riseStart = nil
 		pad.riseOffset = 0
@@ -950,6 +980,7 @@ function GarageShowroom.clear()
 		end
 		setDecalsHidden(pad, false)
 	end
+	holder.Parent = nil
 end
 
 -- Drop `pad` (its Upper Part + the kart riding it) to Cfg.RISE_DROP and start it easing back up over

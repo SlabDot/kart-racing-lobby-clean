@@ -95,6 +95,8 @@ return {
 		-- the lobby's like/group board
 		RewardClaimed = "Reward claimed",
 		JoinGroup = "Join the group first",
+		GroupRequestSent = "Join request sent",
+		GroupSyncing = "Press Claim again in a moment",
 		LikeFirst = "Like the game first",
 		AlreadyClaimed = "You already claimed this",
 

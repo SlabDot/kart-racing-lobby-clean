@@ -270,7 +270,7 @@ local function onRematchStatus(payload: any)
 		-- Green only for the rematch that is actually happening. A requeue is the rematch falling
 		-- through, and the colour has to say so before the words are read.
 		local say = if payload.outcome == "relaunch" then Notice.ok else Notice.fail
-		say("Rematch", outcome, { icon = IconConfig.FLAG })
+		say(outcome, { icon = IconConfig.FLAG })
 	end
 	local was = session.count
 	session.active = payload.active == true

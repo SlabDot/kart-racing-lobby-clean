@@ -40,6 +40,10 @@ local PRESS_GAP = 0.3
 -- whole surface's input. Either way the pose would stick for the rest of the session.
 local hoverPosed: { [GuiObject]: () -> () } = {}
 
+-- The row's clock is a DEADLINE (server time), so the count down runs here rather than as a label the
+-- server repaints every second onto a world surface.
+local clockLists: { [Instance]: boolean } = {}
+
 local function releaseHover()
 	for node, release in hoverPosed do
 		if node.Parent then
@@ -135,13 +139,14 @@ local function bindPanel(gui: SurfaceGui)
 end
 
 -- The two authored layouts, resolved the way the server resolves them to paint into: the Spectate
--- panel's DisplayHolder slot list (whose UserSlot template stays parented inside the list it fills,
--- so it must never be bound) or the board's Holder/Body/Rows.
+-- panel's DisplayHolder (whose UserSlot template stays parented in the holder, so it must never be
+-- bound; rows go in the `Rows` scroller LeaderboardService builds there) or the board's Holder/Body/Rows.
+-- No scroller yet means the panel has not been painted once — nil, so the sweep comes back for it.
 local function listOf(gui: SurfaceGui): (Instance?, GuiObject?)
 	local holder = gui:FindFirstChild("DisplayHolder")
 	local slot = holder and holder:FindFirstChild("UserSlot")
 	if holder and slot and slot:IsA("Frame") then
-		return holder, slot
+		return holder:FindFirstChild("Rows"), slot
 	end
 	local body = gui:FindFirstChild("Body", true)
 	return body and body:FindFirstChild("Rows"), nil
@@ -171,11 +176,13 @@ local function bindSurface(part: BasePart, gui: SurfaceGui)
 	WorldPanelInput.register(part, releaseHover)
 	bindPanel(gui)
 	-- An Active layout frame absorbs the presses meant for the panel behind it, which would make the
-	-- gaps between slots dead. The leaderboard's own list ships Active=false; these two don't.
+	-- gaps between slots dead. The leaderboard's own list ships Active=false; these two don't. The
+	-- scroller is the exception: it has to keep input to be draggable/scrollable at all.
 	local frame = if list:IsA("GuiObject") then list :: GuiObject else nil
-	if frame then
+	if frame and not frame:IsA("ScrollingFrame") then
 		frame.Active = false
 	end
+	clockLists[list] = true
 
 	for _, child in list:GetChildren() do
 		if child:IsA("GuiObject") then
@@ -187,6 +194,30 @@ local function bindSurface(part: BasePart, gui: SurfaceGui)
 			bindRow(child, template)
 		end
 	end)
+end
+
+local function clockText(endsAt: number): string
+	local left = math.max(0, math.floor(endsAt - workspace:GetServerTimeNow() + 0.5))
+	return string.format("%d:%02d", left // 60, left % 60)
+end
+
+local function tickClocks()
+	for list in clockLists do
+		if not list:IsDescendantOf(Workspace) then
+			clockLists[list] = nil
+			continue
+		end
+		for _, row in list:GetChildren() do
+			local endsAt = row:GetAttribute("RaceEndsAt")
+			if typeof(endsAt) ~= "number" then
+				continue
+			end
+			local label = row:FindFirstChild("Round", true) or row:FindFirstChild("MatchId", true)
+			if label and label:IsA("TextLabel") then
+				label.Text = clockText(endsAt :: number)
+			end
+		end
+	end
 end
 
 local function sweep()
@@ -215,6 +246,12 @@ function MatchesBoardController:Init() end
 local FAST_POLL, FAST_TICKS, SLOW_POLL = 1, 30, 10
 
 function MatchesBoardController:Start()
+	task.spawn(function()
+		while true do
+			tickClocks()
+			task.wait(0.25)
+		end
+	end)
 	task.spawn(function()
 		local ticks = 0
 		while true do

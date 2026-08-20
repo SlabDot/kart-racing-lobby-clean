@@ -28,6 +28,7 @@ local TutorialConfig = require(ReplicatedStorage:WaitForChild("Config"):WaitForC
 local KartValidator = require(Kart:WaitForChild("Util"):WaitForChild("KartValidator"))
 local Types = require(Kart:WaitForChild("Types"))
 local MatchScene = require(Shared:WaitForChild("MatchScene"))
+local MatchLayer = require(Shared:WaitForChild("MatchLayer"))
 local KartRegistry = require(script.Parent.Parent:WaitForChild("Registry"))
 local PlayerReset = require(script:FindFirstAncestor("Services").Import)("PlayerReset")
 
@@ -74,7 +75,7 @@ function Lifecycle.new(ctx: Context)
 	-- `modelName` (optional) swaps only the DISPLAYED model — a cosmetic MODEL skin (e.g. Kart5's
 	-- premium skin is the Kart8 model). kartId still drives stats/anims/attributes; a missing skin
 	-- model falls back to the kart's own template.
-	local function buildKartInstance(kartId: string, spawnCFrame: CFrame, modelName: string?): KartInstanceLike?
+	local function buildKartInstance(kartId: string, spawnCFrame: CFrame, modelName: string?, isBot: boolean?): KartInstanceLike?
 		if not ctx.templatesFolder then
 			warn("[Lifecycle] no KartTemplates — cannot spawn a kart")
 			return nil
@@ -268,6 +269,61 @@ function Lifecycle.new(ctx: Context)
 		-- buildKartInstance, before either caller parents) so it arrives atomically with the kart.
 		inst.poseSlot = inst.collisionId % 65536
 		inst.kartModel:SetAttribute("PoseSlot", inst.poseSlot)
+
+		-- THIN REPLICATION: ship the contract, draw the rest locally. Streaming regions replicate by
+		-- SPACE and PersistentPerPlayer cannot deny delivery inside an open one, so the only kart that
+		-- costs a foreign client nothing is one whose parts never exist on the server. A PLAYER kart
+		-- keeps Body (pose anchor, Snap*/tag channels' part-level reads) and Seat (DriverMount welds
+		-- the character to it); a BOT kart keeps only the overlapProbe -- the sim is Lua state, the
+		-- pose is the layer-culled broadcast, and Body never moves server-side (Kart_ServerWriteBody
+		-- is a debug gate). KartController/KartVisualGraft rebuilds whatever is missing locally,
+		-- keyed off ThinKart. Must run AFTER the bounding-box measurements above -- a stripped model
+		-- measures as its probe.
+		if workspace:GetAttribute("Kart_ThinKarts") ~= false then
+			local keep: { [Instance]: true } = {}
+			local function keepSubtree(root: Instance?)
+				if root then
+					keep[root] = true
+					for _, d in root:GetDescendants() do
+						keep[d] = true
+					end
+				end
+			end
+			keepSubtree(overlapProbe)
+			if isBot then
+				-- The probe becomes the model's one part: its own assembly root, the pivot, and the
+				-- instance server systems reach through inst.rootPart.
+				overlapProbe.Anchored = true
+				kartModel.PrimaryPart = overlapProbe
+				inst.rootPart = overlapProbe
+				inst.seatPart = nil
+			else
+				keepSubtree(body)
+				keepSubtree(seatPart)
+			end
+			-- Debug-armed only; it is pure viz and for a bot it would dangle without Body.
+			if workspace:GetAttribute("Kart_HitboxViz") == true and not isBot then
+				keepSubtree(hitboxViz)
+			end
+			for _, child in kartModel:GetChildren() do
+				if (child:IsA("BasePart") or child:IsA("Model")) and not keep[child] then
+					child:Destroy()
+				end
+			end
+			-- Joints living in kept subtrees that pointed at stripped parts (wheel Motor6Ds under
+			-- Body) now dangle; the graft brings its own, so a leftover here is only wire noise.
+			for _, d in kartModel:GetDescendants() do
+				if d:IsA("JointInstance") or d:IsA("WeldConstraint") then
+					local j = d :: any
+					if (j.Part0 and not j.Part0:IsDescendantOf(kartModel))
+						or (j.Part1 and not j.Part1:IsDescendantOf(kartModel))
+						or not j.Part0 or not j.Part1 then
+						d:Destroy()
+					end
+				end
+			end
+			kartModel:SetAttribute("ThinKart", true)
+		end
 		return inst
 	end
 
@@ -513,7 +569,11 @@ function Lifecycle.new(ctx: Context)
 			local kartSkins = if plainLook then nil else ctx.DataService:Get(player, "EquippedKartSkins")
 			local skinId = if typeof(kartSkins) == "table" then kartSkins[kartId] else nil
 			if typeof(skinId) == "string" then
-				KartShopConfig.applySkin(inst.kartModel, skinId)
+				-- A ThinKart has no roled panels to recolour here; KartVisualGraft replays the wrap
+				-- client-side off the PaintSkin attribute below.
+				if inst.kartModel:GetAttribute("ThinKart") ~= true then
+					KartShopConfig.applySkin(inst.kartModel, skinId)
+				end
 				if #skinId > 0 then
 					wornPaintSkin = skinId
 				end
@@ -610,7 +670,7 @@ function Lifecycle.new(ctx: Context)
 	-- fixed step and writes the pose, exactly as a driver client would. NOT registered in
 	-- ctx.karts (Player-keyed); the caller owns its lifetime via destroyBotKart.
 	local function spawnBotKart(kartId: string, spawnCFrame: CFrame, attrs: { [string]: any }?, modelName: string?): KartInstanceLike?
-		local inst = buildKartInstance(kartId, spawnCFrame, modelName)
+		local inst = buildKartInstance(kartId, spawnCFrame, modelName, true)
 		if not inst then return nil end
 		if attrs then
 			for k, v in attrs do
@@ -621,6 +681,17 @@ function Lifecycle.new(ctx: Context)
 			end
 		end
 		local botMatchId = inst.kartModel:GetAttribute("MatchId")
+		-- PARK THE SKELETON. A thin match bot is Lua state + a pose broadcast; its one server part
+		-- exists for cast filters and the octree, not for placement. Left on the arena it sits inside
+		-- every co-located match's streamed region, and streaming ships SPACE -- so the only foreign
+		-- kart that costs a spectator nothing is one that is nowhere near the arena. Members and
+		-- spectators of THIS match still receive it through the MatchStreaming pin, which does not
+		-- care about distance. Free-roam/training bots stay put: they are seen by distance.
+		-- Y stays above FallenPartsDestroyHeight; the spot is outside every arena slot band.
+		if inst.kartModel:GetAttribute("ThinKart") == true
+			and typeof(botMatchId) == "string" and MatchLayer.isMatch(botMatchId) then
+			inst.kartModel:PivotTo(CFrame.new(-150000, 500, -150000))
+		end
 		inst.kartModel.Parent = MatchScene.kartsFolder(if typeof(botMatchId) == "string" then botMatchId else "")
 			or ctx.kartsFolder
 		botInsts[inst] = true

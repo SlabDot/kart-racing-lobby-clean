@@ -236,6 +236,54 @@ local customFallRescueY: number? = nil
 -- one. Match sets/clears this for its layer.
 local fallRescueYByLayer: { [string]: number } = {}
 
+-- Authored no-drive volumes (GameLogic.KillVolumes/*). A single rescue plane can only ask "how low
+-- is this kart", which on a map whose off-road scenery sits ABOVE the plane (Studs' town floor is
+-- ~5 studs under the road, the plane another ~5 under that) is never true -- so a player who leaves
+-- the road just drives around out there. A volume answers "is this kart somewhere it shouldn't be"
+-- instead: a box that catches a kart inside it OR anywhere below its top face within its footprint,
+-- i.e. the bottom is infinite. One slab laid over an off-road area covers everything under it,
+-- including the fall off its edge, and a tilted slab tilts its "below" with it.
+--
+-- Purely additive: the KillPlane / bounds plane above still runs, so a kart flung outside every
+-- volume's footprint is still caught by it.
+local killVolumesByLayer: { [string]: { BasePart } } = {}
+local globalKillVolumes: { BasePart } = {}
+
+local function readKillVolumes(gameLogic: Instance?): { BasePart }
+	local folder = gameLogic and gameLogic:FindFirstChild("KillVolumes")
+	if not folder then
+		return {}
+	end
+	local parts: { BasePart } = {}
+	for _, p in folder:GetDescendants() do
+		if p:IsA("BasePart") then
+			table.insert(parts, p)
+		end
+	end
+	return parts
+end
+
+local function killVolumesFor(inst: any): { BasePart }
+	local layer = inst.kartModel and inst.kartModel:GetAttribute("MatchId")
+	if MatchLayer.isMatch(layer) then
+		return killVolumesByLayer[layer] or {}
+	end
+	return globalKillVolumes
+end
+
+local function inKillVolume(inst: any, pos: Vector3): boolean
+	for _, v in killVolumesFor(inst) do
+		if v.Parent then
+			local p = v.CFrame:PointToObjectSpace(pos)
+			local half = v.Size * 0.5
+			if p.Y <= half.Y and math.abs(p.X) <= half.X and math.abs(p.Z) <= half.Z then
+				return true
+			end
+		end
+	end
+	return false
+end
+
 -- The Y below which this kart counts as fallen.
 local function rescueYFor(inst: any): number
 	local y = workspace.FallenPartsDestroyHeight + Config.FALL_RESCUE_MARGIN_STUDS
@@ -267,8 +315,13 @@ local function respawnAt(player: Player, target: CFrame): boolean
 	-- (ping spike, streaming pause): the first packet past the deadline is STILL the falling pose,
 	-- the server adopts it, the watchdog re-fires, and the player falls over and over. So also refuse
 	-- any pose that is itself below the fall plane until the driver sends one that isn't — i.e. hold
-	-- until the client demonstrably applied the snap, not until a clock says it should have.
-	inst.respawnVoidY = rescueYFor(inst)
+	-- until the client demonstrably applied the snap, not until a clock says it should have. Same
+	-- test the watchdog uses, kill volumes included: a volume catch happens nowhere near the fall
+	-- plane, so a plane-only hold would let the stale in-volume pose straight back in.
+	local voidY = rescueYFor(inst)
+	inst.respawnRejectPose = function(p: Vector3): boolean
+		return p.Y < voidY or inKillVolume(inst, p)
+	end
 	inst.respawnHoldUntil = os.clock() + RESPAWN_HOLD_MAX_SECONDS
 
 	-- Same post-reset sync as manual unstuck: push the new pose via Snap* so
@@ -412,6 +465,18 @@ function KartService:SetRoadNodesForLayer(layer: string, gameLogic: Instance?)
 	else
 		roadNodesByLayer[layer] = nil
 	end
+end
+
+-- Register/clear this match layer's KillVolumes, alongside its RoadNodes. Same arena-clone scoping:
+-- the volumes are read off THIS layer's map instance, so they carry its slot offset.
+function KartService:SetKillVolumesForLayer(layer: string, gameLogic: Instance?)
+	if typeof(layer) ~= "string" or layer == "" then return end
+	killVolumesByLayer[layer] = if gameLogic then readKillVolumes(gameLogic) else nil
+end
+
+-- The lobby/legacy single-map path, which has no layer.
+function KartService:SetKillVolumes(gameLogic: Instance?)
+	globalKillVolumes = readKillVolumes(gameLogic)
 end
 
 function KartService:Init()
@@ -576,7 +641,10 @@ function KartService:Start()
 				-- the (non-colliding) surface, and recording that pose would respawn them underwater.
 				if drowning[player] then continue end
 				local st = inst.state
-				if st and st.onGround and st.position then
+				-- Grounded INSIDE a kill volume is grounded off the road, and recording it would
+				-- anchor the recovery there -- handing back the track position that driving through
+				-- the no-drive area bought. Hold the last on-road sample instead.
+				if st and st.onGround and st.position and not inKillVolume(inst, st.position) then
 					lastRoadCFrame[player] = CFrame.new(st.position) * CFrame.fromOrientation(0, st.yaw or 0, 0)
 				end
 			end
@@ -604,7 +672,7 @@ function KartService:Start()
 				if drowning[player] then continue end
 				if inst.respawnGuardUntil and os.clock() < inst.respawnGuardUntil then continue end
 				local pos = inst.state and inst.state.position
-				if pos and pos.Y < rescueYFor(inst) then
+				if pos and (pos.Y < rescueYFor(inst) or inKillVolume(inst, pos)) then
 					table.insert(fallen, player)
 				end
 			end

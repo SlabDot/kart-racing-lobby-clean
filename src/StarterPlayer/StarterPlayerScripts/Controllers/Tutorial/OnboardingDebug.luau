@@ -65,7 +65,9 @@ local function plateFor(player: Player): BillboardGui?
 	plate = Instance.new("BillboardGui")
 	plate.Name = "OnboardingPlate"
 	plate.Adornee = head
-	plate.Size = UDim2.fromScale(9, 3)
+	-- Four lines now, so the plate is taller rather than the text smaller: the fractions in `draw`
+	-- sum to 1, and squeezing a fourth into the old height cost every line a fifth of its size.
+	plate.Size = UDim2.fromScale(9, 3.8)
 	plate.StudsOffsetWorldSpace = Vector3.new(0, 4, 0)
 	plate.AlwaysOnTop = true
 	plate.MaxDistance = 300
@@ -99,11 +101,14 @@ local function draw(rows: { [string]: any })
 			end
 		end
 		local stuck = row.stage ~= "onboarded"
-		line(plate, 1, player.Name, Color3.fromRGB(255, 255, 255), 0.3)
-		line(plate, 2, row.stage, if stuck then Color3.fromRGB(255, 196, 64) else Color3.fromRGB(120, 235, 130), 0.4)
+		line(plate, 1, player.Name, Color3.fromRGB(255, 255, 255), 0.24)
+		line(plate, 2, row.stage, if stuck then Color3.fromRGB(255, 196, 64) else Color3.fromRGB(120, 235, 130), 0.32)
 		line(plate, 3, string.format("MiniMode %s  ·  races %d (mm %d)  ·  %d Volts",
 			if row.owns then "owned" else "NOT owned", row.races, row.matchmade, row.volts),
-			if row.owns then Color3.fromRGB(200, 200, 200) else Color3.fromRGB(255, 120, 120), 0.3)
+			if row.owns then Color3.fromRGB(200, 200, 200) else Color3.fromRGB(255, 120, 120), 0.22)
+		-- The session, straight from the server (WatchDog owns the wording). Blue because it is not a
+		-- verdict on the player like the two lines above it -- it is the shape of their visit.
+		line(plate, 4, tostring(row.session or ""), Color3.fromRGB(140, 190, 255), 0.22)
 	end
 end
 

@@ -171,13 +171,34 @@ function KartCollisionGroups.prepareKartModelCollision(kartModel: Model, body: B
 	body.Massless = false
 end
 
+-- A SEATED RIDER IS PART OF THE KART, so it wears the kart's own see-through group. This is the only
+-- thing that actually works: CanCollide cannot be held false on a limb the Humanoid owns (it re-enables
+-- it, see setup), whereas the GROUP outranks the flag whatever the state machine does. KartVisual is
+-- non-collidable with every registered group including Default, so it also drops out of raycasts --
+-- which matters because the server stopped moving the kart Body, leaving the whole welded assembly
+-- parked on its start pad for the race while clients draw it elsewhere.
+local MOUNTED_ATTR = "KartRiderMounted"
+
+local function riderGroup(character: Model): string
+	return if character:GetAttribute(MOUNTED_ATTR) then G.KartVisual else G.PlayerCharacter
+end
+
 function KartCollisionGroups.applyCharacterCollisionGroup(character: Model)
+	local group = riderGroup(character)
 	for _, descendant in character:GetDescendants() do
 		if descendant:IsA("BasePart") then
-			descendant.CollisionGroup = G.PlayerCharacter
+			descendant.CollisionGroup = group
 			descendant.CanCollide = false
 		end
 	end
+end
+
+-- Called by DriverMount on the way into and out of the seat. The attribute is read by the
+-- DescendantAdded watcher below, so an accessory that arrives mid-race lands in the same group as the
+-- rest of the body instead of the one it happened to be born into.
+function KartCollisionGroups.setRiderMounted(character: Model, mounted: boolean)
+	character:SetAttribute(MOUNTED_ATTR, if mounted then true else nil)
+	KartCollisionGroups.applyCharacterCollisionGroup(character)
 end
 
 function KartCollisionGroups.bindCharacterCollision(player: Player, character: Model)
@@ -185,7 +206,7 @@ function KartCollisionGroups.bindCharacterCollision(player: Player, character: M
 	KartCollisionGroups.applyCharacterCollisionGroup(character)
 	characterConnections[player] = character.DescendantAdded:Connect(function(descendant)
 		if descendant:IsA("BasePart") then
-			descendant.CollisionGroup = G.PlayerCharacter
+			descendant.CollisionGroup = riderGroup(character)
 			descendant.CanCollide = false
 		end
 	end)

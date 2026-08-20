@@ -12,14 +12,15 @@ local VoltDropConfig = {}
 -- Under ReplicatedStorage.Assets.Templates. VoltVfx is the bolt WITH its sparkle emitters; the older
 -- plain "VoltPickup" is still there and is a one-word rollback.
 VoltDropConfig.Template = "VoltVfx"
-VoltDropConfig.Tag = "VoltPickup"
-VoltDropConfig.LooseFolder = "VoltDrops" -- workspace holder for drops made off a map (lobby / training)
 
-VoltDropConfig.ValueAttr = "Volts"
-VoltDropConfig.LayerAttr = "MatchId" -- "" = anyone; else only karts racing that match
-VoltDropConfig.ClaimedAttr = "CollectedBy" -- userId, written the instant it's paid out
+-- A bolt is a LOOK, not an instance the server owns: the server keeps the list (where, what it pays,
+-- whose match it is) and each client builds the models it can actually collect. Nothing about a drop
+-- replicates, so a co-located match's bolts cannot leak onto your road however streaming feels that
+-- day, and a scatter costs a few hundred bytes instead of a few hundred model trees.
+VoltDropConfig.Remote = "VoltDrops" -- server -> client add/take/gone; fired bare by the client as a hello
+VoltDropConfig.ClientFolder = "VoltDropsLocal" -- where a client parents the bolts it built
 
-VoltDropConfig.Count = 40 -- per map, when the caller names no number
+VoltDropConfig.Count = 25 -- per map, when the caller names no number
 -- A bolt on the road is worth ONE Volt. It is a coin you sweep up by the dozen, not a prize: the value
 -- is in the count you finish the lap with, so the number that lands has to be small enough that picking
 -- up two feels different from picking up one. Set both to a range (1..3) if you want variety back.
@@ -49,7 +50,7 @@ VoltDropConfig.PreviewArc = math.rad(60)
 -- live switch (/voltrush writes it); the calendar turns it on by itself on the named days.
 VoltDropConfig.Rush = table.freeze({
 	Attr = "VoltRush",
-	Count = 30,
+	Count = 20,
 	MinVolts = 1,
 	MaxVolts = 1,
 	Weekdays = {} :: { number }, -- 1 = Sunday … 7 = Saturday, UTC
@@ -64,24 +65,24 @@ VoltDropConfig.Rush = table.freeze({
 -- road looks, not how much anyone earns.
 VoltDropConfig.Finale = table.freeze({
 	Seconds = 30, -- opens this long before the buzzer
-	PerRacer = 6, -- laid per human racer, per beat
-	Refresh = 2,
+	PerRacer = 3, -- laid per human racer, per beat
+	Refresh = 3,
 	AheadMin = 80, -- studs down the racing line from the driver; far enough that nobody is handed one
 	AheadMax = 360,
 	Spread = 12, -- studs either side of the line (tighter than a scatter: these have to be drivable)
-	MinGap = 18, -- never laid this close to a live bolt, so a pack doesn't stack a pile on one corner
-	LiveCap = 90, -- live finale bolts per match, whatever the field size
+	MinGap = 26, -- never laid this close to a live bolt, so a pack doesn't stack a pile on one corner
+	LiveCap = 45, -- live finale bolts per match, whatever the field size
 	Volts = 1,
 	OvertimeVolts = 2, -- sudden death pays double: it is the reason to want the tie
-	RushLiveCap = 140, -- volt day (rushActive) is a busier finale, NOT a scatter at the start line
+	RushLiveCap = 90, -- volt day (rushActive) is a busier finale, NOT a scatter at the start line
 	RushVolts = 2,
 	Zone = "finale",
 })
 
 -- ARMIN'S VOLTS: the training area's own drip. Bolts appear ONE AT A TIME on the spots authored in
--- Workspace.Training.<Folder>, one every Every seconds, until every spot is holding one. A full
--- area is ~70 Volts lying around; sweeping it takes another couple of minutes, and then the area is
--- bare for the seven it takes to refill. That is the whole earn rate: ~70 Volts per ten minutes of
+-- Workspace.Training.<Folder>, one every Every seconds, until Live spots are holding one. A full
+-- area is ~40 Volts lying around; sweeping it takes another couple of minutes, and then the area is
+-- bare for the eight it takes to refill. That is the whole earn rate: ~40 Volts per ten minutes of
 -- grinding, for one player.
 --
 -- The drip ticks whether or not anybody is in there -- a rate that only runs while a player is
@@ -95,8 +96,8 @@ VoltDropConfig.Training = table.freeze({
 	Zone = "armin",
 	Folder = "Armin's Volts", -- under Workspace.Training; every child part is one spot
 	Volts = 1,
-	Every = 6, -- seconds per bolt
-	Live = 70, -- on the ground at once, held down by however many spots are authored
+	Every = 12, -- seconds per bolt
+	Live = 40, -- on the ground at once, held down by however many spots are authored
 	PerDay = 600, -- Volts one player can bank off these spots in a UTC day
 })
 
@@ -250,7 +251,7 @@ VoltDropConfig.Event = table.freeze({
 	EndsAttr = "VoltEventEnds",
 	DefaultMinutes = 15,
 	MaxMinutes = 12 * 60,
-	Count = 40, -- kept alive per place, per server
+	Count = 25, -- kept alive per place, per server
 	MinVolts = 1,
 	MaxVolts = 1,
 	Tick = 10, -- housekeeping period

@@ -36,6 +36,7 @@ local Network = require(ReplicatedStorage.Scripts.Network)
 local AbilitySlotConfig = require(ReplicatedStorage.Scripts.Abilities.Util.AbilitySlotConfig)
 local KartAnim = require(ReplicatedStorage.Scripts.Kart.KartAnim)
 local MatchLayer = require(ReplicatedStorage.Scripts.MatchLayer)
+local MatchScene = require(ReplicatedStorage.Scripts.MatchScene)
 local Zones = require(ReplicatedStorage.Scripts.Zones)
 local Karts = require(ReplicatedStorage.Scripts.Abilities.Util.Karts)
 local ActionFeed = require(ReplicatedStorage.Scripts.ActionFeed)
@@ -486,7 +487,17 @@ function AbilityService.tryActivate(player: Player, abilityId: string, act: any?
 	-- parked, so this only gates the countdown window.
 	local ownKart = Karts.findByOwner(player.UserId)
 	if ownKart and ownKart:GetAttribute("Parked") == true then
-		return refuse(player, abilityId, "parked", 0)
+		-- SELF-HEAL, not refuse, when the race is demonstrably running: a kart that entered the scene
+		-- around the GO beat could miss the unlock sweep, and "parked" for a whole race is the worst
+		-- ability bug a player can have. The scene's replicated Phase is the ground truth.
+		local scene = if inMatch then MatchScene.scene(matchId :: string) else nil
+		if scene and scene:GetAttribute("Phase") == "Racing" then
+			warn(string.format("[AbilityService] %s parked mid-race (%s) -- unlocking their kart",
+				player.Name, tostring(matchId)))
+			Import("KartService"):SetLockedForRound(ownKart, false)
+		else
+			return refuse(player, abilityId, "parked", 0)
+		end
 	end
 	if not DataService:GetProfile(player) then
 		return refuse(player, abilityId, "no-profile", 0)

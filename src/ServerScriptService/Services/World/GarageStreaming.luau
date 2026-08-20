@@ -86,25 +86,43 @@ end
 -- half-replicated ring. NOT set here at runtime on purpose — a scripted ModelStreamingMode write is
 -- known to stick on the server while clients keep seeing Default, which would look fixed and not be.
 -- Audit only, loudly, since the failure it guards against is invisible until a player hits it.
-local function auditPodiums()
-	local garage = Workspace:FindFirstChild("Garage", true)
-	local podium = garage and garage:FindFirstChild("Podium")
-	if not podium then
-		warn("[GarageStreaming] no Workspace.Garage.Podium — the garage cannot open")
+--
+-- The ring's LIGHTS carry the same rule as the podiums they light. They were Default, so they streamed
+-- out under memory pressure while the Persistent stands beside them stayed — the garage then opened on
+-- lit-from-nowhere podiums and KartShowcase warned "the stand lights stay unlit". Half a ring that
+-- cannot leave is worse than none of it.
+local PERSISTENT_GROUPS = { "Podium", "Led Lights" }
+
+local function auditGroup(garage: Instance, name: string)
+	local folder = garage:FindFirstChild(name)
+	if not folder then
 		return
 	end
 	local total, persistent = 0, 0
-	for _, m in podium:GetChildren() do
+	for _, m in folder:GetChildren() do
 		if m:IsA("Model") then
 			total += 1
 			if m.ModelStreamingMode == Enum.ModelStreamingMode.Persistent then
 				persistent += 1
 			else
-				warn(`[GarageStreaming] {m.Name} is {m.ModelStreamingMode.Name}, not Persistent — set it in Studio and save the place`)
+				warn(`[GarageStreaming] {name}.{m.Name} is {m.ModelStreamingMode.Name}, not Persistent — set it in Studio and save the place`)
 			end
 		end
 	end
-	Log.print(`[GarageStreaming] {persistent}/{total} podiums Persistent`)
+	if total > 0 then
+		Log.print(`[GarageStreaming] {persistent}/{total} {name} Persistent`)
+	end
+end
+
+local function auditPodiums()
+	local garage = Workspace:FindFirstChild("Garage", true)
+	if not (garage and garage:FindFirstChild("Podium")) then
+		warn("[GarageStreaming] no Workspace.Garage.Podium — the garage cannot open")
+		return
+	end
+	for _, name in PERSISTENT_GROUPS do
+		auditGroup(garage, name)
+	end
 end
 
 -- Keyed off the InGarage flag rather than the Garage zone: opening the garage from training keeps the

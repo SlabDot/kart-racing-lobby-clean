@@ -16,6 +16,8 @@ local CollectionService = game:GetService("CollectionService")
 local ServerScriptService = game:GetService("ServerScriptService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
+local Players = game:GetService("Players")
+
 local Import = require(script:FindFirstAncestor("Services").Import)
 local BotDriver = Import("BotDriver")
 local DummyRider = require(script.Parent.DummyRider)
@@ -234,28 +236,93 @@ local function stepPush()
 	end
 end
 
+-- OCCUPANCY-DRIVEN. A dummy is a live bot: its kart replicates to whoever streams the training
+-- area (the lobby is 57 studs away) and its sim steps every frame -- a standing cost for a corner
+-- of the map nobody is in most of the time. So the dummies exist only while someone is actually
+-- training (the InTraining attribute, which survives a garage visit), with a grace on the way down
+-- so hopping out and back doesn't rebuild the line-up.
+local DESPAWN_GRACE = 20
+
+local markerList: { BasePart } = {}
+local spawned = false
+local despawnToken = 0
+
+local function traineeCount(): number
+	local n = 0
+	for _, p in Players:GetPlayers() do
+		if p:GetAttribute("InTraining") == true then
+			n += 1
+		end
+	end
+	return n
+end
+
+local function despawnAll()
+	for _, d in dummies do
+		BotDriver.despawnDummy(d.ownerId)
+	end
+	table.clear(dummies)
+	spawned = false
+end
+
+local function reconcile()
+	local occupied = traineeCount() > 0
+	if occupied then
+		despawnToken += 1
+		if not spawned then
+			spawned = true
+			if #markerList > 0 then
+				registerMarkers(markerList)
+			end
+		end
+	elseif spawned then
+		despawnToken += 1
+		local token = despawnToken
+		task.delay(DESPAWN_GRACE, function()
+			if token == despawnToken and spawned and traineeCount() == 0 then
+				despawnAll()
+			end
+		end)
+	end
+end
+
 function TrainingDummyService:Init() end
 
 function TrainingDummyService:Start()
-	local markers: { BasePart } = {}
 	for _, inst in CollectionService:GetTagged(TAG) do
 		if inst:IsA("BasePart") then
-			table.insert(markers, inst)
+			table.insert(markerList, inst)
 		end
 	end
-	if #markers > 0 then
-		registerMarkers(markers)
-	end
 
-	-- Late/runtime tagging: tag a marker while the game runs and its dummy spawns.
+	-- Late/runtime tagging: tag a marker while the game runs and its dummy spawns (if anyone is
+	-- there to see it; otherwise it joins the line-up on the next spawn-up).
 	CollectionService:GetInstanceAddedSignal(TAG):Connect(function(inst)
 		if inst:IsA("BasePart") then
-			registerMarkers({ inst })
+			table.insert(markerList, inst)
+			if spawned then
+				registerMarkers({ inst })
+			end
 		end
 	end)
 
+	local function bindPlayer(p: Player)
+		p:GetAttributeChangedSignal("InTraining"):Connect(reconcile)
+	end
+	for _, p in Players:GetPlayers() do
+		bindPlayer(p)
+	end
+	Players.PlayerAdded:Connect(bindPlayer)
+	Players.PlayerRemoving:Connect(function()
+		task.defer(reconcile)
+	end)
+	reconcile()
+
 	local since = 0
 	RunService.Heartbeat:Connect(function(dt)
+		if #dummies == 0 then
+			return
+		end
 		stepPush()
 		since += dt
 		if since >= MONITOR_INTERVAL then

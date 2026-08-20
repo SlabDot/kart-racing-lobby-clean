@@ -40,6 +40,7 @@ end)()
 
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local InputGather = Import("InputGather")
+local MobileAssist = Import("MobileAssist")
 local DebugHUD = Import("DebugHUD")
 local WheelAnimator = Import("WheelAnimator")
 local DriverAnimator = Import("DriverAnimator")
@@ -169,7 +170,10 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 	-- skin's template name; fall back to kartId when it isn't a skin.
 	local templateModel = KartSkinConfig.findTemplate(ReplicatedStorage.KartTemplates, kartModel.Name)
 		or KartSkinConfig.findTemplate(ReplicatedStorage.KartTemplates, kartId)
-	local stats = KartConfigs.resolveForModel(kartId, templateModel or kartModel)
+	-- Staff mobile scheme: a COPY of the resolved stats with the tame-drift overrides written into it
+	-- (a no-op when the scheme is off). Own kart only -- the resolved table is shared with every remote
+	-- kart view of the same kart id on this client, so it must not be tuned in place.
+	local stats = MobileAssist.tuneStats(KartConfigs.resolveForModel(kartId, templateModel or kartModel))
 	if DebugFlags.read("RIDE_LOG") then
 		Log.printf("[OwnKartView] RIDE-HEIGHT kartId=%s modelName=%s template=%s RestingYOffset=%.3f",
 			kartId, kartModel.Name, templateModel and templateModel.Name or "nil(live model)", stats.RestingYOffset)
@@ -370,10 +374,19 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 	-- respawn) so the integrator doesn't carry pre-warp velocity through the snap.
 	local function rebootstrapFromBody()
 		if not rootPart.Parent then return end
+		-- SnapPosition/SnapYaw, NOT rootPart.CFrame. The server moves the kart with PivotTo (a part
+		-- property) and bumps UnstuckTick (a model attribute): two different instances, so the tick can
+		-- arrive first and re-seed us at the pre-warp pose we were already at -- i.e. the teleport
+		-- visibly does not happen, the server refuses our still-in-the-void poses for respawnHoldUntil,
+		-- then adopts one and the watchdog fires again. The attributes ride the same instance as the
+		-- tick that woke this, so they cannot be stale relative to it.
 		local cf = rootPart.CFrame
-		state.position = cf.Position
-		local _, yaw, _ = cf:ToOrientation()
-		state.yaw = yaw
+		local _, bodyYaw, _ = cf:ToOrientation()
+		local snapPos = kartModel:GetAttribute("SnapPosition")
+		local snapYaw = kartModel:GetAttribute("SnapYaw")
+		state.position = if typeof(snapPos) == "Vector3" then snapPos else cf.Position
+		state.yaw = if typeof(snapYaw) == "number" then snapYaw else bodyYaw
+		local yaw = state.yaw
 		state.velDirAngle = yaw
 		state.velocity = 0
 		state.verticalVel = 0
@@ -401,14 +414,14 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 		state.sustainTimer = 0
 		state.sustainBonus = 0
 		-- Re-seed the sim-suspension spring at the warped pose so it doesn't spring.
-		state.chassisY = cf.Position.Y
+		state.chassisY = state.position.Y
 		state.chassisYVel = 0
 		state.chassisPitch = 0
 		state.chassisPitchVel = 0
 		state.chassisRoll = 0
 		state.chassisRollVel = 0
 		state.smoothNormal = Vector3.yAxis
-		local y0 = cf.Position.Y
+		local y0 = state.position.Y
 		state.wheelY = { y0, y0, y0, y0 }
 		state.wheelGroundSmooth = { y0, y0, y0, y0 }
 		state.wheelHoldTicks = { 0, 0, 0, 0 }
@@ -563,6 +576,9 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 		clientTick = clientTick + 1
 		local input = InputGather.snapshot()
 		input.tick = clientTick
+		-- Steer assist / auto-drift rewrite the struct BEFORE anything reads it, so the sim, the pose
+		-- stream and every FX consumer all see one ordinary input.
+		MobileAssist.applyInput(input, state, stats)
 		latestInput = input
 
 		prevPos = state.position

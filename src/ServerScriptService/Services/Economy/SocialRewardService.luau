@@ -12,6 +12,7 @@
 	payout.
 ]]
 
+local GroupService = game:GetService("GroupService")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
@@ -26,6 +27,10 @@ local SocialRewardService = {}
 local SKU = "social:group"
 
 local lastAttempt: { [number]: number } = {}
+local lastLookup: { [number]: number } = {}
+
+-- Spacing on the web lookup below, not on the press.
+local LOOKUP_SECONDS = 2
 
 export type Result = {
 	ok: boolean,
@@ -48,6 +53,31 @@ local function inGroup(player: Player): boolean
 	return ok and member == true
 end
 
+-- IsInGroup is answered from a per-server cache that outlives a join by up to a minute, and that
+-- minute is exactly when the client presses again after the join sheet. GetGroupsAsync goes to the
+-- web, so it is the only one that can see a membership made seconds ago; it costs an HTTP round trip,
+-- so it runs only once the cheap check has already said no.
+local function joinedSince(player: Player): boolean
+	local now = os.clock()
+	if now - (lastLookup[player.UserId] or -math.huge) < LOOKUP_SECONDS then
+		return false
+	end
+	lastLookup[player.UserId] = now
+
+	local ok, groups = pcall(function()
+		return GroupService:GetGroupsAsync(player.UserId)
+	end)
+	if not ok or type(groups) ~= "table" then
+		return false
+	end
+	for _, group in groups do
+		if group.Id == Config.GroupId then
+			return true
+		end
+	end
+	return false
+end
+
 function SocialRewardService.claim(player: Player): Result
 	local DataService = Import("DataService")
 	if not DataService:GetProfile(player) then
@@ -67,7 +97,7 @@ function SocialRewardService.claim(player: Player): Result
 	end
 	lastAttempt[player.UserId] = now
 
-	if not inGroup(player) then
+	if not inGroup(player) and not joinedSince(player) then
 		return { ok = false, state = Config.State.Group, reason = "Join the group, then press Claim again." }
 	end
 
@@ -110,6 +140,7 @@ function SocialRewardService:Start()
 
 	Players.PlayerRemoving:Connect(function(player)
 		lastAttempt[player.UserId] = nil
+		lastLookup[player.UserId] = nil
 	end)
 end
 

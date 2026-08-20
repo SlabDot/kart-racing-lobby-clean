@@ -186,7 +186,9 @@ function MatchDebug.simulate(matches: number?, botsPerMatch: number?, _joinIndex
 end
 
 function MatchDebug.clearSim()
-	BotDriver.clearAll()
+	-- SIM layers only, like every other line in here. This was clearAll, which also wiped the bots out
+	-- of whatever real matches were running alongside the sim.
+	BotDriver.clearLayersWhere(isSimLayer)
 	local KartService = require(ServerScriptService.Services.KartService.Main)
 	local spawn = lobbySpawn()
 	for _, p in Players:GetPlayers() do
@@ -205,7 +207,7 @@ function MatchDebug.clearSim()
 			end
 		end
 	end
-	-- Tear down the now-empty SIM scenes (bot karts already destroyed by BotDriver.clearAll).
+	-- Tear down the now-empty SIM scenes (their bot karts are already gone, above).
 	local root = workspace:FindFirstChild(MatchScene.MATCHES_ROOT)
 	if root then
 		for _, scene in root:GetChildren() do

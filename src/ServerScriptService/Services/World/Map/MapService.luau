@@ -140,7 +140,12 @@ local function validateMap(root: Instance, mapName: string): number
 	return count
 end
 
-function MapService:Load(mapName: string): Instance?
+-- `offset` translates the clone away from its baked coordinates, and callers should pass one: the
+-- authored maps sit 664-707 studs from Workspace.Lobby (Desert intersects Workspace.Training), so a
+-- map loaded at baked coords is inside every lobby player's streaming radius and everything racing on
+-- it replicates to people who are not in it. Real matches never come through here (they take an
+-- arena slot via LoadInstance); this is the legacy/debug single-map path.
+function MapService:Load(mapName: string, offset: Vector3?): Instance?
 	-- Re-resolve lazily: the library may have synced in after Init ran.
 	local library = MapService.library()
 	if not library then
@@ -165,6 +170,7 @@ function MapService:Load(mapName: string): Instance?
 	end
 
 	local clone = template:Clone()
+	MapInstance.translate(clone, offset or Vector3.zero)
 	clone.Parent = currentFolder
 
 	currentMap = clone

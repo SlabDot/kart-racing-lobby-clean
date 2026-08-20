@@ -136,21 +136,26 @@ local MatchmakingConfig = {
 	-- MENU QUEUE ONLY. The pad stations count their own wait off PadBotFillSeconds below.
 	BotFillSeconds = 30,
 
-	-- HOW MANY bots a fill may add, per human in the match. The format bends to the players who
-	-- actually turned up rather than seating a mode's full grid: one player who queued 5v5 gets a 1v1,
-	-- three get a 3v3, two who queued 1v1v1 keep all three sides with one bot between them. Nobody
-	-- races a field that is mostly AI, which reads as an empty game however well the bots drive.
+	-- HOW MANY bots a fill may add, per human in the match. This is a CEILING, never a target: it can
+	-- only shrink a grid the mode already defines, so at 10 every mode up to 5v5 (nine empty seats for
+	-- a lone queuer) forms at its authored size and this stops binding at all.
+	--
+	-- It was 1, which shrank a solo queuer's 5v5 to a 1v1 -- and two karts is also exactly the count
+	-- `Match.abandoned` calls a dead race. Every respawn destroys a kart model for a beat (a death, a
+	-- fall, /unstuck, a Selection kart swap), so that grid had no slack: one blink and the race called
+	-- itself off mid-way. The abort now has to see it twice, but a grid this thin is worth avoiding on
+	-- its own -- a 1v1 against one bot is not the mode anybody queued for.
 	--
 	-- Shrinking keeps the mode's number of SIDES wherever the seat count allows it and only then drops
 	-- one (BotFill.shape). The mode id, its rewards and its race clock are unchanged: the player
 	-- queued for that mode and it is still that mode, with a smaller grid.
 	--
-	-- Fractional is fine (0.5 = one bot per two humans). math.huge = the old behaviour, every empty
-	-- seat filled. 0 = never launch with bots at all, same as BotFillSeconds = 0.
+	-- Fractional is fine (0.5 = one bot per two humans). math.huge = every empty seat filled, whatever
+	-- the human count. 0 = never launch with bots at all, same as BotFillSeconds = 0.
 	--
 	-- The TUTORIAL is exempt: its one-human-three-bots grid is a scripted lesson, built by
 	-- TutorialConfig.BotTeamIds and launched without going through a queue.
-	MaxBotsPerHuman = 1,
+	MaxBotsPerHuman = 10,
 
 	-- THE PAD STATIONS' own bot fill (LobbyQueueService), kept as a separate number so the two waits
 	-- can be tuned against each other. Nonzero = one occupied pad is enough to start a countdown, the

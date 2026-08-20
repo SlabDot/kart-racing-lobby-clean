@@ -319,11 +319,19 @@ local function nearestEnemy(b: Bot, range: number): (number?, number)
 		if b.teamId ~= "FFA" and team == b.teamId then
 			continue
 		end
-		local body = MatchScene.bodyOf(m)
-		if not body then
+		-- The LIVE sim position, never the Body: the server stopped moving Body.CFrame (Net/Inbound), so
+		-- it sits on the start pad all race. Measuring against it compared the bot's real position to
+		-- everyone's grid slot -- so once the field left the line nothing was ever inside Range and
+		-- targeted casts dried up. The Body is the fallback for a kart with no registry entry yet.
+		local pos = KartRegistry.positionByModel(m)
+		if not pos then
+			local body = MatchScene.bodyOf(m)
+			pos = body and body.Position
+		end
+		if not pos then
 			continue
 		end
-		local d2 = (body.Position - from).Magnitude ^ 2
+		local d2 = (pos - from).Magnitude ^ 2
 		if d2 < bestD then
 			bestD, bestId = d2, oid
 		end
@@ -889,6 +897,11 @@ local function ensureRunning()
 				if b.inst.kartModel.Parent and b.inst.rootPart.Parent then
 					table.insert(alive, b)
 				else
+					-- Loud: the ORDERLY way a bot goes is clearLayer/despawnDummy, which take it out of
+					-- `bots` and never reach here. Getting here means something else destroyed the kart
+					-- under a live bot -- and on a thin grid that is what ends the match (Match.abandoned).
+					warn(string.format("[BotDriver] %s on layer %q lost its kart mid-race — culled",
+						tostring((b.persona and b.persona.user) or b.ownerId), b.layer))
 					BotPersona.release(b.persona)
 					KartService:DestroyBotKart(b.inst) -- frees the octree node too
 				end
@@ -1028,6 +1041,24 @@ end
 
 -- Rolling cost of the bot loop. `mean`/`peak` are milliseconds of SERVER frame time spent driving
 -- bots — the number that decides whether bots are worth moving anywhere else.
+-- Live sim position of a layer's field, for MatchStreaming's spectator focus: the watched bot if
+-- given (negative OwnerUserId), else the layer's first live bot. The server kart models are PARKED
+-- far off the arena (Lifecycle/Spawn), so this is the only server-side source of where a bot-only
+-- race actually is.
+function BotDriver.fieldPosition(layer: string, watchedUserId: number?): Vector3?
+	local fallback: Vector3? = nil
+	for _, b in bots do
+		if b.layer == layer and b.inst.kartModel.Parent then
+			local pos = b.inst.state.position
+			if watchedUserId and b.inst.kartModel:GetAttribute("OwnerUserId") == watchedUserId then
+				return pos
+			end
+			fallback = fallback or pos
+		end
+	end
+	return fallback
+end
+
 function BotDriver.perf(): { frames: number, mean: number, peak: number, peakAgo: number, peakBots: number, bots: number, racers: number, dummies: number }
 	return {
 		frames = perf.frames,
@@ -1524,6 +1555,22 @@ function BotDriver.clearLayer(layer: string)
 	concedeStepByLayer[layer] = nil
 	lastPaceAt[layer] = nil
 	stopIfEmpty()
+end
+
+-- Destroy the bots on every layer `pred` accepts, each through the full clearLayer teardown (its
+-- waypoints, reserved personas and pace state go with it). The scoped form exists because the debug
+-- SIM races share a server with real ones: clearAll there took every live match's grid down with them,
+-- and a match that loses its bots is a match that calls itself abandoned.
+function BotDriver.clearLayersWhere(pred: (layer: string) -> boolean)
+	local layers: { [string]: true } = {}
+	for _, b in bots do
+		if pred(b.layer) then
+			layers[b.layer] = true
+		end
+	end
+	for layer in layers do
+		BotDriver.clearLayer(layer)
+	end
 end
 
 function BotDriver.clearAll()

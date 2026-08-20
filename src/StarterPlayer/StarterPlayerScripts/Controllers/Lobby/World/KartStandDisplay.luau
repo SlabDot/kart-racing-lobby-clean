@@ -48,6 +48,14 @@ local BUILT_FOR = "DisplayKartId"
 -- Weak: stands die with the streamed-out room, and a bind ledger must not be what keeps them alive.
 local bound: { [Instance]: boolean } = setmetatable({}, { __mode = "k" }) :: any
 
+-- RECURSIVE, and in one place. The four copies of this were `Workspace:FindFirstChild(ROOT)` — a
+-- direct-children-only lookup that works purely because the room happens to sit at the top of
+-- Workspace today. Nest it under Lobby, where the rest of the lobby lives, and every sign, tint and
+-- rebuild in this file silently resolves to nil forever. See docs/workspace lobby layout.
+local function sceneRoot(): Instance?
+	return Workspace:FindFirstChild(ROOT, true)
+end
+
 -- Which stand a thing belongs to, from its own name or its nearest named ancestor. ONE rule for the
 -- whole room: the sign attachments, the LED fixtures and the pedestals are all named Stand<n>, so
 -- nothing has to be kept in step with an attribute that a rename can silently invalidate.
@@ -65,7 +73,7 @@ local function standIndexIn(inst: Instance, root: Instance): number?
 end
 
 local function signFor(stand: Instance): Instance?
-	local root = Workspace:FindFirstChild(ROOT)
+	local root = sceneRoot()
 	local signs = root and root:FindFirstChild("StockSigns")
 	if not signs then
 		return nil
@@ -93,7 +101,7 @@ local lit: { [number]: { parts: { BasePart }, lights: { Light } } } = {}
 local litDirty = true
 
 local function holders(): Instance?
-	local root = Workspace:FindFirstChild(ROOT)
+	local root = sceneRoot()
 	return root and root:FindFirstChild(HOLDERS)
 end
 
@@ -275,7 +283,7 @@ local function gleamSigns()
 			gleaming[gui] = nil
 		end
 	end
-	local root = Workspace:FindFirstChild(ROOT)
+	local root = sceneRoot()
 	local signs = root and root:FindFirstChild("StockSigns")
 	-- Under Reduced Motion gleam() hands back a no-op, and recording that would leave the signs dead
 	-- for the session even after the player turns the setting back off.
@@ -395,7 +403,7 @@ local lastLeft: number? = nil
 -- One clock for the whole room: every stand carries the same ResetsAt, so the sign is driven off
 -- whichever stand is currently streamed in rather than a stand of its own.
 local function paintClock()
-	local root = Workspace:FindFirstChild(ROOT)
+	local root = sceneRoot()
 	local signs = root and root:FindFirstChild("StockSigns")
 	local attachment = signs and signs:FindFirstChild("Restock")
 	local gui = attachment and attachment:FindFirstChildWhichIsA("BillboardGui")
@@ -826,6 +834,12 @@ function KartStandDisplay:Start()
 			paintClock()
 			gleamSigns()
 			for _, stand in CollectionService:GetTagged(TAG) do
+				-- THE SIGN RIDES THE SWEEP TOO. paint() resolves its billboard through StockSigns, which
+				-- streams in and out like everything else here, and its only other trigger is a KartId
+				-- change — one per restock cycle. So a sign that painted while its billboard was still
+				-- arriving stayed blank for the rest of the hour, while the kart under it (rebuilt here)
+				-- recovered in a second. Idempotent: it writes text and gradients, nothing animated.
+				paint(stand)
 				rebuild(stand)
 				reground(stand)
 				local mine = ourKart(stand)

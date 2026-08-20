@@ -93,7 +93,83 @@ local function bodyOnLayer(kart: Model?, layer: string): BasePart?
 		return nil
 	end
 	local b = kart:FindFirstChild("Body")
+	-- A thin BOT kart has no server Body, and its probe is PARKED far off the arena on purpose
+	-- (Lifecycle/Spawn) -- focusing it would stream a void. Bot-only layers focus through the
+	-- per-layer focus part below instead.
 	return if b and b:IsA("BasePart") then b :: BasePart else nil
+end
+
+-- Where a bot-only race actually is. The server kart models are parked away from the arena, so the
+-- focus rides an invisible part that follows the field off BotDriver's sim state (~1 Hz), one part
+-- per layer -- the only match-owned instance that stands on a shared arena at all.
+local Import = require(script:FindFirstAncestor("Services").Import)
+local focusParts: { [string]: BasePart } = {}
+local focusMoverRunning = false
+
+local function fieldPosition(layer: string, watched: number?): Vector3?
+	-- Lazy: BotDriver requires MatchStreaming (registerLayerModel), so requiring it at the top of
+	-- this file would be a cycle.
+	local ok, BotDriver = pcall(Import, "BotDriver")
+	if not ok or not BotDriver or not BotDriver.fieldPosition then
+		return nil
+	end
+	return BotDriver.fieldPosition(layer, watched)
+end
+
+local function layerFocusPart(layer: string, position: Vector3): BasePart
+	local part = focusParts[layer]
+	if not (part and part.Parent) then
+		part = Instance.new("Part")
+		part.Name = "_LayerFocus_" .. layer
+		part.Anchored = true
+		part.CanCollide = false
+		part.CanQuery = false
+		part.CanTouch = false
+		part.Transparency = 1
+		part.Size = Vector3.one
+		part.Parent = workspace
+		focusParts[layer] = part
+	end
+	part.CFrame = CFrame.new(position)
+	return part
+end
+
+local function anyPinnedTo(layer: string): boolean
+	for _, l in pinnedLayer do
+		if l == layer then
+			return true
+		end
+	end
+	return false
+end
+
+local function ensureFocusMover()
+	if focusMoverRunning then
+		return
+	end
+	focusMoverRunning = true
+	task.spawn(function()
+		while true do
+			task.wait(1)
+			local live = false
+			for layer, part in focusParts do
+				if anyPinnedTo(layer) then
+					live = true
+					local pos = fieldPosition(layer, nil)
+					if pos and part.Parent then
+						part.CFrame = CFrame.new(pos)
+					end
+				else
+					part:Destroy()
+					focusParts[layer] = nil
+				end
+			end
+			if not live and next(focusParts) == nil then
+				focusMoverRunning = false
+				break
+			end
+		end
+	end)
 end
 
 -- Where the track should stream in for this player: their own kart, else the racer they're actually
@@ -121,6 +197,14 @@ local function refocus(player: Player)
 			end
 		end
 	end
+	if not focus then
+		local watched = player:GetAttribute(MatchLayer.VIEW_KART_ATTR)
+		local pos = fieldPosition(layer, if typeof(watched) == "number" and watched ~= 0 then watched else nil)
+		if pos then
+			focus = layerFocusPart(layer, pos)
+			ensureFocusMover()
+		end
+	end
 	if focus then
 		player.ReplicationFocus = focus
 	end
@@ -137,6 +221,13 @@ local function reconcile(player: Player)
 	end
 	unpinAll(player)
 	pinnedLayer[player] = layer
+	-- Re-pin the player's own kart(s) first -- unpinAll just dropped them, and they must survive
+	-- every layer change (a trainee's kart lives on layer "").
+	for _, kart in MatchScene.eachKart() do
+		if kart:GetAttribute("OwnerUserId") == player.UserId then
+			pinKart(player, kart)
+		end
+	end
 	if layer == "" then
 		-- NOTHING IS PINNED HERE, and karts are PersistentPerPlayer (Lifecycle/Spawn) -- a mode that is
 		-- NOT distance-streamed: such a model reaches only players passed to AddPersistentPlayer. So a
@@ -207,13 +298,28 @@ end
 
 -- A kart streamed in / spawned: pin it to everyone already on its layer (covers bots spawned mid-race
 -- and respawns that a one-shot reconcile would have missed).
+-- YOUR OWN KART ALWAYS REACHES YOU. It is PersistentPerPlayer like every kart, and on the
+-- free-roam/training layer nothing else pins it -- delivery hung entirely on region streaming
+-- timing, which is exactly the intermittent "in training but my kart never arrived" failure.
+local function pinToOwner(kart: Model)
+	local owner = kart:GetAttribute("OwnerUserId")
+	if typeof(owner) ~= "number" or owner <= 0 then
+		return
+	end
+	local player = Players:GetPlayerByUserId(owner)
+	if player then
+		pinKart(player, kart)
+	end
+end
+
 local function onKartAdded(kart: Model)
 	if not kart:IsA("Model") then
 		return
 	end
+	pinToOwner(kart)
 	local layer = MatchLayer.kartLayer(kart)
 	if layer == "" then
-		slog("kart %s spawned on layer '' -- PersistentPerPlayer, pinned to nobody, so INVISIBLE to all",
+		slog("kart %s spawned on layer '' -- PersistentPerPlayer; pinned to its owner only",
 			kart:GetFullName())
 		return
 	end
@@ -253,6 +359,14 @@ function MatchStreaming.dump(): string
 			n,
 			p.ReplicationFocus and p.ReplicationFocus:GetFullName() or "nil"
 		))
+		-- The two must agree after any reconcile. They disagree when reconcile never ran for a layer
+		-- change (so the karts this player should get are unpinned), or ran and left early -- and the
+		-- pair is easy to read past, because each half looks reasonable on its own.
+		if perceivedLayer(p) ~= (pinnedLayer[p] or "") then
+			table.insert(lines, string.format(
+				"    ^ MISMATCH: perceived %q but pinned for %q -- reconcile has not caught up",
+				perceivedLayer(p), tostring(pinnedLayer[p])))
+		end
 	end
 	for _, kart in MatchScene.eachKart() do
 		local viewers: { string } = {}

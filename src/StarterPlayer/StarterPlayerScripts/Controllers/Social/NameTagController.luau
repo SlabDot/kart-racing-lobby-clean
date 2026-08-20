@@ -31,6 +31,8 @@ local NameTagController = {}
 -- no offset, so adding one only pushed it off. Tune the height on
 -- Assets.Templates.PlayerNameplate's StudsOffsetWorldSpace in Studio, not here.
 local FOLDER_NAME = "RoleNameTags"
+-- MatchLaunch's reserved-server handoff: the body is hidden for the whole round trip, so no plate.
+local TELEPORT_ATTR = "TeleportPending"
 local TEMPLATE_PATH = { "Assets", "Templates", "PlayerNameplate" }
 
 -- TextScaled is hard-capped at 100px by the engine, so once the plate is drawn taller than ~125px the
@@ -50,7 +52,6 @@ type Entry = {
 	streakBadge: GuiObject?,
 	platform: ImageLabel?,
 	plus: ImageLabel?,
-	humanoid: Humanoid?,
 	rankShine: (() -> ())?,
 	pinned: boolean?,
 }
@@ -58,6 +59,7 @@ type Entry = {
 local entries: { [Player]: Entry } = {}
 local conns: { [Player]: { RBXScriptConnection } } = {}
 local pending: { [Player]: Model } = {}
+local hushed: { [Model]: true } = (setmetatable({}, { __mode = "k" }) :: any)
 local folder: Folder? = nil
 local template: BillboardGui? = nil
 
@@ -121,7 +123,6 @@ local function build(player: Player, head: BasePart): Entry?
 		streak = streakBadge and streakBadge:FindFirstChild("Level") :: TextLabel?,
 		platform = main and main:FindFirstChild("Platform") :: ImageLabel?,
 		plus = main and main:FindFirstChild("Plus") :: ImageLabel?,
-		humanoid = nil,
 		rankShine = nil,
 		pinned = nil,
 	}
@@ -220,9 +221,6 @@ end
 local function clear(player: Player)
 	local entry = entries[player]
 	if not entry then return end
-	if entry.humanoid and entry.humanoid.Parent then
-		entry.humanoid.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.Viewer
-	end
 	if entry.rankShine then
 		entry.rankShine()
 	end
@@ -238,6 +236,9 @@ end
 local function wantsPlate(player: Player): boolean
 	local me = Players.LocalPlayer
 	if MatchLayer.isMatch(MatchLayer.kartLayer(me)) or MatchLayer.isMatch(MatchLayer.viewLayer(me)) then
+		return false
+	end
+	if player:GetAttribute(TELEPORT_ATTR) == true then
 		return false
 	end
 	local zone = player:GetAttribute(Zones.ATTR)
@@ -258,13 +259,43 @@ local function awaitHead(player: Player, character: Model): BasePart?
 	return nil
 end
 
-local function refresh(player: Player)
-	if not wantsPlate(player) then
-		clear(player)
+local function silence(character: Model): boolean
+	local humanoid = character:FindFirstChildOfClass("Humanoid")
+	if not humanoid then
+		return false
+	end
+	humanoid.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None
+	return true
+end
+
+-- The DEFAULT name is drawn by the engine off the Humanoid, not off any instance, so it outlives both
+-- the rules above and LayerVisibilityController dimming the body: a player claimed by a match stands
+-- in the lobby through the whole vote, invisible, wearing their username. Nothing here wants it --
+-- lobby bodies get the plate above, drivers get the kart's -- so it is silenced and never restored.
+local function hushName(player: Player, character: Model)
+	if silence(character) or hushed[character] then
 		return
+	end
+	-- Streaming can replicate the model before its Humanoid -- waited out like awaitHead, once per
+	-- character rather than once per refresh.
+	hushed[character] = true
+	task.spawn(function()
+		while player.Character == character and character.Parent do
+			task.wait(0.5)
+			if silence(character) then return end
+		end
+	end)
+end
+
+local function refresh(player: Player)
+	local wanted = wantsPlate(player)
+	if not wanted then
+		clear(player)
 	end
 	local character = player.Character
 	if not character then return end
+	hushName(player, character)
+	if not wanted then return end
 
 	local existing = entries[player]
 	if existing and existing.gui.Adornee and (existing.gui.Adornee :: Instance).Parent == character then
@@ -273,7 +304,7 @@ local function refresh(player: Player)
 	end
 	clear(player)
 
-	-- Head/Humanoid can lag the CharacterAdded fire; off the caller's thread so nothing blocks on it.
+	-- The head can lag the CharacterAdded fire; off the caller's thread so nothing blocks on it.
 	pending[player] = character
 	task.spawn(function()
 		local head = awaitHead(player, character)
@@ -283,12 +314,6 @@ local function refresh(player: Player)
 		if not entry then return end
 		entries[player] = entry
 		paint(player, entry)
-
-		local humanoid = character:FindFirstChildOfClass("Humanoid")
-		if humanoid then
-			entry.humanoid = humanoid
-			humanoid.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None
-		end
 	end)
 end
 
@@ -311,6 +336,7 @@ local function track(player: Player)
 		-- appear for them that session.
 		player:GetPropertyChangedSignal("MembershipType"):Connect(function() repaint(player) end),
 		player:GetAttributeChangedSignal(Zones.ATTR):Connect(function() refresh(player) end),
+		player:GetAttributeChangedSignal(TELEPORT_ATTR):Connect(function() refresh(player) end),
 		player.CharacterAdded:Connect(function() refresh(player) end),
 	}
 	refresh(player)

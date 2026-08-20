@@ -60,8 +60,10 @@ local GEAR_LEFT_ORDER = 2 -- in-match side; AdminPanel's icon takes 1, to its le
 -- Left-aligned icons order left to right, so a high order parks the readout past Roblox's own chat /
 -- player-list buttons instead of fighting them for the corner.
 local FPS_ORDER = 100
-local FPS_TEXT_SIZE = 14
-local FPS_COLOR = Color3.fromRGB(140, 240, 150)
+-- The topbar is a fixed pixel strip, so 14px text that reads as chrome on desktop dominates a phone's
+-- shorter viewport; hardware check (isTouchDevice), because the readout must not resize on a keypress.
+local FPS_TEXT_SIZE = if InputMode.isTouchDevice() then 11 else 14
+local FPS_COLOR = Color3.new(1, 1, 1)
 -- (The HUD/menu size sliders that used to consume a 0.5..1.5 range are disabled — see applyAll.)
 -- Half, so the slider has room to go UP as well as down. Read in TWO places (the row below and
 -- applyAll's fallback); a mismatch shows up as the panel disagreeing with what you hear.
@@ -134,10 +136,10 @@ local TABS = {
 		{ kind = "dropdown", inst = "Quality", pref = "Quality", default = "high",
 			options = { { label = "Low", value = "low" }, { label = "Medium", value = "medium" }, { label = "High", value = "high" } } },
 		{ kind = "toggle", inst = "FpsCounter", pref = "FpsCounter", default = false },
-		-- Speed depth-of-field. Opt-out (absent means on), and read by Effects/SpeedBlur off the
+		-- Speed depth-of-field. Opt-IN (absent means off), and read by Effects/SpeedBlur off the
 		-- attribute itself, so there is nothing to apply here. PerfMode already culls the effect on
 		-- phones independently of this row.
-		{ kind = "toggle", inst = "SpeedBlur", pref = "SpeedBlur", default = true },
+		{ kind = "toggle", inst = "SpeedBlur", pref = "SpeedBlur", default = false },
 		-- Performance. `default` here is only what an UNSTAMPED attribute would paint; PerfMode stamps
 		-- the real per-device answer (on for phones) before this panel ever opens, so the row shows what
 		-- the game is actually doing. See PerfMode for what the bundle drops.

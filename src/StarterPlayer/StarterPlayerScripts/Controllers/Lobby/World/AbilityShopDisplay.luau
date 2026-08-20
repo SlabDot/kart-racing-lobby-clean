@@ -60,6 +60,9 @@ local Telemetry = require(Controllers:WaitForChild("Shared"):WaitForChild("Telem
 local GarageData = require(Controllers:WaitForChild("Lobby"):WaitForChild("Garage"):WaitForChild("GarageData"))
 
 local PANEL_NAME = "AbilityPanelDisplay"
+-- How long a panel gets to finish streaming before an unbound one is reported. Comfortably past a slow
+-- join; short enough that a genuinely broken stand is still named while someone is looking.
+local BIND_REPORT_AFTER = 30
 local SHOP_NAME = "AbilityShop"
 local RING_NAME = "GroupRing"
 local SLOT_ATTR = "LoadoutSlot"
@@ -197,8 +200,10 @@ end
 
 -- The parts currently streamed in. Repainting walks these rather than each part owning a data
 -- subscription, so a streaming cycle costs a table entry instead of a permanent listener.
-local livePanels: { [BasePart]: Slots } = {}
-local liveSlots: { [BasePart]: number } = {}
+-- Weak keyed for the same reason the shine cache below is: the stand streams out and back in all
+-- session, and DescendantRemoving clearing these is the path that must not be the only one.
+local livePanels: { [BasePart]: Slots } = setmetatable({}, { __mode = "k" }) :: any
+local liveSlots: { [BasePart]: number } = setmetatable({}, { __mode = "k" }) :: any
 
 -- The sheen's resting transparency, read off the art the first time a panel binds. Hover flares
 -- BELOW it rather than lifting a dimmed node up to it, so the shine reads at full authored strength
@@ -237,7 +242,9 @@ end
 local function bind(panel: BasePart)
 	local slots = slotsOf(panel)
 	if not slots then
-		warn(string.format("[AbilityShopDisplay] %s has no AbilityDisplay gui to paint", panel:GetFullName()))
+		-- NOT a fault, and not warned here: the panel's PART streams in before the gui inside it, so on
+		-- most joins the first look is simply early. `consider` re-offers the panel when any piece of
+		-- its gui lands; the sweep at the end of Start is what reports one that never arrived.
 		return
 	end
 	livePanels[panel] = slots
@@ -581,6 +588,14 @@ local function consider(inst: Instance)
 		return
 	end
 	if not inst:IsA("BasePart") then
+		-- THE GUI ARRIVING IS ALSO A BINDING EVENT. A panel's part replicates before the SurfaceGui and
+		-- Holder inside it, so the bind that fired on the part found nothing to paint — and with only
+		-- BaseParts considered here, the pieces landing afterwards went unnoticed and the panel stayed
+		-- blank for the whole session. Re-offer the panel any descendant of it belongs to.
+		local owner = inst:FindFirstAncestor(PANEL_NAME)
+		if owner and owner:IsA("BasePart") and not livePanels[owner] then
+			bind(owner :: BasePart)
+		end
 		return
 	end
 	if inst.Name == PANEL_NAME then
@@ -635,6 +650,20 @@ function AbilityShopDisplay:Start()
 			if liveSlots[inst] then
 				liveSlots[inst] = nil
 				releaseBarShines(inst)
+			end
+		end)
+
+		-- The only place a missing panel is worth reporting. bind() cannot tell "not here yet" from
+		-- "not here at all", and warning on the early look meant a line in every console on a slow join
+		-- for something that painted itself a second later. A panel still unbound this long after the
+		-- stand replicated is genuinely mis-authored.
+		task.delay(BIND_REPORT_AFTER, function()
+			for _, inst in shop:GetDescendants() do
+				if inst:IsA("BasePart") and inst.Name == PANEL_NAME and not livePanels[inst] then
+					warn(string.format("[AbilityShopDisplay] %s still has no AbilityDisplay gui to paint"
+						.. " after %ds — expected DisplaySurface.AbilityDisplay.Holder",
+						inst:GetFullName(), BIND_REPORT_AFTER))
+				end
 			end
 		end)
 

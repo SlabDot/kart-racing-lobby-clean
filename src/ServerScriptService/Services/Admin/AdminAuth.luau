@@ -18,6 +18,7 @@
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
+local ServerStorage = game:GetService("ServerStorage")
 
 local RoleConfig = require(ReplicatedStorage.Config.RoleConfig)
 
@@ -62,8 +63,42 @@ function AdminAuth.outranks(actor: Player, victimId: number): boolean
 		> RoleConfig.rank(RoleConfig.staffRole(victimId))
 end
 
+-- THE PANEL IS DELIVERED, NOT SHIPPED. Authored under StarterGui it was 1105 instances copied into
+-- every player's PlayerGui for a frame only staff can open — the single biggest thing in the UI that
+-- almost nobody is eligible to see. It is staged in ServerStorage (which does not replicate) and
+-- cloned in here, so an ordinary client never receives it at all. AdminPanel re-attaches off
+-- DebugUI.ChildAdded when it lands.
+local STAGING_FOLDER = "UIStaging"
+local PANEL_NAME = "Admin"
+local SCREEN_NAME = "DebugUI"
+-- The screen itself still ships in StarterGui, so it arrives with the character rather than with us.
+local SCREEN_WAIT = 30
+
+local function deliverPanel(player: Player)
+	local staging = ServerStorage:FindFirstChild(STAGING_FOLDER)
+	local panel = staging and staging:FindFirstChild(PANEL_NAME)
+	if not panel then
+		warn(`[AdminAuth] ServerStorage.{STAGING_FOLDER}.{PANEL_NAME} is missing — no admin panel to deliver`)
+		return
+	end
+	local gui = player:WaitForChild("PlayerGui", SCREEN_WAIT)
+	local screen = gui and gui:WaitForChild(SCREEN_NAME, SCREEN_WAIT)
+	if not screen then
+		warn(`[AdminAuth] {player.Name} never got PlayerGui.{SCREEN_NAME}; admin panel not delivered`)
+		return
+	end
+	if screen:FindFirstChild(PANEL_NAME) then
+		return -- a rejoin into the same PlayerGui, or two marks racing
+	end
+	panel:Clone().Parent = screen
+end
+
 local function mark(player: Player)
-	player:SetAttribute("IsAdmin", AdminAuth.isAdmin(player))
+	local admin = AdminAuth.isAdmin(player)
+	player:SetAttribute("IsAdmin", admin)
+	if admin then
+		task.spawn(deliverPanel, player) -- yields on PlayerGui; mark() is called in a loop below
+	end
 end
 
 function AdminAuth:Start()
