@@ -595,27 +595,45 @@ function KartShowcaseController.releaseGarage()
 	S.card.held = false
 	open = false
 	sessionGen += 1 -- the zone-driven teardown ends the session too, so a mid-setup Open stands down
-	GarageAudio.holdMusic(false)
-	setCharacterPinned(false)
+	-- Each step in its own pcall: `held` is already false above, so there is NO retry path -- a throw
+	-- in any one step used to skip every step after it, and skipping exitRoom + GarageState(false)
+	-- is the player standing in the showroom with the garage closed (camera claim never released,
+	-- server never told to drop the streaming hold).
+	local function sure(step: () -> ())
+		local ok, err = pcall(step)
+		if not ok then
+			warn(`[KartShowcase] release step errored: {err}`)
+		end
+	end
+	sure(function()
+		GarageAudio.holdMusic(false)
+	end)
+	sure(function()
+		setCharacterPinned(false)
+	end)
 	-- The streaming hold is released server-side by GarageStreaming when the zone leaves Garage.
 	-- Closing mid-preview must end the session, not just the pose: its per-frame loops and delayed
 	-- bursts would otherwise keep running (and its world FX keep sitting in AbilityPreviewFX) after
 	-- the garage is gone.
-	GarageActions.stopPreview()
-	GarageUnlock.stop() -- a card mid-hold, its shine loop and the lens shudder all die with the room
-	GarageCamera.setPreview(nil, nil) -- reset the lens so a reopen starts on the clean hero shot
+	sure(GarageActions.stopPreview)
+	sure(GarageUnlock.stop) -- a card mid-hold, its shine loop and the lens shudder all die with the room
+	sure(function()
+		GarageCamera.setPreview(nil, nil) -- reset the lens so a reopen starts on the clean hero shot
+	end)
 	if S.card.overviewPopup then
 		S.card.overviewPopup.Visible = false
 	end
 	if S.card.statsPopup then
 		S.card.statsPopup.Visible = false
 	end
-	UI.setContext("showcase", false, "Garage") -- lobby chrome returns under black
-	GarageFocus.exitRoom() -- snap the camera back to the lobby (hidden under black)
+	sure(function()
+		UI.setContext("showcase", false, "Garage") -- lobby chrome returns under black
+	end)
+	sure(GarageFocus.exitRoom) -- snap the camera back to the lobby (hidden under black)
 	if S.screen then
 		S.screen.Enabled = false
 	end
-	GarageShowroom.clear()
+	sure(GarageShowroom.clear)
 	Network:FireServer("GarageState", false)
 end
 

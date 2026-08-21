@@ -191,12 +191,18 @@ local function screenOf(): ScreenGui?
 end
 
 -- Above the race HUD while the cue plays, back where it was authored the moment it is done.
+-- Also ENABLES the container: an exclusive pass or an unraised context can leave the whole
+-- ScreenGui off, and a payout drawn on a frame inside a disabled screen is bolts with no wallet.
+-- Enabled is never put back from here -- the next UI policy pass owns it, exactly like Notice.
 local function raise(on: boolean)
 	local screen = screenOf()
 	if not screen then
 		return
 	end
 	if on then
+		if not screen.Enabled then
+			screen.Enabled = true
+		end
 		if homeOrder == nil then
 			homeOrder = screen.DisplayOrder
 		end
@@ -219,7 +225,9 @@ local function applyVisibility(animate: boolean?)
 		return
 	end
 	local show = wanted()
-	raise(transient and revealed)
+	local screen = screenOf()
+	print(`[VoltHud] applyVisibility | show={show} animate={animate} hudVisible={frame.Visible} screenEnabled={screen and screen.Enabled} order={screen and screen.DisplayOrder}`)
+	raise(revealed)
 	if not animate then
 		frame.Visible = show
 		UIAnim.fadeTree(frame, 0, 0)
@@ -259,9 +267,26 @@ local ARM_LIFE = 12 -- covers a ten-open's stagger; a request that dies must not
 
 -- Volts just landed: in a race the wallet comes up for them and goes away again. Restarted by every
 -- gain, so a burst of pickups holds it open rather than flickering it once per bolt.
+-- The pill is genuinely on screen: its frame visible AND every screen above it enabled.
+local function pillObscured(): boolean
+	local frame = hud
+	if not (frame and frame.Visible) then
+		return true
+	end
+	local screen = screenOf()
+	return screen ~= nil and not screen.Enabled
+end
+
 local function reveal()
+	print(`[VoltHud] reveal | transient={transient} revealed={revealed} docked={tostring(docked)} hudVisible={hud and hud.Visible} obscured={pillObscured()}`)
 	if not transient then
-		return
+		-- Wallet mode with the wallet actually up: the roll on it IS the cue. But a payout can land
+		-- in a context whose policy has the wallet down (the tutorial race, a spectate flip) -- then
+		-- it gets the same transient window a race payout does, or the player sees bolts fly at
+		-- nothing.
+		if not pillObscured() then
+			return
+		end
 	end
 	-- Before it is shown, never after: the pill pops in at the position it is given, and re-seating it a
 	-- frame later would slide it across the screen in front of the player.
@@ -271,15 +296,26 @@ local function reveal()
 	if not revealed then
 		revealed = true
 		applyVisibility(true)
+	elseif hud and not hud.Visible then
+		-- A chrome pass hid the pill UNDER a live reveal window (CurrencyHUD is "lobby" chrome, and
+		-- any context flip mid-race re-hides it). `revealed` still said true, so every pickup for the
+		-- rest of the window landed on an invisible wallet. A gain must win the pill back.
+		applyVisibility(true)
 	end
 	revealToken += 1
 	local token = revealToken
 	task.delay(TRANSIENT_HOLD, function()
-		if token ~= revealToken or not transient then
+		if token ~= revealToken then
 			return
 		end
 		revealed = false
-		applyVisibility(true)
+		if transient then
+			applyVisibility(true)
+		else
+			-- A forced wallet-mode reveal (see the not-transient branch above): put the DisplayOrder
+			-- back and hand visibility to the policy passes; the wallet itself may stay up.
+			raise(false)
+		end
 	end)
 end
 
@@ -374,6 +410,7 @@ end
 -- banked it up front precisely so the wallet would not answer before the reveal did.
 local function applyGain(payoff: boolean?)
 	local gained = coins() - shown - held
+	print(`[VoltHud] gain | coins={coins()} shown={shown} held={held} gained={gained} armed={os.clock() < armedUntil} transient={transient}`)
 	-- Armed: something the player set in motion is about to explain these Volts, so bank them and let
 	-- it pay them out. Without this the gain is spent HERE, on the frame the balance replicated, which
 	-- for a crate is before the wheel has even been thrown.

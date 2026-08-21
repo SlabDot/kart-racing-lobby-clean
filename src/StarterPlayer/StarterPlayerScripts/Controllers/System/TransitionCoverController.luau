@@ -351,6 +351,14 @@ local function raise(): number?
 		return token
 	end
 	up = true
+	-- A raise landing inside the previous lower()'s wipe must silence it: the sweep's per-frame
+	-- writes (and its final full-CLEAR frame) would drag the fresh cover back off the screen it
+	-- was just asked to hide.
+	if sweeping then
+		task.cancel(sweeping)
+		sweeping = nil
+	end
+	local wasDown = not (gui :: ScreenGui).Enabled
 	;(gui :: ScreenGui).Enabled = true
 	wheelX = WHEEL_START
 	lastWheelX = WHEEL_START -- or the first frame rolls the wheel by a whole screen width
@@ -359,7 +367,12 @@ local function raise(): number?
 	-- Fade ON rather than cut. The teleport is held back by the server for roughly this long, so the
 	-- screen is already covered by the time the world changes underneath it.
 	if fadeRoot then
-		UIAnim.fadeTree(fadeRoot :: GuiObject, 1, 0)
+		-- Snap-to-invisible only from a genuinely down cover. On a mid-wipe re-raise the tree still
+		-- partly covers the screen, and the snap would flash the world for a frame -- fade in from
+		-- wherever it already is instead.
+		if wasDown then
+			UIAnim.fadeTree(fadeRoot :: GuiObject, 1, 0)
+		end
 		UIAnim.fadeTree(fadeRoot :: GuiObject, 0, FADE_IN)
 	end
 	startSpin()

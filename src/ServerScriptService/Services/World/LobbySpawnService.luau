@@ -19,6 +19,10 @@ local Import = require(script:FindFirstAncestor("Services").Import)
 
 local LobbySpawnService = {}
 
+-- How long returnToLobby defers its pivot. Public because Match's teardown must outwait it before
+-- destroying the arena the player is still standing in.
+LobbySpawnService.PIVOT_DELAY = 0.3
+
 local SPAWN_NAMES = { "LobbySpawnLocation", "SpawnLocation" }
 local lobbySpawn: BasePart? = nil
 
@@ -264,7 +268,7 @@ function LobbySpawnService.returnToLobby(player: Player)
 	-- next frame, and pivoting in the same one gets stomped (character stays in training/match). And
 	-- the zone attributes were cleared above, which is what starts the client's cover fading in --
 	-- this gives that fade time to land before the world changes underneath it.
-	task.delay(0.3, function()
+	task.delay(LobbySpawnService.PIVOT_DELAY, function()
 		local landing = lobbyLandingCFrame()
 		if not landing then
 			warn("[LobbySpawnService] no lobby spawn; " .. player.Name .. " left where the kart was")

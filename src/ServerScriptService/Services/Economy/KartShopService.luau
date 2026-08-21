@@ -146,6 +146,11 @@ local function grantAllForTesting(player: Player)
 	if workspace:GetAttribute("KartDevMode") ~= true then
 		return
 	end
+	-- ADMINS ONLY: the flag is server-wide (/unlock flips it), and these Sets are permanent — without
+	-- this check every player who joined that server kept the whole paid catalogue forever.
+	if not Import("AdminAuth").isAdmin(player) then
+		return
+	end
 	if not DataService:GetProfile(player) then
 		return
 	end

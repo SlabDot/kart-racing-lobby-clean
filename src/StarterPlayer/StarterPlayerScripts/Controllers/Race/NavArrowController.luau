@@ -43,6 +43,7 @@ local SafeWait = Import("SafeWait")
 local UI = Import("UI")
 local HudScale = Import("HudScale")
 local HitVignette = Import("HitVignette")
+local MobileAssist = Import("MobileAssist")
 local Log = Import("Scripts/Log")
 
 local NavArrowController = {}
@@ -106,11 +107,19 @@ local AFK_TIME = 2.5
 -- It is dropped onto the ground by the same raycast the lane uses, never floated at the kart's own
 -- height: an arrow hanging in the air over the player reads as a HUD marker pointing at them rather
 -- than as a direction painted on the road.
-local PIN_AHEAD = 24
--- THE LANE. Five more arrows down the road, spaced wider than the arrow is long so it reads as a
+-- 40, not 24: pinned close the 23-stud arrow started right at the kart's nose and lay across whatever
+-- the player was tangled up with — the thing it points past must not be under it.
+local PIN_AHEAD = 40
+-- Smoothing rate for the pointer's frame-to-frame motion (per second; higher = snappier). The raw
+-- raycast height jumps on every kerb and camera swing, and an unsmoothed PivotTo turns that into
+-- visible jitter.
+local POINTER_SMOOTH = 10
+-- THE LANE. Three more arrows down the road, spaced wider than the arrow is long so it reads as a
 -- dashed lane rather than a solid stripe.
-local ARROW_COUNT = 6
-local ARROW_START = 40
+local ARROW_COUNT = 4
+-- Starts past where the pointer sits (PIN_AHEAD + half its length), so the lane reads as the road
+-- continuing beyond it rather than stacking on top of it.
+local ARROW_START = 70
 local ARROW_SPACING = 36
 
 -- The template is ~10 studs long, which is nothing at 130 studs/s — the first build simply went
@@ -136,8 +145,12 @@ local RAY_UP = 40
 local RAY_DOWN = 160
 local LIFT = 0.35 -- clear of the road surface, under the kart's ride height
 
--- Re-lay the lane once the kart has moved this far; between those it just sits there.
-local REBUILD_MOVE = 12
+-- Re-lay the lane once the kart has moved one full arrow slot. At 12 this re-laid ten times a second
+-- at speed, sliding every arrow a few studs each time — the whole lane visibly crawled. One spacing
+-- means arrow i lands where arrow i+1 stood, so the lane reads as paint on the road with a new dash
+-- appearing at the far end. The pointer's direction is refreshed per tick instead (see tick), so it
+-- no longer waits on this.
+local REBUILD_MOVE = ARROW_SPACING
 
 -- HOW LONG THE LANE OUTLIVES THE DIAGNOSIS. The arrows used to vanish on the frame the driver stopped
 -- being lost, which is the frame they started following them: the guidance disappeared as the answer
@@ -335,7 +348,12 @@ local container: Folder? = nil
 local arrows: { Model } = {}
 local pointer: Model? = nil
 local pointerDir: Vector3? = nil
+local pointerCF: CFrame? = nil
 local laidAt: Vector3? = nil
+-- Refreshed once per tick for the per-frame pointer update: findByOwner walks the kart folders and
+-- rayIgnore allocates a fresh list, and neither answer changes inside a sample interval.
+local cachedKart: Model? = nil
+local cachedIgnore: { Instance }? = nil
 
 -- The GameLogic of the map the local player is actually in: their arena, else the legacy single map.
 local function myGameLogic(): Instance?
@@ -358,7 +376,7 @@ local function clearArrows()
 		container = nil
 	end
 	table.clear(arrows)
-	pointer, pointerDir = nil, nil
+	pointer, pointerDir, pointerCF = nil, nil, nil
 	laidAt = nil
 end
 
@@ -483,12 +501,16 @@ end
 -- visibly steps as the player looks around. The ground ray runs per frame with it: the point it is
 -- pinned to sweeps across the scenery as the player turns, so a height sampled any less often leaves
 -- the arrow buried in a kerb or floating over a dip.
-local function updatePointer()
+local function updatePointer(dt: number?)
 	local arrow = pointer
 	if not arrow then
 		return
 	end
-	local kart = localKart()
+	local kart = cachedKart
+	if not (kart and kart.Parent) then
+		kart = localKart()
+		cachedKart = kart
+	end
 	local camera = Workspace.CurrentCamera
 	local dir = pointerDir
 	if not (kart and camera and dir) then
@@ -499,11 +521,28 @@ local function updatePointer()
 	look = Vector3.new(look.X, 0, look.Z)
 	local nose = if look.Magnitude > 1e-3 then look.Unit else dir
 	local base = kart:GetPivot().Position
-	local ground, up = groundAt(base + nose * PIN_AHEAD, rayIgnore())
-	arrow:PivotTo(arrowCFrame(ground, dir, up))
+	local ground, up = groundAt(base + nose * PIN_AHEAD, cachedIgnore or rayIgnore())
+	local target = arrowCFrame(ground, dir, up)
+	-- Lerped toward the target, never snapped: the raw ray height changes on every kerb and camera
+	-- swing, and a hard PivotTo per frame turns that into jitter. No dt (the first placement) snaps.
+	local prev = pointerCF
+	local cf = if prev and dt then prev:Lerp(target, 1 - math.exp(-dt * POINTER_SMOOTH)) else target
+	pointerCF = cf
+	arrow:PivotTo(cf)
 	if arrow.Parent ~= container and container then
 		arrow.Parent = container -- self-heal a frame that ran while the kart or camera was missing
 	end
+end
+
+local function refreshPointerDir(p: RoadPath.Path, fromS: number, kart: Model?)
+	local _, hereDir = pointAhead(p, fromS, 0)
+	if not hereDir and kart then
+		-- Standing on the segment that closes a streaming gap, so the tangent there is meaningless.
+		-- Fall back to the whole-chain nearest node: less hairpin-safe, but the pointer is the one
+		-- thing the driver is going to see, and showing nothing is the failure this replaced.
+		hereDir = RoadPath.headingAt(p, kart:GetPivot().Position)
+	end
+	pointerDir = hereDir
 end
 
 local function layArrows(p: RoadPath.Path, fromS: number, kart: Model?)
@@ -541,23 +580,18 @@ local function layArrows(p: RoadPath.Path, fromS: number, kart: Model?)
 		arrow:PivotTo(arrowCFrame(ground, forward, up))
 	end
 
-	-- The pointer's DIRECTION is refreshed here (it only changes with the road); its POSITION rides
-	-- the camera every frame in updatePointer.
-	local _, hereDir = pointAhead(p, fromS, 0)
-	if not hereDir and kart then
-		-- Standing on the segment that closes a streaming gap, so the tangent there is meaningless.
-		-- Fall back to the whole-chain nearest node: less hairpin-safe, but the pointer is the one
-		-- thing the driver is going to see, and showing nothing is the failure this replaced.
-		hereDir = RoadPath.headingAt(p, kart:GetPivot().Position)
-	end
-	pointerDir = hereDir
-	if hereDir then
-		if not pointer then
-			pointer = newArrow(tpl, 0, POINTER_SCALE)
-		end
-		local arrow = pointer :: Model
+	-- The pointer's DIRECTION comes from the road at the driver's own chain coordinate; its POSITION
+	-- rides the camera every frame in updatePointer. Called per tick as well as here, so a corner is
+	-- never held back by the lane's coarser rebuild step.
+	refreshPointerDir(p, fromS, kart)
+	if pointerDir then
+		local fresh = pointer == nil
+		local arrow: Model = pointer or newArrow(tpl, 0, POINTER_SCALE)
+		pointer = arrow
 		arrow.Parent = folder
-		updatePointer()
+		if fresh then
+			updatePointer() -- first placement snaps; from then on RenderStepped owns the motion
+		end
 	end
 	laidAt = if kart then kart:GetPivot().Position else nil
 end
@@ -704,6 +738,9 @@ local function tick(dt: number)
 			tostring(reason), tostring(found), probe.speed, probe.dot, probe.along,
 			tostring(wrongLatched), recoveredFor)
 		reason = found
+		-- The steer assist turns them around while the latch is up (near-full authority in the
+		-- tutorial); the wash and banner say why the wheel is fighting them.
+		MobileAssist.setRecovery(found == "wrongWay")
 		-- The panel wears the words of the reason that raised it, and shows for no other: `stopped` and
 		-- `stalled` stay wordless, because both WRONG WAY and OFF THE ROAD would misdescribe them. It
 		-- goes the instant its diagnosis does — it is a statement about the driver, and holding it
@@ -734,9 +771,14 @@ local function tick(dt: number)
 		clearArrows()
 		return
 	end
+	cachedKart = kart
+	cachedIgnore = rayIgnore()
 	local moved = laidAt == nil or (kart:GetPivot().Position - laidAt).Magnitude > REBUILD_MOVE
 	if moved or not (container and container.Parent) then
 		layArrows(p, s, kart)
+	elseif pointer then
+		-- The lane only re-lays per slot now, which is too coarse for the pointer's heading on a corner.
+		refreshPointerDir(p, s, kart)
 	end
 end
 
@@ -777,6 +819,8 @@ local function disarm()
 	arrowsUntil = 0 -- or a lane held at the buzzer re-lays itself over the next race's opening seconds
 	lastPos, prevS = nil, nil
 	path, pathFrom = nil, nil
+	cachedKart, cachedIgnore = nil, nil
+	MobileAssist.setRecovery(false)
 	setPanel(nil)
 	clearArrows()
 end
@@ -843,12 +887,12 @@ function NavArrowController:Start()
 	end)
 
 	-- The pointer rides the camera, so it updates per frame; everything else is fine on the poll.
-	RunService.RenderStepped:Connect(function()
+	RunService.RenderStepped:Connect(function(dt)
 		if not reason then
 			return
 		end
 		if pointer then
-			updatePointer()
+			updatePointer(dt)
 		end
 		local now = os.clock()
 		if panel and panel.Visible then

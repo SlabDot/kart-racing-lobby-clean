@@ -151,8 +151,9 @@ function AbilityClient.attach(state: Types.KartState): Handle
 		local loadout: any = nil
 		pcall(function() loadout = DataController:Get("EquippedAbilities") end)
 		local equipped: any = if type(loadout) == "table" then loadout[slot] else nil
-		if (type(equipped) ~= "string" or #equipped == 0) and slot == 1 then
-			-- legacy single-equip fallback for slot 1 while a profile is still loading
+		if type(loadout) ~= "table" and slot == 1 then
+			-- Legacy single-equip only while the profile hasn't produced the array at all; with a live
+			-- array an empty slot is empty, not "read the old single" (stale-slot-1 casts).
 			pcall(function() equipped = DataController:Get("EquippedAbility") end)
 		end
 		if type(equipped) ~= "string" or #equipped == 0 then

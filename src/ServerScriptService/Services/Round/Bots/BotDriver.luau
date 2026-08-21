@@ -43,6 +43,7 @@ local KartService = require(ServerScriptService.Services.KartService.Main)
 local Import = require(script:FindFirstAncestor("Services").Import)
 local MapService = Import("MapService")
 local PoseBatcher = require(ServerScriptService.Services.KartService.Net.PoseBatcher)
+local PoseRelevance = require(ServerScriptService.Services.KartService.Net.PoseRelevance)
 local KartRegistry = require(ServerScriptService.Services.KartService.Registry)
 local RoadPath = Import("Scripts/RoadPath")
 local RoundConfig = require(ReplicatedStorage.Config.RoundConfig)
@@ -158,12 +159,18 @@ type Bot = {
 	home: CFrame?, -- set for permanently-parked training dummies; resetDummy snaps back to it
 	lastBcastPos: Vector3?, -- dummies only: last streamed pose, to stream just while moving
 	lastBcastYaw: number?,
+	ghostWp: number?, -- ghost tier: index of the waypoint currently driven toward
+	simEvery: number?, -- 2 = half-rate sim (stats.FixedDt doubled to match); nil/1 = every step
+	steppedNow: boolean?, -- ran a sim step this Heartbeat, so its pose stamp is honest to publish
 }
 
 local bots: { Bot } = {}
 local conn: RBXScriptConnection? = nil
 local abilityServiceRef: any = nil -- set in ensureRunning; used to relay bot cast anims
 local accumulator = 0
+local stepIndex = 0 -- global fixed-step counter, phase base for half-rate bots
+local frameCount = 0
+local PEERS_REBUILD_EVERY = 4
 -- Per-match arena: each layer runs on its own map instance, so waypoints/fall plane are keyed by layer.
 local waypointsByLayer: { [string]: { Vector3 } } = {}
 local nodePathByLayer: { [string]: RoadPath.Path } = {}
@@ -415,6 +422,30 @@ local function addBot(layer: string, cf: CFrame, locked: boolean, teamId: string
 		BotPersona.release(persona)
 		return nil
 	end
+	-- LATE-BOUND AVATAR. At scale the identity pool outruns its web refill, and a persona rolled
+	-- while it was dry carries a generated name and no BotUserId -- so every photo surface (action
+	-- feed, mini leaderboard, scoreboard) correctly blanks its tile. The name is on screen and must
+	-- not change mid-race; the PHOTO can land late. Adopt the next fetched identity, stamp the kart,
+	-- and the surfaces pick it up on their next repaint. persona.identity is set so release()
+	-- returns the account to the pool with the bot.
+	if persona and not persona.realUserId then
+		local model = inst.kartModel
+		task.spawn(function()
+			for _ = 1, 20 do
+				task.wait(3)
+				if not model.Parent then
+					return
+				end
+				local identity = BotIdentity.take()
+				if identity then
+					persona.identity = identity
+					persona.realUserId = identity.userId
+					model:SetAttribute("BotUserId", identity.userId)
+					return
+				end
+			end
+		end)
+	end
 	inst.poseOrigin = cf.Position
 	if locked then
 		inst.kartModel:SetAttribute("Parked", true) -- peers' contact resolver ignores it while held
@@ -503,6 +534,29 @@ local function addBot(layer: string, cf: CFrame, locked: boolean, teamId: string
 		spawnCF = cf,
 		home = home,
 	}
+	-- HALF-RATE SIM for racing bots (Kart_BotHalfRate ~= false). The pose stream clients draw bots
+	-- from is 30Hz, so a 60Hz server sim spends half its raycasts/pilot/contact on poses that never
+	-- leave the machine. FixedDt is doubled to match -- stats is per-instance (resolveForModel builds
+	-- a fresh table) and every time-based term in the sim scales off it, so real-time behaviour
+	-- holds. Dummies stay at full rate: they sleep on their own, and a shove should settle crisply.
+	local liteHalfRate = not home and workspace:GetAttribute("Kart_BotHalfRate") ~= false
+	local liteGround = not home and workspace:GetAttribute("Kart_BotLiteGround") ~= false
+	if liteHalfRate or liteGround then
+		-- resolveForModel FREEZES its result; a bot takes a private mutable copy before overriding.
+		-- Every reader reaches stats through inst, so swapping the field re-points them all.
+		inst.stats = table.clone(inst.stats)
+	end
+	if liteHalfRate then
+		bot.simEvery = 2
+		inst.stats.FixedDt = (inst.stats.FixedDt or 1 / 60) * 2
+	end
+	-- Profiled hottest server line: sampleSuspension's obstacle grid is 5 of its 9 casts and runs on
+	-- every flat-ground step. A bot doesn't need crate ride-up -- a tall prop reads as a wall through
+	-- the sweep, a low curb still climbs through the wheel rays -- so racing bots cast 4, not 9.
+	if liteGround then
+		inst.stats.SimRideUpObstacles = false
+		inst.stats.SimLiteWalls = true
+	end
 	bot.getContact = function(probe: BasePart)
 		return bot.contactInfo[probe]
 	end
@@ -597,6 +651,71 @@ local function recoverToTrack(b: Bot, toPad: boolean?)
 	state.verticalVel = 0
 	state.airHorizontalVel = nil
 	b.stuck = 0
+end
+
+-- GHOST TIER. A match layer with ZERO pose recipients -- no human racing in it, nobody spectating
+-- it -- is a race nobody can perceive, and the full sim (4 wheel raycasts + wall probes + pilot +
+-- contact per bot per 1/60th) is fidelity spent on the void. Such a bot advances kinematically
+-- along its layer's waypoints instead: lap progress, standings and the Matches board stay honest,
+-- and the moment anyone spectates (PoseRelevance buckets them next Heartbeat) the layer drops out
+-- of the ghost set and Tick.run resumes from a state that is already on the racing line. This is
+-- what lets one server hold dozens of bot matches: only the watched ones cost anything.
+-- Gate: workspace Kart_GhostSim ~= false.
+local GHOST_WP_REACH = 12
+local GHOST_PACE_BASE = 0.62 -- fraction of BaseTopSpeed the slowest ghost cruises at
+local GHOST_PACE_STEP = 0.02 -- per-bot spread so a ghost field strings out instead of stacking
+
+local function ghostLayerSet(): { [string]: boolean }?
+	if workspace:GetAttribute("Kart_GhostSim") == false then
+		return nil
+	end
+	local set: { [string]: boolean } = {}
+	for _, b in bots do
+		local layer = b.layer
+		if set[layer] == nil then
+			if b.home or not MatchLayer.isMatch(layer) then
+				set[layer] = false -- dummies sleep on their own; free-roam is always perceivable
+			else
+				local rec = PoseRelevance.recipients(layer)
+				set[layer] = rec ~= nil and #rec == 0
+			end
+		end
+	end
+	return set
+end
+
+local function ghostStep(b: Bot, dt: number)
+	if b.locked then
+		return -- held on the start line; release() lets the field go at GO
+	end
+	local wps = waypointsByLayer[b.layer]
+	if not wps or #wps < 2 then
+		return
+	end
+	local state = b.inst.state
+	local i = b.ghostWp or 1
+	local target = wps[i]
+	local pos = state.position
+	local flat = Vector3.new(target.X - pos.X, 0, target.Z - pos.Z)
+	if flat.Magnitude < GHOST_WP_REACH then
+		i = (i % #wps) + 1
+		b.ghostWp = i
+		target = wps[i]
+		flat = Vector3.new(target.X - pos.X, 0, target.Z - pos.Z)
+	end
+	local speed = (b.inst.stats.BaseTopSpeed or 80) * (GHOST_PACE_BASE + (b.ownerId % 7) * GHOST_PACE_STEP)
+	local dist = flat.Magnitude
+	local dir = if dist > 1e-3 then flat.Unit else Vector3.zero
+	local newPos = pos + dir * math.min(speed * dt, dist)
+	-- Eased toward the node line's height so hills still read; nothing here can fall or tunnel.
+	local y = pos.Y + ((target.Y + 2) - pos.Y) * math.min(1, dt * 4)
+	state.position = Vector3.new(newPos.X, y, newPos.Z)
+	if dist > 1e-3 then
+		state.yaw = math.atan2(dir.Z, -dir.X) -- kart forward is local -X
+	end
+	state.velocity = speed
+	state.onGround = true
+	b.tick += 1
 end
 
 -- One fixed sim step for one bot: real Tick.run only — pose write + streaming happen once per
@@ -912,26 +1031,55 @@ local function ensureRunning()
 		if #bots == 0 then
 			return
 		end
+		-- Ghost tier resolved once per Heartbeat (see ghostLayerSet): a nil set means the gate is off
+		-- and every bot runs full.
+		local ghosts = ghostLayerSet()
+		local function isGhost(b: Bot): boolean
+			return ghosts ~= nil and ghosts[b.layer] == true
+		end
 		-- Who each bot could touch this frame. Membership (not position) is what changes slowly, so the
 		-- list is rebuilt once per Heartbeat and the substeps read live state through it. Dummies are
 		-- parked scenery and resolve contact on the RAMMING player's client, so they need none.
 		local contactMode = BotConfig.BotContact
 		if contactMode ~= "off" then
-			for _, b in bots do
-				if not b.home then
+			-- Membership changes slowly (the reason this was already per-Heartbeat, not per-substep);
+			-- every 4th frame, staggered per bot, is the same information for a quarter of the scans.
+			frameCount += 1
+			for i, b in bots do
+				if not b.home and not isGhost(b)
+					and (#b.peers == 0 or (frameCount + i) % PEERS_REBUILD_EVERY == 0) then
 					b.peers = BotContact.peers(b.layer, b.inst, contactMode == "players")
 				end
 			end
 		end
 		readGates()
-		local fixedDt = bots[1].inst.stats.FixedDt or (1 / 60)
+		local first = bots[1]
+		local fixedDt = (first.inst.stats.FixedDt or (1 / 60)) / (first.simEvery or 1)
 		accumulator = math.min(accumulator + dt, fixedDt * MAX_TICKS_PER_FRAME)
 		local stepped = false
 		while accumulator >= fixedDt do
 			accumulator -= fixedDt
 			stepped = true
+			stepIndex += 1
+			for i, b in bots do
+				if not isGhost(b) then
+					-- Half-rate bots run every simEvery'th global step, phase-spread by index so the
+					-- per-frame cost stays flat instead of alternating heavy/light frames.
+					local every = b.simEvery or 1
+					if every <= 1 or (stepIndex + i) % every == 0 then
+						stepBot(b)
+						b.steppedNow = true
+					end
+				end
+			end
+		end
+		-- Ghosts advance once per Heartbeat with real dt: kinematics have no stability to protect,
+		-- and one cheap step replaces up to MAX_TICKS_PER_FRAME sim steps.
+		if ghosts then
 			for _, b in bots do
-				stepBot(b)
+				if ghosts[b.layer] then
+					ghostStep(b, dt)
+				end
 			end
 		end
 		local now = os.clock()
@@ -941,11 +1089,17 @@ local function ensureRunning()
 			-- whole grid — every bot stepped to the same instant.
 			local simNow = workspace:GetServerTimeNow() - accumulator
 			for _, b in bots do
-				writeBot(b, simNow)
+				-- A ghost's pose goes to nobody by definition (zero recipients is what MADE it a
+				-- ghost). A half-rate bot that did not step this frame is skipped too: re-publishing
+				-- its old pose under a fresh stamp would read as a stutter on every client.
+				if b.steppedNow and not isGhost(b) then
+					writeBot(b, simNow)
+				end
+				b.steppedNow = nil
 			end
 		end
 		for _, b in bots do
-			if not b.locked and castLiveByLayer[b.layer] and #b.abilities > 0 and now >= b.nextCast then
+			if not b.locked and not isGhost(b) and castLiveByLayer[b.layer] and #b.abilities > 0 and now >= b.nextCast then
 				-- Not mid-corner. A boost spent in a bend is mostly scrubbed off by the turn, and a
 				-- cast animation while cornering is where a bot looks least like it is driving. Waiting
 				-- for the road to straighten costs a second and reads as deliberate.

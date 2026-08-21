@@ -379,6 +379,24 @@ function DataService:PeekAsync(userId: number): any?
 	return if ok and profile then profile.Data else nil
 end
 
+-- Walks a profile's saved versions NEWEST-FIRST (DataStore keeps 30 days) and overwrites the live
+-- key with the first one `accept` approves. View-mode SetAsync removes any session lock, so a player
+-- online at the time goes through ProfileStore's standard overwrite path (session ends, they rejoin
+-- onto the restored data). Returns false when no version within the window is acceptable. YIELDS.
+function DataService:RollbackAsync(userId: number, accept: (data: any) -> boolean): boolean
+	local query = playerStore:VersionQuery(profileKey(userId), Enum.SortDirection.Descending)
+	while true do
+		local profile = query:NextAsync()
+		if not profile then
+			return false
+		end
+		if type(profile.Data) == "table" and accept(profile.Data) then
+			profile:SetAsync()
+			return true
+		end
+	end
+end
+
 function DataService:Get(player: Player, path: {any} | string): any
 	local profile = profiles[player]
 	if not profile then return nil end

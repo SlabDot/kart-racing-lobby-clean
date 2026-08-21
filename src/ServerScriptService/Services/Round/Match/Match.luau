@@ -1092,7 +1092,10 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			if won then
 				DataService:Increment(p, "Wins", 1)
 				DataService:Increment(p, "WinStreak", 1)
+				DataService:Set(p, "LostStreak", 0)
 			else
+				-- Kept for the recover offer; either way this race decides it, so a stale one dies here.
+				DataService:Set(p, "LostStreak", tonumber(DataService:Get(p, "WinStreak")) or 0)
 				DataService:Set(p, "WinStreak", 0)
 			end
 			-- Read off the profile, not MonetizationService:HasGamepass -- that falls back to a
@@ -1223,7 +1226,7 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			return false
 		end
 		dead = true
-		MatchLog.warn(id, "CALLED OFF during %s — %d player(s), %d racer(s) on track",
+		MatchLog.event(id, "called off during %s — %d player(s), %d racer(s) on track",
 			where, #members(), racersOnTrack())
 		return true
 	end
@@ -1386,7 +1389,9 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			end)
 			task.wait(0.15) -- let the kart unmount settle, else the pivot below gets stomped
 			step("returnToLobby", returnToLobby)
-			task.wait(0.2) -- returnToLobby pivots off a deferred thread; don't delete the arena under them
+			-- Outwait the deferred pivot, don't guess at it: 0.2 here against a 0.3 delay was the
+			-- roster free-falling in a deleted arena for the difference.
+			task.wait(LobbySpawnService.PIVOT_DELAY + 0.1)
 			step("scene", function()
 				MatchScene.destroyScene(id) -- karts despawned + players cleared → drop the empty scene
 			end)
@@ -1927,9 +1932,13 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 				task.wait(SHOWCASE_FREEZE_LEAD) -- let clients freeze before we plant the poses
 				ShowcasePrep.hideNonWinners(MatchScene.kartsFolder(id), showcase) -- only the winning karts stay in shot
 				PodiumShowcase.present(showcase)
-				task.delay(0.5, function()
-					PodiumShowcase.restage(showcase)
-				end)
+				-- Two beats: 0.5 catches a freeze that lost the 0.25s lead to ping, 1.5 a mobile
+				-- client hitching through the camera cut. Each restage is a fresh replication delta.
+				for _, beat in { 0.5, 1.5 } do
+					task.delay(beat, function()
+						PodiumShowcase.restage(showcase)
+					end)
+				end
 				sendViewers("Scoreboard", results) -- results overlay ON TOP of the framed, frozen karts
 				holdPhase(RoundConfig.ShowcaseTime, true)
 				postRaceElapsed += SHOWCASE_FREEZE_LEAD + RoundConfig.ShowcaseTime

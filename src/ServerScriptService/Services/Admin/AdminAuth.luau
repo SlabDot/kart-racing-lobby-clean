@@ -47,6 +47,16 @@ function AdminAuth.isAdmin(player: Player): boolean
 	return false
 end
 
+-- By userId, for judging ABSENT players (the /purgescan sweep must not strip staff profiles). No
+-- Studio pass: that shortcut is about who is at the keyboard, not who is being judged.
+function AdminAuth.isAdminUserId(userId: number): boolean
+	if game.CreatorId ~= 0 and userId == game.CreatorId then return true end
+	if RoleConfig.rank(RoleConfig.staffRole(userId)) >= RoleConfig.rank(ADMIN_MIN_ROLE) then
+		return true
+	end
+	return table.find(EXTRA_ADMIN_USER_IDS, userId) ~= nil
+end
+
 function AdminAuth.canModerate(player: Player): boolean
 	if RunService:IsStudio() then return true end
 	if game.CreatorId ~= 0 and player.UserId == game.CreatorId then return true end

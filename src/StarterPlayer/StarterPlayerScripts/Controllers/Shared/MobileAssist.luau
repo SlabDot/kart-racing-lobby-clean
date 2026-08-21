@@ -141,6 +141,21 @@ local ASSIST: { [string]: { gain: number, floor: number } } = {
 	strong = { gain = 0.7, floor = 0.15 },
 	full = { gain = 1, floor = 0.4 },
 }
+-- WRONG-WAY RECOVERY. Held down by NavArrowController while its wrongWay latch is up, on EVERY
+-- device -- a lost keyboard player is just as lost, so the mobile gate deliberately does not apply.
+-- The tangent it steers toward is the road's forward direction, so a kart pointing backwards carries
+-- a ~180-degree course error and the correction sits at full lock until they are round. The floor is
+-- what makes it a rescue rather than a suggestion: it keeps that much authority against a held
+-- steer, near-total in the tutorial (a first-timer is lost, not tactical) and still firm in a race.
+local RECOVERY: { [string]: { gain: number, floor: number } } = {
+	race = { gain = 1, floor = 0.5 },
+	tutorial = { gain = 1, floor = 0.9 },
+}
+local recovering = false
+
+function MobileAssist.setRecovery(on: boolean)
+	recovering = on
+end
 -- Heading error that saturates the correction. Past this the assist is already at full lock and the
 -- player is being carried, not helped -- which is the point at which it should stop growing.
 local MAX_ERR = math.rad(35)
@@ -210,6 +225,10 @@ end
 -- ahead it looked the more the line it aimed along left the road.
 local function steerAssist(input: any, state: any)
 	local level = ASSIST[MobileAssist.assistLevel()]
+	if recovering then
+		local inTutorial = player:GetAttribute("InTutorial") == true
+		level = if inTutorial then RECOVERY.tutorial else RECOVERY.race
+	end
 	if not level or state.velocity < ASSIST_MIN_SPEED then
 		return
 	end

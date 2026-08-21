@@ -313,7 +313,16 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 	-- HERE first, every tick, so the sweep always starts clear. Gated on actual
 	-- penetration (not a graze) so hugging/wall-steer along a wall is left untouched;
 	-- a no-op in open air (WallProbe hits nothing).
-	do
+	-- Server bots (stats.SimLiteWalls): this 8-ray probe every tick is most of what open-road driving
+	-- costs, and it exists to catch slow creep INTO a wall -- a state that develops over many ticks.
+	-- Away from any recent wall contact a bot probes every 4th tick instead; contact (this tick's
+	-- grace or last tick's flag) restores the full-rate eviction the sweep depends on.
+	local liteEvictSkip = stats.SimLiteWalls == true
+		and not prevWallHitFlag
+		and not state.wallHitFlag
+		and (state.wallTouchGraceTicks or 0) <= 0
+		and (input.tick or 0) % 4 ~= 0
+	if not liteEvictSkip then
 		local px, pz = state.position.X, state.position.Z
 		local evicted = false
 		for _ = 1, 4 do

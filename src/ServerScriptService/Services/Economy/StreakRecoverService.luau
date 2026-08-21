@@ -1,0 +1,71 @@
+--!strict
+--@title: StreakRecoverService
+--[[@description:
+	Buys back the win streak the last loss wiped. Match.payout parks the wiped value in `LostStreak`;
+	this charges the Volts rung for it (PriceConfig.StreakRecover, priced off the server's own
+	`StreakRecoveries` count) and puts it back on `WinStreak`. The offer dies with the next race
+	either way, so there is nothing to expire here.
+]]
+
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local Shared = ReplicatedStorage.Scripts
+local Network = require(Shared.Network)
+local RateLimit = require(Shared.RateLimit)
+local Log = require(Shared.Log)
+local PriceConfig = require(ReplicatedStorage.Config.PriceConfig)
+local AnalyticsConfig = require(ReplicatedStorage.Config.AnalyticsConfig)
+local Import = require(script:FindFirstAncestor("Services").Import)
+
+local StreakRecoverService = {}
+
+local REQUEST_RATE = 2
+
+local function reply(player: Player, ok: boolean, reason: string?)
+	Network:FireClient("StreakRecoverResult", player, ok, reason or "")
+end
+
+local function refuse(player: Player, reason: string, detail: string?)
+	Log.printf("[StreakRecover] %s refused: %s%s", player.Name, reason, if detail then ` — {detail}` else "")
+	reply(player, false, reason)
+end
+
+local function recover(player: Player)
+	local DataService = Import("DataService")
+	if not DataService:GetProfile(player) then
+		return refuse(player, "no-profile")
+	end
+	local lost = tonumber(DataService:Get(player, "LostStreak")) or 0
+	local current = tonumber(DataService:Get(player, "WinStreak")) or 0
+	-- <= current, not == 0: a player who already won again holds a live streak worth more than the
+	-- dead one, and "recovering" would overwrite it downward.
+	if lost <= 0 or lost <= current then
+		return refuse(player, "nothing-to-recover", `lost={lost} current={current}`)
+	end
+	local done = tonumber(DataService:Get(player, "StreakRecoveries")) or 0
+	local cost = PriceConfig.streakRecoverCost(done)
+	local volts = tonumber(DataService:Get(player, "Coins")) or 0
+	if volts < cost then
+		return refuse(player, "not-enough-volts", `has {volts}, needs {cost}`)
+	end
+	DataService:Increment(player, "Coins", -cost)
+	DataService:Increment(player, "StreakRecoveries", 1)
+	DataService:Set(player, "WinStreak", lost)
+	DataService:Set(player, "LostStreak", 0)
+	Import("Analytics").spentVolts(player, cost, AnalyticsConfig.Transaction.ShopPurchase, "streak_recover")
+	Log.printf("[StreakRecover] %s bought back a %d streak for %d Volts (rung %d)", player.Name, lost, cost, done + 1)
+	reply(player, true)
+end
+
+function StreakRecoverService:Init() end
+
+function StreakRecoverService:Start()
+	local limit = RateLimit.New(REQUEST_RATE)
+	Network.OnServerEvent("StreakRecoverRequest"):Connect(function(player)
+		if limit:CheckRate(player) then
+			recover(player)
+		end
+	end)
+end
+
+return StreakRecoverService

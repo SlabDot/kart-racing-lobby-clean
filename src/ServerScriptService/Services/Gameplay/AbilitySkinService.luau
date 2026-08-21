@@ -108,6 +108,11 @@ local function grantAllForTesting(player: Player)
 	if workspace:GetAttribute("AbilityDevMode") ~= true then
 		return
 	end
+	-- ADMINS ONLY: the flag is server-wide (/unlock flips it), and these Sets are permanent — without
+	-- this check every player who joined that server kept every paid skin forever.
+	if not AdminAuth.isAdmin(player) then
+		return
+	end
 	if not DataService:GetProfile(player) then
 		return
 	end

@@ -160,7 +160,7 @@ end
 local function titleForSlot(index: number): string
 	-- No key on touch, and the header must not carry the gap where one would have been.
 	local key = Keybinds.slotLabel(index)
-	return if #key > 0 then ("CHOOSE ABILITY  %s"):format(key) else "CHOOSE ABILITY"
+	return if #key > 0 then ("Choose Ability (%s)"):format(key) else "Choose Ability"
 end
 
 -- The card to point at for `slotIndex`: this slot's recommendation, unless the player already put it

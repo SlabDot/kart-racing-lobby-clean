@@ -17,6 +17,7 @@ local RunService = game:GetService("RunService")
 
 local Shared = ReplicatedStorage.Scripts
 local MatchLayer = require(Shared.MatchLayer)
+local Zones = require(Shared.Zones)
 local ModuleUtils = require(Shared.Utilities.ModuleUtils)
 local MatchScene = require(Shared.MatchScene)
 local Karts = require(Shared.Abilities.Util.Karts)
@@ -688,6 +689,15 @@ function KartService:Start()
 				else
 					-- Character already void-destroyed: drop the orphaned kart, then reload.
 					lifecycle.destroyKart(player)
+					-- Reloading while still flagged InTraining respawns a body the lobby refuses to
+					-- place and training never rebuilds a kart for -- stranded wearing the training
+					-- HUD until they find Leave. End training first so the reload lands as an
+					-- ordinary lobby arrival. Lazy Import: TrainingService requires KartService.
+					if player:GetAttribute(Zones.TRAINING_ATTR) == true then
+						pcall(function()
+							Import("TrainingService").leaveTraining(player)
+						end)
+					end
 					if player.Parent == Players then
 						player:LoadCharacter()
 					end

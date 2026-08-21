@@ -224,7 +224,8 @@ function AbilityHUD.attach(): Handle
 		local loadout: any = nil
 		pcall(function() loadout = DataController:Get("EquippedAbilities") end)
 		local equipped: any = if type(loadout) == "table" then loadout[i] else nil
-		if (type(equipped) ~= "string" or #equipped == 0) and i == 1 then
+		-- Legacy single only when the array doesn't exist yet; an empty slot in a live array is empty.
+		if type(loadout) ~= "table" and i == 1 then
 			pcall(function() equipped = DataController:Get("EquippedAbility") end)
 		end
 		if type(equipped) ~= "string" or #equipped == 0 then return end
@@ -244,7 +245,7 @@ function AbilityHUD.attach(): Handle
 		local loadout: any = nil
 		pcall(function() loadout = DataController:Get("EquippedAbilities") end)
 		local id: any = if type(loadout) == "table" then loadout[i] else nil
-		if type(id) ~= "string" and i == 1 then
+		if type(loadout) ~= "table" and i == 1 then
 			pcall(function() id = DataController:Get("EquippedAbility") end)
 		end
 		if type(id) ~= "string" then id = nil end

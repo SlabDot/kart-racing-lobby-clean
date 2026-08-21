@@ -379,7 +379,7 @@ TutorialConfig.Cues = {
 	-- A player who has STOPPED has one problem and it is not the one the lesson plan is on. Shown
 	-- whatever else is happening, because nothing else matters until they are moving again.
 	{ id = "stopped", trigger = "stopped", once = false, duration = 6, action = "throttle",
-		text = "to get going" },
+		text = "to drive forward" },
 } :: { Cue }
 
 -- STOPPED, AND THEN RESCUED. Two stages off one condition: show them the throttle key first, and only
@@ -396,6 +396,11 @@ TutorialConfig.StuckHintSeconds = 4
 -- The rescue additionally requires being near-STILL, so nobody is repositioned while reversing out of
 -- trouble under their own steam.
 TutorialConfig.StuckRescueSeconds = 9
+
+-- Shown on the TutorialText line the moment the last ability lesson closes: the lessons are over, so
+-- the one sentence left to say is what the race is actually about. Empty string disables it.
+TutorialConfig.LessonsDoneText = "The team with the most laps wins!"
+TutorialConfig.LessonsDoneSeconds = 6
 
 -- How often the drift key may be shown again. It only starts once the ability lessons are done, and
 -- stops the moment the player drifts after seeing it, so a short gap costs nothing — where 25s meant

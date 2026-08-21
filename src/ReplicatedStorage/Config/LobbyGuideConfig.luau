@@ -110,6 +110,9 @@ export type Step = {
 	-- registry name, `node` a descendant of it found by name (its `Main` hit target where it has one).
 	ui: { screen: string, node: string }?,
 	label: string,
+	-- Held on the TutorialText line for the whole beat (no timer; the next beat or its end takes it
+	-- down). The label above is a one-shot toast; this is the sentence that stays up while they walk.
+	banner: string?,
 	-- Set where the beat ends in a purchase: while the ability wall is open the guide parks its click
 	-- icon on this item's buy button, because a beam that stops at the shelf has nothing to say once
 	-- the player is looking at a wall of twenty cards.
@@ -131,6 +134,7 @@ LobbyGuideConfig.Steps = {
 		landmark = "AbilityShop",
 		part = "GroupRing",
 		label = "Buy Mini Mode",
+		banner = "Go buy a new ability!",
 		shopItem = LobbyGuideConfig.ShopItem,
 		allowMenu = "StockShop",
 	},

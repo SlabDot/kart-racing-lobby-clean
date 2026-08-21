@@ -172,6 +172,7 @@ local function answer(result: any)
 	if result.state == Config.State.Claimed then
 		paint(true)
 	end
+	local sinceLast = os.clock() - lastStateAt
 	if not fresh(result.state) then
 		return
 	end
@@ -185,12 +186,17 @@ local function answer(result: any)
 		return
 	end
 
-	UiSound.play(UiSound.DENIED, 0.35)
 	if result.state == Config.State.Like then
+		UiSound.play(UiSound.DENIED, 0.35)
 		Notice.fail(NoticeConfig.Text.LikeFirst, { icon = IconConfig.GIFT })
 	elseif result.state == Config.State.Claimed then
+		UiSound.play(UiSound.DENIED, 0.35)
 		Notice.fail(NoticeConfig.Text.AlreadyClaimed, { icon = IconConfig.GIFT })
-	else
+	elseif sinceLast >= REPEAT_GAP then
+		-- Gated on the gap: a generic error right behind another card is the same click answered
+		-- twice (the server's rate limit catching a quick second press), and the card already up
+		-- said what happened.
+		UiSound.play(UiSound.DENIED, 0.35)
 		Notice.fail(NoticeConfig.Text.ClaimFailed, { icon = IconConfig.HOURGLASS })
 	end
 end

@@ -223,11 +223,19 @@ local function equippedFor(i: number): string?
 	end
 	local loadout: any = nil
 	pcall(function() loadout = DataController:Get("EquippedAbilities") end)
-	local id: any = if type(loadout) == "table" then loadout[i] else nil
-	if (type(id) ~= "string" or #id == 0) and i == 1 then
-		pcall(function() id = DataController:Get("EquippedAbility") end)
+	-- Once the array exists it is the whole truth. Falling back to the legacy EquippedAbility on an
+	-- empty SLOT (not just a missing array) put the pre-swap ability back on card 1, which then cast
+	-- an id the server refused as not-equipped.
+	if type(loadout) == "table" then
+		local id = loadout[i]
+		return if type(id) == "string" and #id > 0 then id else nil
 	end
-	return if type(id) == "string" and #id > 0 then id else nil
+	if i == 1 then
+		local id: any = nil
+		pcall(function() id = DataController:Get("EquippedAbility") end)
+		return if type(id) == "string" and #id > 0 then id else nil
+	end
+	return nil
 end
 
 -- Kick the card. Its art is three SIBLING layers — the name, the Outer rim, and the Main fill that holds
@@ -292,6 +300,24 @@ local function castCue(accepted: boolean)
 	end
 end
 
+-- The server's cast gate (AbilityService.tryActivate), asked locally: lobby free-roam, the parked
+-- start grid and the post-race lock all refuse every press, so the cards must not glow as ready
+-- there — a glowing card on a phone is an invitation to tap it and be told "wait".
+local function castingBlocked(): boolean
+	local kart = MatchScene.findByOwner(player.UserId)
+	if kart and kart:GetAttribute("Parked") == true then
+		return true
+	end
+	if player:GetAttribute("InTraining") == true then
+		return false
+	end
+	local matchId = player:GetAttribute(MatchLayer.KART_ATTR)
+	if not MatchLayer.isMatch(matchId) then
+		return true -- lobby cruise: the server answers every cast with "not-racing"
+	end
+	return player:GetAttribute("AbilitiesLocked") == matchId
+end
+
 -- Takes its own rack rather than reading the live one: the card that was pressed knows which rack it
 -- belongs to, and a press can only reach a visible card anyway.
 local function fireSlot(rack: { Slot }, i: number)
@@ -300,6 +326,12 @@ local function fireSlot(rack: { Slot }, i: number)
 	if InputGather.uiLocked then return end -- a loadout picker is up; nothing is chosen to cast yet
 	local id = equippedFor(i)
 	if not id or not AbilityConfigs.get(id) then return end
+	-- The card is veiled (lobby / start grid / post-race): answer the press here with the same
+	-- squash a server refusal wears, instead of a round trip that ends in the identical verdict.
+	if castingBlocked() then
+		AbilitySlots.deny(id, nil)
+		return
+	end
 	if os.clock() < slot.cdEndsAt then
 		AbilitySlots.deny(id, slot.cdEndsAt - os.clock())
 		return
@@ -937,14 +969,17 @@ function AbilitySlots.mount(ctx: any)
 	-- springs they start aren't restarted (and fought) every frame.
 	RunService.RenderStepped:Connect(function()
 		local now = os.clock()
+		local blocked = false
 		if mirrorUserId then
 			pollMirror()
 		else
 			syncOwn()
+			blocked = castingBlocked()
 		end
 		for _, slot in slots do
 			local remain = slot.cdEndsAt - now
-			local cooling = remain > 0
+			-- A blocked zone veils the card like a hold: locked, with no countdown to promise.
+			local cooling = remain > 0 or (blocked and slot.abilityId ~= nil)
 			if cooling ~= slot.cooling then
 				slot.cooling = cooling
 				if cooling then onCoolStart(slot) else onCoolEnd(slot) end
@@ -953,7 +988,7 @@ function AbilitySlots.mount(ctx: any)
 			-- lock has no honest countdown — it lasts as long as the lesson does and is topped up
 			-- while it runs, so a number there would tick down and then jump back up.
 			if cooling and slot.veilText then
-				slot.veilText.Text = if slot.held then ""
+				slot.veilText.Text = if slot.held or remain <= 0 then ""
 					elseif remain >= 1 then string.format("%ds", math.ceil(remain))
 					else string.format("%.1fs", remain)
 			end

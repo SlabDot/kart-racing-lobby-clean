@@ -34,6 +34,7 @@ local UiSound = Import("UiSound")
 local AbilityHUD = Import("AbilityHUD")
 local KeyHint = Import("KeyHint")
 local CueCard = Import("CueCard")
+local TutorialText = Import("TutorialText")
 local Pointer = Import("Pointer")
 local SlowMo = Import("SlowMo")
 local Log = Import("Scripts/Log")
@@ -206,6 +207,7 @@ local function retireAll()
 	liveCue = nil
 	CueCard.hide()
 	KeyHint.hide()
+	TutorialText.hide()
 	clearTouchPoint()
 	AbilityHUD.highlight(nil)
 	-- The race ended mid-beat. A grade and a pitch drop that outlive the phase they belong to would
@@ -285,6 +287,13 @@ end
 
 function drawCue(payload: any)
 	local duration = tonumber(payload.duration) or CUE_DEFAULT
+	-- A SENTENCE, not a key: the authored TutorialText line, for the beats with no key to press
+	-- (the lessons-done "what the race is about"). Rides the same phase gate as every other cue, so
+	-- one held across a phase change cannot land on the results screen.
+	if payload.kind == "text" then
+		TutorialText.show(payload.text, duration)
+		return
+	end
 	-- THE SHOWCASE: point at the real ability card. The pulse holds until the next cue moves it or a
 	-- slotless one clears it — the server sends one of those when the lesson sequence finishes, so it
 	-- can never be left lit.

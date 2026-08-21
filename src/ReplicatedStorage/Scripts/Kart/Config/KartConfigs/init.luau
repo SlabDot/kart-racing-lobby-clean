@@ -99,6 +99,12 @@ export type PerKart = {
 	Rarity: string?, -- display tier for shop/selector UI (defaults to "Common" if omitted)
 	Sounds: KartSounds?, -- per-kart engine voice; nil = the shared default engine
 
+	-- Server bots only: skip sampleSuspension's 5-cast obstacle ride-up grid (crates read as walls
+	-- via the sweep instead). nil/true = full fidelity, the player default.
+	SimRideUpObstacles: boolean?,
+	-- Server bots only: pre-sweep wall eviction (8 rays) runs every 4th tick instead of every tick
+	-- while there has been no recent wall contact. nil/false = full fidelity, the player default.
+	SimLiteWalls: boolean?,
 	BaseTopSpeed: number,
 	BaseAccel: number,
 	BrakeAccel: number,
@@ -250,6 +256,12 @@ export type Descriptor = {
 	Rarity: string,
 	-- Headline stats surfaced by the selector UI (the Info rows). Pulled straight
 	-- from PerKart so the UI needs no spawned model to render a card.
+	-- Server bots only: skip sampleSuspension's 5-cast obstacle ride-up grid (crates read as walls
+	-- via the sweep instead). nil/true = full fidelity, the player default.
+	SimRideUpObstacles: boolean?,
+	-- Server bots only: pre-sweep wall eviction (8 rays) runs every 4th tick instead of every tick
+	-- while there has been no recent wall contact. nil/false = full fidelity, the player default.
+	SimLiteWalls: boolean?,
 	BaseTopSpeed: number,
 	BaseAccel: number,
 	BrakeAccel: number,

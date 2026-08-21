@@ -34,11 +34,14 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local UserService = game:GetService("UserService")
 
 local BotConfig = require(ReplicatedStorage.Config.BotConfig)
+-- Lazy service reach (scanLeaderboard): BotIdentity is a pure helper and must not hard-require a
+-- lifecycle service at load.
+local Import = require(script:FindFirstAncestor("Services").Import)
 local RoleConfig = require(ReplicatedStorage.Config.RoleConfig)
 
 local BotIdentity = {}
 
-export type Source = "random" | "friend" | "staff" | "owner"
+export type Source = "random" | "friend" | "staff" | "owner" | "leaderboard"
 
 export type Identity = {
 	userId: number,
@@ -236,6 +239,34 @@ local function scanFriends(player: Player)
 	end
 end
 
+-- The world leaderboard's accounts: every id certainly exists and belongs to somebody who actually
+-- plays this game. Shuffled so every server does not field the same dozen famous names; anyone
+-- currently IN the server is skipped -- racing "against" a player stood in the lobby is a glitch
+-- report waiting to happen.
+local function scanLeaderboard()
+	local ok, LeaderboardService = pcall(Import, "LeaderboardService")
+	if not ok or not LeaderboardService or not LeaderboardService.topUserIds then
+		return
+	end
+	local ids: { number } = LeaderboardService.topUserIds(BotConfig.IdentityPoolSize * 3)
+	for i = #ids, 2, -1 do
+		local j = math.random(i)
+		ids[i], ids[j] = ids[j], ids[i]
+	end
+	for _, userId in ids do
+		if #pool >= BotConfig.IdentityPoolSize then
+			return
+		end
+		if not Players:GetPlayerByUserId(userId) and not alreadyHave(userId) then
+			local user, display = nameOf(userId)
+			if user then
+				addIdentity(userId, user, display, "leaderboard")
+			end
+			task.wait(BotConfig.IdentityFetchGap)
+		end
+	end
+end
+
 local function scanRandom()
 	for _ = 1, BotConfig.IdentityRandomTries do
 		if #pool >= BotConfig.IdentityPoolSize then
@@ -285,6 +316,12 @@ function BotIdentity.refill()
 			if BotConfig.OwnerChance > 0 then
 				scanOwners()
 			end
+			if BotConfig.UseLeaderboard then
+				scanLeaderboard()
+				if #pool >= BotConfig.IdentityPoolSize then
+					return
+				end
+			end
 			if BotConfig.UseFriends then
 				for _, p in Players:GetPlayers() do
 					scanFriends(p)
@@ -319,7 +356,7 @@ end
 -- One identity, or nil if every pool is dry. NEVER yields — a bot spawns on the frame the grid is
 -- built, and a web call there would hitch the match start.
 function BotIdentity.take(): Identity?
-	local id = takeFrom("random") or takeFrom("friend") or table.remove(staffPool)
+	local id = takeFrom("leaderboard") or takeFrom("friend") or takeFrom("random") or table.remove(staffPool)
 	if id then
 		used[id.userId] = true
 	end

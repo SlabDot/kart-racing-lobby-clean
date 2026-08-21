@@ -32,6 +32,7 @@ local Notice = Import("Notice")
 local Network = Import("Scripts/Network")
 local IconConfig = Import("Config/IconConfig")
 local Pointer = Import("Pointer")
+local TutorialText = Import("TutorialText")
 local MenuManager = Import("MenuManager")
 local UI = Import("UI")
 local GarageData = Import("GarageData")
@@ -448,6 +449,7 @@ local function refresh()
 		-- Dropped with the beat, which the server also clears whenever the player is not lobby-side --
 		-- so a race or training lifts this on its own rather than needing to know about it.
 		holdMenus(nil)
+		TutorialText.hide()
 		updatePointer()
 		return
 	end
@@ -461,7 +463,14 @@ local function refresh()
 		liveStep = stepId
 		liveTarget = nil
 		clearVisuals()
-		Notice.ok(step.label, { icon = if step.shopItem then IconConfig.SHOP else IconConfig.FLAG, ambient = true })
+		-- Held for the whole beat, not timed: the sentence should still be up when they arrive. It
+		-- REPLACES the toast -- the same instruction twice on one screen reads as two instructions.
+		if step.banner then
+			TutorialText.show(step.banner, nil, { gradient = false })
+		else
+			TutorialText.hide()
+			Notice.ok(step.label, { icon = if step.shopItem then IconConfig.SHOP else IconConfig.FLAG, ambient = true })
+		end
 	end
 	ensureLoop()
 end

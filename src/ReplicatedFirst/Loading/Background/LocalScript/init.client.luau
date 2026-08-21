@@ -124,6 +124,13 @@ local function awaitArt(deadline: number)
 			table.insert(rest, d)
 		end
 	end
+	print(string.format("[Loading] boot-screen preload: %d logo image(s), %d other asset(s) — all from ReplicatedFirst.Loading, nothing outside it", #art, #rest))
+	for _, d in art do
+		print(string.format("[Loading]   logo  %s = %s", d.Name, (d :: ImageLabel).Image))
+	end
+	for _, d in rest do
+		print(string.format("[Loading]   rest  %s (%s)", d.Name, d.ClassName))
+	end
 	task.spawn(pcall, ContentProvider.PreloadAsync, ContentProvider, rest)
 
 	local seen = 0

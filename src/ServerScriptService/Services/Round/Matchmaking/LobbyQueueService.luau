@@ -801,6 +801,11 @@ function LobbyQueueService:Start()
 		if MatchLayer.isMatch(matchId) then
 			return
 		end
+		-- Same gate as padUnderPlayer: training owns that body, and the pivot below would snap it
+		-- across the map against the seat weld.
+		if p:GetAttribute(Zones.TRAINING_ATTR) == true then
+			return
+		end
 		if committed[p.UserId] then
 			return
 		end

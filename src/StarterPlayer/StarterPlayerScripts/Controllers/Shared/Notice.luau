@@ -194,10 +194,12 @@ local toastSeq = 0
 
 -- WHERE THE STACK PARKS, and the whole rule is "is anything else up there".
 --
--- In a race the top strip is empty, so the toast rides at TOP. It does NOT clear the Roblox topbar:
--- adding GetGuiInset().Y parked every toast ~70px down a phone screen to avoid a strip whose MIDDLE is
--- empty (the topbar's buttons live at its far edges, and this ScreenGui is IgnoreGuiInset, so y=0 is
--- genuinely the top of the display).
+-- In a MATCH the top strip belongs to RaceInfoHud (laps + timer, authored top-centre down to ~0.123
+-- of the screen), so the stack parks below it. Everywhere else without lobby chrome the strip is
+-- empty and the toast rides at TOP. Neither clears the Roblox topbar: adding GetGuiInset().Y parked
+-- every toast ~70px down a phone screen to avoid a strip whose MIDDLE is empty (the topbar's buttons
+-- live at its far edges, and this ScreenGui is IgnoreGuiInset, so y=0 is genuinely the top of the
+-- display).
 --
 -- On the LOBBY SIDE it is not empty. Measured off the authored art: the Volts pill is top-CENTRE at
 -- y 0.019..0.091, and a GlobalMessages row lands in the same strip at 0.006..0.106 — and the toast is
@@ -214,15 +216,20 @@ local toastSeq = 0
 -- something is open in front of it.
 local TOAST_TOP = UDim.new(0, 12)
 local TOAST_TOP_CLEAR = UDim.new(0.11, 0)
+local TOAST_TOP_MATCH = UDim.new(0.14, 0)
 local TOAST_SHIFT = TweenInfo.new(0.22, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
 local toastPadding: UIPadding? = nil
 local globalsOnScreen = false -- written by the globals section below
+local zoneWatched = false
 
 -- isShowroom as well as the zone: the garage is reachable from training with the kart still held, and
 -- for that whole session the zone reads Training while the garage chrome is on screen.
 local function toastTop(): UDim
 	if globalsOnScreen or PlayerState.isLobby() or PlayerState.isShowroom() then
 		return TOAST_TOP_CLEAR
+	end
+	if PlayerState.isMatch() then
+		return TOAST_TOP_MATCH
 	end
 	return TOAST_TOP
 end
@@ -279,6 +286,14 @@ local function resolveToasts(): Frame?
 	toastHolder = holder
 	toastPadding = holder:FindFirstChildOfClass("UIPadding")
 	syncToastTop()
+	-- A toast alive across the lobby/match boundary must slide to the other park, not sit on the HUD
+	-- that just appeared. Once: resolve can re-run after a re-copied screen, the zone watch survives it.
+	if not zoneWatched then
+		zoneWatched = true
+		PlayerState.observe(function()
+			syncToastTop()
+		end)
+	end
 	-- NO HudScale HERE, and it is worth saying why it was removed rather than left as an oversight.
 	-- `holder` is a FULL-BLEED canvas (Size {1,1}, anchored top-left); the cards are positioned inside
 	-- it by a UIListLayout. A UIScale scales around its object's anchor, so scaling the canvas dragged

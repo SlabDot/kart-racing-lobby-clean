@@ -70,6 +70,9 @@ BotConfig.Tiers = {
 -- also the one to think about: a friend's name and face on an AI kart can read as "they're here".
 -- Set it false to use only random accounts.
 BotConfig.UseFriends = true
+-- The world leaderboard outranks both: those accounts certainly exist, certainly play THIS game,
+-- and their names read as regulars rather than strangers. Scanned first; friends fill behind it.
+BotConfig.UseLeaderboard = true
 BotConfig.UseRandomAccounts = true
 -- Seat that account's REAL avatar as the driver, built the way the Wingman ability builds its friend
 -- gunner. Off = the authored Assets.Rigs template, repainted with the account's skin tone. Each build
@@ -77,7 +80,10 @@ BotConfig.UseRandomAccounts = true
 -- more parts per kart than the authored rig does, so this is the knob to turn off if a packed grid
 -- ever costs too much.
 BotConfig.UseRealAvatars = true
-BotConfig.IdentityPoolSize = 12
+-- Sized for the 30-matches-with-bots target: at 12 the pool drained after the fourth grid and every
+-- later bot rolled a generated name with NO avatar (blank photo on the action feed / leaderboards).
+-- Drained-anyway stragglers are healed by BotDriver's late-bound avatar adoption.
+BotConfig.IdentityPoolSize = 48
 -- Sampled ids per refill pass. Most miss (a free id, a deleted account); this bounds the web calls a
 -- refill can make, not how many it needs to succeed.
 BotConfig.IdentityRandomTries = 24

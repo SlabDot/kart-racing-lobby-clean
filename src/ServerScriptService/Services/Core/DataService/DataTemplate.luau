@@ -83,6 +83,11 @@ return {
 	-- Current consecutive-win streak: +1 per won round, reset to 0 on a non-win. Feeds the
 	-- "Win Streaks" leaderboard + the streak fire-flame.
 	WinStreak = 0,
+	-- The streak the last non-win wiped, buyable back for Volts until the next race ends
+	-- (StreakRecoverService + the RecoverStreak modal). Recoveries is the lifetime count and picks the
+	-- rung on PriceConfig.StreakRecover.
+	LostStreak = 0,
+	StreakRecoveries = 0,
 
 	-- Lifetime play counts keyed by id, bumped once per race (RoundService). Drive the
 	-- "Most Played" kart + abilities on the player profile card.
@@ -173,6 +178,10 @@ return {
 	-- strip a legacy profile back to the starter set ONCE (then flip true), so purchases after persist.
 	KartOwnershipResetV1 = false,
 	AbilityOwnershipResetV1 = false,
+
+	-- Stamped ({ at, kind }) when a catalogue-leak repair ran on this profile (LeakGuard, /purge, or
+	-- the queued StripCatalog) — the support answer to "why did my stuff disappear". false = never.
+	LeakRepair = false :: any,
 
 	-- 3-slot ability loadout (keys Q/E/R). EquippedAbility mirrors slot 1 for
 	-- single-ability readers and is kept in sync on every loadout change.

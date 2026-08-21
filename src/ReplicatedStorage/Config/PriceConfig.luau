@@ -174,6 +174,15 @@ PriceConfig.Robux = {
 	} :: { [string]: number },
 }
 
+-- Recovering a lost win streak (StreakRecoverService), in Volts. Rung = lifetime recoveries already
+-- bought, so each one costs more than the last; past the end the last rung repeats.
+PriceConfig.StreakRecover = { 25, 50, 100, 200, 500, 1000 }
+
+function PriceConfig.streakRecoverCost(done: number): number
+	local ladder = PriceConfig.StreakRecover
+	return ladder[math.clamp(done + 1, 1, #ladder)]
+end
+
 -- Volts -> Robux for anything unauthored. The result is rounded to a "…9" so a converted price reads
 -- like a priced one (99, 149) instead of a suspiciously round 100 / 150.
 PriceConfig.Conversion = {

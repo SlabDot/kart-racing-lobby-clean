@@ -235,22 +235,29 @@ end
 -- Plant the poses. Bodies are anchored/authoritative, so after the clients freeze their local kart
 -- views (KartController.freezeAll) these CFrames are what everyone sees. The stat panels are the
 -- client's job (the authored WinPanel, drawn along the bottom so these karts stay in frame).
-function PodiumShowcase.present(showcase: Showcase)
+function PodiumShowcase.present(showcase: Showcase, lift: number?)
 	local cam = showcase.payload and showcase.payload.cameraCFrame
 	local camPos: Vector3? = if typeof(cam) == "CFrame" then (cam :: CFrame).Position else nil
+	local bump = Vector3.new(0, lift or 0, 0)
 	for _, pl in showcase.placements do
 		if pl.kart and pl.kart.Parent then
 			-- Turn each kart to LOOK AT the camera (fallback: the Spot's own facing).
 			local dir = if camPos then camPos - pl.pos else pl.dir
-			poseKart(pl.kart, pl.ground, dir)
+			poseKart(pl.kart, pl.ground + bump, dir)
 		end
 	end
 end
 
--- Re-assert the poses (no new cards) — a late driver frame on a client that froze a beat slow can
--- otherwise leave a kart out of formation.
+-- Re-assert the poses (no new cards) — a client that froze a beat slow overwrote present()'s pose
+-- with its own last local frame (the view rewrites Body every frame and always beats replication).
+-- The lift alternates because it is the whole point: a PivotTo back to the CFrame the parts already
+-- hold writes no property and REPLICATES NOTHING, so the one client that needed the re-assert is
+-- exactly the one it could never reach. A hair of height makes every restage a real delta.
+local RESTAGE_LIFT = 0.005
+local restageLifted = false
 function PodiumShowcase.restage(showcase: Showcase)
-	PodiumShowcase.present(showcase)
+	restageLifted = not restageLifted
+	PodiumShowcase.present(showcase, if restageLifted then RESTAGE_LIFT else 0)
 end
 
 return PodiumShowcase

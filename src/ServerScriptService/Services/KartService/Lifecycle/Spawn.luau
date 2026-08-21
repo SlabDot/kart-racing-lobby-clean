@@ -306,7 +306,11 @@ function Lifecycle.new(ctx: Context)
 				keepSubtree(hitboxViz)
 			end
 			for _, child in kartModel:GetChildren() do
-				if (child:IsA("BasePart") or child:IsA("Model")) and not keep[child] then
+				-- KEEP-LIST, not a class list: anything not kept is bodywork the graft rebuilds
+				-- client-side, whatever instance the template wraps it in. The old
+				-- BasePart/Model check let the colour-role Folders (and the Highlight) through,
+				-- which shipped a full second shell under the graft.
+				if not keep[child] then
 					child:Destroy()
 				end
 			end
@@ -476,7 +480,13 @@ function Lifecycle.new(ctx: Context)
 		end
 		local character = player.Character
 		if not character then
-			warn(string.format("[Lifecycle] %s has no character at spawn — no kart, stays where they are", player.Name))
+			-- A player who already quit still gets spawn attempts (the match roster isn't re-filtered
+			-- per call): nothing to build and nothing worth saying. Connected with no character is the
+			-- odd case — a reset racing the spawn, or a join that never loaded — and for a grid spawn
+			-- the GO-beat retry gets one more attempt at them.
+			if player.Parent ~= nil then
+				warn(string.format("[Lifecycle] %s has no character at spawn — no kart, stays where they are", player.Name))
+			end
 			return
 		end
 		local hrp = character:FindFirstChild("HumanoidRootPart") :: BasePart?
@@ -632,8 +642,20 @@ function Lifecycle.new(ctx: Context)
 	-- touching the character. No-op if no character.
 	local function respawnKart(player: Player): boolean
 		if not player.Character then return false end
+		-- Rebuild where the old kart stands (live sim position — the server never moves the Body
+		-- itself). Passing no floor is the WORLD ORIGIN branch, which from a live swap (garage equip
+		-- while cruising, /respawnkart, admin vehicle swap) read as the kart vanishing into the void.
+		local inst = ctx.karts[player]
+		local floor: CFrame? = nil
+		if inst and inst.kartModel then
+			local pos = (if inst.state then inst.state.position else nil)
+				or inst.kartModel:GetPivot().Position
+			local yaw = if inst.state then inst.state.yaw else nil
+			local ground = pos - Vector3.new(0, inst.kartModel:GetExtentsSize().Y / 2, 0)
+			floor = CFrame.new(ground) * CFrame.Angles(0, yaw or 0, 0)
+		end
 		destroyKart(player)
-		spawnKart(player)
+		spawnKart(player, floor)
 		return ctx.karts[player] ~= nil
 	end
 	self.respawnKart = respawnKart

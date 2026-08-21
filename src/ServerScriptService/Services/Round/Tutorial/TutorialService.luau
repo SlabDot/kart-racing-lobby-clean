@@ -24,6 +24,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Shared = ReplicatedStorage.Scripts
 local Network = require(Shared.Network)
 local MatchLayer = require(Shared.MatchLayer)
+local RoadPath = require(Shared.RoadPath)
 local TutorialConfig = require(ReplicatedStorage.Config.TutorialConfig)
 local LobbyGuideConfig = require(ReplicatedStorage.Config.LobbyGuideConfig)
 local RateLimit = require(Shared.RateLimit)
@@ -611,6 +612,28 @@ local DROP_PROBE_UP, DROP_PROBE_DOWN = 25, 70
 -- Roughly a kart's ride height, so a placed slab sits at the same height off the road that one
 -- dropped by a kart does.
 local DROP_RIDE_HEIGHT = 3
+-- The progress gate: fast enough that the jump the beat teaches can actually clear the slab, and
+-- travelling within ~50 degrees of the road's own direction (a drift angle passes; a spin or a
+-- wrong-way run does not).
+local DROP_MIN_SPEED = 25
+local DROP_ALONG_ROAD_DOT = 0.64
+
+-- The tutorial arena's road path, read once per session from the arena's GameLogic.RoadNodes.
+-- false = tried and missing, so a node-less map is asked exactly once.
+local dropPaths: { [Player]: any } = setmetatable({}, { __mode = "k" }) :: any
+
+local function dropRoadPath(player: Player, kart: Model): any
+	local cached = dropPaths[player]
+	if cached ~= nil then
+		return if cached == false then nil else cached
+	end
+	local layer = kart:GetAttribute("MatchId")
+	local arena = if typeof(layer) == "string" and #layer > 0 then MatchLayer.arenaFor(layer) else nil
+	local logic = arena and arena:FindFirstChild("GameLogic")
+	local path = if logic then RoadPath.read(logic) else nil
+	dropPaths[player] = path or false
+	return path
+end
 
 local function dropPlaced(coach: Coach, lesson: any): boolean
 	local own = matchKartOf(coach.player)
@@ -623,9 +646,34 @@ local function dropPlaced(coach: Coach, lesson: any): boolean
 	local heading = travelYaw(st)
 	local forward = Vector3.new(-math.cos(heading), 0, math.sin(heading))
 	local ahead = tonumber(lesson.dropAhead) or 100
+	-- ONLY WHILE MAKING PROGRESS. The walk below advances in RACE direction, so for a player who is
+	-- reversing, spun sideways or crawling the slab would rise behind or beside them -- a beat about
+	-- a threat they cannot meet. Speed says they are driving; the dot says the drive follows the road.
+	if math.abs(st.velocity) < DROP_MIN_SPEED then
+		return false
+	end
+	local path = dropRoadPath(coach.player, own)
+	if path then
+		local along = RoadPath.headingAt(path, st.position)
+		if along and along:Dot(forward) < DROP_ALONG_ROAD_DOT then
+			return false
+		end
+	end
+	-- ON THE ROAD, not down a straight line: 100 studs of heading leaves the track on any bend,
+	-- which stood the wall in the grass. Walk the road PATH forward and drop the slab on the node
+	-- line -- the middle of the road -- keeping the straight line only for a map with no nodes.
 	local slabPos = st.position + forward * ahead
+	local slabForward = forward
+	if path then
+		local idx = RoadPath.nearestIndex(path, st.position)
+		slabPos = RoadPath.lookahead(path, idx, ahead)
+		local tangent = RoadPath.headingAt(path, slabPos)
+		if tangent then
+			slabForward = tangent
+		end
+	end
 	-- The origin sits PAST the slab by the ability's own spawn offset, since it drops behind itself.
-	local originPos = st.position + forward * (ahead + BEWARE_SPAWN_BEHIND)
+	local originPos = slabPos + slabForward * BEWARE_SPAWN_BEHIND
 
 	local params = RaycastParams.new()
 	params.FilterType = Enum.RaycastFilterType.Exclude
@@ -662,8 +710,9 @@ local function dropPlaced(coach: Coach, lesson: any): boolean
 
 	local at = Vector3.new(originPos.X, ground.Position.Y + DROP_RIDE_HEIGHT, originPos.Z)
 	-- RightVector is "behind" to every ability that reads a caster CFrame, and behind this origin is
-	-- back toward the player -- which is exactly where the slab has to land.
-	local dropCF = CFrame.fromMatrix(at, -forward, Vector3.yAxis)
+	-- back DOWN THE ROAD toward the player -- the road tangent at the slab, not the player's own
+	-- heading, so on a bend the wall stands across the track instead of angled off it.
+	local dropCF = CFrame.fromMatrix(at, -slabForward, Vector3.yAxis)
 	local ok, fired = pcall(function()
 		return (Import("AbilityService").forceActivate(oid, lesson.stageAbility, { act = { dropCF = dropCF } }))
 	end)
@@ -947,6 +996,11 @@ local function runLessons(coach: Coach, kart: Instance)
 	end
 	-- Nothing left to point at; the client drops the pulse on a slotless payload.
 	Network:FireClient("TutorialCue", coach.player, { kind = "cue", clearHud = true, text = "" })
+	-- The lessons are over, so the one sentence left is what the race is about.
+	if type(TutorialConfig.LessonsDoneText) == "string" and #TutorialConfig.LessonsDoneText > 0 then
+		Network:FireClient("TutorialCue", coach.player, { kind = "text",
+			text = TutorialConfig.LessonsDoneText, duration = TutorialConfig.LessonsDoneSeconds })
+	end
 	-- Hand the whole bar back. Safe on every ability including the one just cast: a release drops the
 	-- lesson LOCK and leaves the ability's own recharge running underneath (AbilityService.holdAbility).
 	for _, id in TutorialConfig.AllowedAbilities do

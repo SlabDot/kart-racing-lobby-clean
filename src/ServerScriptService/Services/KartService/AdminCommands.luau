@@ -40,6 +40,7 @@ local AbilityShopConfig = require(ReplicatedStorage.Config.AbilityShopConfig)
 local KartShopConfig = require(ReplicatedStorage.Config.KartShopConfig)
 local KartSkinConfig = require(ReplicatedStorage.Config.KartSkinConfig)
 local AnalyticsConfig = require(ReplicatedStorage.Config.AnalyticsConfig)
+local PriceConfig = require(ReplicatedStorage.Config.PriceConfig)
 local RoundConfig = require(ReplicatedStorage.Config.RoundConfig)
 local SlotConfig = require(ReplicatedStorage.Scripts.Abilities.Util.AbilitySlotConfig)
 -- Shared admin gate (same allowlist the abuse panel uses).
@@ -59,6 +60,8 @@ export type Deps = {
 		GetProfile: (self: any, player: Player) -> any,
 		PeekAsync: (self: any, userId: number) -> any?,
 		Wipe: (self: any, player: Player, keep: { [string]: true }?) -> boolean,
+		SendMessage: (self: any, userId: number, message: any) -> boolean,
+		RollbackAsync: (self: any, userId: number, accept: (data: any) -> boolean) -> boolean,
 	},
 }
 
@@ -68,6 +71,7 @@ local isAdmin = AdminAuth.isAdmin
 -- /banner is typed, and a remote that doesn't exist yet parks the listener on a WaitForChild.
 Network.getRemoteEvent("ShowBanner")
 Network.getRemoteEvent("NavArrowPreview")
+Network.getRemoteEvent("PreloadAudit")
 Network.getRemoteEvent("AdminNotice")
 Network.getRemoteEvent("WheelReveal")
 Network.getRemoteEvent("ZoneCover")
@@ -937,6 +941,14 @@ local function cmdBanner(_deps: Deps, player: Player, args: { string })
 	print(string.format("%s /banner %s", tag(player), match))
 end
 
+-- /preloadaudit — YOUR client prints AssetPreload.audit() into your own F9 console: failed fetches
+-- (with TimedOut vs Failure per id), boot state, and the hidden/unfetched split for the screen. The
+-- audit is client state, so the server can only ask; a live client has no other way to run it.
+local function cmdPreloadAudit(_deps: Deps, player: Player, _args: { string })
+	Network:FireClient("PreloadAudit", player, {})
+	print(string.format("%s /preloadaudit: printed to your F9 console (Log tab)", tag(player)))
+end
+
 -- /navarrow <wrongway|offroad|stopped|stalled|off> — hold one lost-driver state down on YOUR screen.
 -- Each reason drives a different set of surfaces, which is the whole point of being able to pick one:
 -- wrongway is the flashing banner + red wash + arrows, offroad is the OFF THE ROAD panel + arrows,
@@ -1761,15 +1773,10 @@ end
 -- (free karts, 0-price abilities) are always kept: they are owned from the first join, so locking them
 -- would show a state no real player is ever in. The dev top-ups are switched off at the same time or
 -- this lasts exactly until the next rejoin, when they grant everything straight back.
-local function cmdLock(deps: Deps, player: Player, args: { string })
-	if not deps.DataService:GetProfile(player) then
-		warn(string.format("%s /lock no profile loaded", tag(player)))
-		return
-	end
-	local all = (args[1] or "half") == "all"
-	workspace:SetAttribute("KartDevMode", false)
-	workspace:SetAttribute("AbilityDevMode", false)
-
+-- The strip itself, shared by /lock (the caller), /purge (a live target) and the queued offline
+-- purge (the StripCatalog profile message). Starters and innates survive; equips and the loadout are
+-- pruned to what is left. Returns the karts kept so the caller can report.
+local function stripCatalogue(deps: Deps, player: Player, all: boolean): { string }
 	-- keep(id) marks the starters that survive regardless; everything else survives on parity alone,
 	-- so "half" leaves an interleaved mix of owned and locked rather than one owned block.
 	local function trim(key: string, keep: ((string) -> boolean)?): { string }
@@ -1859,10 +1866,67 @@ local function cmdLock(deps: Deps, player: Player, args: { string })
 	local equipped = deps.DataService:Get(player, "EquippedKart")
 	if type(equipped) == "string" and not table.find(karts, equipped) and karts[1] then
 		deps.DataService:Set(player, "EquippedKart", karts[1])
-		print(string.format("%s /lock equipped kart was stripped; fell back to %q", tag(player), karts[1]))
+		print(string.format("%s equipped kart was stripped; fell back to %q", tag(player), karts[1]))
 	end
+	return karts
+end
+-- Shared with LeakGuard's on-join repair, which has no chat command in front of it.
+AdminCommands.stripCatalogue = stripCatalogue
+
+local function cmdLock(deps: Deps, player: Player, args: { string })
+	if not deps.DataService:GetProfile(player) then
+		warn(string.format("%s /lock no profile loaded", tag(player)))
+		return
+	end
+	local all = (args[1] or "half") == "all"
+	workspace:SetAttribute("KartDevMode", false)
+	workspace:SetAttribute("AbilityDevMode", false)
+	local karts = stripCatalogue(deps, player, all)
 	print(string.format("%s /lock %s — karts kept: %s (KartDevMode + AbilityDevMode now false)",
 		tag(player), if all then "all" else "half", table.concat(karts, ", ")))
+end
+
+-- /purge <player|userId> — strip a player's catalogue back to starters wherever they are. Online in
+-- this server it runs now; anyone else — another server, offline — gets a StripCatalog profile
+-- message, applied the moment a session next holds their profile. This is the cleanup for /unlock
+-- having run in a live server: the dev top-up wrote permanent grants into every joiner's profile.
+-- NOTE: ownership carries no "how was this obtained" mark, so legitimate purchases are stripped with
+-- the rest — refund known buyers with /volts.
+local function cmdPurge(deps: Deps, player: Player, args: { string })
+	local who = args[1]
+	if not who or who == "" then
+		warn(string.format("%s /purge <player|userId> — no default; this strips a whole catalogue", tag(player)))
+		return
+	end
+	local target = resolveTarget(player, who)
+	if target then
+		if not deps.DataService:GetProfile(target) then
+			warn(string.format("%s /purge %s: no profile loaded", tag(player), target.Name))
+			return
+		end
+		local karts = stripCatalogue(deps, target, true)
+		deps.DataService:Set(target, "LeakRepair", { at = os.time(), kind = "admin-strip" })
+		print(string.format("%s /purge %s — catalogue stripped, karts kept: %s",
+			tag(player), target.Name, table.concat(karts, ", ")))
+		return
+	end
+	-- Not in this server: queue it on the profile. Both lookups YIELD, so off the chat thread.
+	task.spawn(function()
+		local userId = tonumber(who)
+		if not userId then
+			local ok, id = pcall(Players.GetUserIdFromNameAsync, Players, who)
+			if not ok then
+				warn(string.format("%s /purge: no such user %q", tag(player), who))
+				return
+			end
+			userId = id
+		end
+		if deps.DataService:SendMessage(userId, { kind = "StripCatalog", by = player.UserId, at = os.time() }) then
+			print(string.format("%s /purge queued for %d — applies when their profile next loads", tag(player), userId))
+		else
+			warn(string.format("%s /purge: queueing for %d failed — try again", tag(player), userId))
+		end
+	end)
 end
 
 -- /unlock — the inverse of /lock: grant the whole catalogue and turn the dev top-ups back on. Written
@@ -1936,6 +2000,301 @@ local function cmdUnlock(deps: Deps, player: Player, _args: { string })
 		grant("OwnedKartModelSkins", modelSkins),
 		grant("OwnedAbilitySkins", abilitySkins)
 	))
+end
+
+-- /purgescan [status|stop] — sweep EVERY profile that ever played for the /unlock leak, and queue
+-- the purge for each hit. Runs in the background on THIS server, checkpointing to a DataStore, so a
+-- server death loses nothing: run it again anywhere and it resumes past the profiles already judged.
+--
+-- Enumeration comes off the Playtime leaderboard store, which is written for every present player
+-- whatever their value — the one index that lists everyone who ever joined. The fingerprint is
+-- owning EVERY player-facing ability: the dev top-up granted the whole roster at once, and no
+-- legitimate profile buys 100% of it. Staff profiles are skipped (AdminAuth.isAdminUserId).
+local SCAN_STORE = "PurgeScan_v1"
+local SCAN_KEY = "state"
+local scanRunning = false
+local scanStop = false
+
+-- What the whole paid catalogue costs, at minimum, in Volts — abilities + karts only, deliberately a
+-- LOWER bound (paints and skins would only raise it, and a lower bound can only under-accuse).
+local catalogueCost: number? = nil
+local function minimumCatalogueVolts(): number
+	if catalogueCost then
+		return catalogueCost
+	end
+	local total = 0
+	for _, id in AbilityConfigs.playerIds() do
+		total += AbilityShopConfig.priceOf(id)
+	end
+	for _, desc in KartConfigs.allDescriptors() do
+		if not KartShopConfig.isSpecialKart(desc.Id) then
+			total += KartShopConfig.priceOf(desc.Id) or 0
+		end
+	end
+	catalogueCost = total
+	return total
+end
+
+local function ownsAllIds(owned: any, ids: { string }): boolean
+	if type(owned) ~= "table" then
+		return false
+	end
+	local set: { [string]: boolean } = {}
+	for _, id in owned do
+		set[id] = true
+	end
+	for _, id in ids do
+		if not set[id] then
+			return false
+		end
+	end
+	return true
+end
+
+-- Deliberately generous per-race Volts, so the ceiling errs toward acquitting.
+local GENEROUS_VOLTS_PER_RACE = 250
+
+-- Was this profile's catalogue GIVEN rather than bought? Pure over a Data table so it judges offline
+-- profiles too. Three answers:
+--   "clean"   not holding the complete catalogue (the dev top-up's exact signature: every ability
+--             AND every grantable kart AND every paint).
+--   "leaked"  the complete catalogue, and a spending ceiling (races played + Robux spent, both read
+--             off the profile and priced generously) that could not have paid for it.
+--   "suspect" the complete catalogue, but enough plausible earnings that a grinder could in theory
+--             have bought it — reported for a human decision, never auto-repaired.
+function AdminCommands.leakVerdict(data: any, userId: number): string
+	if type(data) ~= "table" then
+		return "clean"
+	end
+	if not ownsAllIds(data.OwnedAbilities, AbilityConfigs.playerIds()) then
+		return "clean"
+	end
+	local kartIds: { string } = {}
+	for _, desc in KartConfigs.allDescriptors() do
+		if not (KartShopConfig.isSpecialKart(desc.Id) and not KartShopConfig.isInnateKart(desc.Id, userId)) then
+			table.insert(kartIds, desc.Id)
+		end
+	end
+	if not ownsAllIds(data.OwnedKarts, kartIds) then
+		return "clean"
+	end
+	local paints: { string } = {}
+	for _, skin in KartShopConfig.Skins do
+		table.insert(paints, skin.Id)
+	end
+	if not ownsAllIds(data.OwnedKartSkins, paints) then
+		return "clean"
+	end
+	local ceiling = (tonumber(data.Races) or 0) * GENEROUS_VOLTS_PER_RACE
+		+ (tonumber(data.RobuxSpent) or 0) * PriceConfig.Conversion.VoltsPerRobux
+	return if ceiling < minimumCatalogueVolts() then "leaked" else "suspect"
+end
+
+-- A saved profile version from BEFORE the leak: one that does not own the complete ability roster.
+local function preLeakData(data: any): boolean
+	if type(data.OwnedAbilities) ~= "table" then
+		return true
+	end
+	local had: { [string]: boolean } = {}
+	for _, id in data.OwnedAbilities do
+		had[id] = true
+	end
+	for _, id in AbilityConfigs.playerIds() do
+		if not had[id] then
+			return true
+		end
+	end
+	return false
+end
+
+local function scanState(): any
+	local ok, state = pcall(function()
+		return game:GetService("DataStoreService"):GetDataStore(SCAN_STORE):GetAsync(SCAN_KEY)
+	end)
+	return if ok and type(state) == "table" then state else { done = {}, flagged = {}, count = 0 }
+end
+
+local function cmdPurgeScan(deps: Deps, player: Player, args: { string })
+	local sub = string.lower(args[1] or "start")
+	if sub == "status" then
+		local state = scanState()
+		print(string.format("%s /purgescan: %d judged, %d flagged%s", tag(player),
+			tonumber(state.count) or 0, #state.flagged,
+			if scanRunning then " — RUNNING on this server" else " — idle on this server"))
+		for _, row in state.flagged do
+			print("  " .. row)
+		end
+		-- LeakGuard's on-join sightings, kept on the same store under their own key.
+		local okS, suspects = pcall(function()
+			return game:GetService("DataStoreService"):GetDataStore(SCAN_STORE):GetAsync("suspects")
+		end)
+		if okS and type(suspects) == "table" and next(suspects) then
+			print("  — join-time suspects (review with /rollback or /purge):")
+			for _, row in suspects do
+				print("  " .. row)
+			end
+		end
+		return
+	elseif sub == "stop" then
+		scanStop = true
+		print(string.format("%s /purgescan stopping after the current profile (progress is saved)", tag(player)))
+		return
+	elseif sub ~= "start" then
+		warn(string.format("%s /purgescan [start|status|stop]", tag(player)))
+		return
+	end
+	if scanRunning then
+		print(string.format("%s /purgescan already running here — /purgescan status", tag(player)))
+		return
+	end
+	scanRunning = true
+	scanStop = false
+	print(string.format("%s /purgescan started — /purgescan status for progress, stop to pause", tag(player)))
+
+	task.spawn(function()
+		local DSS = game:GetService("DataStoreService")
+		local ods = DSS:GetOrderedDataStore("LB_Playtime_v1")
+		local state = scanState()
+
+		local ids: { string } = {}
+		local okEnum, enumErr = pcall(function()
+			local pages = ods:GetSortedAsync(false, 100)
+			while true do
+				for _, e in pages:GetCurrentPage() do
+					if not state.done[e.key] then
+						table.insert(ids, e.key)
+					end
+				end
+				if pages.IsFinished then break end
+				local advanced = false
+				for attempt = 1, 8 do
+					advanced = pcall(function() pages:AdvanceToNextPageAsync() end)
+					if advanced then break end
+					task.wait(attempt * 5)
+				end
+				if not advanced then error("board pagination kept throttling") end
+			end
+		end)
+		if not okEnum then
+			warn(`[purgescan] enumeration failed ({enumErr}) — run /purgescan again to retry`)
+			scanRunning = false
+			return
+		end
+		print(`[purgescan] {#ids} profiles left to judge`)
+
+		local store = DSS:GetDataStore(SCAN_STORE)
+		local function checkpoint()
+			pcall(function()
+				store:SetAsync(SCAN_KEY, state)
+			end)
+		end
+
+		local sinceSave = 0
+		for _, uid in ids do
+			if scanStop then break end
+			while DSS:GetRequestBudgetForRequestType(Enum.DataStoreRequestType.GetAsync) < 5 do
+				task.wait(2)
+			end
+			local userId = tonumber(uid) :: number
+			local data = deps.DataService:PeekAsync(userId)
+			if data == nil then
+				task.wait(5)
+				data = deps.DataService:PeekAsync(userId)
+			end
+			-- Still nil = the read failed (or a board entry with no profile); left un-done so the next
+			-- run retries it rather than acquitting on a missing answer.
+			if data ~= nil then
+				local verdict = if AdminAuth.isAdminUserId(userId)
+					then "clean"
+					else AdminCommands.leakVerdict(data, userId)
+				if verdict == "leaked" then
+					-- Best repair first: overwrite the profile with its newest PRE-LEAK version, which
+					-- keeps whatever they legitimately owned before it. Falls back to the strip when no
+					-- clean version exists in DataStore's 30-day window (their first join WAS the leak).
+					local okRB, rolled = pcall(function()
+						return deps.DataService:RollbackAsync(userId, preLeakData)
+					end)
+					local outcome
+					if okRB and rolled then
+						outcome = "rolled back"
+						state.done[uid] = true
+						state.count += 1
+					else
+						local queued = deps.DataService:SendMessage(userId, { kind = "StripCatalog", by = 0, at = os.time() })
+						outcome = if queued
+							then (if okRB then "no clean version; strip queued" else "rollback errored; strip queued")
+							else "QUEUE-FAILED"
+						-- A failed queue stays un-done so the next run flags and queues it again.
+						if queued then
+							state.done[uid] = true
+							state.count += 1
+						end
+					end
+					table.insert(state.flagged, string.format("%d volts=%s robux=%s races=%s wins=%s — %s",
+						userId, tostring(data.Coins), tostring(data.RobuxSpent), tostring(data.Races),
+						tostring(data.Wins), outcome))
+					print(`[purgescan] flagged {userId} — {outcome}`)
+				elseif verdict == "suspect" then
+					-- Full catalogue, but plausibly earned. Never auto-repaired: a human reads the row
+					-- and decides between /rollback, /purge and leaving them alone.
+					table.insert(state.flagged, string.format("%d volts=%s robux=%s races=%s wins=%s — SUSPECT, review by hand",
+						userId, tostring(data.Coins), tostring(data.RobuxSpent), tostring(data.Races),
+						tostring(data.Wins)))
+					print(`[purgescan] SUSPECT {userId} — owns everything but could have afforded it; review by hand`)
+					state.done[uid] = true
+					state.count += 1
+				else
+					state.done[uid] = true
+					state.count += 1
+				end
+			end
+			sinceSave += 1
+			if sinceSave >= 50 then
+				sinceSave = 0
+				checkpoint()
+			end
+			if state.count % 1000 == 0 and sinceSave == 0 then
+				print(`[purgescan] {state.count} judged, {#state.flagged} flagged`)
+			end
+		end
+		checkpoint()
+		print(string.format("[purgescan] %s — %d judged total, %d flagged (see /purgescan status)",
+			if scanStop then "paused" else "finished this pass", state.count, #state.flagged))
+		scanRunning = false
+	end)
+end
+
+-- /rollback <player|userId> — overwrite one profile with its newest pre-leak version (DataStore
+-- keeps 30 days). A live session anywhere is ended by the overwrite and the player rejoins onto the
+-- restored data. The manual single-target twin of /purgescan's repair.
+local function cmdRollback(deps: Deps, player: Player, args: { string })
+	local who = args[1]
+	if not who or who == "" then
+		warn(string.format("%s /rollback <player|userId>", tag(player)))
+		return
+	end
+	local target = resolveTarget(player, who)
+	task.spawn(function()
+		local userId = if target then target.UserId else tonumber(who)
+		if not userId then
+			local ok, id = pcall(Players.GetUserIdFromNameAsync, Players, who)
+			if not ok then
+				warn(string.format("%s /rollback: no such user %q", tag(player), who))
+				return
+			end
+			userId = id
+		end
+		local okRB, rolled = pcall(function()
+			return deps.DataService:RollbackAsync(userId :: number, preLeakData)
+		end)
+		if okRB and rolled then
+			print(string.format("%s /rollback %d — restored their newest pre-leak version", tag(player), userId))
+		elseif okRB then
+			warn(string.format("%s /rollback %d: no pre-leak version in the 30-day window — use /purge instead", tag(player), userId))
+		else
+			warn(string.format("%s /rollback %d errored: %s", tag(player), userId, tostring(rolled)))
+		end
+	end)
 end
 
 -- /volts [amount] [player] — top up a wallet for testing a purchase. Negative spends, so /volts -500
@@ -2542,6 +2901,9 @@ local HELP: { { title: string, lines: { string } } } = {
 		"/wipe [full] [player]          ERASE the profile back to a fresh account (type it twice to confirm)",
 		"                               purchases + role survive unless you say full",
 		"/lock [half|all]  strip ownership to see LOCKED states   ·   /unlock  grant everything",
+		"/purge <player|userId>         strip THEIR catalogue to starters; offline players get it on next join",
+		"/purgescan [status|stop]       sweep EVERY profile for the /unlock leak; rolls back or queues strips; resumable",
+		"/rollback <player|userId>      restore ONE profile to its newest pre-leak version (30-day window)",
 		"/voltdrop [place] [count] [min] [max]   scatter here: lobby | training | queue | shop | wheel",
 		"                               | maps | <map> | hubs | all | everything | here | a+b",
 		"/voltdrop clear                sweep them   ·   /voltdrop status  what's live",
@@ -2570,6 +2932,7 @@ local HELP: { { title: string, lines: { string } } } = {
 		"/void [status]                                drop under the world; the on-foot rescue should put you back",
 		"/reset [seconds]                              reload your character and report which screens survived it",
 		"/botperf [reset]                              ms/frame the AI costs this server",
+		"/preloadaudit                                 failed fetches + hidden/unfetched, in YOUR F9 console",
 		"/matchstatus  /matchcheck  /matchsplit  /matchverbose [on|off]",
 		"/duo [2|3|4]  driver + gunner pairs race (2v2 … 2v2v2v2)   ·   /duo status",
 	} },
@@ -2847,6 +3210,10 @@ handlers = {
 	lock = cmdLock,
 	unlock = cmdUnlock,
 	grantall = cmdUnlock,
+	purge = cmdPurge,
+	strip = cmdPurge,
+	purgescan = cmdPurgeScan,
+	rollback = cmdRollback,
 	grantabilityskin = cmdGrantAbilitySkin,
 	resetdots = cmdResetDots,
 	resetnew = cmdResetDots,
@@ -2871,6 +3238,8 @@ handlers = {
 	banner = cmdBanner,
 	navarrow = cmdNavArrow,
 	navarrows = cmdNavArrow,
+	preloadaudit = cmdPreloadAudit,
+	assetaudit = cmdPreloadAudit,
 	overtime = cmdOvertime,
 	testwin = cmdTestWin,
 	winscreen = cmdTestWin,
@@ -3068,6 +3437,15 @@ local function handleMessage(deps: Deps, player: Player, message: string)
 end
 
 function AdminCommands.attach(deps: Deps)
+	-- The offline half of /purge: ProfileStore delivers it when a session next holds the profile —
+	-- this server or any other — after ProfileLoaded, so the strip's writes land on live data.
+	deps.DataService:OnMessage("StripCatalog", function(target: Player)
+		local karts = stripCatalogue(deps, target, true)
+		deps.DataService:Set(target, "LeakRepair", { at = os.time(), kind = "queued-strip" })
+		print(string.format("[AdminCommands] queued purge landed on %s — karts kept: %s",
+			target.Name, table.concat(karts, ", ")))
+	end)
+
 	local function bind(player: Player)
 		player.Chatted:Connect(function(message)
 			handleMessage(deps, player, message)

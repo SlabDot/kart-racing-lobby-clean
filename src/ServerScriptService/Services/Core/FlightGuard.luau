@@ -32,6 +32,12 @@ local DESCEND_RATE = 25
 -- Corrections in one session before the player is written to ExploitFlags. One can be a bad frame on
 -- a moving platform; a stream of them cannot.
 local FLAG_AT = 3
+-- A correction only counts toward the flag when the body actually WENT somewhere. A client whose
+-- character the engine paused outside its streamed area (low-memory phones) replicates a frozen,
+-- airborne pose from right where it stood — the hover signature, corrected in place every poll,
+-- which is how honest players were reaching the honeypot. Hovering that never covers ground gains
+-- nothing; flight that does is what the flag is for.
+local FLAG_DISPLACEMENT = 20
 -- A player with no grounded pose to return to is re-corrected on every poll, so the line is spaced
 -- out: the correction count it carries already says how many there were between two of them.
 local WARN_GAP = 10
@@ -85,7 +91,10 @@ end
 
 local function correct(player: Player, entry: Entry, character: Model, root: BasePart)
 	entry.airborneFor = 0
-	entry.corrections += 1
+	local anchor = entry.grounded
+	if not anchor or (root.Position - anchor.Position).Magnitude > FLAG_DISPLACEMENT then
+		entry.corrections += 1
+	end
 	root.AssemblyLinearVelocity = Vector3.zero
 	root.AssemblyAngularVelocity = Vector3.zero
 	-- No anchor yet means they outlasted UNGROUNDED_GRACE without ever touching ground. Zeroing the

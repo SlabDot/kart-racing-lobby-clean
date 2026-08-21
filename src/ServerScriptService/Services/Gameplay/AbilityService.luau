@@ -523,14 +523,13 @@ function AbilityService.tryActivate(player: Player, abilityId: string, act: any?
 	if not ownsIt then
 		return refuse(player, abilityId, "not-owned", 0)
 	end
-	-- The ability must be in the player's 3-slot loadout (EquippedAbilities), with
-		-- the legacy single EquippedAbility honoured as a fallback. Per-ability
-		-- cooldowns (below) keep all three slots independent.
-		local loadout = DataService:Get(player, "EquippedAbilities")
-		local equipped = type(loadout) == "table" and table.find(loadout, abilityId) ~= nil
-		if not equipped and DataService:Get(player, "EquippedAbility") == abilityId then
-			equipped = true
-		end
+	-- The ability must be in the player's 3-slot loadout (EquippedAbilities). The legacy single
+	-- EquippedAbility only speaks for a profile that predates the array — consulting it alongside
+	-- a live array let a stale slot-1 mirror authorise casts the rack no longer held.
+	local loadout = DataService:Get(player, "EquippedAbilities")
+	local equipped = if type(loadout) == "table"
+		then table.find(loadout, abilityId) ~= nil
+		else DataService:Get(player, "EquippedAbility") == abilityId
 	if not equipped then
 		return refuse(player, abilityId, "not-equipped", 0)
 	end
@@ -942,8 +941,11 @@ end
 -- Testing crutch: while AbilityDevMode is on, top up OwnedAbilities with every
 -- player-facing ability so the whole roster is castable without buying. Only adds
 -- ids (never strips purchases); flip off workspace.AbilityDevMode to stop granting.
+-- ADMINS ONLY: the flag is server-wide (/unlock flips it), and these Sets are permanent — without
+-- this check every player who joined that server kept the whole paid roster forever.
 local function grantAllForTesting(player: Player)
 	if workspace:GetAttribute("AbilityDevMode") ~= true then return end
+	if not AdminAuth.isAdmin(player) then return end
 	if not DataService:GetProfile(player) then return end
 	local owned = DataService:Get(player, "OwnedAbilities")
 	if type(owned) ~= "table" then owned = {} end
@@ -1149,15 +1151,34 @@ function AbilityService:Start()
 		local existing = DataService:Get(player, "EquippedAbilities")
 		local single = DataService:Get(player, "EquippedAbility")
 		local fallback = if type(single) == "string" and #single > 0 then single else abilityId
+		-- Same unique-fill as AbilityEquipRequest: never the legacy single into more than one hole.
 		local newLoadout = {}
+		local seen: { [string]: boolean } = {}
 		for i = 1, 3 do
 			local cur = if type(existing) == "table" then existing[i] else nil
-			newLoadout[i] = if type(cur) == "string" and #cur > 0 then cur else fallback
+			if type(cur) == "string" and #cur > 0 and not seen[cur] then
+				newLoadout[i] = cur
+				seen[cur] = true
+			else
+				newLoadout[i] = ""
+			end
+		end
+		for i = 1, 3 do
+			if newLoadout[i] == "" and not seen[fallback] then
+				newLoadout[i] = fallback
+				seen[fallback] = true
+			end
+		end
+		for i = 1, 3 do
+			if i ~= idx and newLoadout[i] == abilityId then
+				newLoadout[i] = ""
+			end
 		end
 		newLoadout[idx] = abilityId
 		DataService:Set(player, "EquippedAbilities", newLoadout)
 		-- Keep the legacy single mirror = slot 1 for any single-ability reader.
 		DataService:Set(player, "EquippedAbility", newLoadout[1])
+		AbilityService.normalizeLoadout(player)
 		AbilityService.stampLoadout(player)
 	end)
 
@@ -1214,10 +1235,25 @@ function AbilityService:Start()
 		end
 		local single = DataService:Get(player, "EquippedAbility")
 		local fallback = if type(single) == "string" and #single > 0 then single else abilityId
+		-- Keep each surviving id in its own slot, once. The old fill dropped the legacy single into
+		-- EVERY hole, so a sparse rack came out {old, pick, old} and normalizeLoadout later swapped
+		-- one duplicate for an ability the player never chose.
 		local newLoadout = {}
+		local seen: { [string]: boolean } = {}
 		for i = 1, width do
 			local cur = if type(existing) == "table" then existing[i] else nil
-			newLoadout[i] = if type(cur) == "string" and #cur > 0 then cur else fallback
+			if type(cur) == "string" and #cur > 0 and not seen[cur] then
+				newLoadout[i] = cur
+				seen[cur] = true
+			else
+				newLoadout[i] = ""
+			end
+		end
+		for i = 1, width do
+			if newLoadout[i] == "" and not seen[fallback] then
+				newLoadout[i] = fallback
+				seen[fallback] = true
+			end
 		end
 		-- Unique abilities: no ability may occupy two slots. If the requested one already
 		-- sits in another slot, swap it with whatever is in the target slot (keeps every
@@ -1231,6 +1267,9 @@ function AbilityService:Start()
 		newLoadout[idx] = abilityId
 		DataService:Set(player, "EquippedAbilities", newLoadout)
 		DataService:Set(player, "EquippedAbility", newLoadout[1])
+		-- Any "" hole left above is filled by the ONE repair path (owned pool, deterministic),
+		-- which also re-mirrors the legacy key.
+		AbilityService.normalizeLoadout(player)
 		-- The kart is already on the grid while Selection is still open, so the spawn-time stamp is the
 		-- rack you arrived with; without this a spectator watches the loadout you replaced.
 		AbilityService.stampLoadout(player)

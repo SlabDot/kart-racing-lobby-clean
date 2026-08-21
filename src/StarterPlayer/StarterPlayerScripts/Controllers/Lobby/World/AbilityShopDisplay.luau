@@ -348,6 +348,8 @@ end
 
 local function paintLoadoutBar(bar: GuiObject)
 	local loadout = lastRaced()
+	print(string.format("[AbilityShopDisplay] painting loadout bar: [%s] (ready=%s)",
+		table.concat(loadout :: any, ", "), tostring(DataController:Get("LastMatchAbilities") ~= nil)))
 	-- All three cards share the name "Ability", so slot order is the UIListLayout's, not GetChildren's:
 	-- the leftmost card has to be the one the leftmost key fires.
 	local cards: { GuiObject } = {}

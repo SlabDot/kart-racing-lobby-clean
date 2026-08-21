@@ -123,6 +123,10 @@ local function graft(kart: Model): boolean
 		return false
 	end
 	grafted[kart] = true
+	-- Stamped on the instance too: `grafted` is weak-keyed and an Instance key is collectable while
+	-- the kart is alive (same trap as UIAnim's fade base), and unfreeze/reconcile re-run ensure() on
+	-- every kart already standing -- a collected entry re-grafted a SECOND full set of bodywork.
+	kart:SetAttribute("_visualGrafted", true)
 
 	-- Stand the whole clone on the live kart, THEN migrate: every joint C0/C1 stays valid because
 	-- relative poses never change. A player kart aligns Body-to-Body; a bot kart has only the probe,
@@ -288,7 +292,7 @@ end
 -- Idempotent; safe to call again for a kart that streamed in hollow. Grafts now if the kart is
 -- ready, else re-arms off ChildAdded until it is.
 function KartVisualGraft.ensure(kart: Model)
-	if kart:GetAttribute("ThinKart") ~= true or grafted[kart] then
+	if kart:GetAttribute("ThinKart") ~= true or grafted[kart] or kart:GetAttribute("_visualGrafted") == true then
 		return
 	end
 	if not perceives(MatchLayer.kartLayer(kart)) then

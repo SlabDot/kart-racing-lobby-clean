@@ -839,6 +839,27 @@ local function duelsSnapshot(): { [string]: any }
 	return {}
 end
 
+-- Every real account on the cached boards, best-first, deduped across tabs. BotIdentity draws bot
+-- faces from here FIRST: ids that certainly exist and belong to people who actually play this game.
+-- Reads the cache only -- no web call, safe from any thread; empty until the first fetch lands.
+function LeaderboardService.topUserIds(limit: number?): { number }
+	local out: { number } = {}
+	local seen: { [number]: boolean } = {}
+	for _, board in Config.Boards do
+		for _, entry in cachedRows[board.stat] or {} do
+			local id = entry.userId
+			if typeof(id) == "number" and id > 0 and not seen[id] then
+				seen[id] = true
+				table.insert(out, id)
+				if limit and #out >= limit then
+					return out
+				end
+			end
+		end
+	end
+	return out
+end
+
 function LeaderboardService:Init()
 	-- Studio READS the live boards, so a playtest shows the board every player sees rather than the
 	-- two or three test profiles a playtest has ever ranked. It WRITES to a copy: DataService already
