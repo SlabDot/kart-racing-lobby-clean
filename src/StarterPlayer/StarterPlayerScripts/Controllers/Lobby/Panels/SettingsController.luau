@@ -39,8 +39,10 @@ local PlayerState = Import("PlayerState")
 local CameraFov = Import("CameraFov")
 local InputMode = Import("InputMode")
 local KartTuning = Import("KartTuning")
+local MotionTuning = Import("MotionTuning")
 local FpsCap = Import("FpsCap")
 local TouchControls = Import("TouchControls")
+local TopbarText = Import("TopbarText")
 local MusicController = require(Controllers:WaitForChild("Audio"):WaitForChild("MusicController"))
 local SfxBus = require(Controllers:WaitForChild("Audio"):WaitForChild("SfxBus"))
 
@@ -154,6 +156,10 @@ local TABS = {
 	-- CameraShake, KartCamera -- not by applyAll.
 	{ name = "Camera", rows = {
 		{ kind = "header", inst = "Header" },
+		-- Where the lens sits. First person is a cockpit view over the nose; KartCamera reads the
+		-- attribute and swaps rigs, so the rows under it (height especially) only bite in third.
+		{ kind = "dropdown", inst = "CameraView", pref = "CameraView", default = "third",
+			options = { { label = "Third Person", value = "third" }, { label = "First Person", value = "first" } } },
 		{ kind = "dropdown", inst = "Fov", pref = "Fov", default = 0,
 			options = { { label = "Narrow", value = -10 }, { label = "Normal", value = 0 }, { label = "Wide", value = 10 }, { label = "Extra Wide", value = 20 } } },
 		-- One multiplier over every camera swing KartCamera makes -- the chase settling behind you, the
@@ -182,6 +188,9 @@ local TABS = {
 		-- OFF, same deal as the size sliders above: hidden AND pinned in applyAll.
 		{ kind = "toggle", inst = "ReducedMotion", pref = "ReducedMotion", default = false, disabled = true },
 		{ kind = "toggle", inst = "StockNotifications", pref = "StockNotifications", default = true },
+		-- Off = 1v1 challenges are refused before the popup is ever built. Nothing local reads it:
+		-- SettingsService mirrors the saved value onto a server attribute that DuelService enforces.
+		{ kind = "toggle", inst = "DuelInvites", pref = "DuelInvites", default = true },
 	} },
 	{ name = "Controls", rowsFn = controlRows },
 	-- Netcode A/B knobs. `gate` hides the tab BUTTON for anyone who isn't staff; the rows underneath
@@ -211,7 +220,7 @@ local activeTab = 1
 -- In-panel cues (open/close belong to MenuManager) go through Shared/UiSound like every other panel:
 -- it owns the throttle that keeps a dragged slider from stacking into a buzz. Volumes stay low on
 -- purpose -- settings is a place you sit and read.
-local fpsIcon: any
+local fpsReadout: any -- Import() erases the module's exported Readout type
 local fpsConn: RBXScriptConnection?
 
 local function pathTo(node: Instance?, ...): any
@@ -422,23 +431,19 @@ end
 
 -- ── effects ───────────────────────────────────────────────────────────────
 local function setFpsVisible(on: boolean)
-	if on and not fpsIcon then
-		local icon = Icon.new()
-		icon:align("Left")
-		icon:setOrder(FPS_ORDER)
-		icon:setTextSize(FPS_TEXT_SIZE)
-		icon:setLabel("-- FPS")
-		icon:modifyTheme({
-			{ "IconButton", "BackgroundTransparency", 1 },
-			{ "IconOverlay", "BackgroundTransparency", 1 },
-			{ "IconLabel", "TextColor3", FPS_COLOR },
-			{ "IconLabel", "TextTransparency", 0 },
+	if on and not fpsReadout then
+		local readout = TopbarText.new({
+			name = "FpsCounter",
+			align = "Left",
+			order = FPS_ORDER,
+			textSize = FPS_TEXT_SIZE,
+			color = FPS_COLOR,
 		})
-		icon:lock() -- a readout, not a button
-		fpsIcon = icon
+		readout.setText("-- FPS")
+		fpsReadout = readout
 	end
-	if fpsIcon then
-		fpsIcon:setEnabled(on)
+	if fpsReadout then
+		fpsReadout.setVisible(on)
 	end
 	if on and not fpsConn then
 		local ema = 60
@@ -447,14 +452,12 @@ local function setFpsVisible(on: boolean)
 		fpsConn = RunService.RenderStepped:Connect(function(dt)
 			ema = ema + ((1 / math.max(dt, 1e-4)) - ema) * 0.1
 			acc += dt
-			if acc >= 0.25 and fpsIcon then
+			if acc >= 0.25 and fpsReadout then
 				acc = 0
 				local text = math.floor(ema + 0.5) .. " FPS"
-				-- setLabel, not a raw IconLabel.Text write: the widget resizes off the label, so a raw
-				-- write leaves the pill sized for the first reading.
 				if text ~= shown then
 					shown = text
-					fpsIcon:setLabel(text)
+					fpsReadout.setText(text)
 				end
 			end
 		end)
@@ -495,6 +498,9 @@ local function applyAll()
 	-- Setting_ReducedMotion straight off the player, so setReduced alone would leave it half-on.
 	UIAnim.setReduced(false)
 	player:SetAttribute(attrKey("ReducedMotion"), nil)
+	-- ...and then the staff UI Motion ladder gets the last word, because it drives the same switch
+	-- (Settings > Karts). Pushed here rather than watched from UIAnim so the rung lands on a join too.
+	MotionTuning.apply()
 	-- Unset leaves the knob alone (the stat default stands), matching KartTuning: these attributes are
 	-- also reachable from the console, and stamping a default here would undo a knob set anywhere else.
 	local driftExit = tonumber(player:GetAttribute(attrKey("DriftExit")))

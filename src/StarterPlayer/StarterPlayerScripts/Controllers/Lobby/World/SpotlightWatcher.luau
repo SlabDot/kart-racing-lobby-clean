@@ -11,6 +11,7 @@ local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
+local MotionTuning = Import("MotionTuning")
 local PlayerState = Import("PlayerState")
 
 local TAG = "SpotlightWatch"
@@ -31,6 +32,13 @@ local SpotlightWatcher = {}
 local TRACK_RANGE_SQ = TRACK_RANGE * TRACK_RANGE
 -- How close the aim has to be to the authored one before the fixture counts as parked (see step).
 local SETTLED_DOT = 1 - 1e-6
+-- The cone test as a dot product: acos ran per in-range fixture per frame for an angle only ever
+-- compared against one constant.
+local COS_MAX_SWING = math.cos(MAX_SWING)
+-- Below this much turn there is nothing to see -- 1e-8 of dot is ~0.008 degrees, which at the far end
+-- of TRACK_RANGE is a hundredth of a stud. A player standing still converges past it in a few frames
+-- and the fixture then costs no writes at all until they move again.
+local WRITE_DOT = 1 - 1e-8
 
 -- Parts and offsets are PARALLEL ARRAYS rather than one part->offset map: this is walked per fixture
 -- per frame, and an array walk is a good deal cheaper than hashing an instance each time.
@@ -107,8 +115,7 @@ end
 -- Keeps the beam inside a cone around the authored aim, so a lamp can never swing back into the wall
 -- it is bolted to, and never so steep that lookAt's world-up roll flips.
 local function constrain(dir: Vector3, rest: Vector3): Vector3
-	local angle = math.acos(math.clamp(dir:Dot(rest), -1, 1))
-	if angle > MAX_SWING then
+	if dir:Dot(rest) < COS_MAX_SWING then
 		local axis = rest:Cross(dir)
 		dir = if axis.Magnitude < 1e-4
 			then rest
@@ -125,18 +132,31 @@ end
 local function writeLamp(lamp: Lamp)
 	local base = CFrame.lookAt(lamp.hinge, lamp.hinge + lamp.dir)
 	local parts, offsets = lamp.parts, lamp.offsets
+	-- No liveness check per part: DescendantRemoving unbinds the fixture the moment one of these leaves
+	-- the model, so a lamp that is being written is a lamp whose parts are all still in the world. That
+	-- test was an Instance.Parent read per part per frame -- the single biggest thing this loop did.
 	for i = 1, #parts do
-		local part = parts[i]
-		if part.Parent then
-			part.CFrame = base * offsets[i]
-		end
+		parts[i].CFrame = base * offsets[i]
 	end
 end
 
-local function step(dt: number)
+-- Re-resolved only when the character itself is replaced (which is what a respawn does), rather than
+-- a child lookup every frame.
+local knownCharacter: Model? = nil
+local knownRoot: BasePart? = nil
+
+local function eye(): Vector3?
 	local character = Players.LocalPlayer.Character
-	local root = character and character:FindFirstChild("HumanoidRootPart") :: BasePart?
-	local target = root and root.Position
+	if character ~= knownCharacter then
+		knownCharacter = character
+		local part = character and character:FindFirstChild("HumanoidRootPart")
+		knownRoot = if part and part:IsA("BasePart") then part :: BasePart else nil
+	end
+	return knownRoot and knownRoot.Position
+end
+
+local function step(dt: number)
+	local target = eye()
 	local alpha = 1 - math.exp(-TURN_RATE * dt)
 
 	for _, lamp in lamps do
@@ -167,9 +187,14 @@ local function step(dt: number)
 		if dir.Magnitude < 1e-4 then
 			dir = want
 		end
-		lamp.dir = dir.Unit
-		lamp.settled = not inRange and lamp.dir:Dot(lamp.rest) > SETTLED_DOT
-		writeLamp(lamp)
+		dir = dir.Unit
+		local moved = dir:Dot(lamp.dir) < WRITE_DOT
+		lamp.dir = dir
+		lamp.settled = not inRange and dir:Dot(lamp.rest) > SETTLED_DOT
+		-- Nothing else writes these parts, so an aim that has converged holds without being restated.
+		if moved then
+			writeLamp(lamp)
+		end
 	end
 end
 
@@ -180,7 +205,7 @@ local function rest(lamp: Lamp)
 end
 
 local function refresh()
-	local on = wantRunning and next(lamps) ~= nil
+	local on = wantRunning and not MotionTuning.lobbyStops("lamps") and next(lamps) ~= nil
 	if on == (stepConn ~= nil) then
 		return
 	end
@@ -288,6 +313,8 @@ function SpotlightWatcher:Start()
 		wantRunning = PlayerState.isLobby()
 		refresh()
 	end)
+	-- Dropping the step also rests every fixture on its authored aim, which is the whole teardown.
+	MotionTuning.onChanged(refresh)
 
 	for _, inst in CollectionService:GetTagged(TAG) do
 		bind(inst)

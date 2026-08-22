@@ -154,7 +154,6 @@ function MatchScene.eachKart(): { Model }
 	return out
 end
 
--- ===== Central kart index =====
 -- findByOwner / bodyOf were O(scenes x karts) linear scans (a GetAttribute per kart) on every
 -- call, and they're hit constantly (abilities + per-frame controllers). Maintain an index off
 -- observeKarts so both are O(1) lookups. Lazily started on first query; one observer per runtime

@@ -1,7 +1,7 @@
 --!strict
 --@title: BotFill
 --[[@description:
-	How small a bot-filled match shrinks. The AI never outnumbers the humans
+	How small a bot-filled match shrinks. Bots are capped per human present
 	(MatchmakingConfig.MaxBotsPerHuman), so the format bends to the players who turned up: one player
 	who queued 5v5 races a 1v1, two who queued 1v1v1 keep all three sides with one bot between them.
 	Shared by the Play-menu queue (MatchmakingService) and the pad stations (LobbyQueueService).

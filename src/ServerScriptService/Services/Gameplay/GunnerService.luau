@@ -252,9 +252,7 @@ function GunnerService.mount(driver: Player, rider: Player, opts: MountOptions?)
 	end
 	local riderKart = Karts.findByOwner(rider.UserId)
 
-	-- Layers compared EXACTLY, not through MatchLayer.shares: that counts free-roam ("") as sharing
-	-- with every match, which would let someone in training reach into a live race and pull a racer
-	-- out of it. Training and the lobby are both "", so they still reach each other.
+	-- Exact equality, so training can't reach into a live race and pull a racer out of it.
 	local riderLayer = if riderKart then Karts.layer(riderKart) else MatchLayer.viewLayer(rider)
 	if Karts.layer(driverKart) ~= riderLayer then
 		return false, `{rider.Name} is not where you are (different match)`

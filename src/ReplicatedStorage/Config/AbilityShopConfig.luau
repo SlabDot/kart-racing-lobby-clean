@@ -34,8 +34,8 @@ AbilityShopConfig.Prices = PriceConfig.Volts.Abilities
 -- straddling it do.
 AbilityShopConfig.RarityBands = {
 	{ maxPrice = 0, rarity = "Common" }, -- starters: everyone owns them, so they read as the base tier
-	{ maxPrice = 150, rarity = "Rare" }, -- MiniMode, Magnetizer, SlimeThrow, TNTDrop
-	{ maxPrice = 350, rarity = "Epic" }, -- BEWARE, DiscoFever, GiantMode
+	{ maxPrice = 150, rarity = "Rare" }, -- MiniMode, Magnetizer, SlimeThrow, CloneCar
+	{ maxPrice = 350, rarity = "Epic" }, -- Jump, BEWARE, DiscoFever, GiantMode
 	{ maxPrice = 1200, rarity = "Legendary" }, -- BalloonBoost, Invisibility, Rocket, DiveStomp
 	{ maxPrice = math.huge, rarity = "Mythic" }, -- UFO (pinned Legendary below), BlackHole
 }
@@ -47,7 +47,6 @@ AbilityShopConfig.RarityBands = {
 -- These pin the roster to the authored tier ladder; only the three starters read Common (grey).
 AbilityShopConfig.RarityOverrides = {
 	Magnetizer = "Rare",
-	TNTDrop = "Rare",
 	CloneCar = "Rare",
 	SlimeThrow = "Rare", -- unpriced, so the band would read Epic
 	BEWARE = "Epic",
@@ -59,10 +58,10 @@ function AbilityShopConfig.priceOf(id: string): number
 end
 
 -- Ability pickers sort by tier and then alphabetically, which is only a tiebreak — it put the three
--- starters, all Common, in the order Jump / Nitro / Shield. They are taught and read Nitro-first
+-- starters, all Common, in the order Nitro / Payload / Shield. They are taught and read Nitro-first
 -- (TutorialConfig teaches that order: go fast, then get over something, then survive something), so
 -- pin them. An id listed here sorts ahead of every unlisted one, in this order.
-AbilityShopConfig.PinnedOrder = { "NitroBoost", "Jump", "Shield" }
+AbilityShopConfig.PinnedOrder = { "NitroBoost", "TNTDrop", "Shield" }
 
 local pinRanks: { [string]: number } = {}
 for i, id in AbilityShopConfig.PinnedOrder do

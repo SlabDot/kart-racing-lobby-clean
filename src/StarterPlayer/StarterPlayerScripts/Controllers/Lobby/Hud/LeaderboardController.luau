@@ -22,6 +22,7 @@ local UI = Import("UI")
 local UIAnim = Import("UIAnim")
 local UiSound = Import("UiSound")
 local DisplayName = Import("Scripts/DisplayName")
+local PlayerCard = Import("Scripts/PlayerCard")
 local PlayerState = Import("PlayerState")
 local InputMode = Import("InputMode")
 local ScoreboardController = require(script.Parent.ScoreboardController)
@@ -95,6 +96,24 @@ local function setLabel(row: Frame, name: string, text: string)
 	local label = row:FindFirstChild(name)
 	if label and label:IsA("TextLabel") then
 		label.Text = text
+	end
+end
+
+-- The device glyph, off the same DeviceType attribute + shared art the nameplates and the queue cards
+-- use (PlayerCard.DEVICE_ICON) — one map, so a player never wears a pad on their head and a keyboard
+-- on the board. The authored Image is a placeholder, so the slot stays HIDDEN until their client has
+-- reported: a default glyph would state a device we do not know yet, and it would be wrong for the
+-- two thirds of players who are not on it.
+local function setDevice(row: Frame, p: Player)
+	local slot = row:FindFirstChild("Platform")
+	if not (slot and slot:IsA("ImageLabel")) then
+		return
+	end
+	local device = p:GetAttribute("DeviceType")
+	local art = if type(device) == "string" then PlayerCard.DEVICE_ICON[device] else nil
+	slot.Visible = art ~= nil
+	if art then
+		slot.Image = art
 	end
 end
 
@@ -172,6 +191,7 @@ local function repaint()
 			setLabel(row, "PlayerName", p.DisplayName)
 			setLabel(row, "Winstreak", tostring(statOf(p, "WinStreak")))
 			setLabel(row, "Level", tostring(statOf(p, "Level")))
+			setDevice(row, p)
 		end
 	end
 	for p, row in rows do
@@ -306,9 +326,12 @@ function LeaderboardController.toggle()
 end
 
 -- Level and WinStreak land after the join (the profile replicates), and change mid-session on a win.
+-- DeviceType lands later still — the client has to boot far enough to report it — and changes again
+-- whenever they swap input (DeviceController re-reports), which is what keeps a player who plugs in a
+-- pad from wearing a keyboard for the rest of the session.
 local function watch(p: Player)
 	watched[p] = p.AttributeChanged:Connect(function(name: string)
-		if name == "Level" or name == "WinStreak" then
+		if name == "Level" or name == "WinStreak" or name == "DeviceType" then
 			refresh()
 		end
 	end)

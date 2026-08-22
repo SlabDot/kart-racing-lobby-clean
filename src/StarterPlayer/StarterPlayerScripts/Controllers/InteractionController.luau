@@ -42,7 +42,21 @@ end
 -- (GamepadNavController). Reaching the same screen with the same button in both places is worth more
 -- than the tidiness of one prompt button, and the lobby shortcut stands down while you hold a kart, so
 -- the two can never both answer a press.
-local PAD_KEY = Enum.KeyCode.ButtonB
+-- NOT ButtonB (○ / B). That button means BACK on every console, and MenuManager binds it to closing
+-- the top menu -- so a prompt reading "○ to open the Shop" taught the opposite of what the same button
+-- does everywhere else in the game, and the shelf it opened was then closed by the button the player
+-- had just learned opens things.
+--
+-- ButtonA (✕) instead, which is what a console player already reaches for to confirm, and what the
+-- Garage's own buy / equip / shop widgets are bound to. Every other face and shoulder button is taken
+-- in a context this prompt can appear in: X and Y are the lobby PlayMenu / InviteFriends shortcuts,
+-- the D-pad is the other four, ButtonSelect toggles the cursor, L1 is PadHint.BACK, and R1/L1 + L2 are
+-- drift and brake -- which a lobby CRUISER has armed while standing next to a pad.
+--
+-- The one cost is that the engine's control module also has ButtonA on jump, so interacting hops the
+-- character. A cosmetic hop beats a button that drifts the kart you are sitting in, and beats one that
+-- means "back" everywhere else in the game.
+local PAD_KEY = Enum.KeyCode.ButtonA
 local ACTION_PAD_KEYS: { [string]: Enum.KeyCode } = {
 	["kart-switch"] = Enum.KeyCode.DPadLeft,
 }

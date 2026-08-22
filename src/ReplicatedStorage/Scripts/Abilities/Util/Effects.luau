@@ -1285,9 +1285,7 @@ function Effects.cleanseHostile(kart: Model)
 	end
 end
 
--- ============================================================
 -- CLIENT-SIDE APPLY (also safe on server)
--- ============================================================
 
 function Effects.apply(state: any, kartModel: Model, stats: any)
 	for _, spec in ipairs(KINDS) do

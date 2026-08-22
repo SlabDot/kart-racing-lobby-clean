@@ -6,10 +6,12 @@
 	charges the Volts rung PriceConfig.StreakRecover says the server will ask (StreakRecoverService);
 	closing it declines — the offer does not come back until the next lost streak.
 
-	Also fills the LobbyHUD.Main.Streak badge (flame + count) from the WinStreak attribute; the badge
-	hides at zero.
+	The LobbyHUD.Main.Streak badge is the way BACK to that offer, which otherwise has none — close the
+	modal and the streak was gone for good. It shows ONLY while a recovery is really on the table,
+	wears the count that was lost, and reopens this modal when clicked. It also grows in steps with
+	the size of that streak (SIZE_TIERS): losing 40 should not look like losing 3.
 
-	Layout lives in Studio; this fills the streak number + price and wires the two buttons.
+	Layout lives in Studio; this fills the streak number + price and wires the buttons.
 ]]
 
 local Players = game:GetService("Players")
@@ -43,12 +45,36 @@ local SCRIM_ALPHA = 0.45
 -- The offer must not land on top of the win screen's exit — it waits for the lobby, then breathes.
 local OFFER_DELAY = 1
 
+-- HOW MUCH BIGGER A BIG LOSS LOOKS. Stepped, not continuous: a handful of sizes can be eyeballed
+-- against the art and each step is a moment the player can actually notice crossing, where a smooth
+-- ramp just drifts. Read top-down, so the first rung the streak clears wins.
+local SIZE_TIERS = {
+	{ from = 50, scale = 1.45 },
+	{ from = 25, scale = 1.28 },
+	{ from = 10, scale = 1.14 },
+}
+
+local function tierScale(streak: number): number
+	for _, tier in SIZE_TIERS do
+		if streak >= tier.from then
+			return tier.scale
+		end
+	end
+	return 1
+end
+
 local player = Players.LocalPlayer
 
 local panel: Frame?
 local scrim: Frame?
 local streakLabel: TextLabel?
 local priceLabel: TextLabel?
+
+-- The LobbyHUD badge. Held apart from the modal's own nodes because it binds on its own thread and
+-- must survive the modal being missing entirely.
+local badgeRoot: GuiObject?
+local badgeTitle: TextLabel?
+local badgeScale: UIScale?
 
 -- One offer per loss: raised when LostStreak lands, spent the moment the modal opens, so a garage
 -- round trip (a fresh Lobby enter) cannot re-pop a card the player already closed.
@@ -86,23 +112,97 @@ local function refresh()
 	end
 end
 
--- The lobby badge only reads the WinStreak PUBLIC attribute, not the replica: the attribute is
--- published with the profile and updates with it, so the badge works before DataController is ready.
+-- WHAT THE BADGE IS WORTH, and 0 when there is nothing to sell. Mirrors StreakRecoverService's own
+-- gate (`lost <= current` is refused): win again before recovering and the dead streak is worth less
+-- than the live one, so the button would be refused on press. A badge that opens a panel the server
+-- will not honour is worse than no badge.
+local function recoverable(): number
+	local lost = lostStreak()
+	local current = tonumber(DataController:Get("WinStreak")) or 0
+	return if lost > current then lost else 0
+end
+
+local function paintBadge()
+	local root = badgeRoot
+	if not root then
+		return
+	end
+	local lost = recoverable()
+	root.Visible = lost > 0
+	if lost <= 0 then
+		return -- leave the size alone; it is re-set on the way back in
+	end
+	if badgeTitle then
+		badgeTitle.Text = tostring(lost)
+	end
+	if badgeScale then
+		badgeScale.Scale = tierScale(lost)
+	end
+end
+
+-- The badge is authored as pure art with no button in it, so the click target is built here — same
+-- shape as ensureScrim. Full-bleed and transparent, one ZIndex above the circle it covers (the
+-- ScreenGui is Sibling-scoped, so a direct child of the badge only has to clear its siblings).
+local function ensureHit(badge: GuiObject, over: GuiObject): TextButton
+	local existing = badge:FindFirstChild("RecoverHit")
+	if existing and existing:IsA("TextButton") then
+		return existing
+	end
+	local hit = Instance.new("TextButton")
+	hit.Name = "RecoverHit"
+	hit.Size = UDim2.fromScale(1, 1)
+	hit.BackgroundTransparency = 1
+	hit.AutoButtonColor = false
+	hit.Text = ""
+	hit.ZIndex = over.ZIndex + 1
+	hit.Parent = badge
+	return hit
+end
+
+local function ensureScale(inst: GuiObject): UIScale
+	local existing = inst:FindFirstChildOfClass("UIScale")
+	if existing then
+		return existing
+	end
+	local s = Instance.new("UIScale")
+	s.Parent = inst
+	return s
+end
+
+-- Reads the replica rather than the WinStreak attribute the count used to ride: LostStreak is profile
+-- data with no public attribute behind it, so there is no version of this that works before
+-- DataController is ready. The badge simply stays down until it is.
 local function bindHudBadge()
 	local hud = UI.wait("LobbyHUD", 10)
 	local badge = hud and hud:FindFirstChild("Streak", true)
-	local title = badge and badge:FindFirstChild("Title", true)
-	if not (badge and badge:IsA("GuiObject") and title and title:IsA("TextLabel")) then
-		warn("[StreakRecover] LobbyHUD.Main.Streak badge missing; the streak count is not shown")
+	local circle = badge and badge:FindFirstChild("MainCircle")
+	local title = circle and circle:FindFirstChild("Title")
+	if not (badge and badge:IsA("GuiObject") and circle and circle:IsA("GuiObject")
+		and title and title:IsA("TextLabel")) then
+		warn("[StreakRecover] LobbyHUD.Main.Streak badge missing; the recover shortcut is not shown")
 		return
 	end
-	local function paint()
-		local streak = tonumber(player:GetAttribute("WinStreak")) or 0
-		title.Text = tostring(streak)
-		badge.Visible = streak > 0
-	end
-	player:GetAttributeChangedSignal("WinStreak"):Connect(paint)
-	paint()
+	badgeRoot, badgeTitle = badge, title
+	-- The TIER scale rides the circle; the hover/press scale rides the badge (UIAnim owns that one).
+	-- Roblox honours one UIScale per object, so the two must not share a node or the hover would
+	-- stamp on the tier every time the pointer left.
+	badgeScale = ensureScale(circle :: GuiObject)
+	badge.Visible = false -- the art ships visible; nothing is recoverable until the profile says so
+
+	local hit = ensureHit(badge, circle :: GuiObject)
+	UIAnim.bindButton(hit, { target = badge })
+	hit.Activated:Connect(function()
+		UiSound.play(UiSound.OPEN, 0.45)
+		MenuManager.open(MENU_ID)
+	end)
+
+	-- Its own OnReady, not the modal's: this must still light up on a board whose RecoverStreak frame
+	-- failed to bind, and OnReady is per-caller.
+	DataController:OnReady(function()
+		DataController:OnChange("LostStreak", paintBadge)
+		DataController:OnChange("WinStreak", paintBadge)
+		paintBadge()
+	end)
 end
 
 local function offer()

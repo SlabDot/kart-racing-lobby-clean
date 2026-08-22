@@ -36,6 +36,8 @@ local RemoteKartView = Import("RemoteKartView")
 local Pointer = Import("Pointer")
 local VfxKit = Import("Scripts/Abilities/Util/VfxKit")
 local PressFx = require(script.Parent:WaitForChild("PressFx"))
+local AbilityPredict = Import("AbilityPredict")
+local CastGate = Import("Scripts/Abilities/Util/CastGate")
 
 local AbilitySlots = {}
 
@@ -304,18 +306,7 @@ end
 -- start grid and the post-race lock all refuse every press, so the cards must not glow as ready
 -- there — a glowing card on a phone is an invitation to tap it and be told "wait".
 local function castingBlocked(): boolean
-	local kart = MatchScene.findByOwner(player.UserId)
-	if kart and kart:GetAttribute("Parked") == true then
-		return true
-	end
-	if player:GetAttribute("InTraining") == true then
-		return false
-	end
-	local matchId = player:GetAttribute(MatchLayer.KART_ATTR)
-	if not MatchLayer.isMatch(matchId) then
-		return true -- lobby cruise: the server answers every cast with "not-racing"
-	end
-	return player:GetAttribute("AbilitiesLocked") == matchId
+	return CastGate.blocked(player, MatchScene.findByOwner(player.UserId)) ~= nil
 end
 
 -- Takes its own rack rather than reading the live one: the card that was pressed knows which rack it
@@ -337,12 +328,19 @@ local function fireSlot(rack: { Slot }, i: number)
 		return
 	end
 	local req = findRemote("AbilityActivateRequest")
-	if req then
-		-- No kart state to snapshot from here (this is the HUD, not the driver loop), but the aim
-		-- instant still has to ride along or a tapped cast resolves against a staler world than a
-		-- keyed one. Everything else sanitizes to neutral server-side, as it did when this sent no act.
-		req:FireServer(id, { aimTime = workspace:GetServerTimeNow() - RemoteKartView.renderDelay() })
+	if not req then return end
+	-- No kart state to snapshot from here (this is the HUD, not the driver loop), but the aim
+	-- instant still has to ride along or a tapped cast resolves against a staler world than a
+	-- keyed one. Everything else sanitizes to neutral server-side, as it did when this sent no act.
+	local act = { aimTime = workspace:GetServerTimeNow() - RemoteKartView.renderDelay() }
+	local cfg = AbilityConfigs.get(id)
+	local predicted = AbilityPredict.eligible(cfg)
+	local castId = AbilityPredict.begin(id, predicted)
+	if predicted then
+		-- No driver KartState on this path, so Apply doesn't run here; the keyboard press owns that.
+		AbilityPredict.playSelf(id, act, nil)
 	end
+	req:FireServer(id, act, castId)
 end
 
 -- The authored glow behind a card is the "ready" tell. It fades in and breathes while the slot can
@@ -437,6 +435,48 @@ end
 -- answer it, so the refusal has to be staged here — the same squash + cue a server refusal wears, so the
 -- two verdicts look alike. Public because it is also the KEYBOARD path's only surface: AbilityClient
 -- owns that press and can't move a card.
+-- The cast landed on this card: clear any tutorial pointer it was carrying and play the accept. Called
+-- at the PRESS for a predicted cast and at the reply otherwise, so the two look identical.
+--
+-- The lesson was "press THIS one", and they did: drop the pointer on the local verdict rather than
+-- waiting for the server's next cue. That cue is a poll behind (TutorialService samples at 0.5s, plus
+-- the round trip), which is the second or two of card still breathing after a cast that made the
+-- pointer and the cooldown look like they disagreed.
+function AbilitySlots.confirm(abilityId: string)
+	local lit = if highlightSlot then slots[highlightSlot] else nil
+	if lit and lit.abilityId == abilityId then
+		highlightSlot = nil
+		applyHighlight()
+	end
+	local owned = false
+	for _, slot in slots do
+		if slot.abilityId == abilityId then
+			owned = true
+			pressKeybind(slot, true)
+			punchCard(slot, 1.18)
+		end
+	end
+	if owned then
+		castCue(true)
+	end
+end
+
+-- The server's verdict was no, on a card that never squashed locally.
+local function denyCard(abilityId: string)
+	local owned = false
+	for _, slot in slots do
+		if slot.abilityId == abilityId then
+			owned = true
+			pressKeybind(slot, false)
+			punchCard(slot, 0.94)
+			UIAnim.flash(slot.frame, DENY_COLOR)
+		end
+	end
+	if owned then
+		castCue(false)
+	end
+end
+
 function AbilitySlots.deny(abilityId: string?, remain: number?)
 	castCue(false)
 	for _, slot in slots do
@@ -924,34 +964,18 @@ function AbilitySlots.mount(ctx: any)
 		renderAll()
 	end)
 
-	bindRemote("AbilityActivateResult", function(success, abilityId, reason, cdRemain)
+	bindRemote("AbilityActivateResult", function(success, abilityId, reason, cdRemain, castId)
 		if type(abilityId) ~= "string" or #abilityId == 0 then return end
-		-- Confirm the cast on the card that fired it (and squash-reject a refused one) — the server's
-		-- verdict is otherwise invisible on a keyboard cast, where the button never even moved.
-		-- The lesson was "press THIS one", and they did: drop the pointer on the local verdict rather
-		-- than waiting for the server's next cue. That cue is a poll behind (TutorialService samples at
-		-- 0.5s, plus the round trip), which is exactly the second or two of card still breathing after
-		-- a cast that made the pointer and the cooldown look like they disagreed.
-		local lit = if highlightSlot then slots[highlightSlot] else nil
-		if success and lit and lit.abilityId == abilityId then
-			highlightSlot = nil
-			applyHighlight()
-		end
-		local owned = false
-		for _, slot in slots do
-			if slot.abilityId == abilityId then
-				owned = true
-				pressKeybind(slot, not not success)
-				if success then
-					punchCard(slot, 1.18)
-				else
-					punchCard(slot, 0.94)
-					UIAnim.flash(slot.frame, DENY_COLOR)
-				end
+		local wasPredicted = AbilityPredict.wasPredicted(castId)
+		AbilityPredict.resolve(castId)
+		-- A predicted cast played all of this at the press; doing it again on the reply is the delay
+		-- this split exists to remove, played twice.
+		if not (success and wasPredicted) then
+			if success then
+				AbilitySlots.confirm(abilityId)
+			else
+				denyCard(abilityId)
 			end
-		end
-		if owned then
-			castCue(not not success)
 		end
 		-- The server's own cooldown clock said no. Same toast as the local refusal, sharing its throttle.
 		-- No cooldown is STARTED here: syncOwn already has it from the kart, which the server stamped
@@ -978,8 +1002,12 @@ function AbilitySlots.mount(ctx: any)
 		end
 		for _, slot in slots do
 			local remain = slot.cdEndsAt - now
-			-- A blocked zone veils the card like a hold: locked, with no countdown to promise.
+			-- A blocked zone veils the card like a hold: locked, with no countdown to promise. So does
+			-- a press still in the air: the card must answer the tap on the frame it happened, and the
+			-- kart attribute it reads is a round trip behind. Held only until the verdict lands, so
+			-- this never argues with the ONE WRITER above — it covers the gap where there is no value.
 			local cooling = remain > 0 or (blocked and slot.abilityId ~= nil)
+				or AbilityPredict.inAir(slot.abilityId)
 			if cooling ~= slot.cooling then
 				slot.cooling = cooling
 				if cooling then onCoolStart(slot) else onCoolEnd(slot) end

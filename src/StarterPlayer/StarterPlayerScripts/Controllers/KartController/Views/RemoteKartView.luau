@@ -81,6 +81,10 @@ local LOD_CHECK_INTERVAL = 0.25
 local PERF_FX_DIST = 120
 local PERF_TILT_DIST = 300
 
+-- Generous: a stream-in burst on a phone can hold an attribute back for seconds, and giving up early
+-- costs a permanently frozen kart.
+local POSE_SLOT_TIMEOUT = 15
+
 -- Only still used to make the two RenderStep bind names unique per attached kart.
 local nextHandleId = 0
 
@@ -133,7 +137,9 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 	-- is still used below for the vanilla KartAnimRelay.
 	local ownerUserId = kartModel:GetAttribute("OwnerUserId")
 	-- Pose-broadcast routing key (see kart.blink KartPose.Slot): the server sends this compact id
-	-- instead of the UserId; we register our handler under it. Set server-side pre-parent, so present.
+	-- instead of the UserId; we register our handler under it. Written before the Model is parented,
+	-- but attribute replication does NOT reliably beat the Model on a stream-in burst -- see the
+	-- bounded wait at the attach site.
 	local poseSlotAttr = kartModel:GetAttribute("PoseSlot")
 	local poseSlot: number? = if typeof(poseSlotAttr) == "number" then poseSlotAttr else nil
 	-- Anchor the broadcast quantizes position against (kart's spawn). Set server-side pre-parent, so
@@ -342,18 +348,47 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 	-- roll would survive whatever we do to the pitch.
 	local fittedTarget = Vector3.yAxis
 
-	if typeof(ownerUserId) == "number" and poseSlot ~= nil then
-		-- Collision is the one thing the net layer hands BACK rather than putting on the pose: it is an
-		-- EVENT, so it must fire on the packet that carried it rather than be sampled once a frame.
-		netHandle = RemoteKartNet.attach(poseSlot, ownerUserId, poseOrigin, rootPart.CFrame,
-			function(speed, yaw)
-				collisionFxHandle.trigger(speed)
-				faceHandle.hit()
-				-- No direction on the wire, so recoil back along its own heading -- right for the wall and
-				-- rear-end hits that dominate, and a plausible rock for the rest.
-				ChassisTilt.jolt(kartModel, -MathUtil.forwardFromYaw(yaw), math.clamp(speed / 90, 0.2, 1))
+	if typeof(ownerUserId) == "number" then
+		local owner = ownerUserId :: number
+		local function attachPoseNet(slot: number)
+			-- Collision is the one thing the net layer hands BACK rather than putting on the pose: it is an
+			-- EVENT, so it must fire on the packet that carried it rather than be sampled once a frame.
+			netHandle = RemoteKartNet.attach(slot, owner, poseOrigin, rootPart.CFrame,
+				function(speed, yaw)
+					collisionFxHandle.trigger(speed)
+					faceHandle.hit()
+					-- No direction on the wire, so recoil back along its own heading -- right for the wall and
+					-- rear-end hits that dominate, and a plausible rock for the rest.
+					ChassisTilt.jolt(kartModel, -MathUtil.forwardFromYaw(yaw), math.clamp(speed / 90, 0.2, 1))
+				end)
+			viewTrove:Add(function() netHandle.detach() end)
+		end
+
+		if poseSlot ~= nil then
+			attachPoseNet(poseSlot)
+		else
+			-- Missing PoseSlot used to mean no handler was EVER registered: the kart bound, drew, and then
+			-- sat still for its whole life with nothing logged, which reads from the outside like the
+			-- server never sent poses. Wait it out instead, and say so if it truly never arrives.
+			local dead = false
+			viewTrove:Add(function() dead = true end)
+			task.spawn(function()
+				local deadline = os.clock() + POSE_SLOT_TIMEOUT
+				while not dead and os.clock() < deadline do
+					local v = kartModel:GetAttribute("PoseSlot")
+					if typeof(v) == "number" then
+						attachPoseNet(v :: number)
+						return
+					end
+					task.wait(0.1)
+				end
+				if not dead then
+					warn(string.format(
+						"[RemoteKartView] kart of %d never replicated PoseSlot after %.1fs - it will never move",
+						owner, POSE_SLOT_TIMEOUT))
+				end
 			end)
-		viewTrove:Add(function() netHandle.detach() end)
+		end
 	end
 
 	-- Ability anim relay: the driver's one-shot KartAnim is rebroadcast here and

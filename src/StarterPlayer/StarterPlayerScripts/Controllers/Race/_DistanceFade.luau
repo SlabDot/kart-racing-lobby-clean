@@ -381,7 +381,9 @@ local function SetUpSurface(targetPart, normal, obj)
 	surfaceGui.Enabled = false --set true whenever in range
 	local resolution = obj.Settings.EffectResolution
 	local tiles = CreateGrid(resolution, surfaceGui)
-	ApplyCircularGradient(tiles, resolution)
+	-- Takes no resolution: its corner indices (1/4/13/16) are a 4x4 grid, so anything but
+	-- EffectResolution 4 gradients the wrong tiles. It was already being passed and ignored.
+	ApplyCircularGradient(tiles)
 
 	return surfacePart, surfaceGui
 end

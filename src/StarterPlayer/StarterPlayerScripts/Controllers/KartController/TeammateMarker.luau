@@ -227,7 +227,7 @@ local function updateVisibility()
 		-- LayerVisibilityController never touches it) or a cloaked teammate (AlwaysOnTop would
 		-- betray an invisible kart's position through walls).
 		-- Range is BillboardGui.MaxDistance's job (see paint), not this loop's.
-		e.gui.Enabled = MatchLayer.shares(MatchLayer.kartLayer(e.kart), viewLayer)
+		e.gui.Enabled = MatchLayer.perceives(MatchLayer.kartLayer(e.kart), viewLayer)
 			and not Karts.isCloaked(e.kart)
 		if e.gui.Enabled and eye and not e.isDummy then
 			resize(e, math.clamp((e.body.Position - eye).Magnitude / FULL_SIZE_STUDS, 1, MAX_PLATE_GROWTH))

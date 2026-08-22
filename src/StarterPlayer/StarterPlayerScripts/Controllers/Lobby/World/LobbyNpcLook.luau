@@ -15,6 +15,8 @@ local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local Workspace = game:GetService("Workspace")
 
+local MotionTuning = require(script:FindFirstAncestor("Controllers").Shared.MotionTuning)
+
 local LobbyNpcLook = {}
 
 local NPC_NAMES = { "Armin", "DenisAnim" }
@@ -136,6 +138,16 @@ local function bind(npc: Model, head: BasePart, torso: BasePart, neckOffset: Vec
 			RunService:UnbindFromRenderStep(bindName)
 			release(pieces, holder)
 			onLost()
+			return
+		end
+		-- The top rung of the lobby ladder hands the head back to the replicated rig, which is exactly
+		-- what sleep() already does out of range -- so switching it off costs one check a frame, and
+		-- switching it back on wakes on the next.
+		if MotionTuning.lobbyStops("npc") then
+			if not dormant then
+				yaw, pitch = 0, 0
+				sleep()
+			end
 			return
 		end
 		local target = lookTarget()

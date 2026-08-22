@@ -38,6 +38,8 @@ local Notice = require(SharedUI:WaitForChild("Notice"))
 local ShadowText = require(SharedUI:WaitForChild("ShadowText"))
 local Transitions = require(SharedUI:WaitForChild("Transitions"))
 local PlayMenuController = require(Controllers:WaitForChild("Lobby"):WaitForChild("Panels"):WaitForChild("PlayMenuController"))
+local GamepadNav = require(Controllers:WaitForChild("System"):WaitForChild("GamepadNavController"))
+local Telemetry = require(SharedUI:WaitForChild("Telemetry"))
 local DataController = require(Controllers:WaitForChild("DataController"))
 local Results = Controllers:WaitForChild("Results")
 local WinStatsController = require(Results:WaitForChild("WinStatsController"))
@@ -82,6 +84,23 @@ local session = { active = false, count = 0, total = 0, mine = false }
 -- no rematch session for a scripted one-off, and "again" for a first-timer means a REAL race, which is
 -- the whole thing onboarding is walking them towards.
 local tutorialEnd = false
+
+-- THE WIN SCREEN IS UP, said once, and only for a first race. Reported here rather than off the
+-- PostRace packet because the packet is ~1.9s before the buttons finish revealing, and the gap between
+-- "the race ended" and "there was something to press" is exactly the drop this step exists to measure.
+--
+-- Client-side because that reveal is not observable from the server. Safe to allowlist: it implies no
+-- purchase, reward or race result, so a client that lied could only move its own screen's timing.
+local resultsReported = false
+
+local function reportResultsShown()
+	if resultsReported or not tutorialEnd then
+		return
+	end
+	resultsReported = true
+	Telemetry.step("Tutorial", "ResultsShown")
+end
+
 
 -- Did we WATCH the race that just ended? Then the bar is Leave alone, and Leave means stop spectating
 -- rather than exit a match we were never in.
@@ -131,7 +150,10 @@ local function liveBar(): Instance?
 	if flatBar then
 		return postScreen
 	end
-	return if session.active then rematchFrame else unavailableFrame
+	-- Falls back the same way onScoreboard picks its stack. It used to answer `session.active` alone,
+	-- so whenever the two disagreed -- a spectator, or a variant that is not authored -- the label was
+	-- written into the frame that stays hidden and the visible button kept its designer placeholder.
+	return if session.active then (rematchFrame or unavailableFrame) else (unavailableFrame or rematchFrame)
 end
 
 -- WinPanel sections that run their own exit; showLobby's sweep must not cut them short. Result and
@@ -186,10 +208,15 @@ local function setPlayWanted(want: boolean)
 end
 
 local function showLobby()
+	-- Hand the pointer back before anything else: this runs on every way off the screen (a click, the
+	-- phase packet, the Transitions backstop), and a cursor left up after the results go drives the
+	-- stick into a pointer instead of the kart.
+	GamepadNav.releasePointer()
 	-- Leaving the end screen: drop the exclusive `results` blanking so the lobby/kart UI comes back.
 	UI.setContext("results", false, "RematchBar")
 	holdingResults = false
 	tutorialEnd = false -- belongs to the screen that is leaving; the next Scoreboard answers again
+	resultsReported = false
 	spectatorBar = false
 	-- Close the WHOLE win screen, not just our buttons. Rematch/Leave fire on the click, which can beat
 	-- the phase packet the other two sections hide on — without this the banner + stat cards sit over
@@ -342,6 +369,11 @@ local function onScoreboard(results: any)
 			postScreen.Visible = true
 			UIAnim.slideIn(postScreen, Vector2.new(0, STACK_RISE))
 			UiSound.play(UiSound.OPEN, 0.4)
+			-- ...and only NOW, with the buttons actually up: a pointer raised over a screen that has not
+			-- dealt its cards yet has nothing to anchor on (the same "first open is dead" trap the panel
+			-- path polls around).
+			GamepadNav.claimPointer(postScreen)
+			reportResultsShown()
 			-- Shown, but is it on screen? Anything that blanks WinPanel.Actions after this point (an
 			-- exclusive context that doesn't whitelist it, a stray sweep) is invisible from here otherwise.
 			task.delay(0.5, function()
@@ -357,9 +389,19 @@ local function onScoreboard(results: any)
 	-- which the queue pads never send at all and which a player whose join instantly filled the queue
 	-- never receives — so it was nil for nearly everyone, and every mode got the fallback variant.
 	local canRematch = session.active and not spectatorBar
-	local stack = if canRematch then rematchFrame else unavailableFrame
-	if not stack then
-		skip(`the {if canRematch then "RematchAndLeave" else "UnavailableAndLeave"} variant is not authored`)
+	-- NEVER LEAVE THEM WITH NO WAY OFF. The preferred variant is the one that matches this match, but a
+	-- missing one used to mean the screen opened with an empty Actions frame: stats, no buttons, and
+	-- nothing to do but wait out RoundConfig.PostRaceTime. A first race is the worst case for it --
+	-- MatchManager opens no rematch session for the tutorial, so every first-timer lands on
+	-- `UnavailableAndLeave`, and if that frame is not authored NOBODY gets a PLAY AGAIN button.
+	--
+	-- The other variant is a strictly better answer than nothing: both carry a Leave, both bind through
+	-- doRematch, and the label is written per-race anyway.
+	local preferred = if canRematch then rematchFrame else unavailableFrame
+	local stack = preferred or rematchFrame or unavailableFrame
+	if not preferred then
+		skip(`the {if canRematch then "RematchAndLeave" else "UnavailableAndLeave"} variant is not authored`
+			.. (if stack then " — falling back to the other one" else " and neither is"))
 	end
 
 	-- Hidden, not merely faded: a transparent button still takes clicks, and the first thing this
@@ -392,6 +434,8 @@ local function onScoreboard(results: any)
 			end
 			stack.Visible = true
 			UIAnim.slideIn(stack, Vector2.new(0, STACK_RISE))
+			GamepadNav.claimPointer(stack)
+			reportResultsShown()
 		end)
 	end)
 end
@@ -474,6 +518,24 @@ local function doLeave()
 	showLobby()
 end
 
+-- CONSOLE, and the whole reason this screen needed any: the win screen is not a MenuManager panel, so
+-- GamepadNavController never raised a pointer for it -- a pad player watched the results and could
+-- press neither button. Same two answers a panel gets: a pointer to aim with, and a glyph on each
+-- button saying which key does it without aiming at all.
+--
+-- A = the primary, B = Leave. That is the console convention in both directions (confirm / back) and
+-- it is the ONE place B is right: it means back here, which is exactly what Leave does. Elsewhere B is
+-- reserved for closing, never for opening -- see InteractionController.
+local PAD_PRIMARY = Enum.KeyCode.ButtonA
+local PAD_LEAVE = Enum.KeyCode.ButtonB
+
+-- The badge goes on the CARD, never on the transparent hit target stacked over it, or the glyph
+-- becomes the thing the pointer collides with (docs: authored panels stack a click overlay on inert art).
+local function padFrameFor(btn: GuiButton, frame: Frame): GuiObject
+	local parent = btn.Parent
+	return if parent and parent:IsA("GuiObject") and parent ~= frame then parent :: GuiObject else btn
+end
+
 local function bindVariant(frame: Frame?, onRematch: () -> ())
 	if not frame then
 		return
@@ -482,11 +544,16 @@ local function bindVariant(frame: Frame?, onRematch: () -> ())
 	if rematchBtn then
 		UIAnim.bindButton(rematchBtn)
 		rematchBtn.Activated:Connect(onRematch)
+		-- bind, not attach: nothing else in the game presses this one, so the badge and the key have to
+		-- be raised together. Scoped by PadHint to the node being genuinely on screen, so the three
+		-- variants never answer each other's press.
+		PadHint.bind(padFrameFor(rematchBtn, frame), PAD_PRIMARY, onRematch, { scale = 0.42 })
 	end
 	local leaveBtn = buttonIn(frame, "Leave")
 	if leaveBtn then
 		UIAnim.bindButton(leaveBtn)
 		leaveBtn.Activated:Connect(doLeave)
+		PadHint.bind(padFrameFor(leaveBtn, frame), PAD_LEAVE, doLeave, { scale = 0.42 })
 	end
 end
 

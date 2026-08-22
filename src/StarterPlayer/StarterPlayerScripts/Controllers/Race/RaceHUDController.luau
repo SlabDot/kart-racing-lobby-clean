@@ -15,6 +15,7 @@ local Config = ReplicatedStorage.Config
 local NoticeConfig = require(Config.NoticeConfig)
 
 local Network = require(Shared.Network)
+local Loop = require(script:FindFirstAncestor("Controllers").Shared.Loop)
 local Enums = require(Shared.Enums)
 local MatchScene = require(Shared.MatchScene)
 local DisplayName = require(Shared.DisplayName)
@@ -298,21 +299,20 @@ function RaceHUDController:Start()
 	Network.onClient("RacerFinished", onRacerFinished)
 	Network.onClient("RacePositions", onRacePositions)
 
-	task.spawn(function()
-		while true do
-			task.wait(1 / 15)
-			if currentPhase == Enums.Phase.Racing and racingStartedAt then
-				local remaining = math.max(0, raceDuration - (os.clock() - racingStartedAt))
-				local seconds = math.ceil(remaining)
-				if seconds ~= lastCountdownSecond then
-					lastCountdownSecond = seconds
-					renderCountdown(seconds)
-				end
-				-- Re-evaluate the chip so it hides once the finish-grace window elapses.
-				renderPositionChip()
-			end
+	Loop.every(1 / 15, function()
+		local remaining = math.max(0, raceDuration - (os.clock() - (racingStartedAt :: number)))
+		local seconds = math.ceil(remaining)
+		if seconds ~= lastCountdownSecond then
+			lastCountdownSecond = seconds
+			renderCountdown(seconds)
 		end
-	end)
+		-- Re-evaluate the chip so it hides once the finish-grace window elapses.
+		renderPositionChip()
+	end, {
+		active = function()
+			return currentPhase == Enums.Phase.Racing and racingStartedAt ~= nil
+		end,
+	})
 end
 
 return RaceHUDController

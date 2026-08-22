@@ -177,7 +177,7 @@ local function refresh()
 			boundTotal += 1
 		end
 		local own = kart:GetAttribute("OwnerUserId") == lp.UserId
-		if own or layer == view or not (MatchLayer.isMatch(layer) or MatchLayer.isMatch(view)) then
+		if own or MatchLayer.perceives(layer, view) then
 			mine += 1
 		else
 			foreign += 1

@@ -219,6 +219,7 @@ local function reconcile(player: Player)
 		refocus(player)
 		return
 	end
+	local leaving = pinnedLayer[player]
 	unpinAll(player)
 	pinnedLayer[player] = layer
 	-- Re-pin the player's own kart(s) first -- unpinAll just dropped them, and they must survive
@@ -229,6 +230,13 @@ local function reconcile(player: Player)
 		end
 	end
 	if layer == "" then
+		-- COMING HOME. unpinAll just dropped the focus that has been 100k studs away all match, so the
+		-- lobby has to be rebuilt from distance streaming while the player is already standing in it --
+		-- which is the hole they watch themselves fall through. Ask for it up front instead. Racers get
+		-- this again from returnToLobby; a SPECTATOR is on no roster, so this is the only ask they get.
+		if MatchLayer.isMatch(leaving) then
+			Import("LobbySpawnService").prefetchHome(player)
+		end
 		-- NOTHING IS PINNED HERE, and karts are PersistentPerPlayer (Lifecycle/Spawn) -- a mode that is
 		-- NOT distance-streamed: such a model reaches only players passed to AddPersistentPlayer. So a
 		-- kart left on the free-roam layer replicates to nobody at all, which is exactly what "I can't

@@ -349,6 +349,31 @@ function Analytics.matchPlayed(player: Player)
 	matchesPlayed[player] = (matchesPlayed[player] or 0) + 1
 end
 
+-- The last Session step: reaching it means the boot is done and `stage` is saturated from here on.
+local BOOTED = AnalyticsConfig.Funnels.Session.steps[#AnalyticsConfig.Funnels.Session.steps]
+
+-- WHERE they were when they went, for a player already through the boot. Read at PlayerRemoving off
+-- state other services own -- the zone attribute and, in a match, that match's live phase -- so this
+-- needs no call site anywhere and cannot fall behind the thing it reports.
+--
+-- Public because WatchDog prints the same answer on its leave line, and two surfaces describing one
+-- departure must not be able to disagree about it. It reads live player state and no table of ours, so
+-- a caller on another PlayerRemoving handler gets the right answer whichever of us runs first.
+function Analytics.leavePlace(player: Player): string
+	local zone = player:GetAttribute(Zones.ATTR)
+	local phase: string? = nil
+	if zone == Zones.Zone.Match then
+		-- A match this server has already torn down is not an error, it is just a player with no phase.
+		local ok, match = pcall(function()
+			return Import("MatchManager"):MatchOf(player)
+		end)
+		if ok and type(match) == "table" and type(match.phase) == "string" then
+			phase = match.phase
+		end
+	end
+	return AnalyticsConfig.leavePlace(if typeof(zone) == "string" then zone else nil, phase)
+end
+
 -- Leaving is an EVENT, not a Session step, and it cannot be one: Roblox auto-completes every earlier
 -- step when a later one lands, so a "Left" step would backfill the whole boot ladder for exactly the
 -- players who quit DURING the boot — erasing the drop-off the funnel exists to measure. The stage
@@ -360,8 +385,9 @@ local function logSessionEnd(player: Player)
 	end
 	local started = joinedAt[player]
 	local minutes = if started then math.floor((os.clock() - started) / 60) else 0
+	local reached = stage[player] or AnalyticsConfig.SESSION_STAGE_NONE
 	Analytics.custom(player, "SessionEnd", minutes, {
-		stage[player] or AnalyticsConfig.SESSION_STAGE_NONE,
+		if reached == BOOTED then Analytics.leavePlace(player) else reached,
 		AnalyticsConfig.countBucket(matchesPlayed[player] or 0),
 		deviceOf(player),
 	})

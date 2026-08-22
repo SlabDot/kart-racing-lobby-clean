@@ -27,7 +27,7 @@ local player = Players.LocalPlayer
 -- Steer input style, from Settings > Controls (Setting_SteerMode). The bare `SteerMode` attribute stays
 -- readable as a dev override so a mode can be tried from the command bar without the panel.
 --   joystick — steering stick + Gas / Brake / Drift buttons (desktop default)
---   stick    — one two-axis stick drives AND pedals; only Drift stays a button (touch default)
+--   stick    — one two-axis stick steers and pedals, with Gas and Drift still on the pad (touch default)
 --   arrows   — ‹ › steer buttons + the same pedals
 local SETTING_ATTR = "Setting_SteerMode"
 local MODES = { joystick = true, stick = true, arrows = true }
@@ -312,34 +312,6 @@ function TouchControls.mount(ctx: any)
 		end)
 	end
 
-	-- Stick mode hides Gas, and Drift must not stay parked in the upper slot with the thumb's natural
-	-- resting spot empty below it — it takes over the gas pedal's place instead. Authored values are
-	-- captured once so the other modes get the designer's layout back untouched. A UIListLayout owner
-	-- would ignore these writes and reflow on its own, which is the same outcome.
-	local driftHome = drift and {
-		Position = drift.Position,
-		AnchorPoint = drift.AnchorPoint,
-		Size = drift.Size,
-		LayoutOrder = drift.LayoutOrder,
-	}
-
-	local function placeDrift(onGasSlot: boolean)
-		if not (drift and driftHome) then
-			return
-		end
-		if onGasSlot and gas then
-			drift.Position = gas.Position
-			drift.AnchorPoint = gas.AnchorPoint
-			drift.Size = gas.Size
-			drift.LayoutOrder = gas.LayoutOrder
-		else
-			drift.Position = driftHome.Position
-			drift.AnchorPoint = driftHome.AnchorPoint
-			drift.Size = driftHome.Size
-			drift.LayoutOrder = driftHome.LayoutOrder
-		end
-	end
-
 	local lastMode: string? = nil
 	local function refresh()
 		-- isHudActive = holds a kart AND is actually driving (training or a live race) — so the pad drops
@@ -354,20 +326,18 @@ function TouchControls.mount(ctx: any)
 		local useRoblox = show and scheme == "roblox"
 		setPad(buttonsFrame, show)
 		setPad(arrowsFrame, show and mode == "arrows" and not useRoblox)
-		-- Drift stays on the pad in every mode; the stick only ever takes the pedals. Asserted rather than
-		-- left to the art: the pad is authored with Drift (and Brake) switched OFF so the other layouts can
-		-- be drawn, and nothing here ever turned it back on — the drift button was invisible on every phone.
-		-- No drift on this device: the Drift control comes off the pad and a GAS pedal takes the slot,
-		-- which is why gas ignores pedalsOnStick here. The stick still drives the throttle off its Y
-		-- axis -- they write different fields and are OR'd, so either thumb works.
-		-- Auto-drift also takes the button away, for the opposite reason: MobileAssist arms the slide off
-		-- the corner, so the control would do nothing.
-		local driftOff = MobileAssist.driftDisabled()
-		local driftOnPad = not driftOff and MobileAssist.driftMode() ~= "auto"
-		if gas then gas.Visible = (not pedalsOnStick) or driftOff end
+		-- GAS IS THE GAS BUTTON AND DRIFT IS THE DRIFT BUTTON, each in the slot it was authored in, in
+		-- every mode. Asserted rather than left to the art: the pad is authored with Drift (and Brake)
+		-- switched OFF so the other layouts can be drawn, and nothing here ever turned it back on — the
+		-- drift button was invisible on every phone. Where the mode gives the stick pedals it still
+		-- drives the throttle off its Y axis; the two write different fields and are OR'd, so either
+		-- thumb works.
+		-- Auto-drift is the one case that takes the button away: MobileAssist arms the slide off the
+		-- corner, so the control would do nothing.
+		local driftOnPad = not MobileAssist.driftDisabled() and MobileAssist.driftMode() ~= "auto"
+		if gas then gas.Visible = true end
 		if brake then brake.Visible = not pedalsOnStick end
 		if drift then drift.Visible = driftOnPad end
-		placeDrift(pedalsOnStick and driftOnPad)
 		-- Only on a real mode change: refresh() re-runs on every kart / zone / phase poke, and clearing
 		-- here unconditionally would drop the throttle of a thumb resting still on the stick (no
 		-- InputChanged is coming to put it back) every time one fired.

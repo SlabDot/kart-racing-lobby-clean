@@ -33,7 +33,7 @@ local RematchService = Import("RematchService")
 local Log = require(Shared.Log)
 
 -- Raised from 6 on 2026-08-19: a full lobby was hitting the cap and every party past it was dropped
--- with "begin-failed" rather than queued. The grid below holds 66 slots, so this is a perf ceiling
+-- with "begin-failed" rather than queued. The grid below holds 54 slots, so this is a perf ceiling
 -- rather than a geometry one -- and an UNMEASURED one. The biggest map is ~7000 instances, so 50
 -- live arenas is ~350k; measure with /matchmaking before trusting it.
 local MAX_CONCURRENT = 50

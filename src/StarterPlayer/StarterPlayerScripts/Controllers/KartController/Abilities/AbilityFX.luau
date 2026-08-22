@@ -16,6 +16,7 @@ local AbilityConfigs = Import("Scripts/Abilities")
 local MatchScene = Import("Scripts/MatchScene")
 local AbilitySweep = Import("Scripts/Abilities/Util/AbilitySweep")
 local AbilityCameraFX = Import("AbilityCameraFX")
+local AbilityPredict = require(script.Parent:WaitForChild("AbilityPredict"))
 
 local AbilityFX = {}
 
@@ -117,14 +118,27 @@ local function playActivationFX(ownerId: number, abilityId: string, forcedVictim
 	end)
 end
 
-local function onActivated(ownerId: any, abilityId: any, forcedVictimId: any, act: any)
+local function play(ownerId: number, abilityId: string, victim: number?, act: any?)
+	AbilityCameraFX.play(ownerId, abilityId, MatchScene.findByOwner(ownerId),
+		ABILITY_TINT[abilityId] or Color3.fromRGB(255, 255, 255), victim)
+	playActivationFX(ownerId, abilityId, victim, act)
+end
+
+-- The caster's own copy, played at the press instead of at the reply. See AbilityPredict.
+function AbilityFX.playFor(ownerId: number, abilityId: string, act: any?)
+	play(ownerId, abilityId, nil, if type(act) == "table" then act else nil)
+end
+
+local function onActivated(ownerId: any, abilityId: any, forcedVictimId: any, act: any, castId: any)
 	if type(ownerId) ~= "number" or type(abilityId) ~= "string" then
 		return
 	end
-	local victim = if type(forcedVictimId) == "number" then forcedVictimId else nil
-	AbilityCameraFX.play(ownerId, abilityId, MatchScene.findByOwner(ownerId),
-		ABILITY_TINT[abilityId] or Color3.fromRGB(255, 255, 255), victim)
-	playActivationFX(ownerId, abilityId, victim, if type(act) == "table" then act else nil)
+	-- Our own press, already played locally: this is the server telling everyone else.
+	if AbilityPredict.isEcho(ownerId, castId) then
+		return
+	end
+	play(ownerId, abilityId, if type(forcedVictimId) == "number" then forcedVictimId else nil,
+		if type(act) == "table" then act else nil)
 end
 
 local started = false

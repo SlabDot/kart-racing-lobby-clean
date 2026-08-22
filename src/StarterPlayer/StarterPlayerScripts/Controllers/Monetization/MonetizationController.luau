@@ -1,13 +1,7 @@
 --@title: MonetizationController
 --@author: wharkk
 --@date: 04/22/26
---[[@description: Client wrapper around the Monetization remotes: typed prompt/gift entry points +
-	signals, so UI never touches RemoteEvents directly. Also holds the storefront -- the server's
-	answer to what is actually on sale. `robuxFor` returning nil is what tells a Robux button to stay
-	hidden.
-
-	The storefront is not a one-shot: the server republishes it when a dashboard price moves, and
-	`onStorefront` runs again each time, so every panel that painted off it repaints itself. ]]
+--[[@description: Client wrapper around the Monetization remotes: typed prompt/gift entry points + ]]
 
 local MarketplaceService = game:GetService("MarketplaceService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -31,14 +25,8 @@ local storefrontLanded = Signal.New()
 -- A push that beat the initial fetch home is the newer answer; the fetch must not overwrite it.
 local storefrontPushed = false
 
--- HOW LONG THE ROBUX PROMPT IS IN THE WAY. It is Roblox's own full-screen UI and the SERVER opens it,
--- so there is no "opened" event to listen for: `pending` is set where we ask for one, and cleared when
--- the engine reports the prompt closed. The grant replicates on the server's receipt, which can land
--- while that prompt is still on screen — so anything that plays a payoff must ask how long to hold
--- rather than firing the moment ownership changes.
 local PROMPT_SETTLE = 0.9
--- A prompt that never opens (no product behind the id, a refused request) would otherwise hold every
--- later payoff for the rest of the session.
+
 local PENDING_TTL = 60
 
 local promptPending = false

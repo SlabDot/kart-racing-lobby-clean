@@ -85,9 +85,9 @@ local STALE_SAMPLE_MAX = 0.5
 
 -- ── render clock ──────────────────────────────────────────────────────────────────────────────
 -- The one smoother. Playback may run this far off real speed to track the target; every upstream
--- input is allowed to step because this is what absorbs it. ±5% was chosen when three fast-moving
--- controllers were fighting it -- with a single slow input it never approaches the rail, and a
--- tighter band also rejects the per-packet sawtooth in the target more strongly.
+-- input is allowed to step because this is what absorbs it. Tightened from ±5%, which was sized for
+-- three fast-moving controllers fighting it -- with a single slow input it never approaches the rail,
+-- and the narrower band rejects the per-packet sawtooth in the target more strongly.
 local WARP = 0.02
 local CATCHUP = 0.5   -- rate = 1 + err/CATCHUP, bounded by WARP
 local RESYNC = 1.0    -- a divergence no amount of warping is a sane answer to (a real clock jump)

@@ -136,9 +136,14 @@ function MonetizationService:Start()
 			itemId = productName,
 		})
 		local pinned = ShopConfig.productId(productName)
-		local ok, reason = if pinned
-			then Products.PromptById(player, pinned)
-			else Products.Prompt(player, productName)
+		-- Statement, not an if-EXPRESSION: that yields one value, so `reason` was always nil and a failed
+		-- prompt warned literally "nil".
+		local ok, reason
+		if pinned then
+			ok, reason = Products.PromptById(player, pinned)
+		else
+			ok, reason = Products.Prompt(player, productName)
+		end
 		if not ok then
 			Network:FireClient("ShopPaymentFinished", player, false)
 			warn(`[MonetizationService] {reason}`)

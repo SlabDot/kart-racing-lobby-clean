@@ -25,6 +25,7 @@ local Format = require(ReplicatedStorage.Scripts.Format)
 local Controllers = script:FindFirstAncestor("Controllers")
 local SharedUI = Controllers:WaitForChild("Shared")
 local UIAnim = require(SharedUI:WaitForChild("UIAnim"))
+local Loop = require(SharedUI:WaitForChild("Loop"))
 local HudScale = require(SharedUI:WaitForChild("HudScale"))
 local MenuManager = require(SharedUI:WaitForChild("MenuManager"))
 local UI = require(SharedUI:WaitForChild("UI"))
@@ -575,14 +576,9 @@ function TasksPanelController:Start()
 	-- Only while the panel is up, so a closed board costs nothing per second. A day boundary crossed
 	-- while it is open lands as a Quests data change (QuestService's own tick rolls the set), which
 	-- repaints everything else.
-	task.spawn(function()
-		while true do
-			task.wait(1)
-			if open then
-				paintTimer()
-			end
-		end
-	end)
+	Loop.every(1, paintTimer, { active = function()
+		return open
+	end })
 
 	DataController:OnReady(function()
 		if open then

@@ -55,7 +55,29 @@ end
 -- Where this bot is trying to sit, in laps relative to the reference human. `jitter` is the bot's own
 -- fixed scatter (rolled once at spawn), not a per-poll wobble — a target that moved every poll would
 -- have the bot hunting rather than holding station.
-function BotGovernor.targetGap(profile: BotConfig.Profile, isAlly: boolean, jitter: number): number
+-- PER-BOT STATION OVERRIDES, in the same unit as the profile's own gaps (laps ahead of the reference
+-- human). The tutorial uses them to park two opponents in FRONT for the bomb lesson: the pacing system
+-- always wins a fight over where a bot sits (four rounds of tuning went into finding that out -- see
+-- docs/tutorial.md), so the beat asks the governor for a different station instead of shoving the bot
+-- and being pulled back.
+--
+-- Jitter is deliberately still added on top: two bots given the same station and no scatter drive as
+-- one object, and the point of this beat is two separate cars close enough to share a blast.
+local gapOverride: { [number]: number } = {}
+
+function BotGovernor.setGapOverride(ownerId: number, gap: number?)
+	gapOverride[ownerId] = gap
+end
+
+function BotGovernor.clearGapOverrides()
+	table.clear(gapOverride)
+end
+
+function BotGovernor.targetGap(profile: BotConfig.Profile, isAlly: boolean, jitter: number, ownerId: number?): number
+	local override = if ownerId then gapOverride[ownerId] else nil
+	if override then
+		return override + jitter
+	end
 	return (if isAlly then profile.allyGap else profile.enemyGap) + jitter
 end
 

@@ -516,15 +516,15 @@ local function onScoreboard(results: any)
 	revealCard(entry, token, spectated)
 
 	UiSound.play(UiSound.OPEN, 0.45)
-	-- The sting is the banner's when a Banner is authored (WinnerShowcaseController plays its own);
-	-- with this design there is none, so the result lands here or nowhere.
-	if won and not spectated and not (root and root:FindFirstChild("Banner")) then
-		task.delay(TITLE_AT, function()
-			if token == revealToken then -- a Leave click between here and TITLE_AT would fire it into the lobby
-				UiSound.play(UiSound.FANFARE, 0.5)
-			end
-		end)
-	end
+	-- NO FANFARE HERE. It used to fire whenever WinPanel had no child named `Banner`, on the reasoning
+	-- that without an authored banner the win would otherwise go unannounced -- but the victory banner
+	-- is not a WinPanel frame at all. It is RaceBannerController's own ScreenGui, driven by the
+	-- per-racer ShowBanner remote, and it plays up to three cues of its own; WinnerShowcaseController
+	-- then plays the "Finish" sting for every viewer. So the test could never be true in this place, the
+	-- fanfare fired on every single win, and the moment carried four overlapping sounds.
+	--
+	-- The win is announced twice before this panel opens. This screen's job is the stats, and OPEN above
+	-- is the whole cue it needs.
 end
 
 -- How long the reveal runs for `results`, measured from the Scoreboard packet: the card landing plus

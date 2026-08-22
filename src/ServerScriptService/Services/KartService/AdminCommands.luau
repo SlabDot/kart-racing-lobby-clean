@@ -337,6 +337,95 @@ local function cmdBotPerf(_deps: Deps, player: Player, args: { string })
 	end
 end
 
+-- Read the anti-cheat flags. `Honeypot.sessionFlags` / `historyAsync` existed with no caller at all, so
+-- the flags were write-only: the one question you actually ask ("is this real, or are we flagging honest
+-- players?") could only be answered by scrolling the output log. `/flags` lists this server's, and
+-- `/flags <name|userId>` reads a player's durable record out of the ExploitFlags store.
+--
+-- Worth remembering while reading these: a flag is LOG ONLY unless workspace HoneypotAction is "kick".
+local function cmdFlags(_deps: Deps, player: Player, args: { string })
+	local Honeypot = Import("Honeypot")
+	local who = args[1]
+
+	-- `/flags totals` — the number that says whether WE are the problem. Read it as a rate, not a
+	-- count: a big total on a big game is fine, a big total split across a handful of tags is a
+	-- threshold that is too tight. The per-tag split is the actionable part.
+	if who and string.lower(who) == "totals" then
+		local t = Honeypot.totalsAsync()
+		if not t then
+			warn(string.format("%s /flags totals — the ExploitFlags store is unreachable (Studio, or API access off)", tag(player)))
+			return
+		end
+		local span = if t.firstAt and t.lastAt then math.max(1, t.lastAt - t.firstAt) else nil
+		print(string.format("%s /flags totals — %d flag(s) all-time%s", tag(player), t.total,
+			if span then string.format(" over %.1f day(s) = %.1f/day", span / 86400, t.total / (span / 86400)) else ""))
+		local rows: { { tag: string, n: number } } = {}
+		for k, v in t.byTag do
+			table.insert(rows, { tag = k, n = tonumber(v) or 0 })
+		end
+		table.sort(rows, function(a, b)
+			return a.n > b.n
+		end)
+		for _, r in rows do
+			print(string.format("   %-24s %d  (%.0f%%)", r.tag, r.n,
+				if t.total > 0 then (r.n / t.total) * 100 else 0))
+		end
+		print("   a decoy-remote tag is a real exploiter; a GUARD tag (kart-pose-speed, onfoot-flight,")
+		print("   kart-seat-escape) running away means the guard is too tight, not that players changed.")
+		return
+	end
+
+	if who then
+		local userId = tonumber(who)
+		if not userId then
+			local target = resolveTarget(player, who)
+			userId = target and target.UserId
+		end
+		if not userId then
+			local ok, found = pcall(function()
+				return Players:GetUserIdFromNameAsync(who)
+			end)
+			userId = if ok then found else nil
+		end
+		if not userId then
+			print(string.format("%s /flags — no player matching %q, and it is not a userId", tag(player), who))
+			return
+		end
+		local ok, history = pcall(function()
+			return Honeypot.historyAsync(userId)
+		end)
+		if not ok then
+			warn(string.format("%s /flags — could not read the store: %s", tag(player), tostring(history)))
+			return
+		end
+		if type(history) ~= "table" or #history == 0 then
+			print(string.format("%s /flags %d — clean, no records", tag(player), userId))
+			return
+		end
+		print(string.format("%s /flags %d — %d record(s):", tag(player), userId, #history))
+		for _, rec in history do
+			print(string.format("   %s", tostring(if type(rec) == "table" then (rec.tag or rec.trap or rec.note) else rec)))
+		end
+		return
+	end
+
+	local live = Honeypot.sessionFlags()
+	if #live == 0 then
+		print(string.format("%s /flags — nobody flagged on this server", tag(player)))
+		return
+	end
+	print(string.format("%s /flags — %d player(s) flagged this session:", tag(player), #live))
+	for _, row in live do
+		local parts: { string } = {}
+		for trap, n in row.traps do
+			table.insert(parts, string.format("%s x%d", trap, n))
+		end
+		print(string.format("   %s (%d): %s", row.name, row.userId, table.concat(parts, ", ")))
+	end
+	print(string.format("   action on flag: %s",
+		if workspace:GetAttribute("HoneypotAction") == "kick" then "KICK" else "log only (nobody is punished)"))
+end
+
 -- Run the first-race tutorial on demand: the flow a brand-new player gets, without needing a brand-new
 -- account. `/tutorial reset` clears the whole of onboarding instead — the race AND the lobby beats —
 -- so the next join offers it naturally.
@@ -2542,7 +2631,14 @@ local function giveOrTake(taking: boolean, player: Player, args: { string })
 			warn(string.format("%s %s all: no player matching %q", tag(player), verb, tostring(args[2])))
 			return
 		end
-		local n, total = if taking then AdminGifts.lockAll(target) else AdminGifts.unlockAll(target)
+		-- Statement, not an if-EXPRESSION: that yields exactly one value, so `total` was always nil and
+		-- the %d below threw -- this whole command errored instead of reporting.
+		local n, total
+		if taking then
+			n, total = AdminGifts.lockAll(target)
+		else
+			n, total = AdminGifts.unlockAll(target)
+		end
 		print(string.format("%s %s all %s %s: %d of %d %s", tag(player), verb, if taking then "←" else "→",
 			target.Name, n, total, if taking then "taken" else "newly granted"))
 		return
@@ -2565,7 +2661,13 @@ local function giveOrTake(taking: boolean, player: Player, args: { string })
 		warn(string.format("%s %s: no player matching %q", tag(player), verb, tostring(whoArg)))
 		return
 	end
-	local ok, why = if taking then AdminGifts.take(target, kind, id, qty) else AdminGifts.give(target, kind, id, qty)
+	-- Statement, not an if-EXPRESSION: `why` was always nil, so this reported every grant as "nil".
+	local ok, why
+	if taking then
+		ok, why = AdminGifts.take(target, kind, id, qty)
+	else
+		ok, why = AdminGifts.give(target, kind, id, qty)
+	end
 	print(string.format("%s %s %s %s %s: %s%s", tag(player), verb, kind, if taking then "←" else "→",
 		target.Name, why, if ok then "" else " FAILED"))
 end
@@ -3269,6 +3371,9 @@ handlers = {
 	lobbytutorial = cmdLobbyGuide,
 	onboarding = cmdOnboarding,
 	funnel = cmdOnboarding,
+	flags = cmdFlags,
+	exploitflags = cmdFlags,
+	anticheat = cmdFlags,
 	profile = cmdProfile,
 	dumpprofile = cmdProfile,
 	profiledump = cmdProfile,

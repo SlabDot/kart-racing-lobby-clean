@@ -278,9 +278,7 @@ function KartEffects.install()
 	})
 end
 
--- ============================================================================
 -- SECTION 4 — SERVER SETTERS for the victim kinds above.
--- ============================================================================
 -- Stamp the replicated attribute on the victim kart Model. MUST run on the
 -- server (driver-authoritative; client SetAttribute doesn't replicate up).
 -- These mirror Effects.slow / Effects.fling etc. Each is hostile, so it should
@@ -328,9 +326,7 @@ function KartEffects.superJump(kart: Model, up: number, out: number?, dir: Vecto
 	kart:SetAttribute("Effect_KartSuperJump_Until", now() + ONESHOT_WINDOW)
 end
 
--- ============================================================================
 -- SECTION 5 — Runtime effect-kind registration.
--- ============================================================================
 -- Register the victim kinds as Runtime EFFECT kinds so a
 -- `{ prim="effect", on="server", kind=... }` step fires them through the normal
 -- pipeline (Runtime applies these on the SERVER over the resolved victims, with

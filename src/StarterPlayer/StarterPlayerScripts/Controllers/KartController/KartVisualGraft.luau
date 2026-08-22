@@ -38,12 +38,8 @@ local watching: { [Model]: RBXScriptConnection } = setmetatable({}, { __mode = "
 -- shared arena costs this client nothing), re-checked when the perceived layer changes.
 local deferred: { [Model]: true } = setmetatable({}, { __mode = "k" }) :: any
 
--- Mirror of LayerVisibilityController.perceives: racing wins over spectating, and a free-roam
--- layer is only mutual when neither side is in a match.
 local function perceives(layer: string): boolean
-	local own = MatchLayer.kartLayer(localPlayer)
-	local view = if own ~= "" then own else MatchLayer.viewLayer(localPlayer)
-	return layer == view or not (MatchLayer.isMatch(layer) or MatchLayer.isMatch(view))
+	return MatchLayer.perceives(layer, MatchLayer.perceivedLayer(localPlayer))
 end
 
 local function templateFor(kart: Model): Model?

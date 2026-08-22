@@ -10,6 +10,11 @@ local Zones = {}
 
 Zones.ATTR = "Zone"
 
+-- "<zone>#<layer>". The zone is the vocabulary everything reads; this is what ZoneService compares to
+-- decide a transition HAPPENED, because two different matches are both Zone.Match and a rematch has to
+-- count as leaving the first one. Read the zone, never this.
+Zones.CTX_ATTR = "ZoneContext"
+
 Zones.Zone = table.freeze({
 	Lobby = "Lobby",
 	Queue = "Queue", -- standing on a matchmaking pad, still physically in the lobby

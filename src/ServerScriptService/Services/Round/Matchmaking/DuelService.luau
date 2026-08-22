@@ -11,7 +11,7 @@
 		DuelChallengeRequest  (C->S) { targetUserId }
 		DuelChallenged        (S->C) { fromUserId, fromName }
 		DuelChallengeResponse (C->S) { fromUserId, accept, pressed }
-		DuelChallengeResult   (S->C) { state = "sent"|"declined"|"unavailable"|"failed", name }
+		DuelChallengeResult   (S->C) { state = "sent"|"declined"|"unavailable"|"blocked"|"failed", name }
 ]]
 
 local Players = game:GetService("Players")
@@ -80,6 +80,12 @@ local function onChallenge(player: Player, payload: any)
 		return
 	end
 	local target = Players:GetPlayerByUserId(targetId)
+	-- Turned 1v1s off in Settings: refused here, so the target never sees the popup at all. The
+	-- attribute is stamped by SettingsService from their saved prefs, not sent by anyone's client.
+	if target and target:GetAttribute("DuelsBlocked") then
+		fire(player.UserId, "DuelChallengeResult", { state = "blocked", name = target.DisplayName })
+		return
+	end
 	if not (target and isFree(target) and isFree(player)) then
 		fire(player.UserId, "DuelChallengeResult", { state = "unavailable", name = target and target.DisplayName })
 		return

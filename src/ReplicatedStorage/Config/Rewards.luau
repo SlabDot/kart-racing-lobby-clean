@@ -48,6 +48,12 @@ local Rewards = {
 	-- 250-Volt drop, which is nothing to keep paying for; this is what makes it worth owning.
 	VipPayoutMultiplier = 1.5,
 
+	-- A FIELD OF BOTS PAYS LESS, scaled by how much of it was AI: a full human grid pays 1x, an
+	-- all-bot field pays this. Farming Volts against AI is the cheapest exploit in a racer and it needs
+	-- no anti-cheat to answer -- the payout answers it, and a player who just wants a quiet race with
+	-- bots still gets one, and still gets paid, without anyone being flagged or grabbed for it.
+	BotFieldPayoutFloor = 0.35,
+
 	-- Per-kart leveling: the kart you raced with earns XP each match (+bonus on a win) and drops
 	-- Volts per kart level gained. Reward is Volts-only for now (more reward types later).
 	KartXPPerMatch = 50,

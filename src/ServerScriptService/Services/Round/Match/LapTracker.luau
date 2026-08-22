@@ -28,7 +28,7 @@ local RoadPath = Import("Scripts/RoadPath")
 local Catchup = Import("Catchup")
 local KartRegistry = require(game:GetService("ServerScriptService").Services.KartService.Registry)
 
--- Forward-node search window each poll (~10 nodes ≈ 40 studs at 4-stud spacing): wide enough to keep
+-- Forward-node search window each poll (~48 studs at 4-stud spacing): wide enough to keep
 -- up with a fast kart between polls, tight enough to not jump across a hairpin.
 local NODE_WINDOW = 12
 
@@ -91,13 +91,18 @@ local TELEPORT_MIN_STUDS = 40
 -- gravity, so "are they falling correctly" isn't a question it can ask. "Are they anywhere near the
 -- track" is, and it answers hovering, wall-clipping and off-course driving with one rule, off data
 -- the tracker already computes (the racer's nearest road node).
-local OFF_TRACK_STUDS = 120
+-- DELIBERATELY ENORMOUS. This is a party racer on Roblox, not a competitive ladder: being grabbed once
+-- while doing nothing wrong loses a player, and we lose nothing by tolerating a wide line, a shove, a
+-- long shortcut or a bit of desync. At these numbers only someone parked far outside the course for
+-- half a minute trips it -- and the lap gate already refuses to credit a lap they did not drive, which
+-- is the part that actually protects the race.
+local OFF_TRACK_STUDS = 1000
 -- Height ABOVE the road only. Below is a fall, which is KartService's watchdog to handle -- racing
 -- this one against that one would snap a falling kart sideways mid-plunge.
-local OFF_TRACK_HEIGHT = 80
+local OFF_TRACK_HEIGHT = 600
 -- Ramps, big air off a jump ability and a long knockback all read as off-track for a moment. Only a
--- sustained one is a cheat.
-local OFF_TRACK_SECONDS = 3
+-- sustained one is a cheat -- and "sustained" means seconds of it, not one bad landing.
+local OFF_TRACK_SECONDS = 30
 local OFF_TRACK_ATTR = "Kart_OffTrackGuard"
 
 local offTrackArmed = workspace:GetAttribute(OFF_TRACK_ATTR) == true
@@ -191,7 +196,7 @@ local function recoverToTrack(userId: number)
 		return -- a bot: no client to be modified, so nothing to recover from
 	end
 	local KartService = require(game:GetService("ServerScriptService").Services.KartService.Main) :: any
-	KartService:RecoverToTrack(player)
+	KartService:RecoverToTrack(player, "off-track guard")
 end
 
 -- mapName: drives lap/min-lap config; gameLogic + lapPart: this match's map-instance geometry;
@@ -372,6 +377,20 @@ function LapTracker.new(mapName: string, gameLogic: Instance?, lapPart: BasePart
 					local ndx, ndz = p.X - node.X, p.Z - node.Z
 					local strayed = (ndx * ndx + ndz * ndz) > OFF_TRACK_STUDS * OFF_TRACK_STUDS
 						or (p.Y - node.Y) > OFF_TRACK_HEIGHT
+					-- ON THE ROAD, JUST NOT WHERE WE EXPECTED. The test above measures against the node
+					-- our lap tracking thinks they are at; a racer who is genuinely on the track but at a
+					-- different point on it (tracking briefly behind, a legal shortcut, a spin) reads as
+					-- strayed and gets grabbed. Live: a tutorial racer was "rescued" EIGHT studs and quit
+					-- eleven seconds later. If any node at all is close, they are on the track -- leave
+					-- them alone. Off-track recovery is for someone who has genuinely left the course.
+					if strayed then
+						local near = nodePath.positions[RoadPath.nearestIndex(nodePath, p)]
+						local nx, nz = p.X - near.X, p.Z - near.Z
+						if (nx * nx + nz * nz) <= OFF_TRACK_STUDS * OFF_TRACK_STUDS
+							and (p.Y - near.Y) <= OFF_TRACK_HEIGHT then
+							strayed = false
+						end
+					end
 					if not strayed then
 						state.offTrackSince = nil
 					else

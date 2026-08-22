@@ -42,6 +42,8 @@ local function spin()
 	end
 	nextFrame += budget
 	local deadline = math.min(nextFrame, now + MAX_SPIN)
+	-- selene: allow(empty_loop)
+	-- The spin IS the cap: yielding here would hand the frame back and defeat the whole point.
 	while os.clock() < deadline do
 	end
 end

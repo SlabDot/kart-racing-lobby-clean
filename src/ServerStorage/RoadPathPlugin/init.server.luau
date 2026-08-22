@@ -258,7 +258,6 @@ local function deletePath()
 	log("deleted RoadNodes.")
 end
 
--- ===== UI =====
 
 local widget = plugin:CreateDockWidgetPluginGui(
 	"RoadPathPanel",
@@ -402,7 +401,6 @@ plugin.Deactivation:Connect(function()
 	if drawing then setDrawing(false) end
 end)
 
--- ===== Toolbar =====
 
 local toolbar = plugin:CreateToolbar("Road Path")
 local panelButton = toolbar:CreateButton("Road Path", "Place linked road nodes (mini-checkpoints) for respawn / progress / bots", "")

@@ -62,6 +62,35 @@ local function getStore(): DataStore?
 	return store
 end
 
+-- THE TALLY, and it exists to be read against us rather than against players. A per-user record answers
+-- "is this person cheating"; only a running total answers "are WE flagging too much" -- and an
+-- anti-cheat with no way to ask that quietly turns into the thing that empties your game. A tag whose
+-- count runs away is a threshold to loosen, not a wave of exploiters.
+--
+-- One key, updated on exactly the same guarded path as the per-user write (once per user per tag per
+-- server), so it adds no DataStore budget beyond what a flag already costs.
+local TOTALS_KEY = "totals"
+
+local function bumpTotals(trap: string)
+	local s = getStore()
+	if not s then
+		return
+	end
+	pcall(function()
+		s:UpdateAsync(TOTALS_KEY, function(current)
+			-- `any`: a DataStore value is whatever was last written, and the shape is asserted field by
+			-- field below rather than trusted.
+			local t: any = if type(current) == "table" then current else {}
+			t.byTag = if type(t.byTag) == "table" then t.byTag else {}
+			t.byTag[trap] = (tonumber(t.byTag[trap]) or 0) + 1
+			t.total = (tonumber(t.total) or 0) + 1
+			t.firstAt = tonumber(t.firstAt) or os.time()
+			t.lastAt = os.time()
+			return t
+		end)
+	end)
+end
+
 local function record(player: Player, trap: string)
 	-- Traps never arm in Studio, but Honeypot.flag is reachable there through the anti-cheat gates,
 	-- and a solo playtest would only ever record the developer (loudly, since Studio DataStore access
@@ -89,6 +118,7 @@ local function record(player: Player, trap: string)
 			return list
 		end)
 	end)
+	bumpTotals(trap)
 end
 
 -- Count a flag against a user and durably record the first of its kind this session. Never punishes:
@@ -171,6 +201,31 @@ function Honeypot.historyAsync(userId: number): { any }
 		return {}
 	end
 	return if type(current) == "table" then current else {}
+end
+
+-- The running tally across every server, so "are we flagging too much" is a question with an answer.
+-- YIELDS. Returns nil when the store is unreachable, which is not the same as zero.
+function Honeypot.totalsAsync(): { total: number, byTag: { [string]: number }, firstAt: number?, lastAt: number? }?
+	local s = getStore()
+	if not s then
+		return nil
+	end
+	local ok, current = pcall(function()
+		return s:GetAsync(TOTALS_KEY)
+	end)
+	if not ok then
+		warn(`[Honeypot] totals read failed: {current}`)
+		return nil
+	end
+	if type(current) ~= "table" then
+		return { total = 0, byTag = {} }
+	end
+	return {
+		total = tonumber(current.total) or 0,
+		byTag = if type(current.byTag) == "table" then current.byTag else {},
+		firstAt = tonumber(current.firstAt),
+		lastAt = tonumber(current.lastAt),
+	}
 end
 
 function Honeypot:Init()

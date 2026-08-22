@@ -335,6 +335,11 @@ local function refreshActions()
 	local want = cardOpen and canAct(viewedPlayer)
 	local appearing = want and not actionsRow.Visible
 	actionsRow.Visible = want
+	-- Turned 1v1s off in their Settings (stamped server-side, so it is readable here). The button is
+	-- taken away rather than left to be refused: the row is a list child, so the strip closes up.
+	if challengeRow then
+		challengeRow.Visible = not (viewedPlayer and viewedPlayer:GetAttribute("DuelsBlocked"))
+	end
 	-- They can become actionable while their card is already up (stepping off a kart), so the row has
 	-- to bring its own entrance — the card's riseIn is long gone by then.
 	if appearing then
@@ -357,6 +362,7 @@ local function watchViewed(other: Player?)
 	if other then
 		-- They can climb onto a kart or leave while their card is up; the buttons go with them.
 		table.insert(actionConns, other:GetAttributeChangedSignal(Zones.ATTR):Connect(refreshActions))
+		table.insert(actionConns, other:GetAttributeChangedSignal("DuelsBlocked"):Connect(refreshActions))
 		table.insert(actionConns, other.AncestryChanged:Connect(refreshActions))
 	end
 	refreshActions()
@@ -431,6 +437,7 @@ end
 local DUEL_RECEIPTS = {
 	declined = { "Declined", FAILED_TINT },
 	unavailable = { "Busy", FAILED_TINT },
+	blocked = { "1v1s Off", FAILED_TINT },
 	failed = { "Failed", FAILED_TINT },
 }
 

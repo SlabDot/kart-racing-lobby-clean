@@ -192,6 +192,9 @@ return function(icon, Icon)
 
 	local TweenService = game:GetService("TweenService")
 	local resizingCount = 0
+	-- The only iconChanged listener (Overflow) staggers itself at 0.1s, so pulsing faster than this
+	-- buys nothing but scheduler work.
+	local PULSE_INTERVAL = 0.05
 	local function handleLabelAndImageChangesUnstaggered(forceUpdateString)
 
 		-- We defer changes by a frame to eliminate all but 1 requests which
@@ -310,12 +313,18 @@ return function(icon, Icon)
 			})
 			movingTween:Play()
 			resizingCount += 1
-			for i = 1, widgetTweenInfo.Time * 100 do
-				task.delay(i/100, function()
+			-- One cancellable pulse rather than a closure queued per interval: a resize can be triggered
+			-- by any of a dozen behaviours, so the queued version stacked batches that nothing cleared.
+			-- Completed also fires when a newer resize supersedes this tween, which is what ends the pulse.
+			local pulse = task.spawn(function()
+				while true do
+					task.wait(PULSE_INTERVAL)
 					Icon.iconChanged:Fire(icon)
-				end)
-			end
-			task.delay(widgetTweenInfo.Time-0.2, function()
+				end
+			end)
+			movingTween.Completed:Once(function()
+				task.cancel(pulse)
+				Icon.iconChanged:Fire(icon)
 				resizingCount -= 1
 				task.defer(function()
 					if resizingCount == 0 then

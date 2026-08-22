@@ -42,7 +42,7 @@ PriceConfig.Volts = {
 	Abilities = {
 		-- Starters (owned from the first join). Keep in step with AbilityService's
 		-- STARTER_ABILITIES: 0 is also what puts them in the Common band, i.e. the grey card.
-		Jump = 0,
+		TNTDrop = 0, -- "Payload": took Jump's starter slot, so a first-timer has something to AIM
 		NitroBoost = 0,
 		Shield = 0,
 
@@ -51,7 +51,9 @@ PriceConfig.Volts = {
 		MiniMode = 50,
 		Magnetizer = 75,
 		SlimeThrow = 125,
-		TNTDrop = 150,
+		-- The cheapest Epic, and deliberately: Jump is a dodge with no offence in it, so it sits at the
+		-- bottom of the tier it was promoted into rather than beside BEWARE.
+		Jump = 175,
 		BEWARE = 200,
 		DiscoFever = 275, -- "Dance Party"
 		GiantMode = 350,
@@ -128,7 +130,7 @@ PriceConfig.Robux = {
 		MiniMode = 49,
 		Magnetizer = 74,
 		SlimeThrow = 124,
-		TNTDrop = 169,
+		Jump = 199,
 		BEWARE = 229,
 		DiscoFever = 279, -- "Dance Party"
 		GiantMode = 349,

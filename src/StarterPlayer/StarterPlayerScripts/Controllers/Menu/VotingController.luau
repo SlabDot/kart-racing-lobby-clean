@@ -19,6 +19,7 @@ local BootGate = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChil
 local MatchBackdrop = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("MatchBackdrop"))
 local Transitions = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("Transitions"))
 local UIAnim = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("UIAnim"))
+local Loop = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("Loop"))
 local TutorialConfig = require(game:GetService("ReplicatedStorage"):WaitForChild("Config"):WaitForChild("TutorialConfig"))
 local UiSound = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("UiSound"))
 local GamepadNav = require(script.Parent.Parent:WaitForChild("System"):WaitForChild("GamepadNavController"))
@@ -671,14 +672,13 @@ function VotingController:Start()
 		end)
 	end)
 
-	task.spawn(function()
-		while true do
-			task.wait(0.25)
-			if isOpen and voteEndsAt then
-				setHeadline(math.max(0, math.floor(voteEndsAt - os.clock() + 0.5)))
-			end
-		end
-	end)
+	Loop.every(0.25, function()
+		setHeadline(math.max(0, math.floor((voteEndsAt :: number) - os.clock() + 0.5)))
+	end, {
+		active = function()
+			return isOpen and voteEndsAt ~= nil
+		end,
+	})
 end
 
 return VotingController

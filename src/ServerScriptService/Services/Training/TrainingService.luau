@@ -36,18 +36,29 @@ local ZoneService = Import("ZoneService")
 local TP_PART_NAME = "TpTraining"
 local GOBACK_PART_NAME = "KartToGoBack"
 local SPAWN_PART_NAME = "TrainingSpawn"
--- How long the client's transition cover is given to fade in before the player is actually moved.
--- Matches TransitionCoverController.FADE_IN; a touch longer so the screen is definitely solid rather
--- than 90% of the way there on a slow frame.
-local COVER_LEAD = 0.3
+
+-- An exit in flight (the cover yields before InTraining clears) and when each player arrived. The gate
+-- is a PASSABLE 46x65x89 volume whose face is 30 studs from slot 0, so an arrival still settling can be
+-- pushed into it with no input from the player at all.
+local leaving: { [Player]: true } = {}
+local enteredAt: { [Player]: number } = {}
+local ENTRY_GRACE = 2
+
+-- PLACEMENT TRACE (Kart_TrainingLog): says which floor a rebuild chose and why. The rescue path warns
+-- on its own now, so this is only for chasing a placement that is wrong without being a rescue.
+local function tlog(fmt: string, ...: any)
+	if workspace:GetAttribute("Kart_TrainingLog") == true then
+		print("[Training] " .. string.format(fmt, ...))
+	end
+end
 -- The training area is ~1800 studs from the pad and a thousand-odd parts on plain distance streaming,
 -- so at the moment the pad is touched the client holds NONE of it. Seat them there before it arrives
 -- and the kart's client-side integrator ground-snaps against geometry that does not exist yet -- it
 -- drops, or the physics pause holds them in the dark, and either reads as "training didn't spawn me".
 -- Every other long teleport in this game already prefetches: the match grid (Match.PREFETCH_TIMEOUT),
--- the lobby landing (LobbySpawnService), the garage (GarageStreaming). This one waited COVER_LEAD --
--- a fade lead, which measures nothing about the player's connection -- and so it only ever failed for
--- someone else. Bounded, because a client that never finishes still has to be let in.
+-- the lobby landing (LobbySpawnService), the garage (GarageStreaming). This one waited on a fade lead,
+-- which measures nothing about the player's connection -- and so it only ever failed for someone else.
+-- Bounded, because a client that never finishes still has to be let in.
 local PREFETCH_TIMEOUT = 6
 -- A character that is a frame away from being ready is not a refusal. Covers a respawn, and the
 -- in-place reset a match teardown runs, landing inside the (now seconds-long) entry window.
@@ -118,7 +129,7 @@ local function worldHalfHeight(part: BasePart): number
 end
 
 -- Everyone used to spawn on the exact same CFrame, so entrants past the first landed inside the pile
--- and the contact solver shoved someone into the KartToGoBack gate ~45 studs away — which reads as
+-- and the contact solver shoved someone into the KartToGoBack gate ~30 studs away — which reads as
 -- "training is full at 5". Slots fan out to +X and behind (the gate is at -X, the drift track is open).
 local SLOT_SPACING_X = 14
 local SLOT_SPACING_Z = 16
@@ -266,8 +277,12 @@ local function respawnInPlace(player: Player, kartId: string?): boolean
 	if not isTraining(player) then
 		return false
 	end
-	local floor = kartFloor(player)
+	local fromKart = kartFloor(player)
+	local floor = fromKart
 		or (if cruising[player] then TrainingService.cruiseFloor(player) else spawnFloorCFrame())
+	tlog("respawnInPlace %s: source=%s floor=%s", player.Name,
+		if fromKart then "the kart's own position" elseif cruising[player] then "cruiseFloor" else "a training slot",
+		floor and string.format("(%.0f, %.0f, %.0f)", floor.Position.X, floor.Position.Y, floor.Position.Z) or "nil")
 	if not floor then
 		warn(`[TrainingService] no floor for {player.Name} (missing {SPAWN_PART_NAME}?); cannot rebuild in place`)
 		return false
@@ -323,6 +338,10 @@ local function abortEntry(player: Player, why: string): (boolean, string)
 	player:SetAttribute(Zones.TRAINING_ATTR, nil)
 	player:SetAttribute(MatchLayer.KART_ATTR, "")
 	player:SetAttribute(MatchLayer.VIEW_ATTR, "")
+	-- The entry may already be holding the transition screen, and an abort is not a move -- nothing
+	-- downstream will release it, so without this a refused entry leaves the player staring at the wheel
+	-- until the hand-driven hold times itself out.
+	Import("ZoneService").settleCover(player)
 	return false, why
 end
 
@@ -401,10 +420,12 @@ local function enterTraining(player: Player): (boolean, string)
 	-- and every ability visual (balloons, the shield bubble, the UFO saucer) silently drew nothing while
 	-- the ability itself worked, because Apply rides the un-gated per-driver result remote instead.
 	player:SetAttribute(MatchLayer.VIEW_ATTR, MatchLayer.TRAINING)
-	-- The zone flipped on the line above, which is what starts the client's cover fading in. Hold the
-	-- spawn until that fade has landed: seating the player on the training floor first means the cut
-	-- to the new area happens on a screen that is still see-through.
-	task.wait(COVER_LEAD)
+	-- Hold the spawn until the cover is SOLID, not for a guessed beat: seating the player on the training
+	-- floor first means the cut to the new area happens on a screen that is still see-through. This used
+	-- to be a fixed COVER_LEAD started when the SERVER wrote the attribute -- the client had yet to
+	-- receive it and still had a fade to run, so the margin was a few hundredths and any hitch spent it,
+	-- which is the camera moving before the screen turned up. Released once they are seated, below.
+	Import("ZoneService").coverAndWait({ player })
 	if not (player.Parent and isTraining(player)) then
 		return false, "left while the screen was fading"
 	end
@@ -431,15 +452,34 @@ local function enterTraining(player: Player): (boolean, string)
 		return abortEntry(player, if ok then "kart spawn refused (see the Lifecycle warn above)" else `kart spawn threw: {model}`)
 	end
 	KartService.SetDriveEnabled(player, true)
+	enteredAt[player] = os.clock()
+	-- Authoritative per entry. Only leaveTraining and the zone-exit hook cleared this, neither of which
+	-- fires while the player STAYS in training -- so a /cruise that overlapped a pad entry left the flag
+	-- set for the session, and every later rebuild (garage equip, skin swap, reconcile) went to
+	-- cruiseFloor -- wherever the character happens to stand -- instead of a training slot.
+	setCruising(player, false)
+	-- Where it ACTUALLY landed, then again a beat later: a kart that reads right here and wrong at the
+	-- recheck was moved by something downstream, which is a different bug from one placed wrong.
+	-- Seated on the training floor, so the move has actually happened: hand the screen back to its
+	-- grounded-gated wipe. Every abortEntry path above returns without this, and returnToLobby's own
+	-- landing releases it for them.
+	Import("ZoneService").settleCover(player)
 	Network:FireClient("TrainingState", player, true)
 	refreshDisplay()
 	return true, "ok"
 end
 
 function leaveTraining(player: Player)
-	if not isTraining(player) then
+	if not isTraining(player) or leaving[player] then
 		return
 	end
+	-- ONE EXIT AT A TIME. The cover below yields, and InTraining is not cleared until after it -- so for
+	-- the whole fade the player is still on the roster with their kart still inside the go-back box, and
+	-- checkGoBack's 0.2s poll queues another leave on every tick. isTraining alone cannot see that.
+	leaving[player] = true
+	-- Cover before the attributes, same as the way in: clearing them is what flips the zone, and the
+	-- despawn + pivot below land inside the fade otherwise. returnToLobby's landing releases it.
+	Import("ZoneService").coverAndWait({ player })
 	player:SetAttribute(Zones.TRAINING_ATTR, nil)
 	player:SetAttribute(MatchLayer.KART_ATTR, "") -- back to the lobby's layer
 	player:SetAttribute(MatchLayer.VIEW_ATTR, "") -- ...and the view with it, or the lobby goes silent
@@ -449,6 +489,9 @@ function leaveTraining(player: Player)
 	-- and pivot to the lobby spawn. In-place, not a respawn, so the ability HUD/controllers stay.
 	LobbySpawnService.returnToLobby(player)
 	Network:FireClient("TrainingState", player, false)
+	-- A leave inside the entry debounce otherwise silently refuses the next entry (tryEnter).
+	lastEnterAttempt[player] = nil
+	leaving[player] = nil
 	refreshDisplay()
 end
 TrainingService.leaveTraining = leaveTraining
@@ -580,12 +623,25 @@ local function checkGoBack()
 	if not goBackPart then
 		return
 	end
+	-- Collect first, then leave off-thread: leaveTraining yields on the cover now and removes the player
+	-- from `roster`, and doing either mid-iteration walks a table that is being mutated under us.
+	local out: { Player } = {}
+	local now = os.clock()
 	for player in roster do
+		-- ENTRY GRACE. The gate is a passable volume 30 studs from slot 0 (no wall, no visual), so an
+		-- arrival that gets shoved by the contact solver while the grid settles is inside it before the
+		-- player has touched a control -- which reads as "training threw me straight back out".
+		if now - (enteredAt[player] or 0) < ENTRY_GRACE then
+			continue
+		end
 		local kart = KartService:GetKartModel(player)
 		local pos = if kart then KartService:LivePositionByModel(kart) else nil
 		if pos and insideBox(goBackPart, pos) then
-			leaveTraining(player)
+			table.insert(out, player)
 		end
+	end
+	for _, player in out do
+		task.spawn(leaveTraining, player)
 	end
 end
 
@@ -689,6 +745,8 @@ function TrainingService:Start()
 	Players.PlayerRemoving:Connect(function(player)
 		lastEnterAttempt[player] = nil
 		cruising[player] = nil
+		enteredAt[player] = nil
+		leaving[player] = nil
 		refreshDisplay()
 	end)
 

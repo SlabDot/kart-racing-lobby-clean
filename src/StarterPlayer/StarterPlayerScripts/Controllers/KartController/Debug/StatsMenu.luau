@@ -39,7 +39,8 @@ local function makeStroke(parent: Instance, thickness: number, color: Color3): U
 	return s
 end
 
--- defaultOn models "absent means ON" attributes (e.g. Kart_ServerWriteBody reads `~= false`).
+-- defaultOn models "absent means ON" attributes (e.g. Kart_PoseBroadcast reads `~= false`). Set it to
+-- match the READER, not the intent: a pill that disagrees with its gate is worse than no pill.
 local function readBool(name: string, defaultOn: boolean): boolean
 	local v = Workspace:GetAttribute(name)
 	if typeof(v) == "boolean" then
@@ -211,8 +212,8 @@ local ROWS: { RowSpec } = {
 		kind = "toggle",
 		attr = "Kart_ServerWriteBody",
 		label = "Server Writes Body",
-		help = "Server authoritatively writes kart Body CFrame. Absent/ON = default.",
-		defaultOn = true,
+		help = "Server authoritatively writes kart Body CFrame. Absent/OFF = default.",
+		defaultOn = false,
 	},
 
 	{ kind = "header", label = "TUNING NUMBERS" },

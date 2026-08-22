@@ -24,6 +24,8 @@ local RunService = game:GetService("RunService")
 
 local Zones = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Zones"))
 local Network = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Network"))
+local DriverSeat = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Kart")
+	:WaitForChild("Util"):WaitForChild("DriverSeat"))
 
 local Controllers = script:FindFirstAncestor("Controllers")
 local SharedUI = Controllers:WaitForChild("Shared")
@@ -87,8 +89,23 @@ local SLOW_AFTER = 1.2 -- when a load stops being a transition and becomes a wai
 local SLOW_FADE = 0.3
 local SOUND_FADE = 0.22 -- the cue outlasts a warm load; ramp it out instead of cutting it
 -- A hand-driven hold is the caller's to release, but a caller that errors between show and hide must
--- not leave the player staring at a wheel forever.
-local MANUAL_LIMIT = 45
+-- not leave the player staring at a wheel. Was 45s, which is not a failsafe -- it is long enough that
+-- the player has already quit. This is the HARD stop; the graces below are the polite ones.
+local MANUAL_LIMIT = 15
+-- How long we wait for the server's "settle" before releasing the screen ourselves. Longer than the
+-- slowest legitimate move (a training entry can spend ~1s on the cover ack plus up to 3s waiting for a
+-- character) and far shorter than a player's patience.
+local SERVER_RELEASE_GRACE = 8
+
+-- DIAGNOSTICS. Own switch (`Kart_CoverLog`), not DebugFlags/LogVerbose -- that arms every Kart_* flag
+-- and buries this under the pose spam. Set Kart_CoverLog to trace a transition end to end.
+local LOG_ATTR = "Kart_CoverLog"
+
+local function clog(fmt: string, ...: any)
+	if workspace:GetAttribute(LOG_ATTR) == true then
+		print("[Cover] " .. string.format(fmt, ...))
+	end
+end
 
 local gui: ScreenGui?
 local gradient: UIGradient?
@@ -110,6 +127,7 @@ local wheelX = WHEEL_START
 local generation = 0
 local up = false
 local manual = false
+local solidAt = 0
 
 local function loadTips()
 	local loading = ReplicatedFirst:FindFirstChild("Loading")
@@ -328,17 +346,42 @@ local function stopCue()
 	end)
 end
 
-local function grounded(): boolean
-	local character = player.Character
-	local rootInst = character and character:FindFirstChild("HumanoidRootPart")
-	if not (rootInst and rootInst:IsA("BasePart")) then
-		return false
+-- ASK THE ENGINE, don't re-derive it. This used to raycast 300 studs down and call any hit "ground",
+-- which is true of somebody in mid-fall through a lobby that has not streamed -- so the cover lifted
+-- while LobbySpawnService was still hauling them back onto the pad (it calls a landing held only within
+-- 5 studs, and keeps correcting for 6s), and the yank happened in full view.
+--
+-- FloorMaterial is the character controller's OWN answer to "am I standing on something" (Air when it is
+-- not), so it cannot disagree with the physics the player is watching. GameplayPaused is the streaming
+-- half: with StreamingIntegrityMode PauseOutsideLoadedArea the engine freezes a player who is outside the
+-- loaded area, and lifting the cover on a frozen player shows them the exact hole this screen exists to
+-- hide. Neither has a magic distance in it.
+-- Returns the reason as well as the answer: "the cover sat there for twelve seconds" is unactionable
+-- without knowing WHICH gate was holding it, and that is the whole question when one overstays.
+local function grounded(): (boolean, string)
+	if player.GameplayPaused then
+		return false, "GameplayPaused (outside the loaded area)"
 	end
-	local params = RaycastParams.new()
-	params.FilterType = Enum.RaycastFilterType.Exclude
-	params.FilterDescendantsInstances = { character :: Instance }
-	local from = (rootInst :: BasePart).Position + Vector3.new(0, 4, 0)
-	return workspace:Raycast(from, Vector3.new(0, -300, 0), params) ~= nil
+	local character = player.Character
+	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+	if not humanoid then
+		return false, "no humanoid"
+	end
+	-- A KART ARRIVAL IS NOT STANDING ON ANYTHING. The rider is welded into an anchored seat, so
+	-- FloorMaterial reads Air for as long as they are mounted -- which held this cover to MAX_HOLD on
+	-- every trip into training and onto the grid. Being mounted IS the arrival, and it is a stronger
+	-- answer than ground contact: the server only seats you after its own bounded prefetch has waited
+	-- for your client to stream the place (TrainingService.awaitTrainingArea, Match's grid prefetch).
+	-- Asked through DriverSeat because Humanoid.Sit alone is not it -- the weld and the zeroed
+	-- WalkSpeed hold a rider the engine has already cleared Sit on (see DriverMount's header).
+	if DriverSeat.mountHolds(humanoid :: Humanoid) then
+		return true, "mounted on a kart"
+	end
+	local floor = (humanoid :: Humanoid).FloorMaterial
+	if floor == Enum.Material.Air then
+		return false, "no floor under the character"
+	end
+	return true, `standing on {floor.Name}`
 end
 
 local function raise(): number?
@@ -347,9 +390,14 @@ local function raise(): number?
 	end
 	generation += 1
 	local token = generation
+	clog("raise gen=%d (%s)", token, if up then "already up, reusing" else `fading in over {FADE_IN}s`)
 	if up then
 		return token
 	end
+	-- When the screen finishes going opaque. The server's ack waits on THIS rather than a flat FADE_IN,
+	-- so a cover that is already up answers immediately instead of spending another fade's worth of the
+	-- player's time holding a teleport behind a screen that was solid all along.
+	solidAt = os.clock() + FADE_IN
 	up = true
 	-- A raise landing inside the previous lower()'s wipe must silence it: the sweep's per-frame
 	-- writes (and its final full-CLEAR frame) would drag the fresh cover back off the screen it
@@ -384,8 +432,10 @@ end
 
 local function lower(token: number)
 	if token ~= generation or not up then
+		clog("lower gen=%d IGNORED (current gen=%d, up=%s)", token, generation, tostring(up))
 		return
 	end
+	clog("lower gen=%d -- wiping", token)
 	up = false
 	manual = false
 	stopCue()
@@ -411,6 +461,56 @@ local function lower(token: number)
 	end)
 end
 
+-- The grounded-gated wait, then the wipe. Split out of playAuto because a SERVER-driven transition
+-- raises the screen before it touches the world, so its wait has to start when the server says the move
+-- is DONE -- starting it at the raise would gate on ground the player has not left yet and clear the
+-- screen a beat before the teleport it exists to hide.
+-- The generation whose hold loop is live. playAuto may already be polling when settle() hands the same
+-- cover over, and two loops on one generation both run to the end and both call lower.
+local holdingGen = 0
+
+local function holdThenLower(token: number)
+	if holdingGen == token then
+		return
+	end
+	holdingGen = token
+	task.spawn(function()
+		local started = os.clock()
+		local lastWhy = ""
+		local released = false
+		-- Poll rather than wait on a signal: streaming has no "this area is ready" event, and the
+		-- honest question is whether there is ground under the character yet.
+		while os.clock() - started < MAX_HOLD do
+			if token ~= generation then
+				-- Retires WITHOUT lowering, on purpose: a newer cover owns the screen and it is that
+				-- one's job to clear it. Logged because if the successor never releases, this line is
+				-- where a screen that stayed up forever went quiet.
+				clog("hold gen=%d retired at %.2fs -- superseded by gen=%d", token, os.clock() - started, generation)
+				return
+			end
+			local waited = os.clock() - started
+			local ready, why = grounded()
+			if why ~= lastWhy then
+				lastWhy = why
+				clog("hold gen=%d @%.2fs: %s", token, waited, why)
+			end
+			if waited >= MIN_HOLD and ready then
+				clog("hold gen=%d releasing after %.2fs (%s)", token, waited, why)
+				released = true
+				break
+			end
+			if waited >= SLOW_AFTER then
+				showSlow()
+			end
+			task.wait(0.05)
+		end
+		if not released then
+			clog("hold gen=%d hit MAX_HOLD (%.0fs) -- last gate was: %s", token, MAX_HOLD, lastWhy)
+		end
+		lower(token)
+	end)
+end
+
 local function playAuto()
 	if manual or up then
 		return -- a hand-driven hold, or an in-flight cover, owns the screen
@@ -419,25 +519,7 @@ local function playAuto()
 	if not token then
 		return
 	end
-	task.spawn(function()
-		local started = os.clock()
-		-- Poll rather than wait on a signal: streaming has no "this area is ready" event, and the
-		-- honest question is whether there is ground under the character yet.
-		while os.clock() - started < MAX_HOLD do
-			if token ~= generation then
-				return
-			end
-			local waited = os.clock() - started
-			if waited >= MIN_HOLD and grounded() then
-				break
-			end
-			if waited >= SLOW_AFTER then
-				showSlow()
-			end
-			task.wait(0.05)
-		end
-		lower(token)
-	end)
+	holdThenLower(token)
 end
 
 -- PUBLIC --------------------------------------------------------------------
@@ -445,7 +527,8 @@ end
 local function armManualLimit(token: number)
 	task.delay(MANUAL_LIMIT, function()
 		if manual and token == generation then
-			warn(`[TransitionCover] manual hold ran past {MANUAL_LIMIT}s; dropping it so the player is not stuck`)
+			-- Reaching this means nobody released the hold. Whoever raised it owns that.
+			warn(`[TransitionCover] manual hold gen={token} ran past {MANUAL_LIMIT}s with no release; dropping it so the player is not stuck`)
 			lower(token)
 		end
 	end)
@@ -453,14 +536,17 @@ end
 
 -- Hold the cover open until hide(). For a wait that is not a teleport -- matchmaking searching for
 -- players is the case this exists for.
-function TransitionCoverController.show(_label: string?)
+-- Returns the raise's token so the caller can release exactly the cover it put up (see settle).
+function TransitionCoverController.show(_label: string?): number?
 	local token = raise()
 	if not token then
-		return
+		return nil
 	end
+	clog("show gen=%d -- manual hold, waits for a release", token)
 	manual = true
 	showSlow() -- a hand-driven hold is a wait by definition; nothing to escalate into
 	armManualLimit(token)
+	return token
 end
 
 -- Hold the cover open and YIELD until the screen is solid, for a caller whose next act is a cut it
@@ -496,6 +582,27 @@ function TransitionCoverController.cover(): () -> ()
 	end
 end
 
+-- THE MOVE IS DONE. A server-driven transition holds this screen from before it touches the world, so
+-- something has to say when the player is actually somewhere -- only the server knows. Every client-side
+-- guess at it breaks a case: "is there ground under me" is true of a player who has not left yet, and
+-- "have I moved" is false for a spectator whose body never does.
+-- `token` is the raise this release belongs to (show() hands it back). A DELAYED release must carry one
+-- or it can clear a cover somebody else raised in the meantime -- the caller means "release the screen I
+-- put up", never "release whatever is up now".
+function TransitionCoverController.settle(token: number?)
+	if not up then
+		clog("settle IGNORED -- no cover is up")
+		return
+	end
+	if token and token ~= generation then
+		clog("settle gen=%d IGNORED -- superseded by gen=%d", token, generation)
+		return
+	end
+	clog("settle gen=%d -- handing to the grounded gate", generation)
+	manual = false
+	holdThenLower(generation)
+end
+
 function TransitionCoverController.hide()
 	if not manual then
 		return
@@ -518,6 +625,10 @@ function TransitionCoverController:Init()
 		local was = previous
 		previous = zone
 		if was ~= zone and PLACE[was] ~= PLACE[zone] then
+			-- Reaching here uncovered means the transition never went through the server's "show", so
+			-- its fade starts behind the move by construction.
+			clog("zone %s -> %s%s", was, zone,
+				if up then " (already covered, good)" else " -- NOT pre-covered, this will be late")
 			playAuto()
 		end
 	end)
@@ -526,8 +637,50 @@ end
 function TransitionCoverController:Start()
 	-- /cover [seconds] — the animation is otherwise only reachable by actually travelling between
 	-- areas, which is a slow way to look at a wipe.
-	Network.onClient("ZoneCover", function(seconds)
-		local hold = math.clamp(tonumber(seconds) or 3, 0.1, 30)
+	Network.onClient("ZoneCover", function(arg)
+		-- COVER FIRST, MOVE SECOND. A server-driven teleport cannot rely on the Zone attribute to raise
+		-- this: the client only learns about the move AFTER the server has decided to make it, and then
+		-- spends FADE_IN fading in -- so the teleport landed inside the fade and the player watched their
+		-- own camera jump before the screen arrived.
+		if arg == "show" then
+			local at = os.clock()
+			local token = TransitionCoverController.show()
+			-- THE CLIENT OWNS ITS OWN SCREEN. The server's "settle" is an optimisation -- it knows the
+			-- exact moment the move finished -- but it is a message, and a message can be late, dropped,
+			-- or never sent because the flow that owed it threw. Waiting on one is how a player on a bad
+			-- connection eats a black screen. So arm our own release too: whichever lands first wins, and
+			-- the token makes the loser a no-op.
+			if token then
+				task.delay(SERVER_RELEASE_GRACE, function()
+					clog("no release from the server after %.0fs -- settling ourselves", SERVER_RELEASE_GRACE)
+					TransitionCoverController.settle(token)
+				end)
+			end
+			-- Answer when the screen is SOLID, not when it was asked for: the server holds its teleport
+			-- on this ack, and a fade still running is a teleport the player watches happen. Already
+			-- opaque means already an answer -- no reason to make the server wait out a second fade.
+			local left = math.max(0, solidAt - os.clock())
+			clog("server asked for a cover; solid in %.2fs", left)
+			task.delay(left, function()
+				clog("solid after %.2fs -- acking, server may move now", os.clock() - at)
+				Network:FireServer("ZoneCoverReady")
+			end)
+			return
+		end
+		-- The move is done; hand the screen back to the ordinary grounded-gated wipe.
+		if arg == "settle" then
+			clog("server released the cover (move done); handing to the grounded gate")
+			TransitionCoverController.settle()
+			return
+		end
+		if arg == "hide" then
+			clog("server hid the cover")
+			TransitionCoverController.hide()
+			return
+		end
+		-- /cover [seconds] — the animation is otherwise only reachable by actually travelling between
+		-- areas, which is a slow way to look at a wipe.
+		local hold = math.clamp(tonumber(arg) or 3, 0.1, 30)
 		TransitionCoverController.show()
 		task.delay(hold, TransitionCoverController.hide)
 	end)

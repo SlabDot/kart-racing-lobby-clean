@@ -1,0 +1,40 @@
+# Lint config for selene. Run via scripts/lint.sh (which supplies the .luau pattern).
+#
+# This exists mainly for ONE lint: mismatched_arg_count. `local ok, err = pcall(fn)` where `fn`
+# returns nothing is a real bug this codebase has shipped repeatedly, and luau-lsp only catches it
+# where the callee's type is resolvable -- which it is not through Import(). Everything noisy is off;
+# add lints back deliberately rather than starting from a wall of warnings.
+std = "roblox"
+
+exclude = [
+	"src/ReplicatedStorage/Packages/**",
+	"ServerPackages/**",
+	"DevPackages/**",
+	"**/_index/**",
+]
+
+[lints]
+# The reason this file exists.
+mismatched_arg_count = "warn"
+# Genuine mistakes, all cheap to fix.
+duplicate_keys = "warn"
+shadowing = "allow"
+undefined_variable = "warn"
+# Found 7 real bugs on the first run: `local a, b = if c then f() else g()` yields ONE value, so `b`
+# was always nil -- one of them was formatting nil with %d and throwing.
+unbalanced_assignments = "warn"
+empty_loop = "warn"
+# Off: all 5 hits were a LOCAL function named `select` shadowing the stdlib one, which selene's std
+# does not model. The lint cannot tell them apart here, so it is pure noise against this codebase.
+must_use = "allow"
+# Pure style against this codebase's conventions -- 205 of the first run's 229 hits, none of them bugs.
+parenthese_conditions = "allow"
+roblox_manual_fromscale_or_fromoffset = "allow"
+# Noise against this codebase's style; revisit one at a time.
+unused_variable = "allow"
+empty_if = "allow"
+if_same_then_else = "allow"
+manual_table_clone = "allow"
+multiple_statements = "allow"
+global_usage = "allow"
+incorrect_standard_library_use = "allow"

@@ -8,8 +8,8 @@
 	loses the race — the driver re-enables them next frame. So the drivers gate themselves here.
 
 	Pure rule (no stored state) so it can't drift out of sync with LayerVisibilityController, which
-	gates the same `MatchLayer.shares` test for transparency/nametags. The local player's own kart is
-	always allowed.
+	gates the same `MatchLayer.perceives` test for transparency/nametags. The local player's own kart
+	is always allowed.
 
 	Second rule, same shape: the player's rival-effects setting (PerfMode). "off" suppresses every kart
 	but your own — the mobile default, and the cheapest single win on the client.
@@ -43,7 +43,7 @@ function VfxGate.suppressed(kartModel: Model): boolean
 	if PerfMode.rivalFx() == "off" and MatchLayer.spectatedOwner(lp) ~= owner then
 		return true
 	end
-	return not MatchLayer.shares(MatchLayer.kartLayer(kartModel), MatchLayer.viewLayer(lp))
+	return not MatchLayer.perceives(MatchLayer.kartLayer(kartModel), MatchLayer.perceivedLayer(lp))
 end
 
 return VfxGate

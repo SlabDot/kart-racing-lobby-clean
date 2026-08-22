@@ -104,8 +104,13 @@ local function flush(player: Player)
 	end
 
 	local previous = player:GetAttribute(Zones.ATTR)
-	if zone == previous then
-		-- Only when the zone held still: a garage that opened or closed alongside a real transition is
+	-- Compared on the CONTEXT, not the zone. Two different matches are both Zone.Match, so on `zone ==
+	-- previous` a rematch or the next queue pop fired nothing and every Changed consumer -- the ability
+	-- clear, the recovery-point clear, the queue ticket -- carried the finished match's state into the
+	-- new one. See Zones.CTX_ATTR.
+	local ctx = `{zone}#{MatchLayer.perceivedLayer(player)}`
+	if ctx == player:GetAttribute(Zones.CTX_ATTR) then
+		-- Only when the context held still: a garage that opened or closed alongside a real transition is
 		-- already covered by the Changed handler below, and firing both would reset twice.
 		if garageMoved then
 			garageToggled:Fire(player)
@@ -113,6 +118,7 @@ local function flush(player: Player)
 		return
 	end
 	player:SetAttribute(Zones.ATTR, zone)
+	player:SetAttribute(Zones.CTX_ATTR, ctx)
 	changed:Fire(player, zone, if typeof(previous) == "string" then previous else Zones.Zone.Lobby)
 end
 
@@ -127,6 +133,74 @@ local function refresh(player: Player)
 	task.defer(flush, player)
 end
 ZoneService.refresh = refresh
+
+-- COVER FIRST, MOVE SECOND. The screen is otherwise raised off the Zone attribute, which the client
+-- only learns about after the server has decided to move -- so the move landed inside its fade. Raises
+-- it and waits until the client says it is solid. A timeout proceeds anyway: a client that never
+-- answers must not be able to hold itself out of training.
+local COVER_ACK_TIMEOUT = 1
+local COVER_ACK_STEP = 0.03
+local coverReady: { [Player]: boolean } = {}
+
+-- Same switch as the client half (TransitionCoverController), so one flag gives both ends of the
+-- timeline and they can be read against each other.
+local COVER_LOG_ATTR = "Kart_CoverLog"
+
+local function clog(fmt: string, ...: any)
+	if workspace:GetAttribute(COVER_LOG_ATTR) == true then
+		print("[Cover/server] " .. string.format(fmt, ...))
+	end
+end
+
+-- Takes a LIST because the callers move whole rosters: asking one player at a time would spend the
+-- timeout once per person, and a match teardown would sit through eight of them back to back.
+function ZoneService.coverAndWait(list: { Player })
+	local waiting: { [Player]: true } = {}
+	local names = {}
+	for _, p in list do
+		if p.Parent then
+			coverReady[p] = false
+			waiting[p] = true
+			table.insert(names, p.Name)
+			Network:FireClient("ZoneCover", p, "show")
+		end
+	end
+	if #names == 0 then
+		return
+	end
+	local t0 = os.clock()
+	clog("cover requested for %d: %s -- holding the move until they are solid", #names, table.concat(names, ", "))
+	local deadline = os.clock() + COVER_ACK_TIMEOUT
+	while os.clock() < deadline do
+		local pending = false
+		for p in waiting do
+			if p.Parent and not coverReady[p] then
+				pending = true
+				break
+			end
+		end
+		if not pending then
+			break
+		end
+		task.wait(COVER_ACK_STEP)
+	end
+	for p in waiting do
+		-- A timeout is the interesting line: it means the move went ahead over a screen that was not
+		-- ready, which is the "it showed too late" report with a cause attached.
+		clog("  %s: %s after %.2fs", p.Name,
+			if coverReady[p] then "solid" else "NO ACK -- moving anyway, they will see it", os.clock() - t0)
+		coverReady[p] = nil
+	end
+end
+
+-- Hand the screen back once the move has HAPPENED. Firing it when the move merely started gates the
+-- wipe on ground the player has not left yet, clearing the screen before the teleport.
+function ZoneService.settleCover(player: Player)
+	if player.Parent then
+		clog("release -> %s (move finished)", player.Name)
+		Network:FireClient("ZoneCover", player, "settle")
+	end
+end
 
 function ZoneService.get(player: Player): string
 	local zone = player:GetAttribute(Zones.ATTR)
@@ -154,11 +228,14 @@ local function bind(player: Player)
 			refresh(player)
 		end)
 	end
-	player:SetAttribute(Zones.ATTR, compute(player))
+	local zone = compute(player)
+	player:SetAttribute(Zones.ATTR, zone)
+	player:SetAttribute(Zones.CTX_ATTR, `{zone}#{MatchLayer.perceivedLayer(player)}`)
 end
 
 function ZoneService:Init()
 	Network.getRemoteEvent("GarageState")
+	Network.getRemoteEvent("ZoneCoverReady")
 end
 
 function ZoneService:Start()
@@ -175,9 +252,18 @@ function ZoneService:Start()
 		PlayerReset.apply(player)
 	end)
 
+	-- Only ever flips a flag a coverAndWait is currently waiting on: an unsolicited fire from a modified
+	-- client must not be able to plant one that satisfies the NEXT transition before its fade has run.
+	Network.OnServerEvent("ZoneCoverReady"):Connect(function(player)
+		if coverReady[player] == false then
+			coverReady[player] = true
+		end
+	end)
+
 	Players.PlayerRemoving:Connect(function(player)
 		pending[player] = nil
 		garageOpen[player] = nil
+		coverReady[player] = nil
 	end)
 	Players.PlayerAdded:Connect(bind)
 	for _, p in Players:GetPlayers() do

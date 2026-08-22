@@ -27,6 +27,7 @@ local MatchScene = require(Shared.MatchScene)
 local RateLimit = require(Shared.RateLimit)
 local MatchModes = require(ReplicatedStorage.Config.MatchModes)
 local TutorialConfig = require(ReplicatedStorage.Config.TutorialConfig)
+local Import = require(script:FindFirstAncestor("Services").Import)
 
 local SpectateService = {}
 
@@ -217,6 +218,10 @@ end
 -- teardown runs off the zone change either way.
 function SpectateService.stopWatching(player: Player)
 	following[player] = nil
+	-- Cover before anything visible, and the focus counts: dropping ReplicationFocus starts the arena
+	-- unloading around a camera still pointed at the racer. The client releases the screen once its
+	-- camera is home.
+	Import("ZoneService").coverAndWait({ player })
 	player.ReplicationFocus = nil
 	player:SetAttribute(MatchLayer.VIEW_KART_ATTR, 0)
 	player:SetAttribute(MatchLayer.VIEW_ATTR, player:GetAttribute(MatchLayer.KART_ATTR))

@@ -3,12 +3,12 @@
 --[[@description:
 	Armin's Volts: the training area's drip. One bolt every VoltDropConfig.Training.Every seconds
 	lands on a free spot authored in Workspace.Training["Armin's Volts"], until every spot is holding
-	one -- a full area is the ~70 Volts a grinder gets per ten minutes. The placing and the paying
-	are VoltDropService's.
+	one -- a full area holds VoltDropConfig.Training.Live of them. The placing and the paying are
+	VoltDropService's.
 
 	The rate belongs to the SERVER, not to a player: it ticks whether or not anybody is in there (a
 	rate that only runs while someone is present is farmed by walking out and back in), and everyone
-	in the area is sweeping up the same one bolt per six seconds.
+	in the area is sweeping up that same one bolt per Every seconds.
 ]]
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")

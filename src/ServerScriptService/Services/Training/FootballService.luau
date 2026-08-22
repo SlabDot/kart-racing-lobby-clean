@@ -119,7 +119,6 @@ local function refresh(status: string?)
 	})
 end
 
---=== loadout: slot 1 is Jump, the other two are the player's own ============================
 
 -- Snapshot the garage loadout and force Jump into the locked slot. Restored on the way out, so a
 -- kickabout never rewrites what the player drives with in a real race.
@@ -184,7 +183,6 @@ function FootballService.lockedSlot(player: Player): number?
 	return if roster[player] then FootballConfig.LockedSlot else nil
 end
 
---=== spawning =============================================================================
 
 -- The marker parts are authored rotated, so Size.Y is a LOCAL axis, not the world height.
 local function worldHalfHeight(part: BasePart): number
@@ -253,7 +251,6 @@ local function paintKart(player: Player, team: number)
 	hl.Parent = model
 end
 
---=== goals ================================================================================
 
 local function goalSound(name: string, at: BasePart, volume: number)
 	local s = SoundKit.play(name, at, volume)
@@ -360,7 +357,6 @@ local function onGoal(conceded: number)
 	end
 end
 
---=== joining / leaving ====================================================================
 
 local function drop(player: Player)
 	if not roster[player] then
@@ -448,7 +444,6 @@ function FootballService.isPlaying(player: Player): boolean
 	return roster[player] ~= nil
 end
 
---=== admin orchestration ==================================================================
 -- Everything below is driven by /football's admin subcommands. It is the same roster/score state
 -- the self-service path owns, so it lives here rather than in a sibling module.
 
@@ -597,7 +592,6 @@ function FootballService.endMatch(): number
 	return #leaving
 end
 
---=== boot =================================================================================
 
 -- Spawn pads live in Spawns/<folder>; each is matched to the team whose net it sits nearest, so the
 -- folders can be named and re-organised in Studio without touching code.

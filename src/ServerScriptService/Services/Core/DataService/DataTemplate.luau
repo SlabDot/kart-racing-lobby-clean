@@ -185,14 +185,14 @@ return {
 
 	-- 3-slot ability loadout (keys Q/E/R). EquippedAbility mirrors slot 1 for
 	-- single-ability readers and is kept in sync on every loadout change.
-	EquippedAbilities = { "Jump", "NitroBoost", "Shield" },
-	EquippedAbility = "Jump",
-	OwnedAbilities = { "Jump", "NitroBoost", "Shield" },
+	EquippedAbilities = { "TNTDrop", "NitroBoost", "Shield" },
+	EquippedAbility = "TNTDrop",
+	OwnedAbilities = { "TNTDrop", "NitroBoost", "Shield" },
 
 	-- The loadout the player last RACED with, stamped at GO by AbilityService.recordRaceLoadout and
 	-- shown on the lobby's ThreeAbillitiesDisplay. Training never writes it. Defaulting to the starters
 	-- is what makes "has never raced" show the default three without a fallback anywhere else.
-	LastMatchAbilities = { "Jump", "NitroBoost", "Shield" },
+	LastMatchAbilities = { "TNTDrop", "NitroBoost", "Shield" },
 
 	-- Cosmetic skin per ability, keyed by ability id. Missing = default look.
 	-- Assets live at RS.Shared.Assets.AbilityAssets.<AbilityId>.Skins.<skinId>/...

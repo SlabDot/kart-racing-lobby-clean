@@ -39,7 +39,7 @@ local function onResult(payload: any)
 		return
 	end
 	local who = if type(payload.name) == "string" then payload.name else "They"
-	-- Answered per outcome rather than as one line in one colour: three of these four are refusals, and
+	-- Answered per outcome rather than as one line in one colour: most of these are refusals, and
 	-- sharing a cue made "they declined" arrive looking exactly like "challenge sent".
 	local state = payload.state
 	if state == "sent" then
@@ -48,6 +48,8 @@ local function onResult(payload: any)
 		Notice.fail(NoticeConfig.fill(NoticeConfig.Say.DuelDeclined, { who = who }), { duration = RESULT_TIME, icon = IconConfig.FLAG })
 	elseif state == "unavailable" then
 		Notice.fail(NoticeConfig.fill(NoticeConfig.Say.DuelBusy, { who = who }), { duration = RESULT_TIME, icon = IconConfig.FLAG })
+	elseif state == "blocked" then
+		Notice.fail(NoticeConfig.fill(NoticeConfig.Say.DuelBlocked, { who = who }), { duration = RESULT_TIME, icon = IconConfig.FLAG })
 	elseif state == "failed" then
 		Notice.fail(NoticeConfig.Text.DuelFailed, { duration = RESULT_TIME, icon = IconConfig.HOURGLASS })
 	end

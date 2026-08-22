@@ -24,13 +24,27 @@ local reduced = false
 -- Ambient loops (pulse / shine) refuse to start while Reduced Motion is on, but one ALREADY running
 -- when the player flips the toggle has to stop too — otherwise the setting reads as doing nothing
 -- until you reopen the screen. Each loop registers its own stop fn for exactly that.
-local liveLoops: { [() -> ()]: boolean } = {}
+local liveLoops: { [() -> ()]: string } = {}
 
-local function registerLoop(stop: () -> ()): () -> ()
-	liveLoops[stop] = true
+-- The gradient rails (shine / swirl / cycle) alone: the rung of Settings > Karts > UI Motion below
+-- full Reduced Motion, because they are the only UI motion that keeps running with nothing on screen
+-- changing. `reduced` is the rung above it and still takes everything.
+local gradientsOff = false
+
+local function registerLoop(stop: () -> (), kind: string?): () -> ()
+	liveLoops[stop] = kind or "motion"
 	return function()
 		liveLoops[stop] = nil
 		stop()
+	end
+end
+
+local function stopLoops(kind: string?)
+	for stop, k in liveLoops do
+		if kind == nil or k == kind then
+			liveLoops[stop] = nil
+			stop()
+		end
 	end
 end
 
@@ -39,9 +53,13 @@ function UIAnim.setReduced(on: boolean)
 	if not reduced then
 		return
 	end
-	for stop in liveLoops do
-		liveLoops[stop] = nil
-		stop()
+	stopLoops(nil)
+end
+
+function UIAnim.setGradients(on: boolean)
+	gradientsOff = on ~= true
+	if gradientsOff then
+		stopLoops("gradient")
 	end
 end
 function UIAnim.isReduced(): boolean
@@ -944,7 +962,7 @@ function UIAnim.shine(
 	gradients: { UIGradient },
 	opts: { amount: number?, period: number?, phase: number? }?
 ): () -> ()
-	if reduced or #gradients == 0 then
+	if reduced or gradientsOff or #gradients == 0 then
 		return function() end
 	end
 	local o = opts or {}
@@ -992,7 +1010,7 @@ function UIAnim.shine(
 				g.Offset = base[i]
 			end
 		end
-	end)
+	end, "gradient")
 end
 
 -- The other axis a gradient can move on: shine() slides the ramp ALONG its angle, this TURNS the angle,
@@ -1008,7 +1026,7 @@ function UIAnim.swirl(
 	gradients: { UIGradient },
 	opts: { arc: number?, period: number?, phase: number? }?
 ): () -> ()
-	if reduced or #gradients == 0 then
+	if reduced or gradientsOff or #gradients == 0 then
 		return function() end
 	end
 	local o = opts or {}
@@ -1052,7 +1070,7 @@ function UIAnim.swirl(
 				g.Rotation = base[i]
 			end
 		end
-	end)
+	end, "gradient")
 end
 
 -- The third thing a gradient can do: shine slides the ramp, swirl turns it, this SCROLLS the palette
@@ -1135,7 +1153,7 @@ local function startCycling()
 			cycleStop()
 		end
 	end)
-	cycleStop = registerLoop(stopCycling)
+	cycleStop = registerLoop(stopCycling, "gradient")
 end
 
 local function paletteKey(colors: { Color3 }): string
@@ -1153,7 +1171,7 @@ end
 -- palettes. Destroyed gradients drop out of the rail by themselves, so a caller that never stops leaks
 -- nothing; stop() is for a gradient that OUTLIVES its animation (repainted to a static accent).
 function UIAnim.cycle(gradient: UIGradient, colors: { Color3 }): () -> ()
-	if reduced or #colors < 2 then
+	if reduced or gradientsOff or #colors < 2 then
 		return function() end
 	end
 	local live = cycling[gradient]

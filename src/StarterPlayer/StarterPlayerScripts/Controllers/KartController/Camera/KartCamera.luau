@@ -28,6 +28,7 @@ local MathUtil = require(Kart:WaitForChild("Util"):WaitForChild("MathUtil"))
 local DebugFlags = require(Kart:WaitForChild("Util"):WaitForChild("DebugFlags"))
 local MatchScene = require(Shared:WaitForChild("MatchScene"))
 local CameraFreeLook = require(script.Parent:WaitForChild("CameraFreeLook"))
+local FirstPersonBody = require(script.Parent:WaitForChild("FirstPersonBody"))
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local InputGather = Import("InputGather")
 local CameraKit = Import("CameraKit")
@@ -268,6 +269,36 @@ end
 readCameraHeight()
 Players.LocalPlayer:GetAttributeChangedSignal(CAMERA_HEIGHT_PREF):Connect(readCameraHeight)
 
+-- Settings > Camera view. First person is a COCKPIT lens: it sits over the nose rather than in the
+-- driver's face, so the rider's own head never fills the frame and the kart still reads as yours.
+-- Everything upstream (yaw, roll, shake, look-behind) is shared with the chase rig -- only where the
+-- lens sits and what it aims at change.
+local CAMERA_VIEW_PREF = "Setting_CameraView"
+-- The eye rides the DRIVER SEAT, not the bounding box: the seats sit anywhere from 2 studs below the
+-- pivot (Kart1) to 5.6 above it (Tank), so a box-derived height put the lens metres over the driver's
+-- head on half the roster and framed nothing but road.
+local FIRST_EYE_FORWARD = 0.8 -- ahead of the seat, so the rider's own head is behind the lens
+local FIRST_EYE_UP = 3.2 -- over the seat cushion: roughly where a seated rider's eyes sit
+-- Aimed DOWN the road, not at the horizon: level, the nose sits under the bottom edge and the view
+-- reads as a floating camera. This drops the aim point at lookAhead, which puts the nose around a
+-- third of the way up the frame -- measured across every kart template, hence the NEGATIVE speed
+-- term: the lens opens from 66 to 104 degrees with speed, and without it the hood climbs the frame.
+local FIRST_LOOK_DOWN = 3.8
+local FIRST_SPEED_LOOK_DOWN = -1.2
+local FIRST_FOV_BONUS = 8 -- the cockpit sees less of the kart than the chase rig; widen to compensate
+-- Near-rigid yaw. The chase rig's lag is what makes it feel like a camera FOLLOWING the kart; from
+-- inside it, that same lag swings the bodywork across the frame as if the kart were sliding.
+local FIRST_YAW_TAU = 0.05
+local firstPersonPref = false
+local firstPersonShown = false -- last state handed to FirstPersonBody; edge-only, not per frame
+
+local function readCameraView()
+	firstPersonPref = Players.LocalPlayer:GetAttribute(CAMERA_VIEW_PREF) == "first"
+end
+
+readCameraView()
+Players.LocalPlayer:GetAttributeChangedSignal(CAMERA_VIEW_PREF):Connect(readCameraView)
+
 -- Bound target + connections.
 local kartModel: Model? = nil
 local stateRef: Types.KartState? = nil
@@ -275,6 +306,10 @@ local statsRef: KartConfigs.Stats? = nil
 -- The free-look orbit focus is a fixed attachment on the kart, so resolve it once at start() instead of
 -- three recursive FindFirstChild scans of the model every render step. nil -> fall back to PrimaryPart.
 local focusAttachment: Attachment? = nil
+-- First-person eye in kart-local terms, resolved off the seat at start(): studs ahead of the pivot
+-- and studs above it. Applied yaw-only like the chase rig, so kart pitch and roll never throw it.
+local firstEyeForward = 0
+local firstEyeUp = 0
 local respawnConn: RBXScriptConnection? = nil
 local freeLook: CameraFreeLook.Handle? = nil
 local bound = false
@@ -283,6 +318,7 @@ local revertToken = 0 -- guards stop()'s deferred camera-type revert against a s
 -- All smoothed channels in one record so snaps reset them together.
 local Sm = {
 	yaw = 0,
+	yawFast = 0, -- the near-rigid first-person yaw; kept warm so a mid-race view swap doesn't snap
 	dist = 0,
 	height = 0,
 	lateral = 0,
@@ -680,6 +716,7 @@ local function step(rawDt: number)
 
 	if snap then
 		Sm.yaw = yaw
+		Sm.yawFast = yaw
 		Sm.dist = distTarget
 		Sm.height = heightTarget
 		Sm.fov = fovTarget
@@ -716,6 +753,7 @@ local function step(rawDt: number)
 		else
 			Sm.yaw += MathUtil.shortestArcDelta(yaw, Sm.yaw) * alpha(dt, TUNE.YAW_TAU / cameraSpeed)
 		end
+		Sm.yawFast += MathUtil.shortestArcDelta(yaw, Sm.yawFast) * alpha(dt, FIRST_YAW_TAU / cameraSpeed)
 		Sm.dist += (distTarget - Sm.dist) * alpha(dt, TUNE.DIST_TAU)
 		Sm.height += (heightTarget - Sm.height) * alpha(dt, TUNE.HEIGHT_TAU)
 		Sm.fov += (fovTarget - Sm.fov) * alpha(dt, TUNE.FOV_TAU)
@@ -735,10 +773,19 @@ local function step(rawDt: number)
 	-- The Body's visual front is local -X (see MathUtil.forwardFromYaw), not -Z.
 	-- Look-behind adds up to PI to the framing yaw, orbiting the whole rig to the
 	-- front; everything downstream just works in that rotated frame.
-	local viewYaw = Sm.yaw + Sm.lookBehind * math.pi
+	-- Dropped for the spectacle beats: those exist to show the kart off, and a lens inside it shows
+	-- nothing. It hands back the moment the beat ends.
+	local firstPerson = firstPersonPref and not spectacle
+	if firstPerson ~= firstPersonShown then
+		firstPersonShown = firstPerson
+		FirstPersonBody.set(firstPerson) -- your own rider: hands on the wheel, nothing else
+	end
+	local viewYaw = (if firstPerson then Sm.yawFast else Sm.yaw) + Sm.lookBehind * math.pi
 	local fwd = MathUtil.forwardFromYaw(viewYaw)
 	local right = Vector3.new(-fwd.Z, 0, fwd.X)
-	local anchor = Vector3.new(pos.X, Sm.anchorY, pos.Z)
+	-- Raw Y in first person: Sm.anchorY is deliberately loose in the air, and a lens bolted to the
+	-- kart must rise and fall with it or the bodywork pumps in frame over every crest.
+	local anchor = Vector3.new(pos.X, if firstPerson then pos.Y else Sm.anchorY, pos.Z)
 
 	-- Shake feeds. Skipped on a snap frame: the channels were just reset and the edges
 	-- (airborne, boosting) are meaningless across a teleport.
@@ -769,19 +816,33 @@ local function step(rawDt: number)
 		end
 	end
 
-	local camPos = anchor
-		- fwd * (Sm.dist + Sm.accelPunch * TUNE.ACCEL_DIST_BONUS + punchDolly)
-		+ Vector3.yAxis * (Sm.height - Sm.landDip)
-		+ right * Sm.lateral
-	local lookAt = anchor
-		+ fwd * lookAhead
-		+ right * (Sm.steer * TUNE.STEER_LOOK_AHEAD_BIAS * speedNorm)
-		- Vector3.yAxis * (TUNE.LOOK_DOWN_OFFSET + stats.CameraLookDown + speedNorm * TUNE.SPEED_LOOK_DOWN)
-		+ Vector3.yAxis * (Sm.pitch * lookAhead)
+	local camPos, lookAt
+	if firstPerson then
+		-- No lateral: the drift swing exists to show the kart's slide from outside, and from the seat
+		-- it just slides the bodywork out from under the lens.
+		camPos = anchor
+			+ fwd * firstEyeForward
+			+ Vector3.yAxis * (firstEyeUp - Sm.landDip)
+		lookAt = camPos
+			+ fwd * lookAhead
+			+ right * (Sm.steer * TUNE.STEER_LOOK_AHEAD_BIAS * speedNorm)
+			- Vector3.yAxis * (FIRST_LOOK_DOWN + stats.CameraLookDown + speedNorm * FIRST_SPEED_LOOK_DOWN)
+			+ Vector3.yAxis * (Sm.pitch * lookAhead)
+	else
+		camPos = anchor
+			- fwd * (Sm.dist + Sm.accelPunch * TUNE.ACCEL_DIST_BONUS + punchDolly)
+			+ Vector3.yAxis * (Sm.height - Sm.landDip)
+			+ right * Sm.lateral
+		lookAt = anchor
+			+ fwd * lookAhead
+			+ right * (Sm.steer * TUNE.STEER_LOOK_AHEAD_BIAS * speedNorm)
+			- Vector3.yAxis * (TUNE.LOOK_DOWN_OFFSET + stats.CameraLookDown + speedNorm * TUNE.SPEED_LOOK_DOWN)
+			+ Vector3.yAxis * (Sm.pitch * lookAhead)
+	end
 
 	local focus = orbitFocus(anchor)
 	local blend = 0
-	local fl = freeLook
+	local fl = if firstPerson then nil else freeLook
 	if fl then
 		fl.step(dt, cameraSpeed)
 		blend = fl.blend()
@@ -808,7 +869,10 @@ local function step(rawDt: number)
 	local toCam = camPos - anchor
 	local camDist = toCam.Magnitude
 	local occHit: RaycastResult? = nil
-	if camDist > 1e-3 then
+	-- Both the boom and the ground clamp below exist to keep a TRAILING lens out of the world. In
+	-- first person the lens is already inside the kart's own footprint, so they would fight it: the
+	-- boom would reel it onto the axle and the clamp would push it up through the roof.
+	if camDist > 1e-3 and not firstPerson then
 		if camDist <= OCCLUDE_MAX_PROBE then
 			occHit = Workspace:Spherecast(anchor, OCCLUDE_PROBE_RADIUS, toCam, occludeParams)
 		end
@@ -840,7 +904,7 @@ local function step(rawDt: number)
 	end
 	local buried = now < buriedUntil
 	local probeUp = if buried then GROUND_PROBE_UP else 0
-	local groundHit = Workspace:Raycast(
+	local groundHit = if firstPerson then nil else Workspace:Raycast(
 		camPos + Vector3.yAxis * probeUp,
 		Vector3.yAxis * -(probeUp + GROUND_PROBE_DOWN),
 		occludeParams)
@@ -921,7 +985,7 @@ local function step(rawDt: number)
 		math.clamp(
 			Sm.fov + Sm.boostFov + Sm.accelPunch * TUNE.ACCEL_FOV_BONUS + punchFov + warpFov,
 			1, TUNE.MAX_FOV
-		) + CameraFov.offset(),
+		) + CameraFov.offset() + (if firstPerson then FIRST_FOV_BONUS else 0),
 		1, 120 -- Roblox silently caps here
 	)
 
@@ -971,6 +1035,16 @@ function KartCamera.start(model: Model, state: Types.KartState, stats: KartConfi
 		or model:FindFirstChild("CameraFocusAttachment", true)
 		or model:FindFirstChild("FocusAttachment", true)
 	focusAttachment = if focus and focus:IsA("Attachment") then focus else nil
+	-- Kart forward is local -X (see MathUtil.forwardFromYaw), so the seat's forward offset is -X.
+	local seat = model:FindFirstChildWhichIsA("Seat", true) or model:FindFirstChildWhichIsA("VehicleSeat", true)
+	if seat then
+		local seatLocal = model:GetPivot():ToObjectSpace(seat.CFrame).Position
+		firstEyeForward = -seatLocal.X + FIRST_EYE_FORWARD
+		firstEyeUp = seatLocal.Y + seat.Size.Y / 2 + FIRST_EYE_UP
+	else
+		firstEyeForward = stats.KartHalfLength * 0.1
+		firstEyeUp = stats.CameraHalfHeight * 0.5
+	end
 	local silhouette = math.sqrt(stats.KartHalfWidth ^ 2 + stats.CameraHalfHeight ^ 2)
 	sizeMul = math.clamp((silhouette / TUNE.REF_SILHOUETTE) ^ TUNE.SIZE_COMPENSATION,
 		TUNE.SIZE_MUL_MIN, TUNE.SIZE_MUL_MAX)
@@ -1027,6 +1101,13 @@ function KartCamera.stop()
 	-- within a frame or two; deferring lets the incoming start() cancel this (via revertToken) so the
 	-- camera never flashes to the character cam mid-switch — the renderstep is already unbound, so it
 	-- just holds its last pose, then eases. Only a real teardown (no start() follows) actually reverts.
+	-- The body comes back with the chase rig. Immediately, not on the deferred revert below: a stop()
+	-- that hands over to another camera owner (garage, spectate) must not leave you handless there.
+	if firstPersonShown then
+		firstPersonShown = false
+		FirstPersonBody.set(false)
+	end
+
 	revertToken += 1
 	local myToken = revertToken
 	task.delay(0.2, function()

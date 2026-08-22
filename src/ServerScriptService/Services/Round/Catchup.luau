@@ -11,7 +11,7 @@ local Log = require(game:GetService("ReplicatedStorage").Scripts.Log)
 
 local Catchup = {}
 
--- Reference kart is BaseTopSpeed 138 / BaseAccel 26.
+-- Reference kart is BaseTopSpeed 138 / BaseAccel 23.
 local MAX_TOP_SPEED_BONUS = 45 -- studs/s added at full strength behind the pack
 local MAX_ACCEL_BONUS = 0.9 -- fraction added to acceleration at full strength (recover fast after a hit)
 -- Distance behind the leader, in laps: nothing inside the deadzone, full strength at FULL_GAP.

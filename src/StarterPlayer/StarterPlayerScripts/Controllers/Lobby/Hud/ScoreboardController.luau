@@ -2,10 +2,11 @@
 --[[@description: Hold Tab in a match (or while spectating one) for the authored scoreboard. Two
 	boards under StarterGui.Match: Scoreboard (two teams — your side vs the enemy) and ScoreboardSolo
 	(one centered column titled "SCOREBOARD", for solo / free-for-all). The controller picks which by
-	the match's team count. Each row: headshot, display name, @username, Place / Laps, and a Ping
-	signal meter — all read live off the kart attributes the server stamps (LapTracker), so they work
-	for racers and spectators alike. Owns Tab only while in a match/spectate; LeaderboardController's
-	player list has the key everywhere else (and owns the core-list switch). Client-only. ]]
+	the match's team count. Each row: headshot, display name, @username, Place / Laps, a Ping
+	signal meter and a device badge — the first read live off the kart attributes the server stamps
+	(LapTracker), the badge off the player's own DeviceType, so they work for racers and spectators
+	alike. Owns Tab only while in a match/spectate; LeaderboardController's player list has the key
+	everywhere else (and owns the core-list switch). Client-only. ]]
 
 local Players = game:GetService("Players")
 local UserInputService = game:GetService("UserInputService")
@@ -16,6 +17,7 @@ local MatchScene = require(ReplicatedStorage.Scripts.MatchScene)
 local MatchLayer = require(ReplicatedStorage.Scripts.MatchLayer)
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local DisplayName = Import("Scripts/DisplayName")
+local PlayerCard = Import("Scripts/PlayerCard")
 local LapDisplay = Import("LapDisplay")
 local PlayerState = Import("PlayerState")
 local UI = Import("UI")
@@ -37,6 +39,7 @@ type Entry = {
 	lap: number,
 	lapGoal: number?,
 	ping: number?,
+	device: string?, -- "pc" | "mobile" | "console"; nil for a bot, and until their client reports
 }
 
 -- A bound scoreboard variant. enemyRows is nil on the solo board (it has no enemy column).
@@ -157,6 +160,31 @@ local function pingLevel(ping: number?): (number, Color3)
 	return 1, PING_BAD
 end
 
+-- Their DeviceType, or nil for anyone who cannot have one: a bot owns a negative id that resolves to
+-- no Player at all, and a real player who has not booted far enough to report yet.
+local function deviceOf(p: Player?): string?
+	local device = if p then p:GetAttribute("DeviceType") else nil
+	return if type(device) == "string" then device :: string else nil
+end
+
+-- The badge pinned to the headshot (PlayerHeadshot.Platform > Bg + Icon), off the same shared art the
+-- nameplates and the lobby board use. Its authored Icon is a placeholder glyph, so the whole badge
+-- stays DOWN until we know — which also means an AI racer never wears one, since nothing behind it
+-- ever reports. The Bg plate is left exactly as authored; it was drawn for this badge.
+local function setDevice(base: Instance, device: string?)
+	local head = base:FindFirstChild("PlayerHeadshot")
+	local badge = head and head:FindFirstChild("Platform")
+	if not (badge and badge:IsA("GuiObject")) then
+		return
+	end
+	local art = if device then PlayerCard.DEVICE_ICON[device] else nil
+	badge.Visible = art ~= nil
+	local icon = badge:FindFirstChild("Icon")
+	if art and icon and icon:IsA("ImageLabel") then
+		icon.Image = art
+	end
+end
+
 local function setPing(cell: Instance, ping: number?)
 	-- The bars sit straight in the cell on the re-authored boards; older art wraps them in an `Icon`.
 	local icon = cell:FindFirstChild("Icon") or cell
@@ -182,7 +210,7 @@ local function matchEntries(matchId: string): { Entry }
 		local oid = k:GetAttribute("OwnerUserId")
 		local isBot = k:GetAttribute("SimBot") == true
 		local uid = if typeof(oid) == "number" then oid :: number else 0
-		local p = uid > 0 and Players:GetPlayerByUserId(uid)
+		local p = if uid > 0 then Players:GetPlayerByUserId(uid) else nil
 		local ping = tonumber(k:GetAttribute("Ping"))
 		if isBot then
 			ping = 100 -- bots have no real connection; show a normal-looking signal
@@ -201,6 +229,7 @@ local function matchEntries(matchId: string): { Entry }
 			lap = LapDisplay.count(k:GetAttribute("Lap")),
 			lapGoal = tonumber(k:GetAttribute("LapGoal")),
 			ping = ping,
+			device = deviceOf(p),
 		})
 	end
 	return out
@@ -253,6 +282,7 @@ local function fillRow(row: Frame, e: Entry)
 	setText(base.Stats.Place, "Title", if e.place then "#" .. e.place else "—")
 	setText(base.Stats.Laps, "Title", if e.lapGoal then `{e.lap}/{e.lapGoal}` else tostring(e.lap))
 	setPing(base.Stats.Ping, e.ping)
+	setDevice(base, e.device)
 end
 
 local function fillTeam(rows: { Frame }, list: { Entry })

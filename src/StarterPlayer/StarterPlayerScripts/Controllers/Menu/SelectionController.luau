@@ -36,6 +36,7 @@ local GridSelector = require(script.Parent:WaitForChild("GridSelector"))
 local Log = require(game:GetService("ReplicatedStorage").Scripts.Log)
 local MatchView = require(script.Parent:WaitForChild("MatchViewController"))
 local UI = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("UI"))
+local Loop = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("Loop"))
 local UiSound = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("UiSound"))
 local GamepadNav = require(script:FindFirstAncestor("Controllers"):WaitForChild("System"):WaitForChild("GamepadNavController"))
 local InputGather = require(script:FindFirstAncestor("Controllers"):WaitForChild("KartController"):WaitForChild("Input"):WaitForChild("InputGather"))
@@ -487,14 +488,9 @@ function SelectionController:Start()
 		end)
 	end)
 
-	task.spawn(function()
-		while true do
-			task.wait(0.25)
-			if isOpen and endsAt then
-				pushTimer()
-			end
-		end
-	end)
+	Loop.every(0.25, pushTimer, { active = function()
+		return isOpen and endsAt ~= nil
+	end })
 end
 
 return SelectionController

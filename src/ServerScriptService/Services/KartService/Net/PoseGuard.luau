@@ -30,23 +30,25 @@ local BURST_SECONDS = 1.25
 local MAX_REFILL_DT = 0.5
 -- Absolute reject, unchanged from the gate this replaced. Past this something is broken, not slow.
 local HARD_TELEPORT_STUDS = 1000
--- Strikes decay this fast (per second). A 10% overspeed adds ~0.1 per packet at 30Hz = ~3/s, which
--- this exactly absorbs: small overshoot gets clamped forever and never escalates, which is right --
--- it wins nothing (LapTracker caps progress against the same speed) and might just be our own
--- physics being slightly more generous than we modelled.
-local STRIKE_DECAY = 3
+-- Strikes decay this fast (per second). A 10% overspeed adds ~0.1 per packet, and the upload is the
+-- 60Hz sim rate (see POSE_RATE_HZ below), so it accrues ~6/s -- this absorbs it exactly. It was 3 while
+-- the comment here still assumed a 30Hz upload, which quietly meant a steady 10% desync accrued 3/s net
+-- and flagged an honest player in ~40s. Small overshoot should get clamped forever and never escalate:
+-- it wins nothing (LapTracker caps progress against the same speed) and is usually our own physics
+-- being slightly more generous than we modelled.
+local STRIKE_DECAY = 6
 -- One packet's strike is (overage / allowance), so a teleport maxes it out and a nudge barely counts.
 local STRIKE_PER_PACKET_MAX = 4
-local STRIKE_LIMIT = 25
+local STRIKE_LIMIT = 120
 -- How far the clamped pose may fall behind what the driver reports before we conclude OUR model is
--- wrong and take their word for it. Strikes are weighted by real travel, so a hack's step is huge and
--- it hits STRIKE_LIMIT long before this; what reaches it instead is a small steady overspeed we
--- didn't budget for, and letting THAT diverge without bound is how every other client ends up
--- watching a kart drift further behind where it actually is for the rest of the race.
-local MAX_CLAMP_DRIFT = 25
--- Snaps in one session before the player is written to ExploitFlags. More than a couple means it
--- isn't a bad connection.
-local CORRECTIONS_BEFORE_FLAG = 3
+-- wrong and take their word for it. Deliberately low: conceding is the CLIENT-FRIENDLY branch, and a
+-- player on a bad link should get their own position back rather than be dragged, so in practice this
+-- fires long before STRIKE_LIMIT and resets the strikes with it. Egregious steps are still caught --
+-- they are rejected outright by HARD_TELEPORT_STUDS, which conceding never reaches.
+local MAX_CLAMP_DRIFT = 3
+-- Snaps in one session before the player is written to ExploitFlags. High on purpose: a bad connection
+-- can earn a long run of these, and the snap has already corrected the pose either way.
+local CORRECTIONS_BEFORE_FLAG = 100
 -- Packet ceiling. The pose stream was the only remote here with no rate limit, and each packet fans
 -- out to the whole match layer -- an amplification vector as much as a cheat one.
 --

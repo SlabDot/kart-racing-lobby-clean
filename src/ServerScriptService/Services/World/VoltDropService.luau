@@ -573,7 +573,6 @@ local function collectTick()
 	pickups = live
 end
 
--- ===== API =====
 
 -- Scatter `count` pickups on EVERY live map, each worth `min`..`max` Volts. With no race running
 -- (or a map with no racing line) it falls back to a ring around `fallback`, if one was given.
@@ -659,7 +658,6 @@ function VoltDropService.scatterAt(place: string, count: number?, min: number?, 
 	return placed, table.concat(hit, ", ")
 end
 
--- ===== the global event =====
 
 local function liveAt(target: Target): number
 	local n = 0
@@ -831,7 +829,6 @@ function VoltDropService.eventStatus(): Event?
 	return if event then table.clone(event) else nil
 end
 
--- ===== THE FINALE =====
 
 local FINALE = Config.Finale
 
@@ -949,7 +946,9 @@ end
 -- laid them. Idempotent -- the match's own stop() and the arena release both come through here, and
 -- a bolt on a finished match's layer is unreachable by anyone regardless.
 function VoltDropService.sweepLayer(layer: string): number
-	if not MatchLayer.isMatch(layer) then
+	-- hasOwnWorld, not isMatch: training lays bolts of its own, and isMatch left them (and its finale
+	-- entry) unreachable for the life of the server. Never sweeps the lobby's shared "".
+	if not MatchLayer.hasOwnWorld(layer) then
 		return 0
 	end
 	finaleLive[layer] = nil

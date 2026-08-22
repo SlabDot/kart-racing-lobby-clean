@@ -104,6 +104,20 @@ function PlayerReset.onZoneChanged(player: Player, zone: string, previous: strin
 	PlayerReset.apply(player)
 	-- Match raises this for the podium. It belongs to that match and must not outlive it.
 	player:SetAttribute("AbilitiesLocked", nil)
+	-- Where they were last stood on a road, and when they were last repositioned. Both describe ONE
+	-- context: carried into the next they aim a rescue at a place the player is not, and charge a fresh
+	-- death the tail of a cooldown earned somewhere else.
+	--
+	-- Required HERE, not at the top: KartService's Spawn requires this module, so a top-level require
+	-- back is a cycle. By path rather than Import() because Import indexes by module FILE name and
+	-- KartService's is `Main`. pcall'd because this hook is the one scrub every zone change depends on
+	-- -- a throw in it used to take the ability/status clear above down with it.
+	local ok, err = pcall(function()
+		require(game:GetService("ServerScriptService").Services.KartService.Main):ForgetRecovery(player)
+	end)
+	if not ok then
+		warn(`[PlayerReset] could not clear recovery state for {player.Name}: {err}`)
+	end
 	-- Cooldowns, only where they can't be farmed. Abilities are castable in exactly two zones, and
 	-- neither hands out a free reset: training is the practice area, and a match re-primes all three
 	-- slots at GO anyway (primeRaceStart). Without this, a race you left mid-cooldown keeps every slot

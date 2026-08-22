@@ -40,6 +40,7 @@ local GiftPickerController = require(script.Parent.GiftPickerController)
 local BackpackController = require(script.Parent.BackpackController)
 local SharedUI = Controllers:WaitForChild("Shared")
 local UIAnim = require(SharedUI:WaitForChild("UIAnim"))
+local Loop = require(SharedUI:WaitForChild("Loop"))
 local MenuManager = require(SharedUI:WaitForChild("MenuManager"))
 local UI = require(SharedUI:WaitForChild("UI"))
 local Notice = require(SharedUI:WaitForChild("Notice"))
@@ -530,8 +531,8 @@ local function templateFor(tier: string?): Frame
 		return exact
 	end
 	local want = RarityConfig.rank(tier)
-	local best, bestRank: Frame?, number = nil, -math.huge
-	local floor, floorRank: Frame?, number = nil, math.huge
+	local best: Frame?, bestRank: number = nil, -math.huge
+	local floor: Frame?, floorRank: number = nil, math.huge
 	for name, frame in templates do
 		local rank = RarityConfig.rank(name)
 		if rank <= want and rank > bestRank then
@@ -1157,14 +1158,7 @@ function StockShopController:Start()
 
 	-- The header counts down to the shelf reset; only while the panel is up, so a closed shop costs
 	-- nothing per second.
-	task.spawn(function()
-		while true do
-			task.wait(1)
-			if StockShopController.IsOpen() then
-				paintTimer()
-			end
-		end
-	end)
+	Loop.every(1, paintTimer, { active = StockShopController.IsOpen })
 end
 
 return StockShopController

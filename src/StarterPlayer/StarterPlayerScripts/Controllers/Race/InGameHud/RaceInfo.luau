@@ -22,6 +22,8 @@ local HudScale = Import("HudScale")
 local LapDisplay = Import("LapDisplay")
 local DisplayName = Import("Scripts/DisplayName")
 local TeamBoard = require(script.Parent.TeamBoard)
+local Loop = Import("Loop")
+local PlayerState = Import("PlayerState")
 
 local RaceInfo = {}
 
@@ -853,19 +855,22 @@ function RaceInfo.start()
 		Network.onClient("RacePositions", onRacePositions)
 		Network.onClient("RaceOvertime", onOvertime)
 	end)
-	task.spawn(function()
-		while true do
-			task.wait(1 / 10)
-			renderClock()
-			spectateRepaint()
-			-- Speed is the one readout no broadcast carries, so it ticks here rather than on a repaint.
-			for _, slot in podium do
-				if slot.shown then
-					renderSpeed(slot)
-				end
+	-- Parked outside a race: this repaints a HUD that is not on screen, and it used to do so at 10Hz
+	-- for the whole session, lobby and training included.
+	Loop.every(1 / 10, function()
+		renderClock()
+		spectateRepaint()
+		-- Speed is the one readout no broadcast carries, so it ticks here rather than on a repaint.
+		for _, slot in podium do
+			if slot.shown then
+				renderSpeed(slot)
 			end
 		end
-	end)
+	end, {
+		active = function()
+			return PlayerState.isMatch() or PlayerState.get() == PlayerState.Zone.Spectate
+		end,
+	})
 end
 
 return RaceInfo

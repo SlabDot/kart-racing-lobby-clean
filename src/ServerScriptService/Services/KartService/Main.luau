@@ -264,12 +264,11 @@ local function readKillVolumes(gameLogic: Instance?): { BasePart }
 	return parts
 end
 
+local EMPTY_VOLUMES: { BasePart } = {}
+
 local function killVolumesFor(inst: any): { BasePart }
 	local layer = inst.kartModel and inst.kartModel:GetAttribute("MatchId")
-	if MatchLayer.isMatch(layer) then
-		return killVolumesByLayer[layer] or {}
-	end
-	return globalKillVolumes
+	return MatchLayer.scopedFor(layer, killVolumesByLayer, globalKillVolumes, EMPTY_VOLUMES)
 end
 
 local function inKillVolume(inst: any, pos: Vector3): boolean
@@ -289,7 +288,10 @@ end
 local function rescueYFor(inst: any): number
 	local y = workspace.FallenPartsDestroyHeight + Config.FALL_RESCUE_MARGIN_STUDS
 	local layer = inst.kartModel and inst.kartModel:GetAttribute("MatchId")
-	local mapY = (typeof(layer) == "string" and fallRescueYByLayer[layer]) or customFallRescueY
+	-- The global plane belongs to the shared map (MatchManager latches it for the server's life) and
+	-- means nothing off it. scopedFor keeps it to the lobby: a layer with its own world and no plane
+	-- registered falls back to the destroy-height baseline above, never to another map's floor.
+	local mapY = MatchLayer.scopedFor(layer, fallRescueYByLayer, customFallRescueY, nil)
 	if mapY and mapY > y then
 		y = mapY
 	end
@@ -361,7 +363,12 @@ local function nearestNodeIn(candidates: { Instance }, pos: Vector3): CFrame?
 	local best: BasePart? = nil
 	local bestDistSq = math.huge
 	for _, node in candidates do
-		if node:IsA("BasePart") then
+		-- IN THE WORLD, or it is not a place a kart can be put. CollectionService tags do not care where
+		-- an instance lives, and the map LIBRARY sits in ServerStorage fully tagged -- so the global scan
+		-- below offered every node of every map that was never loaded. That is not theoretical: a training
+		-- kart was being rescued onto Node59 of the Underwater map, 1100 studs above the lobby in empty
+		-- space, where it hung pinned while its sim free-fell away underneath it.
+		if node:IsA("BasePart") and node:IsDescendantOf(workspace) then
 			local dx = node.Position.X - pos.X
 			local dz = node.Position.Z - pos.Z
 			local distSq = dx * dx + dz * dz
@@ -382,11 +389,12 @@ end
 local function nearestTrackNode(player: Player, pos: Vector3): CFrame?
 	local inst = karts[player]
 	local layer = inst and inst.kartModel and inst.kartModel:GetAttribute("MatchId")
-	-- isMatch, not `~= ""`: only a MATCH has its own road nodes. Training carries a layer id now, and
-	-- treating it as one would look up a folder that does not exist and hand back nil -- i.e. no rescue
-	-- node for anyone who drove off the training ground.
-	if MatchLayer.isMatch(layer) then
-		local folder = roadNodesByLayer[layer]
+	-- hasOwnWorld, not isMatch: this is a DATA question. Under isMatch, training fell to the global scan
+	-- below -- every RoadNode tagged anywhere, which includes the whole map LIBRARY in ServerStorage, and
+	-- is how a training kart was rescued onto Node59 of a map that was never loaded. A layer with its own
+	-- world and no nodes registered correctly resolves to nil, and the caller falls back to last-grounded.
+	if MatchLayer.hasOwnWorld(layer) then
+		local folder = roadNodesByLayer[layer :: string]
 		return if folder then nearestNodeIn(folder:GetChildren(), pos) else nil
 	end
 	return nearestNodeIn(CollectionService:GetTagged(ROAD_NODE_TAG), pos)
@@ -399,12 +407,55 @@ end
 -- (`fallbackPos`). Otherwise a player can ramp-fling forward, fall, and respawn at a node further along
 -- the lap — skipping track. The grounded sample is the last place they were legitimately on the road
 -- before takeoff; `fallbackPos` is only used until the first grounded sample exists.
-local function respawnNearestTrack(player: Player, fallbackPos: Vector3)
+-- `why` names what decided they needed rescuing (the fall plane, a kill volume, the off-track guard).
+-- Every branch below says where they ended up: a rescue that lands somewhere wrong is invisible
+-- otherwise, which is exactly how karts were being put on a road node inside an unloaded map.
+-- Drowning is ordinary gameplay on a water map rather than a fault, so it is not worth a line per
+-- lap per player. A rescue that could place them nowhere still speaks whatever caused it.
+local QUIET_REASONS = { drowned = true }
+
+local function rescueLog(player: Player, why: string?, from: Vector3, to: Vector3?, how: string, failed: boolean?)
+	if not failed and QUIET_REASONS[why or ""] then
+		return
+	end
+	warn(string.format("[KartService] rescued %s (%s) from (%.0f, %.0f, %.0f) -> %s [%s]",
+		player.Name, why or "unknown", from.X, from.Y, from.Z,
+		if to then string.format("(%.0f, %.0f, %.0f)", to.X, to.Y, to.Z) else "no placement", how))
+end
+
+local function respawnNearestTrack(player: Player, fallbackPos: Vector3, why: string?)
+	-- TRAINING HAS NO RACING LINE, so "nearest road node" is meaningless there -- the nearest one is
+	-- always some race map's, which is how a training kart ended up on the Underwater map's Node59.
+	-- Their own area is the answer, and if that cannot be done they belong in the lobby rather than
+	-- wherever the fallbacks below happen to land.
+	if player:GetAttribute(Zones.TRAINING_ATTR) == true then
+		-- Both halves matter: pcall's first value only says it did not throw, and respawnInPlace returns
+		-- false when it found nowhere to put them. Lazy Import -- TrainingService requires this module.
+		local ok, placed = pcall(function()
+			return Import("TrainingService").respawnInPlace(player)
+		end)
+		if ok and placed then
+			rescueLog(player, why, fallbackPos, nil, "rebuilt in the training area")
+			return
+		end
+		warn(string.format("[KartService] %s could not be recovered inside training (%s); returning them to the lobby",
+			player.Name, why or "unknown"))
+		pcall(function()
+			Import("TrainingService").leaveTraining(player)
+		end)
+		return
+	end
 	local grounded = lastRoadCFrame[player]
 	local searchPos = if grounded then grounded.Position else fallbackPos
 	local node = nearestTrackNode(player, searchPos)
-	if node and respawnAt(player, node) then return end
-	if respawnOnRoad(player) then return end
+	if node and respawnAt(player, node) then
+		rescueLog(player, why, fallbackPos, node.Position, "nearest road node")
+		return
+	end
+	if respawnOnRoad(player) then
+		rescueLog(player, why, fallbackPos, if grounded then grounded.Position else nil, "last grounded pose")
+		return
+	end
 	-- The kart's own spawn point (its grid slot) before a full respawn: respawnKart resolves a LOBBY
 	-- pad, and a match place has none, so mid-race it lands the player at world origin — under the map,
 	-- which just falls again. Losing track position beats an unrecoverable fall loop.
@@ -412,19 +463,26 @@ local function respawnNearestTrack(player: Player, fallbackPos: Vector3)
 	local origin = inst and inst.poseOrigin
 	if typeof(origin) == "Vector3" and origin.Y > rescueYFor(inst) then
 		if respawnAt(player, CFrame.new(origin) * CFrame.fromOrientation(0, inst.state.yaw or 0, 0)) then
+			rescueLog(player, why, fallbackPos, origin, "their own spawn point")
 			return
 		end
 	end
+	rescueLog(player, why, fallbackPos, nil, "full respawn -- every placement above failed", true)
 	lifecycle.respawnKart(player)
 end
 
 -- Put a kart back on the track. Same recovery the fall watchdog and the drown sequence use, so it
 -- inherits the anchor-to-last-grounded rule above: a player can never gain track position from it.
--- Used by LapTracker's off-track guard (docs/anticheat.md).
-function KartService:RecoverToTrack(player: Player): boolean
+--
+-- `why` is the CALLER's, and naming it is not optional dressing: two callers mean opposite things by
+-- this function -- LapTracker's off-track guard (docs/anticheat.md), which fires 1000+ studs off the
+-- course, and the tutorial's stall watchdog, which fires on someone wedged against a wall beside it.
+-- Baked in as "off-track guard" for both, the log read as the guard hauling people 8 studs across a
+-- road it had no quarrel with, and the guard's own (already fixed) false-positive bug looked live again.
+function KartService:RecoverToTrack(player: Player, why: string?): boolean
 	local inst = karts[player]
 	if not inst then return false end
-	respawnNearestTrack(player, (inst.state and inst.state.position) or Vector3.zero)
+	respawnNearestTrack(player, (inst.state and inst.state.position) or Vector3.zero, why or "off-track guard")
 	return true
 end
 
@@ -444,6 +502,17 @@ end
 
 function KartService:StampRecovery(player: Player)
 	lastRecoveryAt[player] = os.clock()
+end
+
+--- Forget where this player was last recovered from. Both of these describe a place in ONE context and
+--- mean nothing in the next: a lobby pose is not a rescue point for a race, and a training arena's is
+--- ~1900 studs from the lobby and ~100k from any grid. Held only per player until now, they survived
+--- every transition -- see the workaround comment in Match.promoteGunner, which orders spawnFloors ahead
+--- of GetLastRoadCFrame precisely because this one lies. Called from the zone chokepoint
+--- (PlayerReset.onZoneChanged), which fires on exactly the transitions that invalidate them.
+function KartService:ForgetRecovery(player: Player)
+	lastRoadCFrame[player] = nil
+	lastRecoveryAt[player] = nil
 end
 
 function KartService:SetFallRescueY(y: number?)
@@ -668,16 +737,22 @@ function KartService:Start()
 		while true do
 			task.wait(FALL_CHECK_INTERVAL)
 			-- Collect first: recovery mutates `karts`, which would corrupt a live walk.
-			local fallen: { Player } = {}
+			local fallen: { [Player]: string } = {}
 			for player, inst in karts do
 				if drowning[player] then continue end
 				if inst.respawnGuardUntil and os.clock() < inst.respawnGuardUntil then continue end
 				local pos = inst.state and inst.state.position
-				if pos and (pos.Y < rescueYFor(inst) or inKillVolume(inst, pos)) then
-					table.insert(fallen, player)
+				if pos then
+					-- Which of the two it was, carried through to the rescue warning: "below the fall
+					-- plane at Y=168" is the line that would have named the training bug on day one.
+					if pos.Y < rescueYFor(inst) then
+						fallen[player] = string.format("below the fall plane (y %.0f < %.0f)", pos.Y, rescueYFor(inst))
+					elseif inKillVolume(inst, pos) then
+						fallen[player] = "inside a kill volume"
+					end
 				end
 			end
-			for _, player in fallen do
+			for player, why in fallen do
 				local character = player.Character
 				local hum: Humanoid? = if character then character:FindFirstChildOfClass("Humanoid") else nil
 				if character and hum and hum.Health > 0 then
@@ -685,7 +760,7 @@ function KartService:Start()
 					-- pose, else a full respawn).
 					local inst = karts[player]
 					local pos = inst and inst.state and inst.state.position
-					respawnNearestTrack(player, pos or Vector3.zero)
+					respawnNearestTrack(player, pos or Vector3.zero, why)
 				else
 					-- Character already void-destroyed: drop the orphaned kart, then reload.
 					lifecycle.destroyKart(player)
@@ -714,7 +789,7 @@ function KartService:Start()
 	-- the weld actively removed, so drop the kart and reload them into a fresh one on the track via
 	-- the CharacterAdded path the match already runs for mid-race deaths. See docs/anticheat.md.
 	local SEAT_CHECK_INTERVAL = 0.5
-	local SEAT_STRIKES = 3
+	local SEAT_STRIKES = 40
 	local seatStrikes: { [Player]: number } = {}
 	task.spawn(function()
 		while true do
@@ -782,7 +857,7 @@ function KartService:Start()
 			local live = karts[player]
 			if not live then return end
 			if live.kartModel then live.kartModel:SetAttribute("Drowning", nil) end
-			respawnNearestTrack(player, dropPos)
+			respawnNearestTrack(player, dropPos, "drowned")
 		end)
 	end
 

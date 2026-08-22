@@ -87,6 +87,7 @@ return {
 		GiftModeOff = "{who} left, gift mode is off",
 		OwnsEverything = "{who} owns every ability",
 		DuelBusy = "{who} can't 1v1 right now",
+		DuelBlocked = "{who} has 1v1s turned off",
 		AbilityReady = "{name} is ready in {time}s",
 		AbilityNotReady = "{name} isn't ready yet",
 	},

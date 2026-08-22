@@ -239,9 +239,14 @@ function Storefront.Start(analytics: any)
 			return
 		end
 		local productId = CatalogKinds.productId(kind, id)
-		local ok, err = if productId
-			then products.PromptById(player, productId)
-			else products.Prompt(player, CatalogKinds.productName(kind, id))
+		-- Statement, not an if-EXPRESSION: that yields one value, so `err` was always nil and a failed
+		-- prompt warned literally "nil".
+		local ok, err
+		if productId then
+			ok, err = products.PromptById(player, productId)
+		else
+			ok, err = products.Prompt(player, CatalogKinds.productName(kind, id))
+		end
 		if not ok then
 			Network:FireClient("ShopPaymentFinished", player, false)
 			warn(`[Storefront] {err}`)

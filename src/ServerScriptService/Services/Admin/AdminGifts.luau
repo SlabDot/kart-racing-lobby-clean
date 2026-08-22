@@ -301,7 +301,14 @@ function AdminGifts.request(payload: any, uids: { number }): (string, boolean?)
 			hits += 1
 			reason = string.format("%d/%d taken", removed, total)
 		else
-			local ok, why = if take then AdminGifts.take(p, kind, id, qty) else AdminGifts.give(p, kind, id, qty)
+			-- Statement, not an if-EXPRESSION: that yields exactly one value, so `why` was always nil and
+			-- every one of these paths reported an empty reason.
+			local ok, why
+			if take then
+				ok, why = AdminGifts.take(p, kind, id, qty)
+			else
+				ok, why = AdminGifts.give(p, kind, id, qty)
+			end
 			if ok then
 				hits += 1
 				reason = why

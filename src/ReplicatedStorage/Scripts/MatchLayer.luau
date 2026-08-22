@@ -44,6 +44,40 @@ end
 function MatchLayer.isFreeRoam(layer: string?): boolean
 	return not MatchLayer.isMatch(layer)
 end
+
+-- Does this layer own its own WORLD -- its own floor, racing line, hazards, rescue plane? A match does
+-- (its arena); so does TRAINING, which is a separate area ~1900 studs away with its own ground. Only
+-- the lobby ("") shares the server-wide / shared-map data.
+--
+-- THIS IS A DIFFERENT QUESTION FROM isMatch(), and confusing the two is the most productive bug source
+-- in this codebase. The shape that keeps shipping is:
+--
+--     if isMatch(layer) then <this layer's data> else <the GLOBAL data> end
+--
+-- which reads correctly and quietly hands TRAINING the shared map's data, because training is not a
+-- match. It has now done so three separate times: the fall plane (a training kart sitting at Y 73 read
+-- as fallen against the loaded map's floor at Y 168, and was "rescued" four times a second), the kill
+-- volumes, and the road nodes (rescued onto a node belonging to a map still sitting in ServerStorage).
+--
+-- So: ask isMatch() for a RULES question ("are they racing?"), ask this for a DATA question ("whose
+-- world am I looking this up in?"), and prefer scopedFor() over writing the branch by hand.
+function MatchLayer.hasOwnWorld(layer: string?): boolean
+	return typeof(layer) == "string" and layer ~= ""
+end
+
+-- The layer-scoped value for `layer`, falling back to `shared` ONLY where sharing is correct: the
+-- lobby. A layer that owns its world but has registered nothing gets `empty` -- never `shared` --
+-- because "training has no road nodes" has to answer "none", not "the race map's".
+function MatchLayer.scopedFor<T>(layer: string?, byLayer: { [string]: T }, shared: T, empty: T): T
+	if not MatchLayer.hasOwnWorld(layer) then
+		return shared
+	end
+	local own = byLayer[layer :: string]
+	if own ~= nil then
+		return own
+	end
+	return empty
+end
 -- UserId of the racer a spectator's camera is on (0 = none). Cycling targets stays inside one
 -- layer, so VIEW_ATTR alone can't tell MatchStreaming where to point ReplicationFocus.
 MatchLayer.VIEW_KART_ATTR = "ViewKartOwner"
@@ -59,6 +93,13 @@ end
 
 function MatchLayer.viewLayer(player: Player): string
 	return attr(player, MatchLayer.VIEW_ATTR)
+end
+
+-- The layer a player PERCEIVES the world through: racing wins over spectating, because a racer carries
+-- VIEW_ATTR too and must not be treated as watching themselves.
+function MatchLayer.perceivedLayer(player: Player): string
+	local own = attr(player, MatchLayer.KART_ATTR)
+	return if own ~= "" then own else attr(player, MatchLayer.VIEW_ATTR)
 end
 
 -- The racer a LOBBY spectator's camera is on, or nil if we're not spectating. Same test ZoneService
@@ -122,12 +163,13 @@ function MatchLayer.arenaFor(layer: string): Instance?
 	return nil
 end
 
--- Can a kart on `kartLayer` be perceived/touched by a viewer on `viewLayer`?
--- Separated ONLY when both are non-empty and differ.
-function MatchLayer.shares(kartLayer: string, viewLayer: string): boolean
-	if kartLayer == "" or viewLayer == "" then
-		return true
-	end
+-- THE perception predicate: can a viewer on `viewLayer` see a kart on `kartLayer`? Exact equality,
+-- because every layer that owns a world owns its own copy of everyone in it.
+--
+-- This used to be `kartLayer == "" or viewLayer == "" or equal`, which read as "free roam is visible to
+-- everyone" and so declared the lobby and TRAINING mutually visible — the isMatch/hasOwnWorld confusion
+-- again, one layer up. Pair with perceivedLayer(); do not hand-roll either.
+function MatchLayer.perceives(kartLayer: string, viewLayer: string): boolean
 	return kartLayer == viewLayer
 end
 

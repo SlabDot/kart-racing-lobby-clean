@@ -39,9 +39,11 @@ KartTuning.MobileDefaults = {
 	-- 0.15) without ever taking the corner off the player. Full is on the dropdown for anyone who
 	-- wants the kart held on the road outright.
 	assist = if assisted then "strong" else "off",
-	-- Touch has no drift for now -- it is being redesigned for a thumb, and a control that half works is
-	-- worse on the track than one that is not there. Console keeps its: real button, real stick.
-	drift = if InputMode.isTouchDevice() then "off" else "normal",
+	-- TAME on touch, not Normal: the 74-degree slip angle that gives the drift its character on a
+	-- keyboard is unreadable through a thumb (see MobileAssist's TAME table, which halves the slide and
+	-- slows the re-grip). The button itself is the same one -- this only decides how the slide behaves.
+	-- Console keeps the live drift: real button, real stick.
+	drift = if InputMode.isTouchDevice() then "tame" else "normal",
 }
 
 -- The netcode collapsed to ONE estimator + ONE policy constant (see RemoteKartNet), so the tab
@@ -140,6 +142,31 @@ KartTuning.ROWS = {
 	-- every world emitter at once so a frame-rate problem is either obviously theirs or obviously
 	-- not. PerfMode is the shippable version of this answer.
 	{ kind = "toggle", inst = "VfxOff", pref = "VfxOff", default = false },
+
+	-- MOTION LADDERS, read by Shared/MotionTuning. Ladders rather than toggles because "the lobby runs
+	-- at 30" is three questions -- gradients, props, showcase karts -- and each rung answers one of
+	-- them without the others moving. Every rung includes the ones above it.
+	{ kind = "dropdown", inst = "UiMotion", pref = "UiMotion", default = "all", options = {
+		{ label = "All (default)", value = "all" },
+		{ label = "No gradients", value = "nogradient" },
+		{ label = "Off - still UI", value = "off" },
+	} },
+	{ kind = "dropdown", inst = "LobbyMotion", pref = "LobbyMotion", default = "all", options = {
+		{ label = "All (default)", value = "all" },
+		{ label = "No kart stands", value = "nostands" },
+		{ label = "+ no spotlights", value = "nolamps" },
+		{ label = "+ no prize wheels", value = "nowheels" },
+		{ label = "Off - + no NPC look", value = "off" },
+	} },
+	-- The four karts driving the lobby track: an animated rig each, plus a wheel trail each. "Hidden"
+	-- takes them out of the local scene entirely, which is the only way to price the meshes themselves
+	-- rather than what is animating them.
+	{ kind = "dropdown", inst = "LobbyKarts", pref = "LobbyKarts", default = "all", options = {
+		{ label = "All (default)", value = "all" },
+		{ label = "No wheel trails", value = "notrails" },
+		{ label = "+ no animation", value = "still" },
+		{ label = "Hidden - + no karts", value = "hidden" },
+	} },
 
 	-- NOT a netcode knob -- it rides here because this tab is the one thing in Settings already gated
 	-- on staff, and one overlay does not earn an authored tab of its own. Read by

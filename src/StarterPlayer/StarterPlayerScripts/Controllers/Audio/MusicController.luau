@@ -4,6 +4,8 @@
 	Client music manager. Listens to the RoundPhase broadcast and keeps the track
 	set mapped in Config.MusicConfig playing for the current phase: same set
 	across a transition keeps the song going, a different set volume-crossfades.
+	A race set only plays while the player is IN the race (zone Match or Spectate); leaving one
+	falls back to the lobby set whether or not a closing phase ever arrives.
 	Tracks resolve from Shared.SoundLibrary by name (SoundKit) or from raw
 	"rbxassetid://" entries; an unresolvable set just stays silent (music is an
 	upgrade, never a dependency). All Sounds route through one SoundService
@@ -28,6 +30,7 @@ local Config = ReplicatedStorage.Config
 
 local Network = require(Shared.Network)
 local SoundKit = require(Shared.SoundKit)
+local PlayerState = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("PlayerState"))
 local Enums = require(Shared.Enums)
 local MusicConfig = require(Config.MusicConfig)
 local Log = require(ReplicatedStorage.Scripts.Log)
@@ -170,13 +173,41 @@ local function pickOrder(tracks: { any }): { number }
 	return order
 end
 
+-- On their way out. A crossfade is the ONE moment two tracks may be audible, so a second switch inside
+-- CrossfadeTime cuts the first one dead instead of stacking a third voice.
+local fading: { [Sound]: true } = {}
+
+local function drop(sound: Sound)
+	fading[sound] = nil
+	sound:Stop()
+	sound:Destroy()
+end
+
 local function fadeOutAndStop(sound: Sound)
+	for other in fading do
+		drop(other)
+	end
+	fading[sound] = true
 	local tween = TweenService:Create(sound, fadeInfo(), { Volume = 0 })
 	tween.Completed:Once(function()
-		sound:Stop()
-		sound:Destroy()
+		if fading[sound] then
+			drop(sound)
+		end
 	end)
 	tween:Play()
+end
+
+-- ONE VOICE. `currentSound` plus whatever is mid-crossfade is the whole of the music we own; any other
+-- Sound on the group is an orphan -- a switch interrupted mid-fade, a track from a client reloaded in
+-- Studio -- and every race set is natively Looped, so it would play under the new one for the rest of
+-- the session with nothing left holding a reference to stop it.
+local function stopOrphans()
+	for _, inst in SoundService:GetChildren() do
+		if inst:IsA("Sound") and inst ~= currentSound and not fading[inst] and inst.SoundGroup == musicGroup then
+			inst:Stop()
+			inst:Destroy()
+		end
+	end
 end
 
 local playTrack -- forward decl: playTrack and the Ended advance recurse
@@ -196,6 +227,7 @@ playTrack = function(setName: string)
 	-- that hole reliably fell in the final stretch. Multi-track sets still advance on Ended, which is
 	-- what makes them shuffle -- and what lets a staged sibling join once its window opens.
 	local loopSingle = #tracks == 1
+	stopOrphans()
 	for _, tryIdx in pickOrder(tracks) do
 		local sound = resolveTrack(entryName(tracks[tryIdx]))
 		if sound then
@@ -281,6 +313,8 @@ function switchToSet(setName: string?)
 	end
 	if setName then
 		playTrack(setName)
+	else
+		stopOrphans()
 	end
 end
 
@@ -317,15 +351,44 @@ local function sameTracks(a: string?, b: string?): boolean
 	return true
 end
 
+-- THE PHASE STREAM HAS NO PACKET FOR LEAVING. Teardown's Intermission reaches the roster only, and a
+-- spectator is never on it -- they are handed PostRace/RaceOvertime and then nothing -- so a race set
+-- (single-track, natively looped) played over the lobby for the rest of the session. The zone is the
+-- truth the phase can miss, same authority LightingController uses to drop the arena look.
+local phaseSet: string? = nil
+local hasPhase = false
+
+local function inRace(): boolean
+	local zone = PlayerState.get()
+	return zone == PlayerState.Zone.Match or zone == PlayerState.Zone.Spectate
+end
+
+local function applyPhaseSet()
+	switchToSet(if inRace() and hasPhase then phaseSet else MusicConfig.PhaseSets.Intermission)
+end
+
 local function enterFinale()
-	if finale then
+	if finale or not inRace() then
 		return
 	end
 	finale = true
 	local set = MusicConfig.FinaleSet
 	if set and MusicConfig.Sets[set] and not sameTracks(currentSetName, set) then
+		phaseSet = set -- so a re-apply doesn't restart the race track over the finale
 		switchToSet(set)
 	end
+	applyGroupVolume(true)
+end
+
+-- Leaving the race (win screen, stopping spectate, teardown clearing the watcher) drops the phase
+-- with it: a set the stream never closes must not survive into the next zone.
+local function onZoneChanged()
+	if not inRace() then
+		finaleToken += 1
+		finale = false
+		phaseSet, hasPhase = nil, false
+	end
+	applyPhaseSet()
 	applyGroupVolume(true)
 end
 
@@ -337,7 +400,8 @@ local function onRoundPhase(payload: any)
 	finaleToken += 1
 	local token = finaleToken
 	finale = false
-	switchToSet(setForPhase(phase, payload.data))
+	phaseSet, hasPhase = setForPhase(phase, payload.data), true
+	applyPhaseSet()
 	applyGroupVolume(true)
 
 	local duration = tonumber(payload.duration)
@@ -392,15 +456,17 @@ function MusicController:Init()
 		musicGroup.Name = "Music"
 		musicGroup.Parent = SoundService
 	end
+	stopOrphans() -- the group can outlive us (a reloaded client script rejoins the one already there)
 	applyGroupVolume()
 end
 
 function MusicController:Start()
 	Network.onClient("RoundPhase", onRoundPhase)
 	Network.onClient("RaceOvertime", onOvertime)
+	PlayerState.Changed:Connect(onZoneChanged)
 	-- Before the first phase broadcast lands (fresh join mid-intermission),
 	-- default to the lobby mood instead of silence.
-	switchToSet(MusicConfig.PhaseSets.Intermission)
+	applyPhaseSet()
 
 	-- Held until the boot loading screen has gone. Spawned, never blocking: Start runs on the loader's
 	-- chain, and waiting here would stall every controller after this one.

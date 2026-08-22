@@ -7,6 +7,7 @@
 	matching AbilityConfigs.Apply runs against the predicted KartState.
 ]]
 
+local Players = game:GetService("Players")
 local UserInputService = game:GetService("UserInputService")
 local RunService = game:GetService("RunService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -20,6 +21,9 @@ local KeybindConfig = Import("Config/KeybindConfig")
 local NoticeConfig = Import("Config/NoticeConfig")
 local InputGather = Import("InputGather")
 local SlotState = require(script.Parent:WaitForChild("AbilitySlotState"))
+local AbilityPredict = require(script.Parent:WaitForChild("AbilityPredict"))
+local CastGate = Import("Scripts/Abilities/Util/CastGate")
+local MatchScene = Import("Scripts/MatchScene")
 local RemoteKartView = Import("RemoteKartView")
 local Notice = Import("Notice")
 local IconConfig = Import("Config/IconConfig")
@@ -43,6 +47,12 @@ local ROUTINE_DROP: { [string]: boolean } = {
 	["menu-open"] = true,
 	["ui-locked"] = true,
 	["empty-slot"] = true,
+	-- CastGate's verdicts. Cruising the lobby on a bound key is ordinary play, and the veiled card
+	-- already says so; these only used to reach the log because the server had to answer them.
+	["not-racing"] = true,
+	["parked"] = true,
+	["race-over"] = true,
+	["in-garage"] = true,
 }
 local function logDrop(reason: string, detail: string?)
 	if ROUTINE_DROP[reason] and not RunService:IsStudio() then
@@ -107,7 +117,22 @@ end
 
 local AbilityClient = {}
 
+local localPlayer = Players.LocalPlayer
+
 export type Handle = { detach: () -> () }
+
+-- A one-shot cosmetic anim an Apply staged, handed to the server so spectators replay it. Cleared
+-- so it fires exactly once.
+local function relayPendingAnim(state: any)
+	local pending = state.pendingAnim
+	state.pendingAnim = nil
+	if not pending then return end
+	local relay = ReplicatedStorage:FindFirstChild("Events")
+	relay = relay and relay:FindFirstChild("KartAnimRelay")
+	if relay and relay:IsA("RemoteEvent") then
+		relay:FireServer(pending)
+	end
+end
 
 local function getRemote(name: string): RemoteEvent?
 	local folder = ReplicatedStorage:FindFirstChild("Events")
@@ -164,6 +189,17 @@ function AbilityClient.attach(state: Types.KartState): Handle
 			warn(string.format("[AbilityClient] unknown abilityId %q in catalog", equipped))
 			return
 		end
+		local blocked = CastGate.blocked(localPlayer, MatchScene.findByOwner(localPlayer.UserId))
+		if blocked then
+			-- The server would answer this press with the same word a round trip later; say it here so
+			-- the card squashes on the frame the key went down.
+			logDrop(blocked, equipped)
+			local hudOk, hud = pcall(Import, "AbilitySlots")
+			if hudOk and hud then
+				hud.deny(equipped, nil)
+			end
+			return
+		end
 		if os.clock() < (cdEndsAt[equipped] or 0) then
 			-- still cooling down locally; drop the press instead of flooding the server
 			local remain = cdEndsAt[equipped] - os.clock()
@@ -179,7 +215,17 @@ function AbilityClient.attach(state: Types.KartState): Handle
 		end
 		local act = captureAct(state)
 		lastActByAbility[equipped] = act
-		req:FireServer(equipped, act)
+		local cfg = AbilityConfigs.get(equipped)
+		local predicted = AbilityPredict.eligible(cfg)
+		local castId = AbilityPredict.begin(equipped, predicted)
+		if predicted then
+			-- Booked from the catalog so a mashed key is dropped here; the server's number replaces it
+			-- when the verdict lands, and only ever downward under an admin cooldown scale.
+			cdEndsAt[equipped] = os.clock() + AbilityPredict.localCooldown(cfg)
+			AbilityPredict.playSelf(equipped, act, state)
+			relayPendingAnim(state)
+		end
+		req:FireServer(equipped, act, castId)
 	end
 
 	-- `gameProcessed` is the right test for a KEYBOARD press: it means the player is typing, and a cast
@@ -206,8 +252,16 @@ function AbilityClient.attach(state: Types.KartState): Handle
 
 	local result = getRemote("AbilityActivateResult")
 	if result then
-		table.insert(conns, result.OnClientEvent:Connect(function(success, abilityId, reason, cdRemaining)
+		table.insert(conns, result.OnClientEvent:Connect(function(success, abilityId, reason, cdRemaining, castId)
+			local wasPredicted = AbilityPredict.wasPredicted(castId)
+			AbilityPredict.resolve(castId)
 			if not success then
+				-- A predicted cast the server threw out. Nothing to unwind — its VFX is already playing
+				-- and its cooldown was never real — but the slot has to go ready again or the press is
+				-- punished for the server's refusal.
+				if wasPredicted and type(abilityId) == "string" then
+					cdEndsAt[abilityId] = nil
+				end
 				local why = if type(reason) == "string" then reason else "unknown"
 				local told = BLOCKED_REASON[why]
 				if told then
@@ -227,6 +281,9 @@ function AbilityClient.attach(state: Types.KartState): Handle
 			end
 			-- Start the local cooldown gate from the server's actual remaining time.
 			cdEndsAt[abilityId] = os.clock() + (tonumber(cdRemaining) or cfg.Cooldown)
+			if wasPredicted then
+				return
+			end
 			if cfg.Apply then
 				-- pcall so one bad Apply doesn't strand the listener.
 				local act = lastActByAbility[abilityId] or NEUTRAL_ACT
@@ -234,14 +291,7 @@ function AbilityClient.attach(state: Types.KartState): Handle
 				if not ok then
 					warn(string.format("[AbilityClient] Apply for %s errored: %s", abilityId, tostring(err)))
 				end
-				-- Relay any one-shot cosmetic anim the ability staged so spectators
-				-- replay it. Cleared so it fires exactly once.
-				local pending = state.pendingAnim
-				state.pendingAnim = nil
-				if pending then
-					local relay = getRemote("KartAnimRelay")
-					if relay then relay:FireServer(pending) end
-				end
+				relayPendingAnim(state)
 			end
 		end))
 	else
@@ -281,12 +331,7 @@ function AbilityClient.attach(state: Types.KartState): Handle
 			warn(string.format("[AbilityClient] forced Apply for %s errored: %s", abilityId, tostring(err)))
 			return
 		end
-		local pending = state.pendingAnim
-		state.pendingAnim = nil
-		if pending then
-			local relay = getRemote("KartAnimRelay")
-			if relay then relay:FireServer(pending) end
-		end
+		relayPendingAnim(state)
 	end
 
 	local forceApply = getRemote("AbilityForceApply")

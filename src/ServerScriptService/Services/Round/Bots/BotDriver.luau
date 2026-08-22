@@ -99,6 +99,12 @@ local REST_AFTER_TICKS = 45
 local REST_KEEPALIVE = 30
 -- The neutral input every parked dummy steps on (see stepBot).
 local DUMMY_INPUT = { tick = 0, steer = 0, throttle = false, brake = false, drift = false, slow = false }
+-- A shove has to stay a shove. Tick eases velDirAngle back onto the kart's yaw every step, and a
+-- locked dummy never steers -- so without holding the hit direction, a ram from any angle turns into
+-- travel along the dummy's own nose, and with no brake in DUMMY_INPUT it coasts off across the
+-- training area looking like it drove away by itself.
+local DUMMY_SHOVE_TAU = 0.4 -- seconds; ~15 studs of slide from a full-speed ram, then it settles
+local DUMMY_STOP_SPEED = 2 -- studs/sec under which a shoved dummy is simply parked
 
 type Bot = {
 	inst: any,
@@ -157,6 +163,7 @@ type Bot = {
 	lastRoadCF: CFrame?,
 	fellOnce: boolean?, -- has the fall recovery already been logged for this bot
 	home: CFrame?, -- set for permanently-parked training dummies; resetDummy snaps back to it
+	pushAngle: number?, -- direction a dummy was last shoved in, held until it settles (see stepBot)
 	lastBcastPos: Vector3?, -- dummies only: last streamed pose, to stream just while moving
 	lastBcastYaw: number?,
 	ghostWp: number?, -- ghost tier: index of the waypoint currently driven toward
@@ -673,8 +680,10 @@ local function ghostLayerSet(): { [string]: boolean }?
 	for _, b in bots do
 		local layer = b.layer
 		if set[layer] == nil then
-			if b.home or not MatchLayer.isMatch(layer) then
-				set[layer] = false -- dummies sleep on their own; free-roam is always perceivable
+			-- hasOwnWorld, not isMatch: training has its own recipient list, so its bots can ghost when
+			-- nobody is in there. Only the lobby's shared "" is always perceivable.
+			if b.home or not MatchLayer.hasOwnWorld(layer) then
+				set[layer] = false
 			else
 				local rec = PoseRelevance.recipients(layer)
 				set[layer] = rec ~= nil and #rec == 0
@@ -827,6 +836,31 @@ local function stepBot(b: Bot)
 	-- ~50 attribute reads per bot per tick.
 	if b.effectCount > 0 then
 		Effects.apply(state, inst.kartModel, inst.stats)
+	end
+
+	-- A parked dummy only ever moves because something is moving it: an ability (its whole reason to
+	-- exist -- left alone here, that motion is the effect's) or a ram. Anything else it must bleed off
+	-- on the line it started along, because Tick eases velDirAngle onto the kart's yaw every step and
+	-- a locked dummy never steers: whatever nudges it, the motion turns into travel straight down its
+	-- own nose, and with no brake in DUMMY_INPUT it drives off across the training area by itself.
+	if b.home then
+		if b.effectCount > 0 then
+			b.pushAngle = nil
+		elseif math.abs(state.velocity) <= DUMMY_STOP_SPEED then
+			state.velocity = 0
+			b.pushAngle = nil
+		else
+			if b.pushAngle == nil then
+				-- Motion with no ram behind it (pushDummy stamps the line) and no effect stamped. Bled
+				-- off like a shove either way; logged once per dummy because the CAUSE is still open --
+				-- it is the "the dummies came alive" report, and this is where it would show itself.
+				b.pushAngle = state.velDirAngle
+				Log.printf("[BotDriver] dummy %d started moving unbidden (v=%.1f) -- damped",
+					b.ownerId, state.velocity)
+			end
+			state.velDirAngle = b.pushAngle
+			state.velocity *= math.exp(-(inst.stats.FixedDt or (1 / 60)) / DUMMY_SHOVE_TAU)
+		end
 	end
 
 	-- Grounded sample for the fall recovery. Every quarter second: it only has to be a place the bot
@@ -1274,7 +1308,7 @@ function BotDriver.pace(layer: string, standings: { BotGovernor.Standing })
 			continue -- not on the board yet (a bot that just spawned); leave it on its own tier
 		end
 		local isAlly = refTeam ~= nil and refTeam ~= "FFA" and b.teamId == refTeam
-		local target = BotGovernor.targetGap(profile, isAlly, b.gapJitter)
+		local target = BotGovernor.targetGap(profile, isAlly, b.gapJitter, b.ownerId)
 		local want = BotGovernor.targetForm(profile, laps - reference, target)
 		mind.form = BotGovernor.approach(mind.form, want, profile, dt)
 		b.governed = true
@@ -1570,6 +1604,7 @@ function BotDriver.resetDummy(ownerId: number)
 			st.boostTimer = 0
 			st.boostMagnitude = 0
 			st.onGround = false
+			b.pushAngle = nil
 			Effects.clear(b.inst.kartModel) -- every kind + its onClear (e.g. NoCollide group restore)
 			b.inst.kartModel:SetAttribute("ShieldActive", nil)
 			return
@@ -1588,7 +1623,9 @@ function BotDriver.pushDummy(ownerId: number, dir: Vector3, speed: number)
 			if flat.Magnitude > 1e-3 then
 				local u = flat.Unit
 				local st = b.inst.state
-				st.velDirAngle = math.atan2(u.Z, -u.X) -- sim forward = (-cos, 0, sin)
+				local angle = math.atan2(u.Z, -u.X) -- sim forward = (-cos, 0, sin)
+				st.velDirAngle = angle
+				b.pushAngle = angle
 				if (st.velocity or 0) < speed then
 					st.velocity = speed
 				end
@@ -1614,6 +1651,7 @@ function BotDriver.aimDummy(ownerId: number, dir: Vector3, speed: number)
 				st.yaw = yaw
 				st.velDirAngle = yaw
 				st.velocity = speed
+				b.pushAngle = nil -- this one turns the chassis; a held shove line would fight it
 			end
 			return
 		end

@@ -65,6 +65,7 @@ local KartFace = Import("KartFace")
 local KartFumes = Import("KartFumes")
 local TankSlam = Import("TankSlam")
 local DriftRepel = Import("DriftRepel")
+local SurfaceState = Import("SurfaceState")
 local KartHaptics = Import("KartHaptics")
 local SkateHop = Import("SkateHop")
 local RemoteContactProvider = require(script.Parent:WaitForChild("RemoteContactProvider"))
@@ -618,7 +619,6 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 	-- Expose stuckTicks so the viz can show it.
 	local function getStuckTicks() return stuckTicks end
 
-	-- ===== Cosmetics =====
 	local getInput = function() return latestInput end
 	local wheelHandle = WheelAnimator.attach(kartModel, state, getInput, stats)
 	-- Player (R15 driver) sit/steer/brake animation, run locally; replicates to peers.
@@ -641,6 +641,9 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 	local slamHandle = TankSlam.attach(kartModel, state)
 	-- Publishes the powerslide so BounceBallController can shove loose props out of the slide.
 	local driftRepelHandle = DriftRepel.attach(kartModel, state)
+	-- ...and the surface grip, so NavArrowController can say OFF THE ROAD off the same number the sim
+	-- is actually slowing the kart with.
+	local surfaceStateHandle = SurfaceState.attach(kartModel, state)
 	-- Controller rumble for driving: landings, drift tiers, boosts, wall grind, off-road, revving.
 	-- OWN kart only — the pad in your hands answers to the kart you are driving, not to a rival's.
 	local hapticsHandle = KartHaptics.attach(kartModel, state)
@@ -669,6 +672,7 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 	viewTrove:Add(function() fumesHandle.detach() end)
 	viewTrove:Add(function() slamHandle.detach() end)
 	viewTrove:Add(function() driftRepelHandle.detach() end)
+	viewTrove:Add(function() surfaceStateHandle.detach() end)
 	viewTrove:Add(function() hapticsHandle.detach() end)
 	viewTrove:Add(function() skateHopHandle.detach() end)
 	viewTrove:Add(function() revFxHandle.detach() end)
@@ -700,7 +704,6 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 	end)
 	viewTrove:Add(function() unstuckConn:Disconnect() end)
 
-	-- ===== Heartbeat: sim only =====
 	viewTrove:Connect(RunService.Heartbeat, function(dt)
 		accumulator = math.min(accumulator + dt, stats.FixedDt * MAX_SIM_TICKS_PER_HEARTBEAT)
 		while accumulator >= stats.FixedDt do
@@ -711,7 +714,6 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 		lastHeartbeatClock = os.clock()
 	end)
 
-	-- ===== Render: write pose to Body =====
 	-- Yaw-only PivotTo. ChassisTilt sets Body.PivotOffset = tilt:Inverse() AFTER this
 	-- write (Camera-1), so net Body.CFrame = yaw_only * tilt while Model:GetPivot() stays
 	-- yaw-only for KartCamera. Don't bake tilt in here — it races ChassisTilt.
@@ -853,7 +855,6 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 		end
 	end)
 
-	-- ===== Debug viz =====
 	-- Minimal wall debug viz (workspace:SetAttribute("Kart_Viz", true)). Three arrows + status:
 	--   ORANGE arrow  yaw — where kart body is facing
 	--   YELLOW arrow  velocity — where kart is actually moving

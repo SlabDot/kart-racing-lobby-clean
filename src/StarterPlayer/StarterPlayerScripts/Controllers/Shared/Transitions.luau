@@ -15,10 +15,24 @@ local Transitions = {}
 
 Transitions.Zone = Zones.Zone
 
--- Automatic post-transition leak sweep. Studio-only: it pcalls every owner's audit a second after
--- each transition, which is diagnostic work that shouldn't ride along in production.
+-- Automatic post-transition leak sweep: pcalls every owner's audit a second after each transition.
+--
+-- It was Studio-only, which meant it had never once fired on a real player. Every leak it exists to
+-- catch is a leak about a ROUTE -- training -> match -> spectate -> leave by hand -- and play-solo
+-- walks none of them, so the detector was blind exactly where the bugs are. Now: Studio, plus a
+-- sampled slice of real sessions, and forceable either way from the workspace attribute.
 -- Transitions.report() runs the same sweep on demand regardless.
-local AUDIT = RunService:IsStudio()
+local AUDIT_ATTR = "Kart_TransitionAudit"
+local AUDIT_SAMPLE = 0.05
+local sampled = math.random() < AUDIT_SAMPLE
+
+local function auditing(): boolean
+	local flag = workspace:GetAttribute(AUDIT_ATTR)
+	if typeof(flag) == "boolean" then
+		return flag
+	end
+	return RunService:IsStudio() or sampled
+end
 
 export type Owner = {
 	zones: { string }?,
@@ -71,7 +85,7 @@ function Transitions.report(): { string }
 end
 
 local function auditAfter(zone: string)
-	if not AUDIT then
+	if not auditing() then
 		return
 	end
 	-- Deferred: an exit may finish asynchronously (a fade, a tween-out), and auditing in the same

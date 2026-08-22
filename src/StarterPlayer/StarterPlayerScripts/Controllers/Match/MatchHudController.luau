@@ -17,6 +17,7 @@ local Network = require(ReplicatedStorage.Scripts.Network)
 local MatchmakingConfig = require(ReplicatedStorage.Config.MatchmakingConfig)
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local LapDisplay = Import("LapDisplay")
+local Loop = Import("Loop")
 
 local MatchHudController = {}
 
@@ -230,15 +231,14 @@ function MatchHudController:Start()
 	end)
 
 	-- Race clock: count the (server-sent) race duration down while racing.
-	task.spawn(function()
-		while true do
-			task.wait(0.25)
-			if timer.Visible and racingStartedAt then
-				local remaining = math.max(0, raceDuration - (os.clock() - racingStartedAt))
-				timer.Text = string.format("%d:%02d", math.floor(remaining / 60), math.floor(remaining % 60))
-			end
-		end
-	end)
+	Loop.every(0.25, function()
+		local remaining = math.max(0, raceDuration - (os.clock() - (racingStartedAt :: number)))
+		timer.Text = string.format("%d:%02d", math.floor(remaining / 60), math.floor(remaining % 60))
+	end, {
+		active = function()
+			return timer.Visible and racingStartedAt ~= nil
+		end,
+	})
 end
 
 return MatchHudController

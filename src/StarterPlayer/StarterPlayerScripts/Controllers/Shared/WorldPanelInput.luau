@@ -25,9 +25,6 @@ local MenuManager = require(Controllers:WaitForChild("Shared"):WaitForChild("Men
 
 local WorldPanelInput = {}
 
--- MenuManager has no change signal, so this is polled — the same way InteractionController derives
--- its own suppression. Cheap (one table scan) and only acts on an edge.
-local POLL = 0.15
 local GROUP = "panel"
 
 type Entry = { part: BasePart, reset: (() -> ())? }
@@ -85,20 +82,22 @@ local function start()
 	end
 	started = true
 	ownCharacter()
-	task.spawn(function()
-		while true do
-			task.wait(POLL)
-			local open = MenuManager.groupOpen(GROUP)
-			if open ~= suppressed then
-				suppressed = open
-				applySuppression()
-				if suppressed then
-					for _, entry in entries do
-						if entry.reset then
-							task.spawn(entry.reset)
-						end
-					end
-				end
+	-- Driven by MenuManager rather than polled. The old comment here claimed the manager had no change
+	-- signal; MenuManager.observe has always been there, so this asked "is a menu open?" every 150ms for
+	-- the whole session AND still let world panels eat input for up to that long after one opened.
+	MenuManager.observe(function()
+		local open = MenuManager.groupOpen(GROUP)
+		if open == suppressed then
+			return
+		end
+		suppressed = open
+		applySuppression()
+		if not suppressed then
+			return
+		end
+		for _, entry in entries do
+			if entry.reset then
+				task.spawn(entry.reset)
 			end
 		end
 	end)

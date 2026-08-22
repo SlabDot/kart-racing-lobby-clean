@@ -96,11 +96,9 @@ local function perceivedLayer(): string
 	return if own ~= "" then own else MatchLayer.viewLayer(lp)
 end
 
--- Same predicate LayerVisibilityController hides on, so a kart we cannot see never carries a view
--- either. Stricter than MatchLayer.shares(), which calls free roam visible to everyone.
+-- Same predicate LayerVisibilityController hides on, so a kart we cannot see never carries a view either.
 local function perceives(layer: string): boolean
-	local view = perceivedLayer()
-	return layer == view or not (MatchLayer.isMatch(layer) or MatchLayer.isMatch(view))
+	return MatchLayer.perceives(layer, perceivedLayer())
 end
 
 function bindView(model: Model, ownerUserId: number, kartId: string)
@@ -155,7 +153,15 @@ local function onKartAdded(model: Model)
 	if frozen and MatchLayer.kartLayer(model) ~= frozenLayer then
 		unfreezeViews()
 	end
-	if frozen or byModel[model] or waiting[model] then return end
+	if frozen or byModel[model] or waiting[model] then
+		-- Only the skips that STRAND a kart. Already-bound is the ordinary case (a re-parent, a second
+		-- ChildAdded) and said nothing worth hearing; frozen or waiting means nothing will ever move it.
+		if frozen or waiting[model] then
+			warn(string.format("[KartController] %s got NO VIEW -- nothing will move it (frozen=%s frozenLayer=%q waiting=%s)",
+				model:GetFullName(), tostring(frozen), frozenLayer, tostring(waiting[model] ~= nil)))
+		end
+		return
+	end
 
 	local owner, kartId = resolveIdentity(model)
 	if owner ~= nil then
@@ -188,6 +194,10 @@ local function onKartAdded(model: Model)
 end
 
 local function onKartRemoved(model: Model)
+	-- Streaming re-parents the SAME Model instance, so a kart that streams out and back inside the
+	-- identity wait hits the `waiting[model]` guard in onKartAdded and is silently skipped -- a second,
+	-- independent way to end up with a kart nothing ever moves.
+	waiting[model] = nil
 	local entry = byModel[model]
 	if not entry then return end
 	byModel[model] = nil
@@ -304,7 +314,11 @@ local function watchOwnLayer()
 	-- (`[KartController/audit] ... replicated but has NO VIEW ... frozen=true`). Nothing then writes
 	-- their Body.CFrame, so the whole grid hangs in the air.
 	local function onLayer()
-		if MatchLayer.isMatch(MatchLayer.kartLayer(lp)) or MatchLayer.isMatch(MatchLayer.viewLayer(lp)) then
+		-- ANY layer, not just a MATCH one. Training carries a layer of its own and isMatch() answers false
+		-- for it, so taking it asserted nothing -- and training is reached straight from spectating, which
+		-- is where the freeze is raised. That is the whole "kart hangs in the air in the training area"
+		-- report: no signal on that path ever released the latch.
+		if MatchLayer.kartLayer(lp) ~= "" or MatchLayer.viewLayer(lp) ~= "" then
 			task.spawn(assertClean)
 		end
 		-- ...and the other direction, which nothing covered: LEAVING a layer (spectate stop, match
@@ -392,6 +406,11 @@ function KartController.audit(reason: string?): number
 			warn(string.format("%s: %s replicated but has NO VIEW -- nothing will move it"
 				.. " (bind was skipped or dropped; PoseSlot=%s frozen=%s)",
 				head, who, tostring(model:GetAttribute("PoseSlot")), tostring(frozen)))
+			-- ACT, don't just report. A latch left set here strands the kart for the whole session, and
+			-- this audit runs in production while the Transitions leak sweep is Studio-only. Both latches
+			-- are idempotent, so this costs nothing when they were not the cause -- and it bounds EVERY
+			-- missed release, present and future, to one audit delay instead of forever.
+			assertClean()
 		elseif not entry.isOwn and model:GetAttribute("IsTrainingDummy") ~= true then
 			local at = if typeof(owner) == "number" then RemoteKartNet.lastPoseAt(owner) else nil
 			if at == nil or os.clock() - at > AUDIT_POSE_STALE then

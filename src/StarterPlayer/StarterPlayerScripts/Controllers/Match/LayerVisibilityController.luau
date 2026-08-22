@@ -16,6 +16,7 @@ local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local MatchLayer = require(ReplicatedStorage.Scripts.MatchLayer)
 local MatchScene = require(ReplicatedStorage.Scripts.MatchScene)
+local PlayerState = require(script:FindFirstAncestor("Controllers").Shared.PlayerState)
 
 local LayerVisibilityController = {}
 
@@ -121,13 +122,8 @@ local function viewLayer(): string
 	return if own ~= "" then own else MatchLayer.viewLayer(player)
 end
 
--- Exact the moment EITHER side is in a match, which is stricter than MatchLayer.shares(): shares()
--- calls a free-roam layer ("" lobby, or training) visible to everyone, which is right between two
--- people standing in the lobby and wrong from inside a race — an arena sits close enough to the lobby
--- for its crowd to read straight through the map onto the starting grid.
 local function perceives(layer: string): boolean
-	local view = viewLayer()
-	return layer == view or not (MatchLayer.isMatch(layer) or MatchLayer.isMatch(view))
+	return MatchLayer.perceives(layer, viewLayer())
 end
 
 local function applyKart(kart: Instance)
@@ -325,6 +321,18 @@ function LayerVisibilityController:Start()
 	for _, attr in { MatchLayer.VIEW_ATTR, MatchLayer.KART_ATTR } do
 		player:GetAttributeChangedSignal(attr):Connect(applyAll)
 	end
+
+	-- BELT AND BRACES, because the two signals above are the ONLY thing that ever lifts a hide, and a
+	-- missed one hides the entire lobby: perceives() rejects every lobby body while viewLayer() still
+	-- answers with a match. A same-value write fires no changed signal (a redundant "" on a layer that
+	-- is already ""), so the pair is not a guarantee -- which is exactly the symptom, an empty lobby that
+	-- only comes back after a trip to training, because THAT forces the attribute to really change.
+	--
+	-- Zone is the one thing that always moves on a context switch, and applyAll is idempotent, so this
+	-- costs a loop over the karts and players per transition and closes every missed trigger at once.
+	PlayerState.observe(function()
+		applyAll()
+	end)
 end
 
 return LayerVisibilityController

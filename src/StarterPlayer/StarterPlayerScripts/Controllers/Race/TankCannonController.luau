@@ -143,7 +143,7 @@ local function onShot(payload: any)
 			local at = CFrame.lookAt(flashAt.WorldPosition, flashAt.WorldPosition + dir)
 			local parent = MatchScene.localVfxParent()
 			local flash = Assets.spawnVFX("Rocket", "RocketExplosion", parent, at, TankCannonConfig.FlashSeconds)
-			shrinkVfx(flash, TankCannonConfig.FlashScale, TankCannonConfig.FlashEmitScale)
+			shrinkVfx(flash)
 		end
 	end
 	if not SoundKit.play(SHOT_SOUND, body, 0.85) then

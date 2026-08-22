@@ -242,10 +242,10 @@ end
 -- tens of thousands of studs apart, so a far match's kart could never be "near" a prop anyway):
 -- unscoped, every prop in every live arena tested against every kart in the server, per tick.
 --
--- A MATCH prop takes its own arena's folder and nothing else. A FREE-ROAM prop (the training set)
--- takes every free-roam kart wherever it is parked, asked of the kart's own layer rather than of one
--- scene: training karts left the lobby's "" when training became its own layer, and a prop that kept
--- reading the Lobby folder found no kart, handed ownership to nobody, and sat there unkickable.
+-- A MATCH prop takes its own arena's folder. Anything else has no scene folder to read -- training
+-- karts left the lobby's "" when training became its own layer -- so it walks every kart and matches
+-- the layer id EXACTLY. Not isFreeRoam: that handed a training prop the lobby's karts as well, and
+-- ownership could land on a driver 1900 studs away who will never kick it.
 local function kartsOnLayer(layer: string): { Model }
 	local out: { Model } = {}
 	if MatchLayer.isMatch(layer) then
@@ -260,7 +260,7 @@ local function kartsOnLayer(layer: string): { Model }
 		return out
 	end
 	for _, m in MatchScene.eachKart() do
-		if MatchLayer.isFreeRoam(MatchLayer.kartLayer(m)) then
+		if MatchLayer.kartLayer(m) == layer then
 			table.insert(out, m)
 		end
 	end

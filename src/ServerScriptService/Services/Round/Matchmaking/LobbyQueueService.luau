@@ -78,7 +78,7 @@ local lastBroadcast: string? = nil
 -- Committed means OUT of the queue, whatever their body is still doing.
 local committed: { [number]: boolean } = {}
 
--- Mirrors the live InQueue attribute so the 4Hz poll only writes on a flip. Tracks the ATTRIBUTE
+-- Mirrors the live InQueue attribute so the poll only writes on a flip. Tracks the ATTRIBUTE
 -- rather than what we last asked for: ZoneService both revokes the flag on its own (entering a match
 -- or spectate) and drops a `true` while the player outranks the queue zone, either of which would
 -- strand a memo of our intent permanently out of sync.
@@ -663,7 +663,8 @@ local function tick()
 	for _, station in stations do
 		local r = rt(station.name)
 		local full = isFull(station)
-		-- Everyone here pressed Start: the same countdown a full house gets, so the cue, the "Starting…"
+		-- Someone here pressed Start (one is enough, see startReady): the same countdown a full house
+		-- gets, so the cue, the "Starting…"
 		-- wording and the 3-2-1 on both the card and the pad panels all come along for free.
 		local early = not full and startReady(station)
 		if r.launching then

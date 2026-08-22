@@ -73,6 +73,7 @@ type Live = {
 	id: number, -- the server's name for this bolt; every message is keyed by it
 	model: Model,
 	origin: CFrame,
+	originPos: Vector3, -- origin.Position, cached: step reads it per bolt per frame
 	pieces: { Piece },
 	effects: { Effect },
 	sparking: boolean,
@@ -96,6 +97,8 @@ local spent = false
 local frame = 0
 local rankIn = 0
 local holder: Folder? = nil
+local liveCount = 0
+local syncStep: () -> ()
 local template: Model? = nil
 local heard = false
 
@@ -222,6 +225,7 @@ capture = function(entry: Live): boolean
 		})
 	end
 	entry.origin = origin
+	entry.originPos = origin.Position
 	entry.pieces = pieces
 	entry.mult = -1
 	return true
@@ -230,7 +234,7 @@ end
 -- First frame with a rest pose in hand: it either gets the pop, or — out where the pop would never be
 -- seen and nothing would scale it back up — arrives already at rest.
 local function admit(entry: Live)
-	if entry.age < Config.PopTime and (entry.origin.Position - cameraPosition()).Magnitude <= Config.RenderRange then
+	if entry.age < Config.PopTime and (entry.originPos - cameraPosition()).Magnitude <= Config.RenderRange then
 		place(entry, entry.origin, 0.01)
 	else
 		entry.age = Config.PopTime
@@ -277,6 +281,17 @@ local function folder(): Folder
 	return made
 end
 
+local function untrack(model: Instance)
+	local entry = live[model :: Model]
+	if entry then
+		lit[entry] = nil
+		live[model :: Model] = nil
+		byId[entry.id] = nil
+		liveCount -= 1
+		syncStep()
+	end
+end
+
 -- One row off the wire: {i = id, p = position, v = amount, m = match bolt, r = already resting}.
 local function spawn(row: any)
 	local id = tonumber(row.i)
@@ -297,6 +312,7 @@ local function spawn(row: any)
 		id = id,
 		model = model,
 		origin = CFrame.new(at),
+		originPos = at,
 		pieces = {},
 		effects = {},
 		sparking = true,
@@ -312,17 +328,17 @@ local function spawn(row: any)
 	}
 	live[model] = entry
 	byId[id] = entry
+	liveCount += 1
+	-- Destroying, rather than a `model.Parent` test per bolt per frame: nothing here ever reparents a
+	-- bolt, so the only way one leaves is Destroy -- ours or the folder's, which fires this on every
+	-- descendant. A finale lap made that test hundreds of property reads a frame for an event that
+	-- happens a handful of times a race.
+	model.Destroying:Once(function()
+		untrack(model)
+	end)
+	syncStep()
 	if capture(entry) then
 		admit(entry)
-	end
-end
-
-local function untrack(model: Instance)
-	local entry = live[model :: Model]
-	if entry then
-		lit[entry] = nil
-		live[model :: Model] = nil
-		byId[entry.id] = nil
 	end
 end
 
@@ -392,10 +408,6 @@ local function step(dt: number)
 	local dists: { [Live]: number } = {}
 
 	for model, entry in live do
-		if not model.Parent then
-			untrack(model)
-			continue
-		end
 		-- Registered but still an empty shell: keep asking until its parts land.
 		if #entry.pieces == 0 then
 			if capture(entry) then
@@ -417,7 +429,7 @@ local function step(dt: number)
 			end
 			continue
 		end
-		local away = entry.origin.Position - camera
+		local away = entry.originPos - camera
 		local dist2 = away:Dot(away)
 
 		if entry.collecting then
@@ -491,6 +503,23 @@ local function step(dt: number)
 	end
 end
 
+-- The step is BOUND TO THE WORK, not to the session. With no bolt on the ground -- the lobby, the
+-- garage, every race before the first drop -- there is nothing for it to pose, and a RenderStepped
+-- connection that walks an empty table still costs a scheduler wakeup and a resumption on every
+-- frame the player is in the game.
+local stepConn: RBXScriptConnection? = nil
+
+syncStep = function()
+	if liveCount > 0 then
+		if not stepConn then
+			stepConn = RunService.RenderStepped:Connect(step)
+		end
+	elseif stepConn then
+		(stepConn :: RBXScriptConnection):Disconnect()
+		stepConn = nil
+	end
+end
+
 function VoltPickupController:Init() end
 
 function VoltPickupController:Start()
@@ -517,6 +546,8 @@ function VoltPickupController:Start()
 			live = {}
 			byId = {}
 			lit = {}
+			liveCount = 0
+			syncStep()
 		end
 		for _, row in msg.add or {} do
 			spawn(row)
@@ -548,7 +579,7 @@ function VoltPickupController:Start()
 		end
 	end)
 
-	RunService.RenderStepped:Connect(step)
+	syncStep()
 end
 
 return VoltPickupController

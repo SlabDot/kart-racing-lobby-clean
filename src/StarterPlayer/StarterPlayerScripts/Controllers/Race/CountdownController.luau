@@ -18,6 +18,7 @@ local MatchScene = require(ReplicatedStorage.Scripts.MatchScene)
 
 local Controllers = script:FindFirstAncestor("Controllers")
 local UI = require(Controllers:WaitForChild("Shared"):WaitForChild("UI"))
+local Loop = require(Controllers:WaitForChild("Shared"):WaitForChild("Loop"))
 local UIAnim = require(Controllers:WaitForChild("Shared"):WaitForChild("UIAnim"))
 local GamepadNav = require(Controllers:WaitForChild("System"):WaitForChild("GamepadNavController"))
 local InputGather = require(Controllers:WaitForChild("KartController"):WaitForChild("Input"):WaitForChild("InputGather"))
@@ -273,17 +274,19 @@ function CountdownController:Start()
 
 		-- Instanced matches: join whatever countdown the scene says is running — ours, or the one we
 		-- are watching. This is the whole spectator path; they get no remotes at all.
-		task.spawn(function()
-			while true do
-				task.wait(WATCH_INTERVAL)
-				local id = activeMatchId()
-				local scene = if id then MatchScene.scene(id) else nil
-				local releaseAt = scene and scene:GetAttribute("CountdownEndsAt")
-				if typeof(releaseAt) == "number" then
-					start(releaseAt, player:GetAttribute(MatchLayer.KART_ATTR) == id)
-				end
+		-- Gated on having a match to watch at all, which is the first thing the body used to ask.
+		Loop.every(WATCH_INTERVAL, function()
+			local id = activeMatchId()
+			local scene = if id then MatchScene.scene(id) else nil
+			local releaseAt = scene and scene:GetAttribute("CountdownEndsAt")
+			if typeof(releaseAt) == "number" then
+				start(releaseAt, player:GetAttribute(MatchLayer.KART_ATTR) == id)
 			end
-		end)
+		end, {
+			active = function()
+				return activeMatchId() ~= nil
+			end,
+		})
 
 		-- Legacy reserved match place (RoundService ticks every member): no per-match scene, so the
 		-- tick is all there is. Read as "GO is `count` away" and run the same clock-anchored timeline,

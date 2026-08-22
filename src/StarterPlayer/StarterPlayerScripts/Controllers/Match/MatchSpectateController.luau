@@ -24,6 +24,7 @@ local KartController = Import("KartController")
 local TransitionCover = Import("TransitionCoverController")
 local PlayMenu = Import("PlayMenuController")
 local Transitions = Import("Transitions")
+local Zones = Import("Scripts/Zones")
 local LightingController = Import("LightingController")
 local CameraKit = Import("CameraKit")
 local Notice = Import("Notice")
@@ -179,6 +180,10 @@ local function follow(entry: Target)
 	end)
 end
 
+-- How long stop() waits for a zone change to take the screen off its hands before doing it itself.
+-- Comfortably past a normal transition (~200ms) and nowhere near long enough to be noticed as a hang.
+local SELF_RELEASE = 2
+
 local function stop()
 	if not spectating then
 		return
@@ -187,7 +192,6 @@ local function stop()
 	currentTargetId = nil
 	currentMatchId = nil
 	LightingController.setSpectating(false) -- back to the lobby look
-	TransitionCover.hide() -- in case we bailed before a racer ever showed
 	UI.setContext("spectate", false, "MatchSpectate") -- bar hides, lobby chrome returns
 	Network:FireServer("Spectate", "stop")
 	ContextActionService:UnbindAction(ACTION_PREV)
@@ -201,8 +205,34 @@ local function stop()
 	-- next step. Deliberately not restoring a saved CameraType either: the saved type is Scriptable
 	-- whenever a kart camera was live when spectate began, and putting that back with nothing driving
 	-- the camera is exactly what froze the view.
+	-- Cover the cut (Leave runs stop() before the server has even been told), but NEVER gate the
+	-- hand-back on it. show() does not yield; cover() does, and putting these behind it left
+	-- ownSuspended set and the local kart unbound for the length of a fade.
+	local token = TransitionCover.show()
 	CameraKit.release()
 	task.spawn(KartController.resumeOwn) -- its KartCamera claims and takes over once the kart binds
+
+	-- WHOEVER RAISES IT RELEASES IT. The zone change usually does (releaseCover below), but stop() is
+	-- reached from seven places and most are not transitions at all -- the watched kart vanishing, a
+	-- retarget, a match ending under us. Leave spectate any of those ways and the zone never moves, so
+	-- nothing released a manual hold and the screen sat there until the 45s failsafe. Carrying the token
+	-- makes this safe to fire late: if a real transition has raised its own cover since, this is a no-op
+	-- rather than a screen cleared out from under it.
+	task.delay(SELF_RELEASE, function()
+		if token then
+			TransitionCover.settle(token)
+		end
+	end)
+end
+
+-- The zone-change release, which is the one that knows WHERE we landed and so can hand the screen to
+-- the grounded gate at the right moment. stop()'s own delayed release above is the backstop for the
+-- exits that never change zone at all; whichever runs first wins and the other is a no-op.
+-- Lobby-side only: leaving FOR a match or training hands the screen to that flow's own release.
+local function releaseCover(next: string)
+	if Zones.isLobbySide(next) then
+		TransitionCover.settle()
+	end
 end
 
 local function cycle(delta: number)
@@ -483,7 +513,10 @@ function MatchSpectateController:Start()
 	-- couldn't see a spectate->match handoff at all and left it to a 3Hz poll.
 	Transitions.register("Spectate", {
 		zones = { Transitions.Zone.Spectate },
-		exit = stop,
+		exit = function(_zone: string, next: string)
+			stop()
+			releaseCover(next)
+		end,
 		audit = function()
 			return if spectating then "still welded to a spectate target" else nil
 		end,

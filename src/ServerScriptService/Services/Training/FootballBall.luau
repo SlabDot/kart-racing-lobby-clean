@@ -50,7 +50,6 @@ local lastTouch: number? = nil
 local frozenUntil = 0
 local idleFor = 0
 
---=== setup ================================================================================
 
 -- Heavier and deader than BounceBallService's beach-ball numbers, so the ball settles and can be
 -- dribbled instead of pinging off every wall.
@@ -137,7 +136,6 @@ function FootballBall.setPlayers(list: { number })
 	players = list
 end
 
---=== look =================================================================================
 
 -- Tint the trail + glow, called with the scoring team's colour on every touch, so you can read who
 -- last hit the ball from across the pitch.
@@ -171,7 +169,6 @@ local function setHot(on: boolean)
 	end
 end
 
---=== state ================================================================================
 
 function FootballBall.lastTouch(): number?
 	return lastTouch
@@ -216,7 +213,6 @@ function FootballBall.kickoff(freezeFor: number)
 	FootballBall.freeze(freezeFor)
 end
 
---=== kart contact =========================================================================
 
 local function collideKarts()
 	local part = ball
@@ -274,7 +270,6 @@ local function collideKarts()
 	end
 end
 
---=== goal line ============================================================================
 
 -- The nets are thin trigger planes and a hard shot covers more than their thickness in one frame, so
 -- test the ball's whole travel and inflate the plane's thin axis by the ball radius — otherwise only

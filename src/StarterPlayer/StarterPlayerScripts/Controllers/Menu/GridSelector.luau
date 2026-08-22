@@ -325,7 +325,7 @@ local function decorateTile(tile: GuiObject, item, index: number): () -> ()
 	if icon and icon:IsA("ImageLabel") then
 		paintIcon(icon, item.id, item.image)
 	end
-	return dressCard(tile, item.id, index)
+	return dressCard(tile, item.id)
 end
 
 -- The authored tile ships no button; a transparent full-cover one is added rather than resizing any

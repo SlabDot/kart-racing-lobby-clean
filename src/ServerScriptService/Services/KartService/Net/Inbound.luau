@@ -16,6 +16,7 @@ local Kart = Shared:WaitForChild("Kart")
 local Wallcast = require(Kart:WaitForChild("Sim"):WaitForChild("Wall"):WaitForChild("Wallcast"))
 local MathUtil = require(Kart:WaitForChild("Util"):WaitForChild("MathUtil"))
 local RateLimit = require(Shared:WaitForChild("RateLimit"))
+local MatchLayer = require(Shared:WaitForChild("MatchLayer"))
 local PoseRelevance = require(script.Parent:WaitForChild("PoseRelevance"))
 local PoseBatcher = require(script.Parent:WaitForChild("PoseBatcher"))
 local PoseGuard = require(script.Parent:WaitForChild("PoseGuard"))
@@ -292,7 +293,9 @@ function Network.attach(ctx: Context)
 		-- self-exclusion is moot -- the shared batch's own slot is dropped client-side. Gates:
 		-- Kart_PoseBroadcast (master) + Kart_PoseFreeRoam / Kart_PoseMatch (per-slice pinpoint).
 		local matchId = inst.matchId or ""
-		local sliceGate = if matchId == "" then flags.Kart_PoseFreeRoam else flags.Kart_PoseMatch
+		-- isMatch, so training is gated as the free roam it is. On `== ""` it took the match arm, and
+		-- arming Kart_PoseMatch=false to debug a race would silently freeze the training area too.
+		local sliceGate = if MatchLayer.isMatch(matchId) then flags.Kart_PoseMatch else flags.Kart_PoseFreeRoam
 		if flags.Kart_PoseBroadcast ~= false and sliceGate ~= false then
 			local px, py, pz = MathUtil.encodePoseOffset(position, inst.poseOrigin)
 			-- Velocity rides the broadcast unvalidated: PoseGuard bounds POSITION, which is what buys

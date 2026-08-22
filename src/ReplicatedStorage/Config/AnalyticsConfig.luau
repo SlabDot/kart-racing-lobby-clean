@@ -53,7 +53,14 @@ AnalyticsConfig.Funnels = {
 			"Go", -- the lights went green; a drop here means they never left the grid
 			"FirstMove", -- the kart actually moved: the one step that catches "never found the gas"
 			"FirstLap", -- they completed a lap
-			"Finished", -- the race ended with them still in it
+			-- THE RESULTS SCREEN, split into its two halves, because between them is where first-timers
+			-- were actually being lost and `Finished` could not see it: it reports when the match RELEASES
+			-- them, which is the far side of a 16s screen (RoundConfig.PostRaceTime). Somebody who raced
+			-- the whole way and quit on the podium never reached it, and read as a drop back at FirstLap
+			-- -- "the race lost them" when the race had worked.
+			"RaceEnded", -- PostRace began with them still in the match
+			"ResultsShown", -- the win screen's buttons actually landed (~1.9s of reveal later)
+			"Finished", -- the race let them go: they pressed one, or teardown returned them
 		},
 	},
 
@@ -176,6 +183,10 @@ AnalyticsConfig.ClientSteps = {
 	-- client that lies about it can only make its own loading look better or worse, and it implies no
 	-- purchase, reward or race result.
 	Session = { ScreenLifted = true },
+	-- Same shape as ScreenLifted: whether a panel finished revealing is only knowable on the client, and
+	-- a client that lies about it moves nothing but its own results-screen timing. `Finished` is NOT
+	-- here -- that one implies a race result and stays server-only.
+	Tutorial = { ResultsShown = true },
 }
 
 -- Custom-field values are capped at 8000 unique COMBINATIONS across the whole experience, so a
@@ -280,9 +291,56 @@ AnalyticsConfig.LevelScope = table.freeze({
 	Kart = "kart",
 })
 
--- The furthest Session step a leaving player reached, as the SessionEnd dimension. The values ARE the
--- Session step names above, plus this one for a player gone before the funnel opened at all.
+-- How far a leaving player got, as the SessionEnd dimension. While the boot is still running the value
+-- is the furthest Session step they reached -- the step names above, plus this one for a player gone
+-- before the funnel opened at all.
 AnalyticsConfig.SESSION_STAGE_NONE = "Connecting"
+
+-- ...and what that dimension carries once the boot ladder is exhausted. Every player past the last
+-- Session step reports it forever, so a quit on the win screen and a quit in the lobby used to read
+-- identically -- which is the half of the drop-off nobody could see. From there on the value is WHERE
+-- they were standing instead, so the one dimension answers "how far did they get" before the boot is
+-- done and "what were they looking at" after it, with no value meaning both.
+--
+-- Race phases are prefixed rather than reported bare: `Loading` is a map load mid-match and means
+-- nothing like the boot's own load, and two steps of one dimension may not share a name.
+AnalyticsConfig.LEAVE_PLACE_UNKNOWN = "Unknown"
+
+-- The same value as a sentence, for the WatchDog leave line. A dashboard dimension has to be a stable
+-- closed-set token; a log line read by a person wants prose, and `left after 2m10s in Race:PostRace`
+-- is neither. Derived FROM the value rather than decided alongside it, so the console and the
+-- dashboard still cannot come to different conclusions about one departure.
+--
+-- Each label carries its OWN preposition: "in the lobby" and "on the win screen" are both right and a
+-- single one in the format string makes one of them wrong.
+local LEAVE_PLACE_LABEL: { [string]: string } = {
+	Lobby = "in the lobby",
+	Queue = "in the queue",
+	Garage = "in the garage",
+	Training = "in training",
+	Spectate = "while spectating",
+	["Race:Voting"] = "on the map vote",
+	["Race:Selection"] = "on the kart picker",
+	["Race:Loading"] = "while the map loaded",
+	["Race:Countdown"] = "on the countdown",
+	["Race:Racing"] = "mid-race",
+	["Race:PostRace"] = "on the win screen",
+	["Race:Intermission"] = "in the intermission",
+}
+
+function AnalyticsConfig.leavePlaceLabel(place: string): string
+	return LEAVE_PLACE_LABEL[place] or `in {place}`
+end
+
+function AnalyticsConfig.leavePlace(zone: string?, phase: string?): string
+	if typeof(zone) ~= "string" or zone == "" then
+		return AnalyticsConfig.LEAVE_PLACE_UNKNOWN
+	end
+	if zone == "Match" and typeof(phase) == "string" and phase ~= "" then
+		return `Race:{phase}`
+	end
+	return zone
+end
 
 -- Buckets a per-session count into a closed set. A raw count is a dimension with no ceiling, and the
 -- 8000-unique-combination budget is experience-wide -- one unbucketed integer crossed with two other

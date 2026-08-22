@@ -398,11 +398,15 @@ end
 
 -- AbilityActivated only reaches clients on the activator's EXACT layer, so a cast in match M1 isn't
 -- shown to viewers in M2 — nor a free-roam cast (training) to anyone racing.
-local function fireActivated(remote: RemoteEvent, ownerUserId: number, abilityId: string, forcedVictimId: number?, act: any)
+-- `castId` is the caster's own tag for this press, echoed back so the caster can drop this copy as
+-- the echo of the half it already played at the keypress (see AbilityPredict). Everyone else gets
+-- nil and plays it as they always did.
+local function fireActivated(remote: RemoteEvent, ownerUserId: number, abilityId: string, forcedVictimId: number?, act: any, castId: number?)
 	local layer = layerForOwner(ownerUserId)
 	for _, p in Players:GetPlayers() do
 		if MatchLayer.hears(layer, MatchLayer.viewLayer(p)) then
-			remote:FireClient(p, ownerUserId, abilityId, forcedVictimId, act)
+			remote:FireClient(p, ownerUserId, abilityId, forcedVictimId, act,
+				if p.UserId == ownerUserId then castId else nil)
 		end
 	end
 end
@@ -460,7 +464,7 @@ local function refuse(player: Player, abilityId: string, why: string, cd: number
 	return false, why, cd or 0
 end
 
-function AbilityService.tryActivate(player: Player, abilityId: string, act: any?): (boolean, string?, number)
+function AbilityService.tryActivate(player: Player, abilityId: string, act: any?, castId: number?): (boolean, string?, number)
 	-- Castable while: the player is in the training area (InTraining), OR in an instanced match
 	-- (MatchId set). Otherwise blocked (lobby / intermission). Admin forceActivate bypasses this
 	-- (doesn't go through tryActivate).
@@ -494,7 +498,10 @@ function AbilityService.tryActivate(player: Player, abilityId: string, act: any?
 		if scene and scene:GetAttribute("Phase") == "Racing" then
 			warn(string.format("[AbilityService] %s parked mid-race (%s) -- unlocking their kart",
 				player.Name, tostring(matchId)))
-			Import("KartService"):SetLockedForRound(ownKart, false)
+			-- By path, NOT Import("KartService"): "KartService" is a FOLDER and Import indexes modules by
+			-- FILE name, so that call threw -- turning this self-heal into the parked-for-the-whole-race
+			-- bug it exists to prevent. Same note as TutorialService's require.
+			require(ServerScriptService.Services.KartService.Main):SetLockedForRound(ownKart, false)
 		else
 			return refuse(player, abilityId, "parked", 0)
 		end
@@ -583,7 +590,7 @@ function AbilityService.tryActivate(player: Player, abilityId: string, act: any?
 	local activatedRemote = ensureRemote("AbilityActivated")
 	-- arg3 forcedVictimId stays nil on a self-cast; arg4 carries the activation
 	-- context so context-variant/combo abilities pick the same branch everywhere.
-	fireActivated(activatedRemote, player.UserId, abilityId, nil, useAct)
+	fireActivated(activatedRemote, player.UserId, abilityId, nil, useAct, castId)
 	grantRamWindow(player.UserId, cfg)
 	ActionFeed.reportCast(player.UserId, abilityId)
 	-- Past every gate and past setCooldown, so this is one REAL cast: forceActivate (the admin path)
@@ -825,7 +832,9 @@ end
 
 -- Abilities are now shop-gated: a fresh profile owns only the starters; everything else is bought
 -- via AbilityBuyRequest. The old "grant every ability on load" crutch is gone.
-local STARTER_ABILITIES = { "Jump", "NitroBoost", "Shield" }
+-- Backfilled onto every profile, so this and PriceConfig's 0-cost block must agree: an id priced 0 but
+-- missing here is a "free" ability nobody is given, and one here but priced is granted for nothing.
+local STARTER_ABILITIES = { "TNTDrop", "NitroBoost", "Shield" }
 
 local function castableId(id: any): boolean
 	return type(id) == "string" and #id > 0 and AbilityConfigs.get(id) ~= nil and not AbilityConfigs.isDisabled(id)
@@ -1092,20 +1101,28 @@ function AbilityService:Start()
 	-- keypress or button tap reaches; the client's own cooldown means a legitimate cast is far rarer.
 	local activateLimit = RateLimit.New(10)
 
-	requestRemote.OnServerEvent:Connect(function(player, abilityId, rawAct)
+	requestRemote.OnServerEvent:Connect(function(player, abilityId, rawAct, rawCastId)
 		if not activateLimit:CheckRate(player) then
 			return
 		end
+		-- Opaque to the server: it is the caster's own sequence number, echoed untouched. Bounded only
+		-- so a hostile client can't post an unbounded value back into everyone's argument stream.
+		local castId = tonumber(rawCastId)
+		castId = if castId and castId == castId and castId >= 0 and castId < 1e9 then math.floor(castId) else nil
 		if type(abilityId) ~= "string" or #abilityId == 0 then
-			resultRemote:FireClient(player, false, "", "BadId", 0)
+			resultRemote:FireClient(player, false, "", "BadId", 0, castId)
 			return
 		end
-		local ok, reason, cdRemain = AbilityService.tryActivate(player, abilityId, sanitizeAct(rawAct))
+		local ok, reason, cdRemain = AbilityService.tryActivate(player, abilityId, sanitizeAct(rawAct), castId)
+		-- The REFUSED id rides back too. Without it a predicted press had nothing to unwind against:
+		-- the caster learned only that "something" was refused, and the slot it had veiled at the
+		-- keypress stayed veiled for the ability's full cooldown.
 		resultRemote:FireClient(player,
 			ok,
-			if ok then abilityId else "",
+			abilityId,
 			if ok then "Ok" else (reason or "Failed"),
-			cdRemain or 0)
+			cdRemain or 0,
+			castId)
 	end)
 
 	local finishLimit = RateLimit.New(6)

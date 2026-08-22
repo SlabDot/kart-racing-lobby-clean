@@ -32,8 +32,6 @@ local _Bezier = require(script._Bezier)
 local _DataCatalog = require(script._DataCatalog)
 local _RandomRotator = require(script._RandomRotator)
 local _Respawner = require(script._Respawner)
-local _Packet = require(script._Packet)
-export type Packet<A... = (), B... = ()> = _Packet.Packet<A..., B...>
 
 local _Lottery = require(script._Lottery)
 export type Lottery = _Lottery.Lottery
@@ -156,7 +154,6 @@ return {
 	DataCatalog = _DataCatalog,
 	RandomRotator = _RandomRotator,
 	Respawner = _Respawner,
-	Packet = _Packet,
 	Lottery = _Lottery,
 	Future = _Future,
 	RateLimiter = _RateLimiter,

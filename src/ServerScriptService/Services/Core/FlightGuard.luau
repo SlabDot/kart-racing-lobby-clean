@@ -22,30 +22,31 @@ local FlightGuard = {}
 
 local ENABLED_ATTR = "AntiCheat_Flight"
 local POLL = 0.25
--- Airborne this long without ever descending. Gravity is 175, so a jump's whole arc — launch, apex,
--- and the moment it passes DESCEND_RATE downward — is about 0.4s; two seconds is five times the
--- longest honest hang time in the game.
-local HOVER_SECONDS = 2
+-- Airborne this long without ever descending. Gravity is 175, so a jump's whole arc -- launch, apex,
+-- and the moment it passes DESCEND_RATE downward -- is about 0.4s. Deliberately far past that: this is
+-- a party racer, and being grabbed once while doing nothing wrong costs more than a hover we tolerate.
+local HOVER_SECONDS = 20
 -- Downward speed that counts as genuinely falling and re-arms the timer. A free fall passes it within
 -- 0.15s of apex. Nothing being HELD up ever reaches it, and a slow "descent" under it is still flight.
 local DESCEND_RATE = 25
--- Corrections in one session before the player is written to ExploitFlags. One can be a bad frame on
--- a moving platform; a stream of them cannot.
-local FLAG_AT = 3
+-- Corrections in one session before the player is written to ExploitFlags. Set high on purpose: a
+-- false flag on a real player is far more expensive than a cheater taking longer to catch, and the
+-- corrections themselves already neutralise the flight whether or not anyone is ever flagged.
+local FLAG_AT = 50
 -- A correction only counts toward the flag when the body actually WENT somewhere. A client whose
 -- character the engine paused outside its streamed area (low-memory phones) replicates a frozen,
 -- airborne pose from right where it stood — the hover signature, corrected in place every poll,
 -- which is how honest players were reaching the honeypot. Hovering that never covers ground gains
 -- nothing; flight that does is what the flag is for.
-local FLAG_DISPLACEMENT = 20
+local FLAG_DISPLACEMENT = 200
 -- A player with no grounded pose to return to is re-corrected on every poll, so the line is spaced
 -- out: the correction count it carries already says how many there were between two of them.
 local WARN_GAP = 10
 -- A body that has not touched ground since it spawned may simply be waiting on the world rather than
 -- flying: LobbySpawnService holds a fresh character on the lobby pad with its velocity zeroed while
 -- the floor streams in, and a player arriving from a match server has streamed nothing at all. Both
--- read here exactly like a hover, and both were being corrected every two seconds and FLAGGED at
--- three -- real players tripping the honeypot for joining on a slow link.
+-- read here exactly like a hover, and both were being corrected and FLAGGED within seconds -- real
+-- players tripping the honeypot for joining on a slow link.
 -- Past this the wait is no longer an explanation: streaming has long since settled, so airborne-since-
 -- spawn really is the impossibility the rest of this module trades on. Longer than the six seconds
 -- LobbySpawnService will hold someone, so the honest case never reaches it.
@@ -92,7 +93,14 @@ end
 local function correct(player: Player, entry: Entry, character: Model, root: BasePart)
 	entry.airborneFor = 0
 	local anchor = entry.grounded
-	if not anchor or (root.Position - anchor.Position).Magnitude > FLAG_DISPLACEMENT then
+	-- NO ANCHOR MEANS NO EVIDENCE, not evidence of guilt. FLAG_DISPLACEMENT exists so hovering that
+	-- never covers ground cannot reach the honeypot -- but `not anchor` skipped straight past it, and a
+	-- player who has never registered a floor (paused outside their streamed area, or still inside a
+	-- placement hold) has no anchor by definition. They were corrected in place every poll and flagged
+	-- within a second: live telemetry shows corrections climbing 1 -> 21 with "no grounded pose to
+	-- return to" on every line, and 16 players flagged onfoot-flight off the back of it.
+	-- Still corrected (the velocity zeroing below is what stops a hover); simply not counted.
+	if anchor and (root.Position - anchor.Position).Magnitude > FLAG_DISPLACEMENT then
 		entry.corrections += 1
 	end
 	root.AssemblyLinearVelocity = Vector3.zero

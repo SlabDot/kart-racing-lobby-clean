@@ -24,6 +24,7 @@ local Workspace = game:GetService("Workspace")
 
 local Controllers = script:FindFirstAncestor("Controllers")
 local UIAnim = require(Controllers:WaitForChild("Shared"):WaitForChild("UIAnim"))
+local Loop = require(Controllers:WaitForChild("Shared"):WaitForChild("Loop"))
 local UiSound = require(Controllers:WaitForChild("Shared"):WaitForChild("UiSound"))
 local WorldPanelInput = require(Controllers:WaitForChild("Shared"):WaitForChild("WorldPanelInput"))
 local MatchSpectate = require(script.Parent:WaitForChild("MatchSpectateController"))
@@ -38,7 +39,9 @@ local PRESS_GAP = 0.3
 -- Nodes wearing a hover pose, each with the call that takes it off. A hover here can end without
 -- MouseLeave twice over: a repaint destroys the row under the cursor, and a menu opening drops the
 -- whole surface's input. Either way the pose would stick for the rest of the session.
-local hoverPosed: { [GuiObject]: () -> () } = {}
+-- Weak keys: a panel that streams out mid-hover never fires MouseLeave, so a strong table kept the
+-- dead GuiObject and its closure alive for the session, once per stream-out.
+local hoverPosed: { [GuiObject]: () -> () } = (setmetatable({}, { __mode = "k" }) :: any)
 
 -- The row's clock is a DEADLINE (server time), so the count down runs here rather than as a label the
 -- server repaints every second onto a world surface.
@@ -246,12 +249,13 @@ function MatchesBoardController:Init() end
 local FAST_POLL, FAST_TICKS, SLOW_POLL = 1, 30, 10
 
 function MatchesBoardController:Start()
-	task.spawn(function()
-		while true do
-			tickClocks()
-			task.wait(0.25)
-		end
-	end)
+	-- Gated on there being a board registered at all: the panels STREAM, so most sessions spend most of
+	-- their time with nothing to count down.
+	Loop.every(0.25, tickClocks, {
+		active = function()
+			return next(clockLists) ~= nil
+		end,
+	})
 	task.spawn(function()
 		local ticks = 0
 		while true do

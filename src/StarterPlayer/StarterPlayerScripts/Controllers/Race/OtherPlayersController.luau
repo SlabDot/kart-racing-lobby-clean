@@ -29,6 +29,7 @@ local Workspace = game:GetService("Workspace")
 
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local MatchScene = Import("Scripts/MatchScene")
+local Loop = Import("Loop")
 local MatchLayer = Import("Scripts/MatchLayer")
 local Network = Import("Scripts/Network")
 local Enums = Import("Scripts/Enums")
@@ -421,20 +422,25 @@ function OtherPlayersController:Start()
 		racing = type(payload) == "table" and payload.phase == Enums.Phase.Racing
 	end)
 
-	task.spawn(function()
-		while true do
-			task.wait(RESCAN)
-			local myKart = MatchScene.findByOwner(player.UserId)
-			local cf = Karts.getCFrame(myKart)
-			if myKart and cf and armed() then
-				local nose = flat(-cf.RightVector)
-				targets = if nose.Magnitude > 1e-3 then collect(myKart, cf.Position, nose.Unit) else {}
-			elseif #targets > 0 then
-				targets = {}
-				table.clear(behind)
-			end
+	-- Parked outside a race: scanning for rivals behind you is a race question, and this used to walk
+	-- every kart in the scene on a timer for the whole session. The `#targets > 0` arm keeps it awake
+	-- one more pass on the way out, because refresh() draws off `targets` EVERY frame regardless -- park
+	-- on the view layer alone and the last markers of a finished race would still be on screen.
+	Loop.every(RESCAN, function()
+		local myKart = MatchScene.findByOwner(player.UserId)
+		local cf = Karts.getCFrame(myKart)
+		if myKart and cf and armed() then
+			local nose = flat(-cf.RightVector)
+			targets = if nose.Magnitude > 1e-3 then collect(myKart, cf.Position, nose.Unit) else {}
+		elseif #targets > 0 then
+			targets = {}
+			table.clear(behind)
 		end
-	end)
+	end, {
+		active = function()
+			return #targets > 0 or MatchLayer.isMatch(MatchLayer.viewLayer(player))
+		end,
+	})
 
 	RunService.RenderStepped:Connect(refresh)
 end

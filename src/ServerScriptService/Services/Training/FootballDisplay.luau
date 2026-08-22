@@ -28,14 +28,12 @@ export type State = {
 local labels: { [string]: TextLabel } = {}
 local avatarRows: { Frame } = {}
 
---=== authored-first lookup ================================================================
 
 local function grab(gui: Instance, name: string): TextLabel?
 	local found = gui:FindFirstChild(name, true)
 	return if found and found:IsA("TextLabel") then found else nil
 end
 
---=== code-built board =====================================================================
 
 local function corner(parent: Instance, radius: number)
 	local c = Instance.new("UICorner")
@@ -248,7 +246,6 @@ local function build(part: BasePart, pitch: Vector3)
 	avatarRows = { row1, row2 }
 end
 
---=== public ===============================================================================
 
 function FootballDisplay.build(root: Instance, pitch: Vector3)
 	table.clear(labels)

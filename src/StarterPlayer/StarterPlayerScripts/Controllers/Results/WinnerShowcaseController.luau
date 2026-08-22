@@ -236,6 +236,13 @@ function WinnerShowcaseController:Start()
 			if showing then
 				teardown(true)
 			end
+			-- UNCONDITIONALLY, even with nothing showing. `showing` and `heldScene` are both cleared at
+			-- the TOP of teardown while the unfreeze is still queued behind a fade in releaseScene's
+			-- thread, so a exit landing in that window sees "nothing to release" and leaves kart views
+			-- frozen. A spectator has no other way out of it -- the RoundPhase packet that also releases
+			-- is members-only -- and a frozen view means the NEXT kart to spawn never binds and nothing
+			-- ever writes its CFrame: it hangs in the air. Idempotent when already unfrozen.
+			KartController.unfreeze()
 		end,
 		audit = function()
 			if showing or cameraBound then

@@ -1,17 +1,18 @@
 --@title: NetInfoController
 --[[@description: The "Germany (42 ms)" readout — server region (ReplicatedStorage "ServerRegion",
-	written by ServerRegionService) and the local player's live ping. A LOCKED TopbarPlus widget sitting
-	immediately left of the settings gear: the topbar sizes itself against Roblox's own inset, so the
+	written by ServerRegionService) and the local player's live ping. A TopbarText label sitting
+	immediately left of the settings gear: it lives in the topbar's own inset-aware holder, so the
 	readout stays proportionate on a phone instead of the fixed-offset corner label it used to be (18px
 	of a 400px-tall viewport reads as roughly three times its desktop size). Client-only. ]]
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
-local Icon = require(ReplicatedStorage.Scripts.Utilities.ClientModuleUtils._Icon) -- TopbarPlus v3
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local PlayerState = Import("PlayerState")
+local Loop = Import("Loop")
 local InputMode = Import("InputMode")
+local TopbarText = Import("TopbarText")
 
 local NetInfoController = {}
 
@@ -30,7 +31,7 @@ local ORDER = 0
 local TEXT_SIZE = if InputMode.isTouchDevice() then 11 else 14
 
 local player = Players.LocalPlayer
-local icon: any
+local readout: any -- Import() erases the module's exported Readout type
 local shown = ""
 
 -- Seconds, and already a round trip — Roblox defines network ping as the client-to-server-and-back
@@ -46,47 +47,37 @@ local function text(): string
 	return if place then `{place} ({ping} ms)` else `{ping} ms`
 end
 
--- setLabel rather than writing IconLabel.Text: the widget's width is recomputed from a theme change,
--- so a raw write would leave the pill sized for whatever the first reading happened to be.
 local function paint()
 	local now = text()
 	if now == "" or now == shown then
 		return
 	end
 	shown = now
-	icon:setLabel(now)
+	readout.setText(now)
 end
 
 function NetInfoController:Init()
-	icon = Icon.new()
-	icon:align("Right")
-	icon:setOrder(ORDER)
-	icon:setTextSize(TEXT_SIZE)
-	-- Bare white text, no pill. IconButton is the widget's dark fill and IconOverlay its hover tint;
-	-- both are stated with no state argument so Selected/Viewing can't paint them back in.
-	icon:modifyTheme({
-		{ "IconButton", "BackgroundTransparency", 1 },
-		{ "IconOverlay", "BackgroundTransparency", 1 },
-		{ "IconLabel", "TextColor3", Color3.new(1, 1, 1) },
-		{ "IconLabel", "TextTransparency", 0 },
+	readout = TopbarText.new({
+		name = "NetInfo",
+		align = "Right",
+		order = ORDER,
+		textSize = TEXT_SIZE,
 	})
-	icon:lock() -- a readout, not a button: no hover, no press, no selection
 	paint()
 	ReplicatedStorage:GetAttributeChangedSignal(REGION_ATTR):Connect(paint)
 	-- Down for the match: the standings board starts at the top of that corner now, and region/ping is
 	-- chrome you read while deciding to play, not while driving.
 	PlayerState.observe(function()
-		icon:setEnabled(not PlayerState.isMatch())
+		readout.setVisible(not PlayerState.isMatch())
 	end)
 end
 
 function NetInfoController:Start()
-	task.spawn(function()
-		while true do
-			paint()
-			task.wait(REFRESH)
-		end
-	end)
+	-- Same test the visibility observe uses: the readout is hidden for the whole match, so repainting it
+	-- there was work nobody could see.
+	Loop.every(REFRESH, paint, { active = function()
+		return not PlayerState.isMatch()
+	end })
 end
 
 return NetInfoController

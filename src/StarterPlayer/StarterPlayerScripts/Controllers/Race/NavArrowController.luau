@@ -35,6 +35,7 @@ local Workspace = game:GetService("Workspace")
 
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local Network = Import("Scripts/Network")
+local Loop = Import("Loop")
 local Enums = Import("Scripts/Enums")
 local MatchScene = Import("Scripts/MatchScene")
 local MatchLayer = Import("Scripts/MatchLayer")
@@ -44,6 +45,7 @@ local UI = Import("UI")
 local HudScale = Import("HudScale")
 local HitVignette = Import("HitVignette")
 local MobileAssist = Import("MobileAssist")
+local SurfaceState = Import("SurfaceState")
 local Log = Import("Scripts/Log")
 
 local NavArrowController = {}
@@ -92,6 +94,17 @@ local WRONG_STILL_CLEAR = 3
 -- and nodes sit ~20-50 studs apart, so mid-road is already tens of studs off the chain.
 local OFF_LINE_STUDS = 100
 local OFF_LINE_TIME = 1.5
+-- ...and the OTHER way to be off the road, which is the one the driver can actually feel: a surface
+-- that is taking speed away (grass, sand, a slow material) whatever the racing line says. Distance
+-- from the chain misses it entirely — a wide track's verge is well inside OFF_LINE_STUDS — so a kart
+-- could sit in the grass losing 45% of its top speed with nothing on screen saying why.
+--
+-- Faster than the distance test because it needs no benefit of the doubt: being on grass is a fact the
+-- sim already resolved, not an inference from position, and the player wants to know now.
+local OFF_SURFACE_TIME = 0.6
+-- Clears faster than it builds instead of snapping to zero. Straddling a verge flips the sim's answer
+-- several times a second, and an instant clear turns that into a strobing panel.
+local OFF_SURFACE_CLEAR_RATE = 2
 -- Moving, but not moving ALONG the track: driving into a wall, or circling. Measured as forward
 -- progress in studs/s along the chain, which is why it needs no separate "am I facing a wall" test.
 local STALL_STUDS_PER_SEC = 4
@@ -226,6 +239,7 @@ local nodeIdx = 0
 local lastPos: Vector3? = nil
 local prevS: number? = nil
 local wrongFor, offLineFor, stallFor, stillFor = 0, 0, 0, 0
+local offSurfaceFor = 0
 local wrongStuds = 0
 local wrongLatched = false
 local recoveredFor = 0
@@ -241,7 +255,7 @@ end
 -- What the last sample() saw, so tick() can trace it. Log is silent unless LogVerbose (which defaults
 -- ON in Studio, OFF in a live server), and the per-tick line only prints while a reason is actually
 -- live — so this cannot turn into background noise on a normal lap.
-local probe = { speed = 0, dot = 0, along = 0, heading = false, offBy = 0, nodes = 0, idx = 0, s = 0 }
+local probe = { speed = 0, dot = 0, along = 0, heading = false, offBy = 0, nodes = 0, idx = 0, s = 0, surf = 1 }
 local laneShown = 0
 
 type FlashPart = {
@@ -630,7 +644,7 @@ local function sample(dt: number)
 	-- switched off exactly when the player was quickest); a distance bound alone catches a long frame.
 	if speed > TELEPORT_SPEED and move.Magnitude > TELEPORT_STUDS then
 		Log.printf("[NavArrow] reposition ignored: %.0f studs in %.3fs (%.0f studs/s)", move.Magnitude, dt, speed)
-		wrongFor, wrongStuds, offLineFor, stallFor, stillFor = 0, 0, 0, 0, 0
+		wrongFor, wrongStuds, offLineFor, offSurfaceFor, stallFor, stillFor = 0, 0, 0, 0, 0, 0
 		-- Judge nothing off an invalid sample, but do NOT retire a latch on it either: a rescue is not
 		-- the player driving back onto the racing line.
 		return if wrongLatched then "wrongWay" else nil
@@ -639,6 +653,15 @@ local function sample(dt: number)
 	local node = p.positions[nodeIdx]
 	local offBy = (Vector3.new(pos.X, 0, pos.Z) - Vector3.new(node.X, 0, node.Z)).Magnitude
 	offLineFor = if offBy > OFF_LINE_STUDS then offLineFor + dt else 0
+
+	-- Read off the sim's own smoothed multiplier (SurfaceState), never a raycast of our own: the
+	-- precedence that decides what a surface is worth lives in SurfaceFollow, and a second copy here
+	-- would disagree with the speed the player is actually losing the first time either one changes.
+	if SurfaceState.slow(kart) then
+		offSurfaceFor += dt
+	else
+		offSurfaceFor = math.max(0, offSurfaceFor - dt * OFF_SURFACE_CLEAR_RATE)
+	end
 
 	if speed < AFK_SPEED then
 		stillFor += dt
@@ -679,6 +702,7 @@ local function sample(dt: number)
 
 	probe.speed, probe.dot, probe.along = speed, dot, along
 	probe.heading, probe.offBy = heading ~= nil, offBy
+	probe.surf = SurfaceState.multiplier(kart) or 1
 	probe.nodes, probe.idx, probe.s = #p.positions, nodeIdx, curS
 
 	-- WRONG WAY LATCHES, and only DRIVING BACK clears it.
@@ -712,7 +736,9 @@ local function sample(dt: number)
 		end
 	end
 
-	if offLineFor >= OFF_LINE_TIME then
+	-- Both say OFF THE ROAD, because to the driver they are the same complaint: one is measured from
+	-- the racing line, the other from what is under the wheels.
+	if offLineFor >= OFF_LINE_TIME or offSurfaceFor >= OFF_SURFACE_TIME then
 		return "offLine"
 	elseif stillFor >= AFK_TIME then
 		return "stopped"
@@ -750,9 +776,9 @@ local function tick(dt: number)
 	end
 	local limit = wrongLimit()
 	if reason or wrongLatched or wrongFor > 0 then
-		Log.printf("[NavArrow]   %-8s spd=%6.1f dot=%+.2f along=%+7.1f wrong=%.2f/%.2fs %5.0f/%.0fst head=%s off=%5.0f node=%d/%d lane=%d/%d ptr=%s latch=%s rec=%.2f still=%.2f",
+		Log.printf("[NavArrow]   %-8s spd=%6.1f dot=%+.2f along=%+7.1f wrong=%.2f/%.2fs %5.0f/%.0fst head=%s off=%5.0f surf=%.2f/%.2fs node=%d/%d lane=%d/%d ptr=%s latch=%s rec=%.2f still=%.2f",
 			tostring(reason), probe.speed, probe.dot, probe.along, wrongFor, limit.time, wrongStuds, limit.studs,
-			tostring(probe.heading), probe.offBy, probe.idx, probe.nodes, laneShown, ARROW_COUNT - 1,
+			tostring(probe.heading), probe.offBy, probe.surf, offSurfaceFor, probe.idx, probe.nodes, laneShown, ARROW_COUNT - 1,
 			tostring(pointer ~= nil and pointer.Parent ~= nil), tostring(wrongLatched), recoveredFor, stillFor)
 	end
 	-- The lane keeps being laid through the hold, so it tracks the road the driver is now taking
@@ -814,7 +840,7 @@ local function disarm()
 	racing = false
 	reason = nil
 	forced = nil -- a preview never survives the race it was typed in
-	wrongFor, wrongStuds, offLineFor, stallFor, stillFor = 0, 0, 0, 0, 0
+	wrongFor, wrongStuds, offLineFor, offSurfaceFor, stallFor, stillFor = 0, 0, 0, 0, 0, 0
 	wrongLatched, recoveredFor, wrongHeldFor = false, 0, 0
 	arrowsUntil = 0 -- or a lane held at the buzzer re-lays itself over the next race's opening seconds
 	lastPos, prevS = nil, nil
@@ -900,27 +926,28 @@ function NavArrowController:Start()
 		end
 	end)
 
-	task.spawn(function()
-		local lastAt = os.clock()
-		while true do
-			task.wait(SAMPLE_INTERVAL)
-			local now = os.clock()
-			-- Clamped: a hitch or a resumed tab must not hand the rate math a huge dt, and the floor
-			-- keeps a division safe.
-			local dt = math.clamp(now - lastAt, 1 / 120, 0.5)
-			lastAt = now
-			-- A preview arms the loop on its own, so the panels can be checked from the lobby. The
-			-- arrows still need a map: with no RoadNodes reachable tick() lays none and says so.
-			if racing or forced then
-				if not path or now - pathAt >= PATH_REFRESH then
-					loadPath()
-				end
-				if path or forced then
-					tick(dt)
-				end
-			end
+	local lastAt = os.clock()
+	-- `racing or forced` WAS the body's own first test, so it becomes the gate: outside a race this woke
+	-- up ten times a second to ask that question and go back to sleep, for the whole session. A preview
+	-- sets `forced`, which is how the panels stay checkable from the lobby.
+	Loop.every(SAMPLE_INTERVAL, function()
+		local now = os.clock()
+		-- Clamped: a hitch, a resumed tab, or the loop unparking must not hand the rate math a huge dt,
+		-- and the floor keeps a division safe.
+		local dt = math.clamp(now - lastAt, 1 / 120, 0.5)
+		lastAt = now
+		-- The arrows still need a map: with no RoadNodes reachable tick() lays none and says so.
+		if not path or now - pathAt >= PATH_REFRESH then
+			loadPath()
 		end
-	end)
+		if path or forced then
+			tick(dt)
+		end
+	end, {
+		active = function()
+			return racing or forced
+		end,
+	})
 end
 
 return NavArrowController

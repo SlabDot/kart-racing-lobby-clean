@@ -400,6 +400,58 @@ local function travelYaw(st: any): number
 	return if type(a) == "number" and a == a then a else st.yaw
 end
 
+-- STATION THE OPPONENTS IN FRONT, for a lesson that needs a target rather than a threat. `on = false`
+-- hands them straight back to the profile's own gap.
+--
+-- Asked of the governor, not taken: every attempt to move a beginners bot by boosting it lost to the
+-- pacing loop, which pulls it back to its station within a poll or two (docs/tutorial.md has the four
+-- rounds of it). Re-stationing is the same system agreeing to put it somewhere else.
+local function stationAhead(coach: Coach, lesson: any, on: boolean)
+	local want = lesson.gatherAhead
+	if not want then
+		return
+	end
+	local BotGovernor = require(script.Parent.Parent.Bots.BotGovernor)
+	local own = matchKartOf(coach.player)
+	local kf = own and MatchScene.kartsFolder(own:GetAttribute("MatchId"))
+	if not kf then
+		return
+	end
+	-- THIS MATCH'S BOTS ONLY, both ways. The override table is module-wide and this server runs several
+	-- matches at once, so clearing it wholesale would hand another first-timer's staged opponents back
+	-- mid-beat. Walking the same folder to undo is the only version that stays correct at concurrency.
+	local staged = 0
+	for _, k in kf:GetChildren() do
+		if k:GetAttribute("SimBot") ~= true or k:GetAttribute("TeamId") ~= want.team then
+			continue
+		end
+		local oid = k:GetAttribute("OwnerUserId")
+		if typeof(oid) == "number" then
+			BotGovernor.setGapOverride(oid, if on then want.gapLaps else nil)
+			-- THE STATION ALONE NEVER GOT THEM THERE, and this is the part that was missing. The
+			-- governor is a pacing loop, not a repositioning: from enemyGap (-0.012) to a station in
+			-- front (+0.023) is ~135 studs to make up, and it may only ask for maxForm (1.6x) and may
+			-- only change that by `slew` per poll. Over a 12s lesson the bots were still on their way
+			-- past when the beat ended -- so the player looked up, saw nobody, and threw at empty road.
+			--
+			-- The boost is what actually performs the overtake; the station is what stops the governor
+			-- undoing it the moment they are past. It reads as two cars racing by, which is also the
+			-- nicest way to be handed a target.
+			if on then
+				Effects.boost(k, want.boost or 0, want.boostSeconds or 0)
+			else
+				Effects.clear(k, "Boost")
+			end
+			staged += 1
+		end
+	end
+	if not on then
+		return
+	end
+	Log.printf("[Tutorial] stationed %d %s bot(s) at %.3f laps ahead for the %s lesson",
+		staged, tostring(want.team), want.gapLaps, tostring(lesson.ability))
+end
+
 -- WHERE THE CASTER IS, before anything is fired. Split from the cast because the DISTANCE is the
 -- decision: a wall dropped too close cannot be jumped, one dropped too far is jumped short of, and
 -- the beat has a way to fix either (see runLessons). Returns the nearest bot that passes the
@@ -906,6 +958,18 @@ local function runLessons(coach: Coach, kart: Instance)
 		if coach.nextLessonAt and os.clock() < coach.nextLessonAt then
 			return -- a beat between lessons, so each reads as its own moment
 		end
+		-- HELD UNTIL A LAP IS ON THE BOARD. A gap in seconds says "some racing happened"; this says
+		-- "they got round once", which is the thing worth waiting for -- the funnel loses a quarter of
+		-- first-timers between FirstLap and the finish, so the lesson with the biggest payoff in it is
+		-- deliberately parked on the far side of that drop rather than spent before it.
+		--
+		-- It only ever DELAYS: the sequence still runs in order and the race clock still bounds it, so a
+		-- player who never completes a lap gets this lesson when LessonTimeout gives up on waiting.
+		if lesson.afterLap and coach.lastLap < lesson.afterLap
+			and os.clock() - (coach.raceStartedAt or os.clock()) < TutorialConfig.LapWaitCeiling
+		then
+			return
+		end
 		coach.lessonOpenedAt = os.clock()
 		coach.staged = not lesson.stageAbility
 		coach.stagedAt, coach.stageMark, coach.stageLog = nil, nil, nil
@@ -913,6 +977,7 @@ local function runLessons(coach: Coach, kart: Instance)
 		-- A staged lesson opens SILENTLY and keeps its ability locked; runStage does the cueing once
 		-- the threat is in the world. "Press this" means nothing until there is something to press it
 		-- about, and an answer raised before that answers nothing the player ever saw.
+		stationAhead(coach, lesson, true)
 		if not lesson.stageAbility then
 			openLesson(coach, kart, lesson)
 		end
@@ -976,6 +1041,10 @@ local function runLessons(coach: Coach, kart: Instance)
 	-- (the onCast snap-back) and this is idempotent. The watcher token retires any approach still
 	-- walking toward a threat this lesson no longer owns.
 	endSlowMo(coach)
+	-- Hand the field back before the cursor moves: the next lesson stages its own threat off the
+	-- profile's real gaps, and an opponent left parked in front is the rocket beat firing from the
+	-- wrong side of the player.
+	stationAhead(coach, lesson, false)
 	coach.watch = (coach.watch or 0) + 1
 	coach.lesson += 1
 	coach.lessonOpenedAt = nil
@@ -1099,7 +1168,7 @@ local function runStuck(coach: Coach, kart: Instance, st: any)
 		-- ignoring it would let the tutorial reposition a kart faster than the anticheat expects.
 		if KartService:RecoveryCooldownRemaining(coach.player) <= 0 then
 			coach.stuckRescued = true -- once per stop, not every poll until they move
-			local ok = KartService:RecoverToTrack(coach.player)
+			local ok = KartService:RecoverToTrack(coach.player, "stalled in the first race")
 			KartService:StampRecovery(coach.player)
 			Log.printf("[Tutorial] stuck %.1fs -> RecoverToTrack: %s", stalledFor, tostring(ok))
 			-- custom, not a funnel step: being rescued is a thing that happened TO a run, not a stage
@@ -1276,6 +1345,13 @@ local function watchPhase(coach: Coach)
 	local step = PHASE_STEP[name]
 	if step then
 		mark(coach.player, step)
+	end
+	-- The FUNNEL half, and only this phase has one: `Finished` reports when the match releases them,
+	-- which is the far side of the results screen -- so without a step here a player who raced the whole
+	-- way and quit on the podium read as a drop back at FirstLap. The phase edge is the honest "they
+	-- reached the end of the race" gate, and the client reports the screen itself (Tutorial/ResultsShown).
+	if name == Enums.Phase.PostRace then
+		Analytics.funnel(coach.player, "Tutorial", "RaceEnded")
 	end
 end
 

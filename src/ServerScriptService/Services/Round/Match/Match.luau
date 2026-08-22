@@ -82,6 +82,10 @@ local SHOWCASE_FREEZE_LEAD = 0.25
 local RESULT_BANNER_DELAY = 0.35
 local RESULT_BANNER_LEAD = 3.9
 
+-- When teardown checks that it really did send everyone home. Past LobbySpawnService's own settle
+-- window, so a landing that is merely waiting on the lobby floor to stream is not reported as a loss.
+local HOME_ASSERT_DELAY = 8
+
 -- Must be a kart with a MODEL. "Default" is a stat preset with no template, so it could only ever
 -- fail to spawn; Kart5 is the free starter every profile owns. Mirrors Lifecycle/Spawn's own fallback.
 local FALLBACK_KART = "Kart5"
@@ -491,6 +495,18 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			if left then string.format("%.0f", left) else "-")
 	end
 
+	-- ONE PLAYER'S FAILURE MUST NOT COST THE REST OF THE ROSTER THEIRS. Teardown protects each STEP
+	-- (see step()), which still let a throw on the first player skip every player after them inside it
+	-- -- in a 1v1 that is one racer home and one left standing in the arena.
+	local function forEachPlayer(list: { Player }, what: string, fn: (Player) -> ())
+		for _, p in list do
+			local ok, err = pcall(fn, p)
+			if not ok then
+				MatchLog.warn(id, "%s failed for %s: %s", what, p.Name, tostring(err))
+			end
+		end
+	end
+
 	-- MatchId stays set through PostRace (it's what the scene + HUDs key off), and tryActivate treats
 	-- "in a match" as castable — so without this flag a cast during the podium would re-spawn the
 	-- ability VFX the win-screen sweep just cleared.
@@ -498,17 +514,17 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 	-- down, so a lock left behind by THIS race would otherwise refuse every cast in the NEXT one as
 	-- "race-over". AbilityService only honours a lock that names the player's current match.
 	local function lockAbilities(locked: boolean)
-		for _, p in players do
+		forEachPlayer(players, "lockAbilities", function(p)
 			if locked then
 				p:SetAttribute("AbilitiesLocked", id)
 			elseif p:GetAttribute("AbilitiesLocked") == id then
 				p:SetAttribute("AbilitiesLocked", nil)
 			end
-		end
+		end)
 	end
 
 	local function setLayer(active: boolean)
-		for _, p in players do
+		forEachPlayer(players, "setLayer", function(p)
 			if active then
 				-- Taking the layer clears the lock outright, whatever raised it. A lock is only ever
 				-- valid for the match that set it, so anything still on the player at the moment this
@@ -527,7 +543,7 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 					p:SetAttribute("MatchGridPos", nil) -- a grid this match no longer owns; see the stamp in run()
 				end
 			end
-		end
+		end)
 		lockAbilities(false)
 	end
 
@@ -546,19 +562,23 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 	end
 
 	local function pinCharacters(pinned: boolean)
-		for _, p in players do
+		forEachPlayer(players, "pinCharacter", function(p)
 			if not pinned and not stillOurs(p) then
-				continue -- their new match owns their body now
+				return -- their new match owns their body now
 			end
 			pinCharacter(p, pinned)
-		end
+		end)
 	end
 
 	-- Spectators leave with the match they were watching. Without this their ViewMatchId outlives the
 	-- scene we are about to destroy, and the only thing that ever ends their spectate is the client's
 	-- 3Hz "my target vanished" poll -- which strands them in Zone.Spectate if it doesn't land.
 	local function clearWatchers()
-		for _, p in watchers() do
+		local live = watchers()
+		-- Cover before the attributes, same rule the roster gets at the top of teardown: clearing these is
+		-- what ends spectate on the client, and its exit handlers cut the camera on that same change.
+		Import("ZoneService").coverAndWait(live)
+		for _, p in live do
 			p:SetAttribute(MatchLayer.VIEW_KART_ATTR, 0)
 			p:SetAttribute(MatchLayer.VIEW_ATTR, "")
 		end
@@ -931,22 +951,32 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 	end
 
 	local function despawnAll()
-		for _, p in players do
+		forEachPlayer(players, "despawn", function(p)
 			if stillOurs(p) then
 				KartService:DespawnFor(p)
 			end
-		end
+		end)
 	end
 
 	-- Reset each racer in place (unseat, clear cloak fade / Mini-Giant scale, zero momentum) and
 	-- pivot to the lobby spawn -- shared with TrainingService. In-place, not a respawn, so the
 	-- race/ability HUD controllers survive. MatchId is already "" here via setLayer(false).
 	local function returnToLobby()
-		for _, p in players do
-			if stillOurs(p) then
-				LobbySpawnService.returnToLobby(p)
+		forEachPlayer(players, "returnToLobby", function(p)
+			-- Logged, not just skipped. The skip is right -- a rematch that already claimed them owns
+			-- their body now -- but it is also the one way a player is left in the arena with nothing
+			-- recorded anywhere, so a stale id on this line looked exactly like a clean teardown.
+			if not stillOurs(p) then
+				MatchLog.event(id, "not sending %s home: they now belong to match %s",
+					p.Name, tostring(p:GetAttribute(MatchLayer.KART_ATTR)))
+				-- We covered their screen at the top of teardown and are now not the ones moving them, so
+				-- nothing downstream will release it -- give it back rather than leaving them behind a
+				-- wheel until the hand-driven hold times out.
+				Import("ZoneService").settleCover(p)
+				return
 			end
-		end
+			LobbySpawnService.returnToLobby(p)
+		end)
 	end
 
 	-- Leaving the win screen early. The roster pivot only runs at teardown, so without this the player
@@ -1054,6 +1084,19 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 	-- seconds (laps, bolts) still stand -- this only caps the end-of-race placement pay.
 	local EARLY_VOLTS_PER_SECOND = 5 / 60
 	local earlyPayoutCap: number? = nil
+	-- How much of the grid was AI, as a payout scale. Bot-farming is the cheapest exploit in a racer and
+	-- the payout is the right place to answer it -- nobody gets flagged, nobody gets grabbed, a player
+	-- who wants a quiet race against bots still gets one and still gets paid, just less.
+	local function botFieldMultiplier(): number
+		local total = #players + fillBots
+		if fillBots <= 0 or total <= 0 then
+			return 1
+		end
+		local floor = Rewards.BotFieldPayoutFloor or 1
+		local botShare = fillBots / total
+		return 1 + (floor - 1) * botShare
+	end
+
 	local function payout(results: { any }, forcedTeam: number?)
 		local winnerTeam = forcedTeam
 		if winnerTeam == nil then
@@ -1102,6 +1145,7 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			-- UserOwnsGamePassAsync web call, and this runs per player inside the payout loop.
 			local vip = DataService:Get(p, { "OwnedGamepasses", "VIP", "owned" }) == true
 			local mult = if vip then (Rewards.VipPayoutMultiplier or 1) else 1
+			mult *= botFieldMultiplier()
 			local tier = if vip then "vip" else "std"
 			-- ANTI-FARM GATE. A racer who never completed a lap is paid nothing for the match however it
 			-- ended — a bot parked on the grid takes a share of a team win by doing nothing, and that is
@@ -1357,6 +1401,19 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 				end
 			end
 
+			-- Before anything moves: despawning the karts releases the drivers' cameras, which snap back
+			-- to a character still standing in the arena. The zone attribute does not flip until
+			-- setLayer(false) several steps down, far too late to cover that.
+			-- LobbySpawnService.landInto releases it once each player is home.
+			step("cover", function()
+				local live = {}
+				for _, p in players do
+					if p.Parent == Players and stillOurs(p) then
+						table.insert(live, p)
+					end
+				end
+				Import("ZoneService").coverAndWait(live)
+			end)
 			if duo then
 				step("duo.stop", duo.stop) -- unweld every gunner before the karts and the arena go
 			end
@@ -1389,6 +1446,17 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			end)
 			task.wait(0.15) -- let the kart unmount settle, else the pivot below gets stomped
 			step("returnToLobby", returnToLobby)
+			-- ASSERT THE HANDOFF. The pivot is deferred and can be refused, or beaten by a floor that
+			-- has not streamed, and nothing ever asked whether it took -- a player left in the arena
+			-- produced no log at all, so the bug report was the only signal there was. The sweep in
+			-- LobbySpawnService is what recovers them; this is the line that names who lost them.
+			task.delay(HOME_ASSERT_DELAY, function()
+				for _, p in players do
+					if p.Parent == Players and stillOurs(p) and not LobbySpawnService.isHome(p) then
+						MatchLog.warn(id, "%s never made it back to the lobby", p.Name)
+					end
+				end
+			end)
 			-- Outwait the deferred pivot, don't guess at it: 0.2 here against a 0.3 delay was the
 			-- roster free-falling in a deleted arena for the difference.
 			task.wait(LobbySpawnService.PIVOT_DELAY + 0.1)

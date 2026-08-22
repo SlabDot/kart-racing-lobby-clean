@@ -73,13 +73,13 @@ TutorialConfig.StartDelay = 4
 TutorialConfig.ModeId = "beginners"
 TutorialConfig.BotTeamIds = { "T1", "T2", "T2" }
 
-TutorialConfig.AllowedAbilities = { "Jump", "NitroBoost", "Shield" }
+TutorialConfig.AllowedAbilities = { "TNTDrop", "NitroBoost", "Shield" }
 
 -- Which card the selector points at for each slot during a tutorial (GridSelector.highlight). A first
 -- timer facing a grid and a countdown needs to be shown one card, not asked to evaluate three. Same
 -- order as TutorialConfig.Lessons below: the slot they fill first (Q) is the one taught first, so the
 -- lessons walk the bar left to right instead of hopping across it.
-TutorialConfig.RecommendedAbilities = { "NitroBoost", "Jump", "Shield" }
+TutorialConfig.RecommendedAbilities = { "NitroBoost", "TNTDrop", "Shield" }
 
 -- The map, every time. A tutorial you are TUNING has to be the same track twice, and a map vote with
 -- one voter is a menu nobody asked for standing between them and their first race. Must be a
@@ -136,7 +136,7 @@ TutorialConfig.TrailingPlace = 3
 -- Ordered so each lesson has a moment where it is obviously the right answer, and each of the last two
 -- has a staged threat that MAKES that moment rather than waiting for one:
 --   1. NitroBoost  a straight, right after the start. Safe, instant payoff, "abilities make me fast".
---   2. Jump        the partner drops its BEWARE wall across the road ahead.
+--   2. Payload     held until a lap is on the board, then they throw a bomb at the pack ahead.
 --   3. Shield      an opponent fires a rocket at them.
 -- The last two STAGE their moment rather than waiting for one, through
 -- AbilityService.forceActivate; each is a card that would otherwise light up with no reason behind it.
@@ -192,14 +192,31 @@ TutorialConfig.Lessons = {
 	--   35   the bottom of it: the last moment a hop still gets over, so the rescue goes here
 	-- Which makes the press window 1.3s at the slowed pace. Time drops on the cast, so all of it is
 	-- spent watching the wall rather than arriving at it.
-	{ ability = "Jump", text = "Use your JUMP ability!",
-		stageFrom = "T1", stageAbility = "BEWARE", stageAtPlayer = false,
-		dropAhead = 100, stageNeedsSight = true, stageRepeat = 8, stageSettle = 0.5,
-		cueAtDistance = 70, autoAnswerAtDistance = 35, autoAnswerAfter = 4,
-		-- Deep, because the reaction time is bought entirely here now rather than with distance: 28
-		-- studs/s against 138. The ceiling on it is BEWARE's own 5s life -- the slab has to still be
-		-- standing when they get to it, which at this pace takes 3.6s of the 4.6 available.
-		slowMo = { factor = 0.2, seconds = 6 } },
+	-- THE BOMB, and the one lesson that is not a reaction. The other two hand the player a threat and
+	-- ask them to answer it; this one hands them a target. It is the only offensive beat in the first
+	-- race, so it is the one worth waiting for -- see afterLap.
+	--
+	-- NOT STAGED AT THE PLAYER. There is no stageAbility here: nothing is cast at them, so the lesson
+	-- opens with its cue immediately like the nitro beat does. What has to be arranged is the SHOT --
+	-- two opponents close together, in front, inside the throw arc -- which is gatherAhead below.
+	{ ability = "TNTDrop", text = "Throw your BOMB!", afterLap = 1,
+		-- PARK THE OPPONENTS IN FRONT for the length of this beat. Both T2 bots, held just past where
+		-- the crate lands, so the player throws at two cars they can SEE rather than at empty road --
+		-- the beginners profile otherwise keeps opponents behind (enemyGap) and the bomb goes off with
+		-- nobody near it.
+		--
+		-- IN LAPS, because that is the governor's own unit and this is a station request rather than a
+		-- shove: allyGap 0.015 is the ~58 studs the partner runs at, so 0.023 sits them around 90 --
+		-- just past the crate's ~87-stud arc, which is where a throw released on the cue arrives.
+		-- Their own jitter still scatters them, so they read as two cars and not one wide object.
+		-- boost/boostSeconds are what actually performs the overtake -- the station alone is a pacing
+		-- request the governor takes far longer than one lesson to satisfy. Sized to cover ~135 studs of
+		-- catch-up and then some: they should be visibly past the player within the first few seconds of
+		-- the beat, not still arriving when it ends.
+		gatherAhead = { team = "T2", gapLaps = 0.023, boost = 55, boostSeconds = 5 },
+		-- Shallower and shorter than the reactive beats: they are lining up a throw, not dodging
+		-- something, so the slow is there to make the shot readable rather than to buy reaction time.
+		slowMo = { factor = 0.45, seconds = 4 } },
 
 	-- GAP 12, not the default 5. Two staged threats back to back read as one long scripted stretch --
 	-- the wall is barely behind them when the rocket is already coming -- and the beat before this one
@@ -216,6 +233,9 @@ TutorialConfig.Lessons = {
 	-- Seconds of ordinary racing before THIS lesson opens, overriding LessonGap. Counts against the
 	-- race-clock budget in TutorialService.validateConfig, which warns if the sequence stops fitting.
 	gap: number?,
+	-- ...and a gate that is not a clock: hold the lesson until the player has completed this many laps.
+	-- Bounded by LapWaitCeiling so a first-timer who never gets round still sees it.
+	afterLap: number?,
 	-- WHO casts, WHAT, and at whom. stageAtPlayer = false for a threat that is DROPPED rather than
 	-- aimed: naming a victim tells forceActivate the owner is not the target, which skips the caster's
 	-- own ram window and its driver-side Apply.
@@ -235,6 +255,10 @@ TutorialConfig.Lessons = {
 	-- band. The caster is moved, never the player -- capping them to open a gap leaves a first-timer
 	-- crawling at nothing, and it overshoots.
 	stageLeadBoost: number?, stageRepeat: number?,
+	-- ARRANGE A TARGET instead of a threat: ask the governor to station every bot on `team` at
+	-- `gapLaps` ahead of the player for the length of the lesson, then hand them back. The bots are
+	-- re-stationed, never the player, and never shoved -- see BotGovernor.setGapOverride.
+	gatherAhead: { team: string, gapLaps: number, boost: number?, boostSeconds: number? }?,
 	-- WHEN the player is told, measured from where the threat landed rather than timed from the cast;
 	-- unset means the launch itself is the moment. stageSettle holds the cue back until the threat has
 	-- finished arriving, and autoAnswerAtDistance casts the ability for a player who never pressed.
@@ -358,6 +382,14 @@ TutorialConfig.LessonTimeout = 12
 -- Fallback ceiling for a lesson that names no stageRange of its own. Studs.
 TutorialConfig.StageRange = 220
 -- How long after GO the first lesson opens — enough that they are moving and off the grid.
+-- THE CEILING ON AN `afterLap` GATE, measured from the green light. A lap gate waits for a thing the
+-- player might never do -- spin out, drive backwards, sit still -- and a lesson that waits forever
+-- takes the two behind it down with it. Past this the gate gives up and the lesson opens on the clock.
+--
+-- Budgeted against the race, not picked: this is the only wait in the sequence that is not already in
+-- validateConfig's sum, so raising it eats the same headroom LessonTimeout does.
+TutorialConfig.LapWaitCeiling = 40
+
 TutorialConfig.FirstLessonDelay = 6
 
 -- The few keys the field cannot demonstrate for them. Everything else is taught by the pulsing

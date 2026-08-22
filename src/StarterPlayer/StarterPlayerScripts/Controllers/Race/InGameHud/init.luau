@@ -718,7 +718,11 @@ function InGameHud:Init()
 	-- to release — but a section still up outside a karting zone is exactly the bug this HUD keeps
 	-- having, and the sweep names it instead of leaving it to be noticed in play.
 	Transitions.register("InGameHud", {
-		zones = { Transitions.Zone.Training, Transitions.Zone.Match },
+		-- Spectate belongs here: applyVisibility deliberately keeps RaceInfoHud, MiniLeaderboard and the
+		-- ability bar up while watching a racer (it even repositions the bar for it). Leaving the zone out
+		-- made the sweep audit this HUD while it was doing its job, so every spectate entry printed a leak
+		-- that was not one -- and a warning everyone learns to ignore hides the real ones.
+		zones = { Transitions.Zone.Training, Transitions.Zone.Match, Transitions.Zone.Spectate },
 		audit = function()
 			local up: { string } = {}
 			for _, f in displayFrames do
