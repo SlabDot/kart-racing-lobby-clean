@@ -136,7 +136,7 @@ TutorialConfig.TrailingPlace = 3
 -- Ordered so each lesson has a moment where it is obviously the right answer, and each of the last two
 -- has a staged threat that MAKES that moment rather than waiting for one:
 --   1. NitroBoost  a straight, right after the start. Safe, instant payoff, "abilities make me fast".
---   2. Payload     held until a lap is on the board, then they throw a bomb at the pack ahead.
+--   2. Bomb Throw  held until a lap is on the board, then they throw a bomb at the pack ahead.
 --   3. Shield      an opponent fires a rocket at them.
 -- The last two STAGE their moment rather than waiting for one, through
 -- AbilityService.forceActivate; each is a card that would otherwise light up with no reason behind it.

@@ -505,8 +505,19 @@ if loadingText and loadingText:IsA("GuiObject") then
 	loadingText.Visible = false
 end
 
-runBackdrop()
-runTips()
+-- EVERY STAGE BELOW IS DECORATION; THE TWO ATTRIBUTES AT THE BOTTOM ARE NOT. They are what the boot
+-- script and ClientInit wait on, and a stage that throws used to take them with it — turning a missing
+-- authored child into a full-length give-up on a screen the player could not leave. So each stage is
+-- run through here: a broken one costs its own animation and nothing else.
+local function stage(name: string, fn: (() -> ()))
+	local ok, err = pcall(fn)
+	if not ok then
+		warn(`[Loading] boot-screen stage {name} errored; carrying on without it: {err}`)
+	end
+end
+
+stage("backdrop", runBackdrop)
+stage("tips", runTips)
 
 -- Set while the sequence is actually playing. The boot script reads it so its give-up can't land
 -- mid-flight and cut the one animation this screen exists for.
@@ -519,17 +530,29 @@ if UI.Parent:GetAttribute(Settle.SKIP_ATTR) == true then
 	-- Raised a second time, over a teleport rather than a join. The letters have already flown in for
 	-- this player once and the sting is a boot sting — replaying either on every match launch turns the
 	-- game's opening beat into a transition noise. Straight to the settled pose, keep the idle motion.
-	Settle.apply(UI)
-	runIdle()
-	runStatusText()
+	stage("settle", function()
+		Settle.apply(UI)
+	end)
+	stage("idle", runIdle)
+	stage("status", runStatusText)
 else
-	primeLogo()
-	awaitCue()
+	stage("prime", primeLogo)
+	stage("cue", awaitCue)
 	UI.Parent:SetAttribute(PLAYING_ATTR, true)
-	RunLoadingScreen()
+	-- The sequence is a per-frame gravity sim over authored images, and it runs while the screen it
+	-- draws into can be destroyed under it. PLAYING_ATTR is lowered on the way out whichever way it
+	-- ends: the boot script holds its give-up while that flag is up, so leaving it raised on a throw
+	-- would buy the failure an extra grace period it has not earned.
+	local ok, err = pcall(RunLoadingScreen)
 	UI.Parent:SetAttribute(PLAYING_ATTR, false)
-	runIdle()
-	runLoadingText()
+	if not ok then
+		warn("[Loading] the logo sequence errored; settling it and carrying on: " .. tostring(err))
+		stage("settle", function()
+			Settle.apply(UI)
+		end)
+	end
+	stage("idle", runIdle)
+	stage("progress", runLoadingText)
 end
 
 plr:SetAttribute(INTRO_DONE_ATTR, true)

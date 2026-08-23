@@ -76,6 +76,8 @@ local KICK_TOPIC = "AdminKick"
 local AdminRocketRain = require(script.Parent.AdminRocketRain)
 local AdminMothership = require(script.Parent.AdminMothership)
 local AdminVehicleSwap = require(script.Parent.AdminVehicleSwap)
+local AdminForceLoadout = require(script.Parent.AdminForceLoadout)
+local AdminLoan = require(script.Parent.AdminLoan)
 local AdminGifts = require(script.Parent.AdminGifts)
 local RoleService = require(script.Parent.RoleService)
 local QuestService = Import("QuestService")
@@ -365,6 +367,36 @@ end
 -- target's CURRENT scale instead, which is what the panel's Bigger/Smaller cards and /size +/-
 -- ride on — relative to each victim, so stepping "everyone" doesn't flatten them all to one size.
 -- Shared by the panel action and the /size chat command.
+-- Held top-speed bonus, the same one the panel's Speed card fires. Public so /speed reaches it: one
+-- implementation, so the two surfaces can't drift. `mag` of 0 (or nil) is the un-set -- it drops the
+-- uid out of speedUsers so the keep-alive loop stops re-stamping, and clears the live boost.
+function AdminActions.speedOp(uids: { number }, mag: number?): (string, boolean)
+	local wanted = if mag then math.clamp(mag, 0, 800) else 0
+	local applied, miss = 0, 0
+	for _, uid in uids do
+		local kart = Karts.findByOwner(uid)
+		if not kart then
+			miss += 1
+			continue
+		end
+		if wanted <= 0 then
+			speedUsers[uid] = nil
+			Effects.clear(kart, "Boost")
+		else
+			doSpeed(kart, uid, 1, wanted)
+		end
+		applied += 1
+	end
+	if applied == 0 then
+		return "🚀 speed → nobody is on a kart", false
+	end
+	if wanted <= 0 then
+		return string.format("🐢 speed OFF → %d", applied), true
+	end
+	return string.format("🚀 speed +%d → %d%s", math.floor(wanted), applied,
+		if miss > 0 then string.format(" (%d not driving)", miss) else ""), true
+end
+
 function AdminActions.sizeOp(uids: { number }, scale: number?, step: any): (string, boolean)
 	local mul = if type(step) == "number" then math.clamp(step, 0.1, 10) else nil
 	local base = if scale then math.clamp(scale, SIZE_MIN, SIZE_MAX) else SIZE_DEFAULT
@@ -519,12 +551,69 @@ end
 -- They drive the arena match actually running the caller's race: the one they are racing or
 -- spectating, or the single live one if they are in none. Each just raises a flag the match reads at
 -- its next poll (see Match's `dev` table).
+-- Sweep EVERY player in this server into ONE free-for-all. `mapName` skips the map vote; `fill` tops
+-- the grid up with bots. The door /ffa comes through too -- one implementation, so the panel card and
+-- the command can't drift.
+--
+-- The gather is the whole job: Begin refuses anyone already in a match, so the live ones are aborted
+-- first and we WAIT for the teardown. Racing it would spawn karts the dying match then despawns.
+local FFA_MAX = 12
+local FFA_ABORT_WAIT = 6
+
+function AdminActions.ffaOp(mapName: string?, fill: number?): (string, boolean?)
+	local MatchManager = Import("MatchManager")
+
+	local live = MatchManager:All()
+	if #live > 0 then
+		for _, match in live do
+			match.dev.abort = true
+		end
+		local waited = 0
+		while #MatchManager:All() > 0 and waited < FFA_ABORT_WAIT do
+			task.wait(0.25)
+			waited += 0.25
+		end
+		if #MatchManager:All() > 0 then
+			return string.format("%d match(es) would not end — /endmatch, then try again",
+				#MatchManager:All()), false
+		end
+	end
+
+	local players = Players:GetPlayers()
+	if #players == 0 then
+		return "nobody here to gather", false
+	end
+	local wanted = if fill then math.clamp(math.floor(fill), 2, FFA_MAX) else 0
+	local bots = math.max(0, wanted - #players)
+
+	-- No `teams`: Begin gives everyone left over their own side, which IS the free-for-all. Naming
+	-- them here would only be a second chance to get it wrong.
+	local id = MatchManager:Begin({
+		players = players,
+		bots = bots,
+		mapName = mapName,
+		solo = #players < 2 and bots == 0,
+	} :: any)
+	if not id then
+		return "could not start (no map, at capacity, or nobody free)", false
+	end
+	return string.format("🏁 FFA: %d player(s)%s on %s", #players,
+		if bots > 0 then string.format(" + %d bot(s)", bots) else "",
+		mapName or "the winning vote"), true
+end
+
 function AdminActions.roundOp(player: Player, op: string, winnerId: number?): (string, boolean?)
 	local MatchManager = Import("MatchManager")
 	local match = MatchManager:MatchOf(player)
 	if not match then
 		local live = MatchManager:All()
 		match = if #live == 1 then live[1] else nil
+	end
+
+	-- Gathers the whole server, so it is the one round op that does NOT care which match the caller
+	-- is standing in — it is about to end all of them anyway.
+	if op == "ffa" then
+		return AdminActions.ffaOp(nil, nil)
 	end
 
 	if op == "endmatch" then
@@ -727,6 +816,34 @@ local livePoll: {
 	admin: Player,
 }? = nil
 
+-- The panel's Force button: the same timed "everyone drives X" event /forcekart arms, so it goes
+-- through AdminForceLoadout rather than reimplementing the swap. `here` keeps it to this server.
+local function forceOp(admin: Player, payload: any): (string, boolean?)
+	if payload.mode == "stop" then
+		local was = AdminForceLoadout.stop(payload.here == true)
+		return if was then "🛑 everyone back on their own kart" else "nothing was being forced", true
+	end
+	local kart = if type(payload.kartId) == "string" and #payload.kartId > 0 then payload.kartId else nil
+	local ability = if type(payload.abilityId) == "string" and #payload.abilityId > 0 then payload.abilityId else nil
+	local rec, why = AdminForceLoadout.start(kart, ability, tonumber(payload.minutes), admin.DisplayName,
+		payload.here == true)
+	if not rec then
+		return why or "could not arm it", false
+	end
+	local what = AdminForceLoadout.describe(rec)
+	return string.format("🏁 everyone on %s for %dm%s", what,
+		math.max(1, math.floor((rec.endsAt - os.time()) / 60 + 0.5)),
+		if payload.here == true then " (this server)" else " on EVERY server"), true
+end
+
+local function countVotes(poll: any): (number, number)
+	local tally = { 0, 0 }
+	for _, choice in poll.votes do
+		tally[choice] += 1
+	end
+	return tally[1], tally[2]
+end
+
 local function pollOp(admin: Player, payload: any): (string, boolean?)
 	local text = if type(payload.text) == "string" then string.sub(payload.text, 1, 120) else ""
 	local a = if type(payload.optionA) == "string" then string.sub(payload.optionA, 1, 40) else ""
@@ -742,12 +859,11 @@ local function pollOp(admin: Player, payload: any): (string, boolean?)
 	task.delay(POLL_TTL, function()
 		if livePoll ~= poll then return end
 		livePoll = nil
-		local tally = { 0, 0 }
-		for _, choice in poll.votes do
-			tally[choice] += 1
-		end
-		local total = tally[1] + tally[2]
-		local summary = string.format("🗳 %s: %s %d · %s %d (%d voted)", text, a, tally[1], b, tally[2], total)
+		local one, two = countVotes(poll)
+		-- Everyone sees how it landed. A poll whose result only the admin ever reads is a survey, and
+		-- the authored card has two vote counters and a result state precisely because it is not one.
+		ensureRemote("AdminPollTally"):FireAllClients(one, two, true)
+		local summary = string.format("🗳 %s: %s %d · %s %d (%d voted)", text, a, one, b, two, one + two)
 		if poll.admin.Parent then
 			ensureRemote("AdminActionResult"):FireClient(poll.admin, summary, true)
 		end
@@ -929,6 +1045,8 @@ local function dispatch(player: Player, payload: any): (string, boolean?)
 		return voltsOp(player, payload)
 	elseif action == "poll" then
 		return pollOp(player, payload)
+	elseif action == "forceLoadout" then
+		return forceOp(player, payload)
 	elseif action == "size" then
 		return AdminActions.sizeOp(resolveTargets(payload.target), amount, payload.step)
 	elseif action == "cooldown" then
@@ -1206,6 +1324,7 @@ local function dispatch(player: Player, payload: any): (string, boolean?)
 				flyUsers[uid] = nil
 				KartFly.stop(kart)
 				AdminVehicleSwap.restore(uid)
+				AdminForceLoadout.forget(uid)
 				doSize(kart, uid, 1)
 				Effects.clearImmunity(kart)
 				Sabotage.clear(uid, kart, KartService, KartService.SetDriveEnabled)
@@ -1286,12 +1405,26 @@ function AdminActions:Start()
 
 	-- Votes are unauthenticated by design (everyone gets one) but still one per userId, and only while
 	-- a poll is actually live -- otherwise it is a free FireServer for anyone with a decompiler.
+	ensureRemote("AdminPollTally")
 	ensureRemote("AdminPollVote").OnServerEvent:Connect(function(voter, choice)
 		local poll = livePoll
 		if not poll or (choice ~= 1 and choice ~= 2) then return end
+		local before = poll.votes[voter.UserId]
 		poll.votes[voter.UserId] = choice
+		-- Only when the count actually moved: a player re-pressing the button they already chose would
+		-- otherwise be a free FireAllClients per press.
+		if before ~= choice then
+			local one, two = countVotes(poll)
+			ensureRemote("AdminPollTally"):FireAllClients(one, two, false)
+		end
 	end)
 	AdminVehicleSwap.configure({ KartService = KartService, DataService = DataService })
+	-- Before AdminForceLoadout.attach: the boot sweep must be listening for ProfileLoaded before a
+	-- restored global event starts handing out fresh loans.
+	AdminLoan.configure({ DataService = DataService })
+	AdminLoan.attach()
+	AdminForceLoadout.configure({ DataService = DataService })
+	AdminForceLoadout.attach()
 
 	remote.OnServerEvent:Connect(function(player, payload)
 		if not AdminAuth.isAdmin(player) then return end
@@ -1368,7 +1501,13 @@ function AdminActions:Start()
 		flyUsers[p.UserId] = nil
 		sizeUsers[p.UserId] = nil
 		sizeKarts[p.UserId] = nil
+		-- Order matters, which is why all three sit here rather than in their own PlayerRemoving
+		-- connections: the two restores put the REAL EquippedKart and rack back while the loaned ids
+		-- are still owned, and only then does the sweep take the loans away. The other way round the
+		-- profile saves pointing at a kart it no longer owns.
 		AdminVehicleSwap.forget(p.UserId)
+		AdminForceLoadout.forget(p.UserId)
+		AdminLoan.closeAll(p)
 		Sabotage.clear(p.UserId, Karts.findByOwner(p.UserId), KartService, KartService.SetDriveEnabled)
 	end)
 end

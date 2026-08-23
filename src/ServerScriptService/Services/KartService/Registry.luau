@@ -71,11 +71,12 @@ end
 -- The entries are recorded by the SERVER off the timestamp Net/Inbound already reconstructs
 -- (poseSampleTime, driver clock mapped onto ours). A client only ever names an instant, and that
 -- instant is clamped to MAX_REWIND -- it can never supply a position. See docs/anticheat.md.
--- Sized to the widest MAX_REWIND below, not to a typical one: 96 entries is 3.2s at 30Hz and 4.8s at
+-- Sized to the widest MAX_REWIND below, not to a typical one: 160 entries is 5.3s at 30Hz and 8s at
 -- the 20Hz floor Inbound allows, so the clamp can be dialled anywhere in its range without the ring
--- silently becoming the real limit. The cost is retention, not work -- poseAt walks back only as far
--- as the requested instant, so an ordinary cast still exits in a step or two.
-local HISTORY_LEN = 96
+-- silently becoming the real limit. The cost is RETENTION, not per-tick work -- poseAt walks back
+-- only as far as the instant asked for, so an ordinary cast still exits in a step or two and only a
+-- deliberately deep rewind pays for the length.
+local HISTORY_LEN = 160
 
 -- Furthest back a cast may be resolved: render delay plus one upstream trip, which is what separates
 -- what the caster SAW from when the server hears about it. This was 0.25 and tied to Inbound's
@@ -90,15 +91,16 @@ local HISTORY_LEN = 96
 -- reaches as far back as an honest laggy player already does. What the number really buys is how
 -- long after leaving a spot a victim can still be hit there: at 220 studs/s, 1s is ~220 studs of
 -- "killed around the corner". ~1s already covers any realistic ping, so past that it is headroom for
--- feel rather than a fix.
+-- feel rather than a fix -- a deliberate call that high-latency players should land what they aimed
+-- at, paid for by the person who gets hit late.
 --
 -- Live on workspace (Kart_MaxRewind), same as Kart_SustainedHeadroom below: a feel dial wants trying
 -- at race pace, not a deploy each time.
-local MAX_REWIND_DEFAULT = 2.0
+local MAX_REWIND_DEFAULT = 3.0
 local MAX_REWIND_ATTR = "Kart_MaxRewind"
 -- The ring's own coverage at the 30Hz nominal rate. Asking past it is answered with the oldest pose
 -- kept -- a silent downgrade rather than an error, which is exactly what makes it worth clamping.
-local MAX_REWIND_CEIL = 3.0
+local MAX_REWIND_CEIL = 5.0
 KartRegistry.MAX_REWIND = MAX_REWIND_DEFAULT
 
 local function readMaxRewind()

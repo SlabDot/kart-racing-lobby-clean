@@ -32,7 +32,6 @@ local UiSound = Import("UiSound")
 local Notice = Import("Notice")
 local MatchScene = Import("Scripts/MatchScene")
 local MatchLayer = Import("Scripts/MatchLayer")
-local RemoteKartView = Import("RemoteKartView")
 local Pointer = Import("Pointer")
 local VfxKit = Import("Scripts/Abilities/Util/VfxKit")
 local PressFx = require(script.Parent:WaitForChild("PressFx"))
@@ -327,20 +326,25 @@ local function fireSlot(rack: { Slot }, i: number)
 		AbilitySlots.deny(id, slot.cdEndsAt - os.clock())
 		return
 	end
+	-- The card's own cooldown is re-read off the kart attribute every frame, so for the length of a
+	-- round trip it still reads ready. The predicted cast books its own -- ask that too, or a mashed
+	-- card re-runs the driver-side Apply once per frame until the server answers.
+	local predictedLeft = AbilityPredict.readyIn(id)
+	if predictedLeft > 0 then
+		AbilitySlots.deny(id, predictedLeft)
+		return
+	end
 	local req = findRemote("AbilityActivateRequest")
 	if not req then return end
-	-- No kart state to snapshot from here (this is the HUD, not the driver loop), but the aim
-	-- instant still has to ride along or a tapped cast resolves against a staler world than a
-	-- keyed one. Everything else sanitizes to neutral server-side, as it did when this sent no act.
-	local act = { aimTime = workspace:GetServerTimeNow() - RemoteKartView.renderDelay() }
+	-- The same snapshot a keyed press takes: the HUD has no kart state of its own, so the capture
+	-- reads the one the driving loop bound. A tap that sent only an aim instant cast every ability's
+	-- neutral variant -- no drift nitro, no airborne stomp -- on the surface most players use.
+	local act = AbilityPredict.captureAct()
 	local cfg = AbilityConfigs.get(id)
-	local predicted = AbilityPredict.eligible(cfg)
-	local castId = AbilityPredict.begin(id, predicted)
-	if predicted then
-		-- No driver KartState on this path, so Apply doesn't run here; the keyboard press owns that.
-		AbilityPredict.playSelf(id, act, nil)
-	end
-	req:FireServer(id, act, castId)
+	-- Marked predicted only if the self half actually played: a predicted cast's server echo is dropped,
+	-- so recording one that never ran would lose the cast on both sides.
+	local played = AbilityPredict.eligible(cfg) and AbilityPredict.playSelf(id, act, nil)
+	req:FireServer(id, act, AbilityPredict.begin(id, played == true))
 end
 
 -- The authored glow behind a card is the "ready" tell. It fades in and breathes while the slot can

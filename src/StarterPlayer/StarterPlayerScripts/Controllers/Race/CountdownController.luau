@@ -15,6 +15,7 @@ local SoundKit = require(ReplicatedStorage.Scripts.SoundKit)
 local RoundConfig = require(ReplicatedStorage.Config.RoundConfig)
 local MatchLayer = require(ReplicatedStorage.Scripts.MatchLayer)
 local MatchScene = require(ReplicatedStorage.Scripts.MatchScene)
+local Predicted = require(ReplicatedStorage.Scripts.Kart.Util.Predicted)
 
 local Controllers = script:FindFirstAncestor("Controllers")
 local UI = require(Controllers:WaitForChild("Shared"):WaitForChild("UI"))
@@ -240,6 +241,30 @@ end
 local lastRelease: number? = nil
 local RELEASE_SAME = 1.5
 
+-- THE HORN AND THE HANDBRAKE USED TO ARRIVE BY DIFFERENT ROADS. This overlay is anchored to the
+-- shared server clock, so GO lands on the beat whatever the ping; the actual release is a
+-- KartDriveEnable remote the server fires at the same instant, which then costs a downstream trip.
+-- At 300ms that is GO on screen and a kart that will not move for another ~150ms — the player reads
+-- it as the countdown being slow, because the one part of it they can check is late.
+--
+-- So release on the clock we are already trusting to draw the horn. The server's remote still lands a
+-- moment later and still has the last word (it is what re-locks a race called off between); this only
+-- decides that a race which IS starting starts for us on time. Nothing is granted that the server
+-- would refuse — a kart still Parked server-side has its poses ignored either way.
+local function releaseOnGo(releaseAt: number)
+	if not Predicted.enabled() then
+		return
+	end
+	task.spawn(function()
+		waitUntil(releaseAt)
+		-- Only ever opens the gate. A lock raised while we waited (an abandoned race) is the server's
+		-- to hold, and this must not reopen it.
+		if workspace:GetServerTimeNow() >= releaseAt then
+			InputGather.driveEnabled = true
+		end
+	end)
+end
+
 local function start(releaseAt: number, racingMyself: boolean)
 	if workspace:GetServerTimeNow() > releaseAt + GO_LATE_GRACE then
 		return -- the horn is long gone; this is a race in progress, not a start
@@ -249,6 +274,7 @@ local function start(releaseAt: number, racingMyself: boolean)
 	end
 	lastRelease = releaseAt
 	if racingMyself then
+		releaseOnGo(releaseAt)
 		-- The last possible moment to be sure no picker still owns the player: 3-2-1 means every
 		-- selection screen is behind us. A pointer that survives into the race eats the stick you
 		-- steer with, and a leaked uiLocked is worse still — it parks the kart for the whole race with

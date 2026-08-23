@@ -1209,7 +1209,12 @@ function AbilityService:Start()
 
 	-- Per second: buying moves Volts, equipping is loadout fiddling.
 	local buyLimit = RateLimit.New(3)
-	local equipLimit = RateLimit.New(8)
+	-- Was 8 (one per 125ms), which the SELECTION SCREEN trips on its own: it advances a tab ~70ms
+	-- after each pick, so filling three slots at speed — or changing your mind on one — sends faster
+	-- than this allowed. A dropped equip is silent on both ends (no reply, and the picker paints the
+	-- tile optimistically), so the pick simply did not happen and the player finds out in the race and
+	-- picks again. Equipping is a profile write, not a broadcast; 20 still bounds abuse.
+	local equipLimit = RateLimit.New(20)
 
 	ensureRemote("AbilityBuyRequest").OnServerEvent:Connect(function(player, abilityId)
 		if type(abilityId) ~= "string" or not buyLimit:CheckRate(player) then return end
@@ -1218,7 +1223,13 @@ function AbilityService:Start()
 	end)
 
 	ensureRemote("AbilityEquipRequest").OnServerEvent:Connect(function(player, abilityId, slot)
-		if type(abilityId) ~= "string" or not equipLimit:CheckRate(player) then return end
+		if type(abilityId) ~= "string" then return end
+		if not equipLimit:CheckRate(player) then
+			-- Named, because the failure it produces ("my pick didn't take") is otherwise invisible from
+			-- both sides: the client already painted the tile and no reply contradicts it.
+			warn(string.format("[AbilityService] dropped %s's equip of %s: too fast", player.Name, abilityId))
+			return
+		end
 		if AbilityConfigs.isDisabled(abilityId) then
 			return shopReply(player, "equip", false, abilityId, "unavailable")
 		end

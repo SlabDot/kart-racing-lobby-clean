@@ -5,8 +5,8 @@
 	Routes the admin→client text remotes through the shared Notice system instead of owning a
 	ScreenGui: AdminAnnounce (server-wide, the authored GlobalMessages row), AdminNotice (the caller's own chat-
 	command output, Notice.flash — the server console is invisible in a live server) and AdminPoll
-	(the panel's two-option question, asked through the shared Accept/Decline prompt). Notice and
-	RequestPrompt own all GUI building + tweening; this controller is just the remote glue.
+	(the panel's two-option question, on its own authored card). Notice and
+	PollPrompt own all GUI building + tweening; this controller is just the remote glue.
 ]]
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -14,7 +14,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local Notice = Import("Notice")
 local IconConfig = Import("Config/IconConfig")
-local RequestPrompt = Import("RequestPrompt")
+local PollPrompt = Import("PollPrompt")
 
 local AnnounceBanner = {}
 
@@ -86,19 +86,32 @@ function AnnounceBanner.attach()
 				return
 			end
 			local vote = findRemote("AdminPollVote")
-			RequestPrompt.show({
-				text = "🗳  " .. question,
+			PollPrompt.show({
+				question = question,
+				optionA = optionA,
+				optionB = optionB,
 				ttl = if type(ttl) == "number" then ttl else 30,
-				accept = optionA,
-				decline = optionB,
-				-- A timed-out prompt also answers false, which here would be a silent vote for option
-				-- two; only a real press counts.
-				respond = function(pickedA, pressed)
-					if vote and pressed then
-						vote:FireServer(if pickedA then 1 else 2)
+				vote = function(choice)
+					if vote then
+						vote:FireServer(choice)
 					end
 				end,
 			})
+		end)
+	end)
+
+	-- The counts, pushed as they land and once more when the poll closes. Separate from AdminPoll so
+	-- a client that joined mid-poll (and so never got the question) has nothing to paint them onto.
+	whenReady("AdminPollTally", function(remote)
+		remote.OnClientEvent:Connect(function(a, b, closed)
+			if type(a) ~= "number" or type(b) ~= "number" then
+				return
+			end
+			if closed == true then
+				PollPrompt.close(a, b)
+			else
+				PollPrompt.tally(a, b)
+			end
 		end)
 	end)
 end

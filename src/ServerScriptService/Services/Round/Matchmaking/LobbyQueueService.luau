@@ -45,6 +45,9 @@ local POLL_INTERVAL = 0.05
 local PAD_RADIUS = 7 -- XZ studs from pad center to count as "standing on it"
 local PAD_EXIT_SLACK = 1.5 -- extra studs before an already-queued player loses the pad (anti-flicker)
 local PAD_Y_BAND = 8 -- vertical tolerance (HRP sits above the pad top)
+-- Upward tolerance for a player who already holds a seat. A default jump clears PAD_Y_BAND, and losing
+-- the pad mid-air freed the seat, emptied the pad and reset the countdown for everyone stood on it.
+local PAD_JUMP_BAND = 24
 local COUNTDOWN_SECONDS = 3
 -- How long a station that CAN start but isn't full waits for the seats to fill before starting
 -- short-handed. Nobody is dropped when it fires: whoever is on the pads is the team they play, and
@@ -160,10 +163,12 @@ local function padUnderPlayer(player: Player): (QueueLayout.Station?, number?, n
 	-- boundary flickers in and out at the poll rate, and the poll is 20Hz — that's a strobing beam and a
 	-- VS strip rebuilt twenty times a second.
 	local slack = if queueFlag[player] then PAD_EXIT_SLACK else 0
+	local upBand = if queueFlag[player] then PAD_JUMP_BAND else PAD_Y_BAND
 	local bestStation, bestPad, bestDist = nil, nil, math.huge
 	for _, station in stations do
 		for _, pad in station.pads do
-			if math.abs(pos.Y - pad.center.Y) <= PAD_Y_BAND then
+			local dy = pos.Y - pad.center.Y
+			if dy <= upBand and -dy <= PAD_Y_BAND then
 				local dx, dz = pos.X - pad.center.X, pos.Z - pad.center.Z
 				local d2 = dx * dx + dz * dz
 				local radius = (pad.radius or PAD_RADIUS) + slack

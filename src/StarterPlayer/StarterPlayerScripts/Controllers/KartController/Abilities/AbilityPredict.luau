@@ -12,9 +12,13 @@
 ]]
 
 local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local UserInputService = game:GetService("UserInputService")
 
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local AbilityConfigs = Import("Scripts/Abilities")
+local Predicted = Import("Scripts/Kart/Util/Predicted")
+local RemoteKartView = Import("RemoteKartView")
 
 local AbilityPredict = {}
 
@@ -30,6 +34,7 @@ local player = Players.LocalPlayer
 -- differently, or on nobody. That is accepted — a visible cast that occasionally mis-resolves beats a
 -- cast that reliably does nothing for a third of a second. `Predict = false` opts one out by hand.
 function AbilityPredict.eligible(cfg: any): boolean
+	if not Predicted.enabled() then return false end
 	if not cfg or cfg.Predict == false then return false end
 	if not cfg.CanActivate then return true end
 	local ok, allowed = pcall(cfg.CanActivate, (player :: Player).UserId)
@@ -106,16 +111,121 @@ function AbilityPredict.localCooldown(cfg: any): number
 	return (tonumber(cfg.Cooldown) or 0) + math.round(active * 0.5)
 end
 
--- The self half. `state` is the driver's KartState when the press came from the driving loop, and
--- absent when it came from a HUD tap — where the keyboard path owns Apply.
-function AbilityPredict.playSelf(abilityId: string, act: any, state: any?)
+-- Held while activating for an ability's "charged" variant.
+local ABILITY_MODIFIER_KEY = Enum.KeyCode.LeftAlt
+
+-- ActivationContext ("act"): snapshot of how the ability was cast (modifier + kart state) at the
+-- press, replayed into Apply so abilities can pick a context variant. Server sanitizes it; affects
+-- branch only, not security.
+export type ActivationContext = {
+	steer: number, throttle: boolean, brake: boolean, drift: boolean, shift: boolean,
+	airborne: boolean, grounded: boolean, justJumped: boolean, driftTier: number,
+	speed: number, boosting: boolean, yaw: number, velDirAngle: number,
+	aimTime: number,
+}
+
+local NEUTRAL_ACT: ActivationContext = {
+	steer = 0, throttle = false, brake = false, drift = false, shift = false,
+	airborne = false, grounded = true, justJumped = false, driftTier = 0,
+	speed = 0, boosting = false, yaw = 0, velDirAngle = 0, aimTime = 0,
+}
+AbilityPredict.NEUTRAL_ACT = NEUTRAL_ACT
+
+-- The instant this cast was aimed at, on the shared server clock: opponents are drawn a render delay
+-- in the past, so that -- not "now" -- is the world the player was pointing at. The server clamps it
+-- and rewinds targeting to match. Unlike the rest of the act this DOES affect who gets hit, but it
+-- only names an instant: the positions come from the server's own pose history, and the clamp bounds
+-- how far back a cast can reach. See docs/anticheat.md.
+local function aimTimeNow(): number
+	return workspace:GetServerTimeNow() - RemoteKartView.renderDelay()
+end
+
+-- The driving loop's KartState. A press can arrive from a surface that has none of its own -- a
+-- touch card is the whole mobile cast path -- and without this a tapped cast got its cosmetics and
+-- nothing else: playSelf skipped Apply for want of a state, and the server's verdict skipped it too,
+-- as an echo of a prediction that had already "happened".
+local boundState: any = nil
+
+function AbilityPredict.bindState(state: any?)
+	boundState = state
+end
+
+-- Falls back to the bound state so a tapped cast carries the context a keyed one does: the airborne
+-- / drift / tier variants an ability branches on come from the kart, not from the surface pressed.
+function AbilityPredict.captureAct(state: any?): ActivationContext
+	local live = state or boundState
+	if not live then
+		local neutral = table.clone(NEUTRAL_ACT)
+		neutral.aimTime = aimTimeNow()
+		return neutral
+	end
+	local inp = live.input
+	return {
+		steer = if inp then (inp.steer or 0) else 0,
+		throttle = if inp then inp.throttle == true else false,
+		brake = if inp then inp.brake == true else false,
+		drift = live.drift == true,
+		shift = UserInputService:IsKeyDown(ABILITY_MODIFIER_KEY),
+		airborne = live.onGround ~= true,
+		grounded = live.onGround == true,
+		justJumped = (live.onGround ~= true) and ((live.verticalVel or 0) > 0),
+		driftTier = live.driftTier or 0,
+		speed = math.abs(live.velocity or 0),
+		boosting = (live.boostTimer or 0) > 0,
+		yaw = live.yaw or 0,
+		velDirAngle = live.velDirAngle or 0,
+		aimTime = aimTimeNow(),
+	}
+end
+
+-- A one-shot cosmetic anim an Apply staged, handed to the server so spectators replay it. Cleared so
+-- it fires exactly once.
+function AbilityPredict.relayAnim(state: any?)
+	local pending = state and state.pendingAnim
+	if not pending then return end
+	state.pendingAnim = nil
+	local relay = ReplicatedStorage:FindFirstChild("Events")
+	relay = relay and relay:FindFirstChild("KartAnimRelay")
+	if relay and relay:IsA("RemoteEvent") then
+		relay:FireServer(pending)
+	end
+end
+
+-- WHEN A PREDICTED CAST IS NEXT ALLOWED, per ability. The surfaces cannot own this between them: the
+-- touch rack re-reads its cooldown off the kart attribute every frame, so for the whole round trip it
+-- reads 0 and a mashed card fired again on every one of those frames -- and a predicted cast runs the
+-- real driver-side Apply, so that was N boosts, not N sparkles. Booked here, at the one place that
+-- decides to run Apply early, so every surface is gated by construction.
+local predictedUntil: { [string]: number } = {}
+
+function AbilityPredict.readyIn(abilityId: string?): number
+	if not abilityId then return 0 end
+	return math.max(0, (predictedUntil[abilityId] or 0) - os.clock())
+end
+
+-- The server has ruled on a cast this machine predicted: its number replaces the guess (it can only go
+-- down, under an admin cooldown scale), and a refusal frees the slot the prediction had booked. Called
+-- on the verdict rather than left to expire, so the two never disagree for a frame.
+function AbilityPredict.settle(abilityId: string?, remaining: number?)
+	if not abilityId then return end
+	predictedUntil[abilityId] = if remaining and remaining > 0 then os.clock() + remaining else nil
+end
+
+-- The self half. `state` is the driver's KartState when the press came from the driving loop; a HUD
+-- tap passes none and borrows the bound one. Returns false when the press was inside a predicted
+-- cast's own cooldown -- the caller has already been told no by readyIn, this is the backstop.
+function AbilityPredict.playSelf(abilityId: string, act: any, state: any?): boolean
 	local cfg = AbilityConfigs.get(abilityId)
-	if not cfg then return end
-	if state and cfg.Apply then
-		local ok, err = pcall(cfg.Apply, state, act)
+	if not cfg then return false end
+	if AbilityPredict.readyIn(abilityId) > 0 then return false end
+	predictedUntil[abilityId] = os.clock() + AbilityPredict.localCooldown(cfg)
+	local live = state or boundState
+	if live and cfg.Apply then
+		local ok, err = pcall(cfg.Apply, live, act)
 		if not ok then
 			warn(string.format("[AbilityPredict] Apply for %s errored: %s", abilityId, tostring(err)))
 		end
+		AbilityPredict.relayAnim(live)
 	end
 	-- Both lazy to break a cycle: AbilityFX requires this module to drop the echo, and AbilitySlots
 	-- to veil on the press.
@@ -127,6 +237,7 @@ function AbilityPredict.playSelf(abilityId: string, act: any, state: any?)
 	if hudOk and hud then
 		hud.confirm(abilityId)
 	end
+	return true
 end
 
 return AbilityPredict

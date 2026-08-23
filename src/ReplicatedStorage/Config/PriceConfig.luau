@@ -42,7 +42,7 @@ PriceConfig.Volts = {
 	Abilities = {
 		-- Starters (owned from the first join). Keep in step with AbilityService's
 		-- STARTER_ABILITIES: 0 is also what puts them in the Common band, i.e. the grey card.
-		TNTDrop = 0, -- "Payload": took Jump's starter slot, so a first-timer has something to AIM
+		TNTDrop = 0, -- "Bomb Throw": took Jump's starter slot, so a first-timer has something to AIM
 		NitroBoost = 0,
 		Shield = 0,
 

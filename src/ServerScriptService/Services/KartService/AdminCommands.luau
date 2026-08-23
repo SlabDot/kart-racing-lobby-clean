@@ -65,7 +65,19 @@ export type Deps = {
 	},
 }
 
-local isAdmin = AdminAuth.isAdmin
+-- Threads running a command relayed from another server (see RELAY_TOPIC). The rank check ran on the
+-- server the admin typed on, and only our own servers can publish to our topics -- but there is no
+-- admin PLAYER here for the handlers that check again. Scoped to the THREAD, never a bare flag: a
+-- relayed handler that yields must not hand admin to whoever happens to chat during the gap.
+local relayThreads: { [thread]: true } = {}
+
+local function isAdmin(player: Player): boolean
+	local co = coroutine.running()
+	if co and relayThreads[co] then
+		return true
+	end
+	return AdminAuth.isAdmin(player)
+end
 
 -- Same reason as Match's RaceOvertime: the client connects to this at boot, long before any
 -- /banner is typed, and a remote that doesn't exist yet parks the listener on a WaitForChild.
@@ -617,6 +629,15 @@ local function cmdProfile(deps: Deps, player: Player, args: { string })
 		tonumber(data.BotSkill) or 0, tostring(data.EquippedKart),
 		if type(data.EquippedAbilities) == "table" then table.concat(data.EquippedAbilities, ", ") else "none"))
 
+	-- Anything an admin lent them and has not taken back. Read straight off the profile so it prints
+	-- for an OFFLINE player too — a loan that outlived its server is exactly the case worth seeing.
+	for field, shelf in (if type(data.AdminLoans) == "table" then data.AdminLoans else {}) do
+		for id, loan in (if type(shelf) == "table" then shelf else {}) do
+			print(string.format("  ON LOAN: %s %s — from admin %s", tostring(field), tostring(id),
+				(if type(loan) == "table" then tostring(loan.by) else nil) or "?"))
+		end
+	end
+
 	local who = args[1] or "me"
 	print(string.format("  /profile %s json — the whole thing, in the console · /profile %s Quests — one field",
 		who, who))
@@ -801,6 +822,51 @@ local function cmdMatchmaking(_deps: Deps, player: Player, args: { string })
 		print(string.format("%s /matchmaking: %d bot-only matches × %d bots — you stayed OUT (spectate with V)", tag(player), matches, bots))
 	else
 		print(string.format("%s /matchmaking: %d matches × %d bots — you joined the real match", tag(player), matches, bots))
+	end
+end
+
+-- /ffa [map] [count] — sweep EVERY player in this server into ONE free-for-all with you.
+--
+--   /ffa                  everyone here, map put to the usual vote
+--   /ffa desert           everyone here, straight onto Desert (a named map skips the Voting phase)
+--   /ffa desert 12        …and bots fill the grid up to 12
+--   /ffa 12               fill to 12, still vote for the map
+--
+-- Every side is one player, which is what MatchManager already does with an empty `teams` — so this
+-- is a gather, not a new match type. The gather is the hard part: Begin refuses anyone already in a
+-- match, so the live ones are aborted first and we WAIT for their teardown rather than racing it.
+local function cmdFFA(_deps: Deps, player: Player, args: { string })
+	local MapConfig = require(ReplicatedStorage.Config.MapConfig)
+
+	-- Read by SHAPE, not position: a number is the grid size, a word is the map. "/ffa desert 12" and
+	-- "/ffa 12 desert" are the same thing, because remembering an argument order under pressure is not
+	-- the job.
+	local mapName: string?, fill: number? = nil, nil
+	for _, word in args do
+		local asCount = tonumber(word)
+		if asCount then
+			fill = asCount
+		else
+			local needle = string.lower(word)
+			for _, name in MapConfig.GetAll() do
+				if string.lower(name) == needle then
+					mapName = name
+					break
+				end
+			end
+			if not mapName then
+				warn(string.format("%s /ffa: no map called %q — try %s", tag(player), word,
+					table.concat(MapConfig.GetAll(), " / ")))
+				return
+			end
+		end
+	end
+
+	local summary, ok = Import("AdminActions").ffaOp(mapName, fill)
+	if ok then
+		print(string.format("%s /ffa — %s", tag(player), summary))
+	else
+		warn(string.format("%s /ffa: %s", tag(player), summary))
 	end
 end
 
@@ -1094,6 +1160,38 @@ end
 -- big/small step off the CURRENT size, so you can dial one in by eye without picking a number.
 local SIZE_STEP = 1.4
 
+-- /speed [amount|off] [player] — a HELD top-speed bonus, not a boost pad: it is re-stamped until
+-- /speed off or a /reset, so the whole server can be left fast for as long as the bit is funny.
+--
+-- Server-wide is the point of it, and it needs no special case to get there: `/speed 250 all` is
+-- everyone here, `/speed 250 all global` is everyone everywhere, through the same two words every
+-- other command uses.
+local SPEED_DEFAULT = 200
+
+local function cmdSpeed(_deps: Deps, player: Player, args: { string })
+	local raw = string.lower(args[1] or "")
+	local off = raw == "off" or raw == "stop" or raw == "normal" or raw == "reset"
+	local mag = if off then 0 else (tonumber(raw) or SPEED_DEFAULT)
+	if not off and raw ~= "" and not tonumber(raw) then
+		-- The first word was meant as the target ("/speed bob"), not the amount.
+		mag = SPEED_DEFAULT
+	end
+
+	local who = if off or tonumber(raw) or raw == "" then args[2] else args[1]
+	local target = resolveTarget(player, who)
+	if not target then
+		warn(string.format("%s /speed [amount|off] [player] — no player matching %q", tag(player), tostring(who)))
+		return
+	end
+
+	local summary, ok = Import("AdminActions").speedOp({ target.UserId }, mag)
+	if ok then
+		print(string.format("%s %s → %s", tag(player), summary, target.DisplayName))
+	else
+		warn(string.format("%s %s", tag(player), summary))
+	end
+end
+
 local function cmdSize(_deps: Deps, player: Player, args: { string })
 	local raw = string.lower(args[1] or "")
 	local scale: number?, step: number? = nil, nil
@@ -1380,16 +1478,44 @@ local function cmdGunner(_deps: Deps, player: Player, args: { string })
 		Network:FireClient(GunnerConfig.StateRemote, player, { notice = text })
 	end
 
+	-- `/gunner ride <player>` is the command turned around: it puts YOU on THEIR back seat. Same
+	-- mount, driver and rider swapped -- the only reason it needed a verb is that the bare form
+	-- already means "give me a rider", and a content creator wants both directions.
+	local first = string.lower(args[1] or "")
+	if first == "ride" or first == "me" or first == "join" or first == "hop" then
+		local host = resolveTarget(player, args[2])
+		if not host or host == player then
+			warn(string.format("%s /gunner ride <player> — whose back seat? (no player matching %q)",
+				tag(player), tostring(args[2])))
+			say("Usage: /gunner ride <player>   ·   climb onto THEIR kart")
+			return
+		end
+		local ok, why = GunnerService.mount(host, player)
+		if ok then
+			print(string.format("%s /gunner ride: you are on %s's back seat — fire with the button (or F)",
+				tag(player), host.Name))
+			say(`You are riding {host.Name}'s kart`)
+		else
+			warn(string.format("%s /gunner ride failed: %s", tag(player), tostring(why)))
+			say(`Can't: {tostring(why)}`)
+		end
+		return
+	end
+
 	local who = args[1]
 	local off = who ~= nil and (string.lower(who) == "off" or string.lower(who) == "stop")
 	-- A bare /gunner drops the rider only when there IS one; otherwise it's someone reaching for the
 	-- command without knowing its shape, and a refusal would read as the command being broken.
-	if off or (who == nil and GunnerService.riderOf(player.UserId)) then
-		if GunnerService.dismount(player.UserId) then
-			print(string.format("%s /gunner off — rider dropped", tag(player)))
-			say("Rider dropped")
+	-- dropRidesFor, not dismount: since `/gunner ride` exists you can be at either end of a ride, and
+	-- dismount only knows how to let go of the DRIVER's. This ends whichever one you are in.
+	local riding = GunnerService.riderOf(player.UserId) ~= nil or GunnerService.driverOf(player.UserId) ~= nil
+	if off or (who == nil and riding) then
+		if riding then
+			GunnerService.dropRidesFor(player.UserId)
+			print(string.format("%s /gunner off — ride ended", tag(player)))
+			say("Ride ended")
 		else
-			say("You have no rider aboard")
+			say("You are not in a ride")
 		end
 		return
 	end
@@ -2989,6 +3115,92 @@ local handlers: { [string]: Handler }
 -- /help — the command list, on screen and in the console. Grouped by what you'd be doing; the
 -- audit at the bottom of cmdHelp names any handler this table forgot, so a command added without
 -- a line here is reported rather than silently undiscoverable.
+-- Case-insensitive id lookup so `/forcekart tank` lands like `/forcekart Tank`. An exact hit always
+-- wins; nothing here matches on a prefix, because "Rocket" and "RocketRain" would be a coin flip.
+local function matchId(word: string, ids: { string }): string?
+	local needle = string.lower(word)
+	for _, id in ids do
+		if string.lower(id) == needle then
+			return id
+		end
+	end
+	return nil
+end
+
+local function forceLine(rec: any): string
+	if not rec then
+		return "nothing is being forced"
+	end
+	local what = Import("AdminForceLoadout").describe(rec)
+	local left = math.max(0, rec.endsAt - os.time())
+	return string.format("everyone on %s, %dm%02ds left%s", what, left // 60, left % 60,
+		if rec.by then " (by " .. rec.by .. ")" else "")
+end
+
+-- /forcekart <kartId> [minutes] [here]  ·  /forceability <id> [minutes] [here]  ·  both at once.
+--
+-- Arguments are read by SHAPE, not by position: a catalogue kart id, an ability id, a duration and
+-- the word `here` can arrive in any order, because the thing an admin types under pressure is
+-- "/forcekart tank 5" and remembering which slot the minutes go in is not the job.
+--
+-- GLOBAL by default -- that is the whole point of it, and `here` is the opt-out. Everyone is handed
+-- back their real kart and rack when the clock runs out, on /unforce, or when they leave.
+local function cmdForce(_deps: Deps, player: Player, args: { string })
+	local Force = Import("AdminForceLoadout")
+
+	local kartId, abilityId, minutes: number? = nil, nil, nil
+	local here, stop, status = false, false, false
+	local unknown: { string } = {}
+
+	for _, word in args do
+		local low = string.lower(word)
+		local kart = matchId(word, KartConfigs.allKartIds())
+		local ability = matchId(word, AbilityConfigs.allIds())
+		local seconds = parseDuration(word)
+		if low == "here" or low == "local" or low == "thisserver" then
+			here = true
+		elseif low == "stop" or low == "off" or low == "end" or low == "unforce" then
+			stop = true
+		elseif low == "status" then
+			status = true
+		elseif kart then
+			kartId = kart
+		elseif ability then
+			abilityId = ability
+		elseif seconds then
+			minutes = seconds / 60
+		else
+			table.insert(unknown, word)
+		end
+	end
+
+	if stop then
+		local was = Force.stop(here)
+		print(string.format("%s /unforce%s — %s", tag(player), if here then " here" else "",
+			if was then "everyone back on their own kart" else "nothing was running; told anyway"))
+		return
+	end
+	if #unknown > 0 then
+		warn(string.format("%s /forcekart: no kart or ability called %q — /listkarts and /listabilities say what exists",
+			tag(player), unknown[1]))
+		return
+	end
+	if status or (not kartId and not abilityId) then
+		print(string.format("%s /forcekart: %s", tag(player), forceLine(Force.status())))
+		print(string.format("%s /forcekart <kartId> [minutes] [here]   ·   /forceability <id> …   ·   /unforce",
+			tag(player)))
+		return
+	end
+
+	local rec, why = Force.start(kartId, abilityId, minutes, player.DisplayName, here)
+	if not rec then
+		warn(string.format("%s /forcekart: %s", tag(player), why or "failed"))
+		return
+	end
+	print(string.format("%s /forcekart armed on %s — %s", tag(player),
+		if here then "THIS server" else "EVERY server", forceLine(rec)))
+end
+
 local HELP: { { title: string, lines: { string } } } = {
 	{ title = "GRANT", lines = {
 		"/give <volts|item|kart|ability|paint|kartskin|abilityskin|pass|all> <id> [qty] [player]",
@@ -3018,13 +3230,18 @@ local HELP: { { title: string, lines: { string } } } = {
 		"/size <0.15-6 | big | small | reset> [player]   grow or shrink a kart (mass + hitbox too)",
 		"/equipkart <kartId> [player]   ·   /equipability <id> [slot] [player]",
 		"/respawnkart [player]",
-		"/gunner <player>  back-seat RPG rider   ·   /gunner off  drops them",
+		"/gunner <player>  back-seat RPG rider   ·   /gunner ride <player>  YOU ride THEIRS",
+		"/gunner off       ends whichever ride you are in, either end of it",
+		"/speed [amount|off] [player]   held top-speed bonus (default 200); `all` for the server",
 		"/cruise [kartId] [size] [abilityId …]   drive the LOBBY, abilities live   ·   /cruise off",
 	} },
 	{ title = "ROUND", lines = {
 		"/skip  cut the current phase   ·   /endrace [player]  real result path now",
 		"/fastwin [player|none]  fast-forward to the win screen   ·   /endmatch  bin it, no payout",
 		"/matchmaking <format|matches bots [exclude]>  bot matches   ·   /matchclear",
+		"/ffa [map] [count]            sweep EVERYONE here into ONE free-for-all with you",
+		"                              also /freeforall, /gather   ·   /speed is also /fast",
+		"                              names a map to skip the vote; a count fills the grid with bots",
 		"/tutorial [reset]                             run the first-race tutorial",
 		"/tutorialplace [on|off|status]                join AS a teleported first-timer (rejoin to see it)",
 		"/lobbyguide [reset|status|off]                the post-race arrows: merchant, then the queue pads",
@@ -3060,6 +3277,15 @@ local HELP: { { title: string, lines: { string } } } = {
 		"<any command> everyone|server|*|@a   run it for EVERY player in the server",
 		"                               type the exact same line twice: the first one only warns",
 		"                               `all` works too, except where a command already means something by it",
+		"<any command> global           …and on EVERY LIVE SERVER, not just this one",
+		"                               implies `everyone` unless the command spends `all` on its own grammar",
+		"                               (/give, /take, /lock, /task: write `all global` yourself)",
+		"                               commands about YOUR session (/cruise, /gunner, /spectate) stay local",
+		"/forcekart <kartId> [minutes] [here]     EVERY server drives it, then gets their own kart back",
+		"/forceability <id> [minutes] [here]      same, into ability slot 1",
+		"/forcekart <kartId> <abilityId> [mins]   both at once   ·   /unforce [here]  end it now",
+		"/force  /forceloadout          same command; args are read by shape, so order never matters",
+		"/forcekart                     what is running, and how long is left",
 	} },
 	{ title = "TASKS", lines = {
 		"/task [list|complete|progress|celebrate|reset|roll|addrace|streak] …  daily-quest dev manager (id optional: slot number, or nothing = next open)",
@@ -3387,6 +3613,11 @@ handlers = {
 	raceserver = cmdTutorialPlace,
 	matchmaking = cmdMatchmaking,
 	simmatch = cmdMatchmaking,
+	ffa = cmdFFA,
+	freeforall = cmdFFA,
+	gather = cmdFFA,
+	speed = cmdSpeed,
+	fast = cmdSpeed,
 	matchclear = cmdMatchClear,
 	matchcheck = cmdMatchCheck,
 	matchsplit = cmdMatchSplit,
@@ -3405,6 +3636,13 @@ handlers = {
 	listkarts = cmdListKarts,
 	karts = cmdListKarts,
 	equipability = cmdEquipAbility,
+	force = cmdForce,
+	forcekart = cmdForce,
+	forceability = cmdForce,
+	forceloadout = cmdForce,
+	unforce = function(deps: Deps, p: Player, args: { string })
+		cmdForce(deps, p, { "stop", args[1] or "" })
+	end,
 	grantability = cmdGrantAbility,
 	listabilities = cmdListAbilities,
 	abilities = cmdListAbilities,
@@ -3461,7 +3699,7 @@ local function everyoneIndex(cmd: string, args: { string }): number?
 	return nil
 end
 
-local function confirmEveryone(player: Player, cmd: string, message: string): boolean
+local function confirmSpread(player: Player, cmd: string, message: string, global: boolean): boolean
 	local key = string.lower(message)
 	local armed = everyoneArmed[player.UserId]
 	if armed and armed.key == key and os.clock() - armed.at < CONFIRM_WINDOW then
@@ -3469,8 +3707,9 @@ local function confirmEveryone(player: Player, cmd: string, message: string): bo
 		return true
 	end
 	everyoneArmed[player.UserId] = { key = key, at = os.clock() }
-	warn(string.format("%s ARE YOU SURE? /%s will be applied to EVERYONE in this server (%d player(s)).",
-		tag(player), cmd, #Players:GetPlayers()))
+	warn(string.format("%s ARE YOU SURE? /%s will be applied to %s.", tag(player), cmd,
+		if global then "EVERY PLAYER ON EVERY LIVE SERVER — you cannot see most of them"
+		else string.format("EVERYONE in this server (%d player(s))", #Players:GetPlayers())))
 	warn(string.format("Type the exact same command again within %ds to confirm.", CONFIRM_WINDOW))
 	return false
 end
@@ -3504,6 +3743,93 @@ local function runForEveryone(deps: Deps, caller: Player, cmd: string, handler: 
 		if failed > 0 then string.format(", %d failed (see console)", failed) else ""))
 end
 
+-- Run a command the way this server would have run it if it had been typed here: fanned out over
+-- every player when an everyone-word is present, once otherwise. Shared by the chat path and the
+-- cross-server relay, so a relayed command can never drift from a local one.
+local function runHere(deps: Deps, caller: Player, cmd: string, handler: Handler, args: { string }, everyoneAt: number?)
+	if everyoneAt then
+		runForEveryone(deps, caller, cmd, handler, args, everyoneAt)
+		return
+	end
+	local ok, err = pcall(handler, deps, caller, args)
+	if not ok then
+		warn(string.format("%s handler /%s errored: %s", tag(caller), cmd, tostring(err)))
+	end
+end
+
+-- The GLOBAL half. Most commands only ever reached the server the admin was standing in, which for a
+-- game that runs a hub plus match servers means "the handful of people who happened to be near you".
+-- Adding `global` to any of them relays the line to every live server, which then runs it through
+-- runHere -- same handlers, same everyone-fan-out, same confirmation already paid for.
+local RELAY_TOPIC = "AdminCmd"
+
+local GLOBAL_TOKENS: { [string]: true } = {
+	global = true,
+	allservers = true,
+	everyserver = true,
+	crossserver = true,
+}
+
+-- Handlers that already decide between here and everywhere on their own (/voltdrop global arms the
+-- event, /forcekart is global unless you say `here`). Relaying these would arm the same event twice,
+-- so the word is left in the args for the handler to read.
+local OWNS_GLOBAL: { [string]: true } = {
+	voltdrop = true,
+	voltdrops = true,
+	dropvolts = true,
+	voltevent = true,
+	voltglobal = true,
+	globalvolts = true,
+	force = true,
+	forcekart = true,
+	forceability = true,
+	forceloadout = true,
+	unforce = true,
+}
+
+-- Commands the relay must not carry. Two reasons, both fatal to a relay: it acts on the CALLER's own
+-- kart/screen/session (there is no caller on the other servers), or it only prints (the answer would
+-- land in a console nobody is reading). /wipe and /purge are excluded on purpose -- an irreversible
+-- profile op should stay something you aim by hand.
+local NEVER_GLOBAL: { [string]: true } = {
+	help = true, commands = true, cmds = true,
+	gunner = true, ungunner = true, duo = true,
+	cruise = true, uncruise = true, drive = true, lobbykart = true,
+	spectate = true, spec = true, cover = true, transition = true,
+	preloadaudit = true, assetaudit = true,
+	volttest = true, testvolt = true, voltface = true,
+	profile = true, dumpprofile = true, profiledump = true, playerdata = true,
+	listkarts = true, karts = true, listabilities = true, abilities = true,
+	listitems = true, items = true, codes = true,
+	matchstatus = true, matches = true, matchcheck = true,
+	purgescan = true, rollback = true, purge = true, strip = true,
+	wipe = true, resetdata = true,
+	navarrow = true, navarrows = true, banner = true,
+	rollsim = true, simroll = true, odds = true, onboarding = true, funnel = true,
+}
+
+local function globalIndex(args: { string }): number?
+	for i, token in args do
+		if GLOBAL_TOKENS[string.lower(token)] then
+			return i
+		end
+	end
+	return nil
+end
+
+local function publishRelay(caller: Player, cmd: string, args: { string })
+	-- `global` on its own would land on ONE arbitrary player per server for the commands that take a
+	-- trailing [player], which is never what it was typed to mean. The exceptions are the handlers
+	-- that spend "all" on their own grammar (/give all, /lock all) -- there it stays explicit.
+	local sent = table.clone(args)
+	if not everyoneIndex(cmd, sent) and not ALL_IS_NOT_A_TARGET[cmd] then
+		table.insert(sent, "all")
+	end
+	Import("Broadcast").publish(RELAY_TOPIC, { cmd = cmd, args = sent, by = caller.Name, byId = caller.UserId })
+	print(string.format("%s /%s sent to EVERY server%s", tag(caller), cmd,
+		if #sent > 0 then " — " .. table.concat(sent, " ") else ""))
+end
+
 local function handleMessage(deps: Deps, player: Player, message: string)
 	if string.sub(message, 1, 1) ~= "/" then return end
 
@@ -3521,18 +3847,29 @@ local function handleMessage(deps: Deps, player: Player, message: string)
 	if thread then replies[thread] = reply end
 
 	local handler = handlers[cmd]
-	local everyoneAt = if handler and isAdmin(player) then everyoneIndex(cmd, args) else nil
+	local admin = isAdmin(player)
+	local globalAt = if handler and admin and not OWNS_GLOBAL[cmd] then globalIndex(args) else nil
+	if globalAt and NEVER_GLOBAL[cmd] then
+		table.remove(args, globalAt)
+		warn(string.format("%s /%s can't leave this server — it acts on YOUR session. Running it here.",
+			tag(player), cmd))
+		globalAt = nil
+	end
+	local everyoneAt = if handler and admin then everyoneIndex(cmd, args) else nil
+
 	if not handler then
 		warn(string.format("%s unknown command /%s — try /help", tag(player), cmd))
-	elseif everyoneAt and not confirmEveryone(player, cmd, message) then
-		-- confirmEveryone said what is about to happen; it runs on the repeat.
-	elseif everyoneAt then
-		runForEveryone(deps, player, cmd, handler, args, everyoneAt)
-	else
-		local ok, err = pcall(handler, deps, player, args)
-		if not ok then
-			warn(string.format("%s handler /%s errored: %s", tag(player), cmd, tostring(err)))
+	elseif globalAt then
+		table.remove(args, globalAt)
+		-- Same two-type gate as an everyone-word, for the same reason: this one can't be walked back
+		-- either, and it lands on servers the caller can't see.
+		if confirmSpread(player, cmd, message, true) then
+			publishRelay(player, cmd, args)
 		end
+	elseif everyoneAt and not confirmSpread(player, cmd, message, false) then
+		-- confirmSpread said what is about to happen; it runs on the repeat.
+	else
+		runHere(deps, player, cmd, handler, args, everyoneAt)
 	end
 
 	if thread then replies[thread] = nil end
@@ -3549,6 +3886,44 @@ function AdminCommands.attach(deps: Deps)
 		deps.DataService:Set(target, "LeakRepair", { at = os.time(), kind = "queued-strip" })
 		print(string.format("[AdminCommands] queued purge landed on %s — karts kept: %s",
 			target.Name, table.concat(karts, ", ")))
+	end)
+
+	-- The receiving end of `/<cmd> global`. Every server runs this, including the one the admin typed
+	-- on (Broadcast dispatches locally first), so there is exactly one code path for both.
+	Import("Broadcast").subscribe(RELAY_TOPIC, function(msg)
+		if type(msg) ~= "table" or type(msg.cmd) ~= "string" or type(msg.args) ~= "table" then
+			return
+		end
+		local cmd = string.lower(msg.cmd)
+		local handler = handlers[cmd]
+		if not handler or NEVER_GLOBAL[cmd] or OWNS_GLOBAL[cmd] then
+			return
+		end
+		local args: { string } = {}
+		for _, word in msg.args do
+			if type(word) == "string" then
+				table.insert(args, word)
+			end
+		end
+
+		-- Handlers want a Player for their output prefix and for the [player] default. Nobody's screen
+		-- should light up with another server's command output, so no reply thread is registered here
+		-- and every line goes to the console only.
+		local caller = (if type(msg.byId) == "number" then Players:GetPlayerByUserId(msg.byId) else nil)
+			or Players:GetPlayers()[1]
+		if not caller then
+			return -- empty server; nothing to apply the command to anyway
+		end
+
+		local co = coroutine.running()
+		if co then relayThreads[co] = true end
+		consolePrint(string.format("[AdminCommands] relayed /%s %s (from %s)", cmd,
+			table.concat(args, " "), tostring(msg.by)))
+		local ok, err = pcall(runHere, deps, caller, cmd, handler, args, everyoneIndex(cmd, args))
+		if co then relayThreads[co] = nil end
+		if not ok then
+			consoleWarn(string.format("[AdminCommands] relayed /%s errored: %s", cmd, tostring(err)))
+		end
 	end)
 
 	local function bind(player: Player)

@@ -58,7 +58,7 @@ function AbilityShopConfig.priceOf(id: string): number
 end
 
 -- Ability pickers sort by tier and then alphabetically, which is only a tiebreak — it put the three
--- starters, all Common, in the order Nitro / Payload / Shield. They are taught and read Nitro-first
+-- starters, all Common, in the order Nitro / Bomb Throw / Shield. They are taught and read Nitro-first
 -- (TutorialConfig teaches that order: go fast, then get over something, then survive something), so
 -- pin them. An id listed here sorts ahead of every unlisted one, in this order.
 AbilityShopConfig.PinnedOrder = { "NitroBoost", "TNTDrop", "Shield" }

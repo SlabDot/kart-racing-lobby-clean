@@ -207,6 +207,12 @@ function GunnerService.riderOf(driverId: number): number?
 	return if ride then ride.riderId else nil
 end
 
+-- The inverse of riderOf: whose kart is this player riding on, if any. `/gunner ride` made both
+-- directions reachable, so "am I in a ride" needs both halves to be askable.
+function GunnerService.driverOf(riderId: number): number?
+	return riderToDriver[riderId]
+end
+
 function GunnerService.dismount(driverId: number): boolean
 	local ride = rides[driverId]
 	if not ride then

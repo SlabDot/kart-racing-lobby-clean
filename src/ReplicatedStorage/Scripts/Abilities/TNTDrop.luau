@@ -368,7 +368,7 @@ local function serverBlast(ownerId: number, at: Vector3, how: string)
 	-- everyone -- allies, shielded, another layer), a full roster with nobody near (the crate landed
 	-- where no one was, the usual one), and a hit that landed but moved nothing.
 	if workspace:GetAttribute("Kart_LogVerbose") == true then
-		warn(string.format("[Payload] %s at (%.0f, %.0f, %.0f) — %d/%d in %d studs, nearest %.0f",
+		warn(string.format("[Bomb Throw] %s at (%.0f, %.0f, %.0f) — %d/%d in %d studs, nearest %.0f",
 			how, at.X, at.Y, at.Z, hits, roster, CONFIG.ExplosionRadiusStuds,
 			if nearest < math.huge then nearest else -1))
 	end
@@ -409,7 +409,7 @@ local SERVER_LAUNCH_DELAY = DriverActionConfig.releaseFor(ACTION)
 
 return Runtime.compile({
 	Id = "TNTDrop",
-	Name = "Payload",
+	Name = "Bomb Throw",
 	Icon = "💣",
 	Image = "rbxassetid://74128411656261",
 	Description = "Lobs a bomb down the road. It sticks to the first kart it clips, then blows up whoever they are next to.",

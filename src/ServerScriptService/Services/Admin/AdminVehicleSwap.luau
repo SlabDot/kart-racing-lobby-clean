@@ -27,6 +27,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local KartConfigs = require(ReplicatedStorage.Scripts.Kart.Config.KartConfigs)
 local Karts = require(ReplicatedStorage.Scripts.Abilities.Util.Karts)
+local AdminLoan = require(script.Parent.AdminLoan)
 
 local AdminVehicleSwap = {}
 
@@ -59,19 +60,6 @@ function AdminVehicleSwap.configure(d: Deps)
 	deps = d
 end
 
-local function ownedList(player: Player): { string }
-	local owned = (deps :: Deps).DataService:Get(player, "OwnedKarts")
-	local list: { string } = {}
-	if type(owned) == "table" then
-		for _, id in owned do
-			if type(id) == "string" then
-				table.insert(list, id)
-			end
-		end
-	end
-	return list
-end
-
 -- Best on-track floor CFrame to respawn the swapped kart at, so the swap doesn't
 -- yank the player off the course. Prefers the road sampler's last grounded pose
 -- (same source RoundService's death-respawn uses); falls back to the kart's live
@@ -100,9 +88,11 @@ local function hasTemplate(kartId: string): boolean
 end
 
 -- Force `player`'s active kart to `kartId`, remembering their real EquippedKart
--- to restore later. Returns (true) on success or (false, reason):
+-- to restore later. `by` names the admin on the loan record, so an un-owned kart
+-- sitting in a garage can always be traced back to who put it there.
+-- Returns (true) on success or (false, reason):
 --   "no-deps" / "no-profile" / "unknown-kart" / "no-character" / "spawn-failed".
-function AdminVehicleSwap.giveVehicle(player: Player, kartId: string): (boolean, string?)
+function AdminVehicleSwap.giveVehicle(player: Player, kartId: string, by: string?): (boolean, string?)
 	local d = deps
 	if not d then return false, "no-deps" end
 	if not d.DataService:GetProfile(player) then return false, "no-profile" end
@@ -132,26 +122,18 @@ function AdminVehicleSwap.giveVehicle(player: Player, kartId: string): (boolean,
 		-- Re-swap: drop the previously temp-granted kart before granting the new
 		-- one so OwnedKarts doesn't accumulate forced entries.
 		if rec.tempGranted and rec.forcedKart ~= kartId then
-			local list = ownedList(player)
-			local idx = table.find(list, rec.forcedKart)
-			if idx then
-				table.remove(list, idx)
-				d.DataService:Set(player, "OwnedKarts", list)
-			end
+			AdminLoan.close(player, "OwnedKarts", rec.forcedKart)
 			rec.tempGranted = false
 		end
 		rec.forcedKart = kartId
 	end
 
 	-- Ownership bypass: the spawn lifecycle falls back to Default for an un-owned
-	-- EquippedKart, so temp-grant the forced kart into OwnedKarts. Tracked so
-	-- restore pulls it back out (and we never strip a kart they genuinely own).
-	local list = ownedList(player)
-	if not table.find(list, kartId) then
-		table.insert(list, kartId)
-		d.DataService:Set(player, "OwnedKarts", list)
-		rec.tempGranted = true
-	end
+	-- EquippedKart, so temp-grant the forced kart into OwnedKarts. Through AdminLoan
+	-- rather than by hand, so the grant is also written to the PROFILE -- a server
+	-- that dies before restore() runs would otherwise leave a free kart behind, and
+	-- nothing left to say where it came from.
+	rec.tempGranted = AdminLoan.open(player, "OwnedKarts", kartId, by)
 
 	d.DataService:Set(player, "EquippedKart", kartId)
 
@@ -191,12 +173,7 @@ function AdminVehicleSwap.restore(uid: number, respawn: boolean?)
 
 	-- Pull the temp-granted kart back out of OwnedKarts (only if WE granted it).
 	if rec.tempGranted then
-		local list = ownedList(player)
-		local idx = table.find(list, rec.forcedKart)
-		if idx then
-			table.remove(list, idx)
-			d.DataService:Set(player, "OwnedKarts", list)
-		end
+		AdminLoan.close(player, "OwnedKarts", rec.forcedKart)
 	end
 
 	d.DataService:Set(player, "EquippedKart", rec.originalKart)

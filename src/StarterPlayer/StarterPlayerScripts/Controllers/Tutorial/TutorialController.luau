@@ -23,8 +23,9 @@
 	timeout and, on timing out, drew the cue anyway — which put a throttle key cap over the ability
 	picker.
 
-	Client-only. Nothing here decides WHEN anything is shown; the server owns that (it is the only side
-	that can see the race). ]]
+	Client-only, and it decides one thing: WHEN a distance-gated moment has arrived. Everything else is
+	still the server's -- what is staged, where the bots are, whether a lesson was answered. See the
+	`watch` block below for why that one question had to move, and where the trust line sits. ]]
 
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local Network = Import("Scripts/Network")
@@ -38,6 +39,10 @@ local TutorialText = Import("TutorialText")
 local Pointer = Import("Pointer")
 local SlowMo = Import("SlowMo")
 local Log = Import("Scripts/Log")
+local RunService = game:GetService("RunService")
+local localPlayer = game:GetService("Players").LocalPlayer
+local Karts = require(game:GetService("ReplicatedStorage").Scripts.Abilities.Util.Karts)
+local MatchScene = require(game:GetService("ReplicatedStorage").Scripts.MatchScene)
 local TutorialConfig = require(game:GetService("ReplicatedStorage").Config:WaitForChild("TutorialConfig"))
 local KeybindConfig = require(game:GetService("ReplicatedStorage").Config:WaitForChild("KeybindConfig"))
 
@@ -359,11 +364,132 @@ function drawCue(payload: any)
 	end
 end
 
+-- THE CLIENT DECIDES *WHEN*, NEVER *WHAT*. The server still stages every threat, owns every bot
+-- position, holds the abilities and marks the lesson answered -- all of which stays watchable by a
+-- spectator and unchanged for bots racing real players. The one question that moves here is the one
+-- only this machine can answer honestly: "how far am I from that, RIGHT NOW".
+--
+-- Server-side it could not be answered at all. The coach polls at 2Hz (69 studs of travel between
+-- samples at racing pace) and even the fine watcher at 12.5Hz reads a pose that is ~ping/2 old -- ~21
+-- studs at 300ms, all of it in the same direction. So the cue fired late, or over an empty road.
+--
+-- A lying client can only mis-time its own cue. It cannot say a lesson was answered, cannot move a
+-- bot, and cannot claim a reward -- the same line AnalyticsConfig.ClientSteps draws.
+local watch: { token: number, mark: Vector3?, cueAt: number?, rescueAt: number?,
+	team: string?, count: number?, withinStuds: number?, sent: { [string]: boolean } }? = nil
+local watchConn: RBXScriptConnection? = nil
+
+local function stopWatch()
+	if watchConn then
+		watchConn:Disconnect()
+		watchConn = nil
+	end
+	watch = nil
+end
+
+local function report(what: string)
+	local w = watch
+	if not w or w.sent[what] then
+		return
+	end
+	w.sent[what] = true
+	Network:FireServer("TutorialReached", { token = w.token, what = what })
+end
+
+-- How many karts of `team` are in front of me and close enough to matter. Read off the DRAWN poses,
+-- which is the whole point: those are what the player is looking at when they decide to throw.
+local function aheadCount(team: string, withinStuds: number): number
+	local own = Karts.findByOwner(localPlayer.UserId)
+	local myCF = own and Karts.getCFrame(own)
+	if not myCF then
+		return 0
+	end
+	local fwd = myCF:VectorToWorldSpace(Vector3.new(-1, 0, 0)) -- kart forward is body-local -X
+	local flat = Vector3.new(fwd.X, 0, fwd.Z)
+	if flat.Magnitude < 1e-3 then
+		return 0
+	end
+	fwd = flat.Unit
+	local n = 0
+	for _, k in MatchScene.eachKart() do
+		if k:GetAttribute("TeamId") ~= team or k == own then
+			continue
+		end
+		local pos = Karts.getPos(k)
+		if not pos then
+			continue
+		end
+		local to = pos - myCF.Position
+		to = Vector3.new(to.X, 0, to.Z)
+		local d = to.Magnitude
+		if d > 1e-3 and d <= withinStuds and to.Unit:Dot(fwd) > 0.5 then
+			n += 1
+		end
+	end
+	return n
+end
+
+local function step()
+	local w = watch
+	if not w then
+		return
+	end
+	if w.mark then
+		local own = Karts.findByOwner(localPlayer.UserId)
+		local pos = own and Karts.getPos(own)
+		if pos then
+			local to = w.mark - pos
+			local d = math.sqrt(to.X * to.X + to.Z * to.Z)
+			if w.cueAt and d <= w.cueAt then
+				report("cue")
+			end
+			if w.rescueAt and d <= w.rescueAt then
+				report("rescue")
+			end
+		end
+	elseif w.team and w.count then
+		if aheadCount(w.team, w.withinStuds or 0) >= w.count then
+			report("cue")
+		end
+	end
+end
+
+local function startWatch(payload: any)
+	stopWatch()
+	local token = tonumber(payload.token)
+	if not token then
+		return
+	end
+	watch = {
+		token = token,
+		mark = if typeof(payload.mark) == "Vector3" then payload.mark else nil,
+		cueAt = tonumber(payload.cueAt),
+		rescueAt = tonumber(payload.rescueAt),
+		team = if typeof(payload.team) == "string" then payload.team else nil,
+		count = tonumber(payload.count),
+		withinStuds = tonumber(payload.withinStuds),
+		sent = {},
+	}
+	-- Per RENDER frame, not a wall-clock throttle: the value being tested is a distance that closes at
+	-- ~138 studs/s, and the whole reason this moved off the server was sampling it too coarsely.
+	watchConn = RunService.RenderStepped:Connect(step)
+end
+
 local function onPayload(payload: any)
 	if typeof(payload) ~= "table" then
 		return
 	end
 	local kind = payload.kind
+	if kind == "watch" then
+		-- `stop` retires the watcher without arming a new one: the lesson ended, or the threat it was
+		-- closing on is gone.
+		if payload.stop then
+			stopWatch()
+		else
+			startWatch(payload)
+		end
+		return
+	end
 	if kind == "slowmo" then
 		-- NOT phase-gated and never held. It is the dressing on a speed cap the sim has already
 		-- applied, so a window that arrived late would be a grade with no slow behind it; 0 seconds is

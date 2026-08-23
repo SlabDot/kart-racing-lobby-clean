@@ -242,9 +242,15 @@ function Joystick.mount(ctx: any)
 	end)
 	home = { pos = frame.Position, anchor = frame.AnchorPoint }
 
-	-- The catcher for floating mode. Lower-left quadrant only, and at the BOTTOM of the ZIndex stack so
-	-- the ability bar, the gas pedal and every other authored control still win the touch that lands on
-	-- them -- this only ever picks up the road-facing empty space beside the stick.
+	-- The catcher for floating mode. Lower-left quadrant only, and BELOW every authored control so the
+	-- ability bar, the gas pedal and the rest still win the touch that lands on them -- this only ever
+	-- picks up the road-facing empty space beside the stick.
+	--
+	-- ZIndex 0, not 1. Under Sibling behaviour a subtree sorts by its TOP-LEVEL ZIndex, so at 1 this tied
+	-- with the authored bottom-centre AbilityBar (also 1) and the tie broke on child order -- which this
+	-- zone wins by construction, being added at runtime. The zone reaches x=0.5 and the bar's first card
+	-- starts at x~0.37, so on a phone the leftmost ability was unpressable: every tap on it grabbed the
+	-- stick instead.
 	local zone = Instance.new("TextButton")
 	zone.Name = "StickGrabZone"
 	zone.AnchorPoint = Vector2.new(0, 1)
@@ -254,7 +260,7 @@ function Joystick.mount(ctx: any)
 	zone.Text = ""
 	zone.Active = false
 	zone.Visible = false
-	zone.ZIndex = 1
+	zone.ZIndex = 0
 	-- The SCREEN, not the joystick's wrapper: the size below is a fraction of the parent, and a wrapper
 	-- only as big as the stick would make the catch area the stick itself. Same ScreenGui, so its
 	-- coordinates and a touch position share an origin.

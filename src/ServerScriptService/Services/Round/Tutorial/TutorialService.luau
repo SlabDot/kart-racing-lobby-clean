@@ -50,6 +50,9 @@ local KartService = require(game:GetService("ServerScriptService").Services.Kart
 local TutorialService = {}
 
 local IN_TUTORIAL_ATTR = "InTutorial"
+-- Client -> server, one bit: "the distance you armed me with has been reached". Everything the report
+-- could affect is re-derived server-side in onClientReached; see the note there.
+local REACHED_REMOTE = "TutorialReached"
 -- BEWARE.CONFIG.SpawnBehind: how far behind the casting CFrame its slab lands. Mirrored rather than
 -- required because the ability is a client-side module and this only needs the one number; if it
 -- moves there, a placed wall lands that far off and the lesson's distances all shift with it.
@@ -794,9 +797,32 @@ end
 --
 -- Re-armed by a repeat threat; the token retires the older watcher rather than letting two of them
 -- cue the same lesson.
+-- ARM THE CLIENT'S OWN WATCHER for the same moment this loop is looking for. It answers first at any
+-- real ping -- it reads a distance that has no latency in it, on the render frame -- and the loop below
+-- stays exactly as it was, as the deadline and the fallback. Nothing is removed: a client that never
+-- reports (old build, dropped packet, someone with the remote blocked) gets today's behaviour.
+local function armClientWatch(coach: Coach, lesson: any)
+	local want = lesson.gatherAhead
+	Network:FireClient("TutorialCue", coach.player, {
+		kind = "watch",
+		token = coach.watch,
+		mark = if lesson.cueAtDistance then coach.stageMark else nil,
+		cueAt = tonumber(lesson.cueAtDistance),
+		rescueAt = tonumber(lesson.autoAnswerAtDistance),
+		team = if want then want.team else nil,
+		count = if want then want.count or 2 else nil,
+		withinStuds = if want then want.withinStuds or 140 else nil,
+	})
+end
+
+local function disarmClientWatch(coach: Coach)
+	Network:FireClient("TutorialCue", coach.player, { kind = "watch", stop = true })
+end
+
 local function watchApproach(coach: Coach, lesson: any)
 	coach.watch = (coach.watch or 0) + 1
 	local mine = coach.watch
+	armClientWatch(coach, lesson)
 	local castAt = os.clock()
 	task.spawn(function()
 		local deadline = castAt + TutorialConfig.StageTimeout + (tonumber(lesson.autoAnswerAfter) or 0)
@@ -832,6 +858,50 @@ local function watchApproach(coach: Coach, lesson: any)
 			task.wait(TutorialConfig.StageWatchInterval)
 		end
 	end)
+end
+
+-- THE CLIENT SAYS THE MOMENT ARRIVED. Everything it can influence is re-derived here rather than
+-- taken from the packet: which lesson is live, whether it has already been cued, whether the ability is
+-- even held. The client hands over ONE bit -- "the distance you asked about has been reached" -- and
+-- the token makes sure it is about the beat still running rather than a stale one.
+--
+-- No rate limit of its own: the token is single-use per moment (`sent` on the client, `cued` here), and
+-- a flood answers the same two branches idempotently. It is also strictly ahead of a server loop that
+-- would have fired anyway.
+local function onClientReached(player: Player, payload: any)
+	if type(payload) ~= "table" then
+		return
+	end
+	local coach = coaches[player]
+	if not coach or coach.stop or tonumber(payload.token) ~= coach.watch then
+		return
+	end
+	local lesson = TutorialConfig.Lessons[coach.lesson]
+	local kart = matchKartOf(player)
+	if not lesson or not kart then
+		return
+	end
+	local what = payload.what
+	if what == "cue" then
+		if coach.cued then
+			return
+		end
+		-- The settle gate is the server's and stays the server's: it is about whether the THREAT has
+		-- finished arriving, which is this side's fact, not the viewer's.
+		if lesson.stageAbility and os.clock() - (coach.stagedAt or 0) < (tonumber(lesson.stageSettle) or 0) then
+			return
+		end
+		openLesson(coach, kart, lesson)
+	elseif what == "rescue" then
+		if not coach.cued or not lesson.autoAnswerAtDistance then
+			return
+		end
+		endSlowMo(coach)
+		Log.printf("[Tutorial] lesson %d AUTO-ANSWERED (client watcher)", coach.lesson)
+		Analytics.custom(player, "TutorialLessonRescued", coach.lesson)
+		coach.watch = (coach.watch or 0) + 1 -- retire the server loop; the beat is answered
+		Import("AbilityService").forceActivate(player.UserId, lesson.ability)
+	end
 end
 
 -- ONE POLL OF A BEAT LOOKING FOR ITS MOMENT. Two ways a threat gets staged:
@@ -978,7 +1048,15 @@ local function runLessons(coach: Coach, kart: Instance)
 		-- the threat is in the world. "Press this" means nothing until there is something to press it
 		-- about, and an answer raised before that answers nothing the player ever saw.
 		stationAhead(coach, lesson, true)
-		if not lesson.stageAbility then
+		if lesson.gatherAhead then
+			-- OPEN ON THE SHOT, not on the clock. The bots are still overtaking when this lesson starts,
+			-- so cueing here would put "throw your bomb" on screen over an empty road -- the same mistake
+			-- the staged beats make when they cue before their threat has arrived. The client says when
+			-- they are actually in front; StageTimeout below still opens it if that never happens.
+			coach.watch = (coach.watch or 0) + 1
+			coach.stagedAt = os.clock()
+			armClientWatch(coach, lesson)
+		elseif not lesson.stageAbility then
 			openLesson(coach, kart, lesson)
 		end
 		return -- never test for completion on the frame it opened: the release above reads as ready
@@ -1045,6 +1123,7 @@ local function runLessons(coach: Coach, kart: Instance)
 	-- profile's real gaps, and an opponent left parked in front is the rocket beat firing from the
 	-- wrong side of the player.
 	stationAhead(coach, lesson, false)
+	disarmClientWatch(coach)
 	coach.watch = (coach.watch or 0) + 1
 	coach.lesson += 1
 	coach.lessonOpenedAt = nil
@@ -1840,6 +1919,7 @@ end
 
 function TutorialService:Init()
 	Network.getRemoteEvent("TutorialCue")
+	Network.getRemoteEvent(REACHED_REMOTE)
 	Network.getRemoteEvent(RETURN_REMOTE)
 end
 
@@ -1990,6 +2070,13 @@ function TutorialService:Start()
 	-- THE ABILITY PICK, as the player's own act. A second listener on Match's own remote (the picker
 	-- locking in), so the log can tell "left without ever choosing" from "chose, then left": Selection
 	-- times out on its own, and plenty of players race having never pressed it.
+	Network.OnServerEvent(REACHED_REMOTE):Connect(function(player: Player, payload: any)
+		local ok, err = pcall(onClientReached, player, payload)
+		if not ok then
+			warn(`[TutorialService] {REACHED_REMOTE} failed for {player.Name}: {err}`)
+		end
+	end)
+
 	Network.OnServerEvent("SelectionReady"):Connect(function(player: Player)
 		local coach = coaches[player]
 		if coach and not coach.pickedLogged then

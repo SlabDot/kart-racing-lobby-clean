@@ -41,9 +41,26 @@ ReplicatedFirst:RemoveDefaultLoadingScreen()
 -- ReplicatedFirst runs before ReplicatedStorage has replicated, so Log is resolved on first use
 -- rather than at load: waiting for it up here would hold the screen back. Every call site is late.
 local Log: any
+local logResolved = false
 local function logPrint(...: any)
-	Log = Log or require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Log"))
-	Log.print(...)
+	if not logResolved then
+		logResolved = true
+		-- NEVER YIELDS. A bare WaitForChild here parked the caller forever if Scripts never replicated,
+		-- and every caller below is on a path that takes the screen down — a diagnostic line is not
+		-- worth the boot thread. Every call site is past game:IsLoaded(), so the module is either here
+		-- now or not coming; falls through to `print` rather than dropping the line.
+		local scripts = ReplicatedStorage:FindFirstChild("Scripts")
+		local node = scripts and scripts:FindFirstChild("Log")
+		if node then
+			local ok, res = pcall(require, node)
+			Log = if ok then res else nil
+		end
+	end
+	if Log then
+		Log.print(...)
+	else
+		print(...)
+	end
 end
 
 local FAILSAFE_SECONDS = 30
@@ -65,9 +82,11 @@ local BOOT_GRACE = 12
 -- Read by anything that must stay quiet until the overlay is gone.
 local DONE_ATTR = "BootScreenDone"
 
--- How long a wait has to run before the player is offered a way out of it, counted from the end of
--- the logo intro: skipping is offered once there is an animation to skip past, not while it plays.
+-- How long a wait has to run before the player is offered a way out of it. Skipping is held while the
+-- logo sequence is actually playing -- that animation is what this screen exists for -- but never for
+-- longer than SKIP_HARD, because "the intro says it is still playing" is one of the states that hangs.
 local SKIP_AFTER = 6
+local SKIP_HARD = 14
 local SKIP_FADE = 0.35
 
 -- Extended loading, for looking at it. `Kart_LoadingHold` (workspace, seconds) pads the hold so the
@@ -350,10 +369,28 @@ end
 
 local coreReadyAt: number? = nil
 
+-- The whole wait is measured from here rather than from inside the boot task: the teardown and the
+-- watchdog both need it, and both live outside that task now.
+local start = os.clock()
+
+-- The sequence stamps IntroDone when it finishes. One that DIED stamps nothing at all, and waiting on
+-- a report that is never coming is what turned a broken logo into a full-length give-up. So the gate
+-- EXPIRES: past INTRO_LIMIT, an intro that is not currently playing is not one this screen waits for.
+-- Comfortably longer than an honest run (a cue capped at 10s, then a ~4s sequence), so a slow-but-alive
+-- intro is never cut; one that is genuinely mid-flight holds regardless, on IntroPlaying.
+local INTRO_LIMIT = 18
+
+local function introSettled(): boolean
+	if loading:GetAttribute(INTRO_ATTR) == true then
+		return true
+	end
+	return os.clock() - start >= INTRO_LIMIT and loading:GetAttribute(PLAYING_ATTR) ~= true
+end
+
 local function ready(): boolean
 	local core = game:IsLoaded()
 		and player:GetAttribute("DataReady") == true
-		and loading:GetAttribute(INTRO_ATTR) == true
+		and introSettled()
 	if not core then
 		return false
 	end
@@ -376,23 +413,73 @@ local function fadeOut()
 	task.wait(TIME + 0.05)
 end
 
+-- EVERYTHING THAT TAKES THE SCREEN DOWN, IN ONE PLACE AND SAFE TO CALL TWICE. The boot loop calls it
+-- when the wait ends and the watchdog calls it if the loop stops ticking; whichever arrives first owns
+-- the teardown. Every line here is load-bearing for a player who is not looking at a loading screen any
+-- more: the input sink is still eating their keyboard until UnbindAction runs, and BootScreenDone is
+-- what the music, and everything else holding for the overlay, is waiting on.
+local finished = false
+
+local function finish()
+	if finished then
+		return
+	end
+	finished = true
+	-- Before the fade, so it measures what the player waited rather than what the tween took.
+	workspace:SetAttribute(SECONDS_ATTR, math.floor((os.clock() - start) * 10) / 10)
+	pcall(fadeOut)
+	pcall(function()
+		loading:Destroy()
+	end)
+	ContextActionService:UnbindAction(SINK)
+	-- Stamped AFTER the overlay is gone, never before: everything waiting on this is waiting to be
+	-- seen or heard, and a signal that fires early is the same bug as no signal at all.
+	player:SetAttribute(DONE_ATTR, true)
+end
+
+-- Liveness, watched from OUTSIDE the loop that owns the screen. The loop holds every input the player
+-- has, so a stage that errors or yields forever inside it leaves them locked to an overlay for the rest
+-- of the session — worse than any wait the screen exists to cover. A pcall would catch the error half
+-- of that and nothing at all of the yield half, so the test is a heartbeat instead: no tick for
+-- WATCHDOG_SILENCE means the loop is gone, whatever took it.
+local WATCHDOG_SILENCE = 6
+local lastTick = os.clock()
+
 task.spawn(function()
-	lockInput()
-	local start = os.clock()
+	while not finished do
+		task.wait(1)
+		if not finished and os.clock() - lastTick >= WATCHDOG_SILENCE then
+			warn(`[LoadingScreen] the boot loop stopped ticking {math.floor(os.clock() - lastTick)}s ago; `
+				.. "taking the screen down from the watchdog")
+			finish()
+			return
+		end
+	end
+end)
+
+local function bootLoop()
 	-- Latched at the highest value ever seen rather than read fresh each time: it is absent for the
 	-- first frames (see extraHold), and a hold that fell back to 0 mid-wait would cut the screen short.
 	-- The failsafe moves with it, or asking for a 40s look would just trip the give-up at 30.
 	local extra = 0
 	local timedOut = false
 	while true do
+		lastTick = os.clock()
 		extra = math.max(extra, extraHold())
 		if skipped then
 			break
 		end
-		-- Offered once the intro has played and the wait has run past SKIP_AFTER without ending. It is
-		-- deliberately NOT gated on the client being dressed: a boot that never reports ready is exactly
-		-- the wait the player needs a way out of, and gating on it is how the prompt used to never show.
-		if loading:GetAttribute(INTRO_ATTR) == true and os.clock() - start >= SKIP_AFTER then
+		-- Offered once the wait has run past SKIP_AFTER. NOT gated on the client being dressed, and no
+		-- longer on the intro reporting done either: a stage that never reports is exactly the wait the
+		-- player needs a way out of, and gating on one is how the prompt never showed. A 68s join shipped
+		-- with no skip at all because the sequence died before IntroDone (`intro=nil` in the give-up log),
+		-- and the skip was waiting on the one thing that had broken.
+		--
+		-- A sequence that is genuinely mid-flight still holds the offer, so the animation is not cut out
+		-- from under itself -- but only to SKIP_HARD, since a stuck IntroPlaying is the same class of bug.
+		local waited = os.clock() - start
+		if waited >= SKIP_AFTER
+			and (loading:GetAttribute(PLAYING_ATTR) ~= true or waited >= SKIP_HARD) then
 			offerSkip()
 		end
 		-- Asked every poll, not once: it goes up while the screen is already open (the tutorial decides
@@ -464,12 +551,16 @@ task.spawn(function()
 	if extra > 0 then
 		logPrint(`[LoadingScreen] {HOLD_ATTR} held the screen an extra {extra}s`)
 	end
-	-- Before the fade, so it measures what the player waited rather than what the tween took.
-	workspace:SetAttribute(SECONDS_ATTR, math.floor((os.clock() - start) * 10) / 10)
-	fadeOut()
-	loading:Destroy()
-	ContextActionService:UnbindAction(SINK)
-	-- Stamped AFTER the overlay is gone, never before: everything waiting on this is waiting to be
-	-- seen or heard, and a signal that fires early is the same bug as no signal at all.
-	player:SetAttribute(DONE_ATTR, true)
+end
+
+task.spawn(function()
+	lockInput()
+	-- The loop decides WHEN to open; finish() is what opens. Guarded so a fault in the deciding half
+	-- can't cost the player the opening half — the failure the pcall covers is exactly the one that
+	-- used to strand someone on a locked screen.
+	local ok, err = pcall(bootLoop)
+	if not ok then
+		warn("[LoadingScreen] the boot wait errored; opening anyway: " .. tostring(err))
+	end
+	finish()
 end)

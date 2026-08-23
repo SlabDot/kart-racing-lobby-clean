@@ -3,7 +3,8 @@
 --[[@description:
 	The Global page, reached by the GlobalMode toggle: server-wide tools rather than per-player ones.
 
-	The announcement, the Polls block (AdminPagePolls) and Events (the global Volt drop) are live.
+	The announcement, the Polls block (AdminPagePolls), Events (the global Volt drop) and Force (the
+	timed "everyone drives X" event) are live.
 	ImageID, the stock override and the Songs button are drawn but have no AdminActions handler
 	behind them yet, so they say so instead of failing silently -- see PARKED.
 ]]
@@ -20,7 +21,7 @@ local AdminPageGlobal = {}
 -- Authored widget -> what it is waiting on. Wire one by deleting its row here and giving it a real
 -- handler; a row that stays is a promise the panel has not kept.
 local PARKED = {
-	Set = "a shop stock override",
+	Set = "a shop stock override (its Stock box is the Volt place now)",
 	Songs = "a music picker",
 }
 
@@ -42,32 +43,17 @@ end
 -- rather than left for whoever next opens the design.
 local ROW_HEADER = { from = "~ Other ~", to = "~ Volt event ~" }
 local DURATION_HINT = "Minutes (15)"
-local PLACE_ROW = "EventPlace"
+-- The Volt event needs a SECOND typed field, and this section has no layout -- 11 hand-placed
+-- children, so a cloned row inherits the source's Position and lands exactly on top of it. That is
+-- what the clone of `Duration` used to do: two identical boxes stacked, the copy on top, and the
+-- minutes box underneath unreachable. `Stock` is an authored box on its own free row whose only
+-- other use is a shop override nothing implements, so the place goes there instead of on a clone.
+local PLACE_ROW = "Stock"
 local PLACE_HINT = "Place (all, lobby, desert, lobby+desert)"
 
 local function boxIn(parent: Instance?, name: string): TextBox?
 	local holder = parent and parent:FindFirstChild(name)
 	return if holder then holder:FindFirstChildWhichIsA("TextBox") else nil
-end
-
--- A second copy of an authored row, sitting directly under the one it was cloned from. Its labels
--- come with it, so they are rewritten -- a row reading "Duration (s)" over a place field is worse
--- than no row at all.
-local function cloneRow(section: Frame, from: string, name: string, label: string): TextBox?
-	local source = section:FindFirstChild(from)
-	if not (source and source:IsA("GuiObject")) then
-		return nil
-	end
-	local copy = source:Clone()
-	copy.Name = name
-	copy.LayoutOrder = source.LayoutOrder
-	for _, node in copy:GetDescendants() do
-		if node:IsA("TextLabel") then
-			node.Text = label
-		end
-	end
-	copy.Parent = section
-	return copy:FindFirstChildWhichIsA("TextBox")
 end
 
 local function relabel(section: Frame)
@@ -76,6 +62,21 @@ local function relabel(section: Frame)
 			child.Text = ROW_HEADER.to
 		end
 	end
+end
+
+-- Case-insensitive id lookup, so the boxes take "tank" as readily as "Tank". Exact match only: a
+-- prefix rule would make "Rocket" and "RocketRain" a coin flip.
+local function matchId(typed: string, ids: { string }): string?
+	local needle = string.lower((string.gsub(typed, "%s", "")))
+	if #needle == 0 then
+		return nil
+	end
+	for _, id in ids do
+		if string.lower(id) == needle then
+			return id
+		end
+	end
+	return nil
 end
 
 function AdminPageGlobal.build(section: Frame, ctx: AdminKit.Ctx)
@@ -88,9 +89,8 @@ function AdminPageGlobal.build(section: Frame, ctx: AdminKit.Ctx)
 	if durationBox then
 		durationBox.PlaceholderText = DURATION_HINT
 	end
-	-- The design ships one number box for the event and no way to aim it. Rather than leave the place
-	-- to a chat command, the row is cloned into a second field -- same art, same layout slot.
-	local placeBox = boxIn(section, PLACE_ROW) or cloneRow(section, "Duration", PLACE_ROW, "Volt place")
+	-- The design ships one number box for the event and no way to aim it; this is the second field.
+	local placeBox = boxIn(section, PLACE_ROW)
 	if placeBox then
 		placeBox.Text = ""
 		placeBox.PlaceholderText = PLACE_HINT

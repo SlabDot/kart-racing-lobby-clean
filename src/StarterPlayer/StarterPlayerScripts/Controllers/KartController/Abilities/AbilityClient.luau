@@ -24,7 +24,6 @@ local SlotState = require(script.Parent:WaitForChild("AbilitySlotState"))
 local AbilityPredict = require(script.Parent:WaitForChild("AbilityPredict"))
 local CastGate = Import("Scripts/Abilities/Util/CastGate")
 local MatchScene = Import("Scripts/MatchScene")
-local RemoteKartView = Import("RemoteKartView")
 local Notice = Import("Notice")
 local IconConfig = Import("Config/IconConfig")
 
@@ -67,72 +66,17 @@ local function logDrop(reason: string, detail: string?)
 		reason, if detail then " (" .. detail .. ")" else ""))
 end
 
--- Held while activating for an ability's "charged" variant. LeftShift is drift.
-local ABILITY_MODIFIER_KEY = Enum.KeyCode.LeftAlt
-
--- ActivationContext ("act"): snapshot of how the ability was cast (modifier + kart
--- state) at the press, replayed into Apply so abilities can pick a context variant.
--- Server sanitizes it; affects branch only, not security.
-export type ActivationContext = {
-	steer: number, throttle: boolean, brake: boolean, drift: boolean, shift: boolean,
-	airborne: boolean, grounded: boolean, justJumped: boolean, driftTier: number,
-	speed: number, boosting: boolean, yaw: number, velDirAngle: number,
-	aimTime: number,
-}
-
-local NEUTRAL_ACT: ActivationContext = {
-	steer = 0, throttle = false, brake = false, drift = false, shift = false,
-	airborne = false, grounded = true, justJumped = false, driftTier = 0,
-	speed = 0, boosting = false, yaw = 0, velDirAngle = 0, aimTime = 0,
-}
-
--- The instant this cast was aimed at, on the shared server clock: opponents are drawn a render delay
--- in the past, so that -- not "now" -- is the world the player was pointing at. The server clamps it
--- and rewinds targeting to match. Unlike the rest of the act this DOES affect who gets hit, but it
--- only names an instant: the positions come from the server's own pose history, and the clamp bounds
--- how far back a cast can reach. See docs/anticheat.md.
-local function aimTimeNow(): number
-	return workspace:GetServerTimeNow() - RemoteKartView.renderDelay()
-end
-
-local function captureAct(state: any): ActivationContext
-	local inp = state.input
-	return {
-		steer = if inp then (inp.steer or 0) else 0,
-		throttle = if inp then inp.throttle == true else false,
-		brake = if inp then inp.brake == true else false,
-		drift = state.drift == true,
-		shift = UserInputService:IsKeyDown(ABILITY_MODIFIER_KEY),
-		airborne = state.onGround ~= true,
-		grounded = state.onGround == true,
-		justJumped = (state.onGround ~= true) and ((state.verticalVel or 0) > 0),
-		driftTier = state.driftTier or 0,
-		speed = math.abs(state.velocity or 0),
-		boosting = (state.boostTimer or 0) > 0,
-		yaw = state.yaw or 0,
-		velDirAngle = state.velDirAngle or 0,
-		aimTime = aimTimeNow(),
-	}
-end
+-- The act capture, its neutral fallback and the anim relay all live in AbilityPredict, which holds
+-- the driving state a tapped cast has to borrow.
+local NEUTRAL_ACT = AbilityPredict.NEUTRAL_ACT
+local captureAct = AbilityPredict.captureAct
+local relayPendingAnim = AbilityPredict.relayAnim
 
 local AbilityClient = {}
 
 local localPlayer = Players.LocalPlayer
 
 export type Handle = { detach: () -> () }
-
--- A one-shot cosmetic anim an Apply staged, handed to the server so spectators replay it. Cleared
--- so it fires exactly once.
-local function relayPendingAnim(state: any)
-	local pending = state.pendingAnim
-	state.pendingAnim = nil
-	if not pending then return end
-	local relay = ReplicatedStorage:FindFirstChild("Events")
-	relay = relay and relay:FindFirstChild("KartAnimRelay")
-	if relay and relay:IsA("RemoteEvent") then
-		relay:FireServer(pending)
-	end
-end
 
 local function getRemote(name: string): RemoteEvent?
 	local folder = ReplicatedStorage:FindFirstChild("Events")
@@ -143,9 +87,11 @@ end
 
 function AbilityClient.attach(state: Types.KartState): Handle
 	local conns: { RBXScriptConnection } = {}
+	-- Hand the driving state to the predictor: a touch card's press has none of its own to pass.
+	AbilityPredict.bindState(state)
 	-- Context captured at each press, keyed by abilityId so chaining slot casts
 	-- never crosses the wrong context into a pending async Apply.
-	local lastActByAbility: { [string]: ActivationContext } = {}
+	local lastActByAbility: { [string]: any } = {}
 	-- Client-side cooldown gate (per ability), fed by the server's result. Drops a
 	-- mashed key locally instead of flooding the server with requests it'll reject.
 	local cdEndsAt: { [string]: number } = {}
@@ -216,16 +162,16 @@ function AbilityClient.attach(state: Types.KartState): Handle
 		local act = captureAct(state)
 		lastActByAbility[equipped] = act
 		local cfg = AbilityConfigs.get(equipped)
-		local predicted = AbilityPredict.eligible(cfg)
-		local castId = AbilityPredict.begin(equipped, predicted)
-		if predicted then
+		-- Recorded as predicted only if the self half ACTUALLY played. A cast marked predicted is one
+		-- whose server echo gets dropped, so a refused prediction booked that way would be silent on both
+		-- sides -- no local cast, and no world copy either.
+		local played = AbilityPredict.eligible(cfg) and AbilityPredict.playSelf(equipped, act, state)
+		if played then
 			-- Booked from the catalog so a mashed key is dropped here; the server's number replaces it
 			-- when the verdict lands, and only ever downward under an admin cooldown scale.
 			cdEndsAt[equipped] = os.clock() + AbilityPredict.localCooldown(cfg)
-			AbilityPredict.playSelf(equipped, act, state)
-			relayPendingAnim(state)
 		end
-		req:FireServer(equipped, act, castId)
+		req:FireServer(equipped, act, AbilityPredict.begin(equipped, played == true))
 	end
 
 	-- `gameProcessed` is the right test for a KEYBOARD press: it means the player is typing, and a cast
@@ -261,6 +207,7 @@ function AbilityClient.attach(state: Types.KartState): Handle
 				-- punished for the server's refusal.
 				if wasPredicted and type(abilityId) == "string" then
 					cdEndsAt[abilityId] = nil
+					AbilityPredict.settle(abilityId, nil)
 				end
 				local why = if type(reason) == "string" then reason else "unknown"
 				local told = BLOCKED_REASON[why]
@@ -280,7 +227,9 @@ function AbilityClient.attach(state: Types.KartState): Handle
 				return
 			end
 			-- Start the local cooldown gate from the server's actual remaining time.
-			cdEndsAt[abilityId] = os.clock() + (tonumber(cdRemaining) or cfg.Cooldown)
+			local remaining = tonumber(cdRemaining) or cfg.Cooldown
+			cdEndsAt[abilityId] = os.clock() + remaining
+			AbilityPredict.settle(abilityId, remaining)
 			if wasPredicted then
 				return
 			end
@@ -354,6 +303,7 @@ function AbilityClient.attach(state: Types.KartState): Handle
 
 	return {
 		detach = function()
+			AbilityPredict.bindState(nil)
 			for _, c in conns do c:Disconnect() end
 			conns = {}
 		end,
