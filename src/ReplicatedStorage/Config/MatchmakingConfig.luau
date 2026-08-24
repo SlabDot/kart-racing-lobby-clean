@@ -158,11 +158,11 @@ local MatchmakingConfig = {
 	MaxBotsPerHuman = 10,
 
 	-- THE PAD STATIONS' own bot fill (LobbyQueueService), kept as a separate number so the two waits
-	-- can be tuned against each other. Nonzero = one occupied pad is enough to start a countdown, the
-	-- empty seats become AI racers when it fires, and this is the station's wait in seconds; 0 = a
-	-- station needs two occupied pads (a real opponent) before its timer counts at all, and it always
-	-- launches human-only.
-	PadBotFillSeconds = 45,
+	-- can be tuned against each other. This is the station's wait in SECONDS: when it runs out the
+	-- empty seats become AI racers rather than launching a smaller format. 0 = the pads launch
+	-- human-only. Either way a station needs two occupied pads — a real opponent — before its timer
+	-- counts at all: nobody watches a countdown to a lobby of AI.
+	PadBotFillSeconds = 20,
 
 	-- ONBOARDING. A player's first few trips through the Play menu skip the wait entirely: the match
 	-- forms the moment they press it, with AI racers in every other seat.
@@ -185,11 +185,10 @@ local MatchmakingConfig = {
 	OnboardingChannel = "global",
 	OnboardingRunsHere = false,
 
-	-- Keep bot-filled matches in THIS server even when MatchPlaceId is armed. On by default because
-	-- reserving a whole server for one human and three bots costs an instance and ~10s of teleport to
-	-- gain nothing — the bots are simulated by whichever server runs the match either way. Turn it
-	-- off to push them out too (the plan travels; MatchHost rebuilds the same grid).
-	BotFillRunsHere = true,
+	-- WHERE A MATCH RUNS is decided by the front-end, not by whether bots filled it: the queue pads
+	-- always race on an arena in this server, the Play menu always reserves one (its "lobby" channel
+	-- is the player asking to stay). Bot fill travels either way — MatchHost rebuilds the same grid on
+	-- the far side. The old BotFillRunsHere knob kept queued bot matches here and is gone with it.
 
 	-- MATCH SERVER (MatchHost). How long it holds the grid for players still teleporting in before
 	-- racing with whoever made it, and how long it stays idle after a match ends before sending

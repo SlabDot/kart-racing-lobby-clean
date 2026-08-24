@@ -20,10 +20,11 @@ export type Look = { skinTone: Color3?, shirt: string?, pants: string? }
 
 local AVATAR_FOLDER = "BotRigs"
 
--- Published avatar templates, keyed by the assembled rig BotIdentity holds, so one identity
--- replicates once however many karts it drives across the server's lifetime. Never unpublished:
--- the set is bounded by the identity pool, and a late-joining spectator still needs the body.
-local publishedName: { [Model]: string } = {}
+-- The folder IS the cache: a body is published once per ACCOUNT and reused for every kart that
+-- identity drives. Keyed by userId and not by the rig Model, which is what this used to do --
+-- BotIdentity builds a single-use rig per take, so a Model key matched nothing: every bot spawn
+-- cloned another body into ReplicatedStorage, and the table pinned every rig it had seen against
+-- the Destroy that was supposed to free it.
 local published = 0
 
 local function avatarFolder(): Folder
@@ -64,26 +65,48 @@ local function neuter(rig: Model)
 	end
 end
 
-local function publish(prebuilt: Model): string
-	local existing = publishedName[prebuilt]
-	if existing then
-		return existing
+local function avatarName(userId: number): string
+	return `Avatar{userId}`
+end
+
+local function publish(prebuilt: Model, userId: number?): string
+	local folder = avatarFolder()
+	local name
+	if userId and userId > 0 then
+		name = avatarName(userId)
+		if folder:FindFirstChild(name) then
+			return name
+		end
+	else
+		-- No account behind this rig, so nothing stable to key on. Distinct prefix so a counter can
+		-- never collide with a userId above.
+		published += 1
+		name = `Rig{published}`
 	end
-	published += 1
-	local name = "Avatar" .. published
 	local copy = prebuilt:Clone()
 	copy.Name = name
 	neuter(copy)
-	copy.Parent = avatarFolder()
-	publishedName[prebuilt] = name
+	copy.Parent = folder
 	return name
+end
+
+-- Drop an account's published body. Called when BotIdentity hands the account back: `used` frees the
+-- userId at the same moment, so no other live bot can be wearing this face.
+function DummyRider.unpublish(userId: number?)
+	if not (userId and userId > 0) then
+		return
+	end
+	local existing = avatarFolder():FindFirstChild(avatarName(userId))
+	if existing then
+		existing:Destroy()
+	end
 end
 
 -- `prebuilt` is a ready rig assembled off-thread by BotIdentity -- a race bot's real avatar.
 -- Published, never taken: the template stays clean for whatever else the caller does with it.
-function DummyRider.seat(kart: Model, kartId: string, rigName: string?, look: Look?, prebuilt: Model?)
+function DummyRider.seat(kart: Model, kartId: string, rigName: string?, look: Look?, prebuilt: Model?, avatarUserId: number?)
 	if prebuilt then
-		kart:SetAttribute("RiderAvatar", publish(prebuilt))
+		kart:SetAttribute("RiderAvatar", publish(prebuilt, avatarUserId))
 	else
 		kart:SetAttribute("RiderRig", rigName or "")
 	end

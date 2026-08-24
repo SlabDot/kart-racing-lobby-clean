@@ -150,9 +150,21 @@ local function identify(userId: number): (string, string)
 	return "User " .. userId, "user" .. userId
 end
 
+-- An entry was only ever REPLACED, never dropped, and each one holds a whole profile snapshot -- so
+-- every userId anyone opened a card for stayed resident for the server's life. Swept on the miss
+-- path, which is the only one that grows the table and already pays for two web calls.
+local function sweepExpired(now: number)
+	for userId, hit in peeked do
+		if now - hit.at >= CACHE_SECONDS then
+			peeked[userId] = nil
+		end
+	end
+end
+
 local function buildAbsent(userId: number): any?
 	local hit = peeked[userId]
 	if not (hit and os.clock() - hit.at < CACHE_SECONDS) then
+		sweepExpired(os.clock())
 		local data = DataService:PeekAsync(userId)
 		-- The name lookup is a web call of its own, so it belongs behind the SAME cache entry — read
 		-- outside it, a repeat view of one card still cost a UserService round trip every time.

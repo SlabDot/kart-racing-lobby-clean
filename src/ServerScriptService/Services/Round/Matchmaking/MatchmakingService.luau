@@ -279,14 +279,12 @@ local function startMatch(party: { number }, teams: { { number } }, mode: MatchM
 		teams = teams,
 		modeId = mode.id,
 		teamSize = teamSize or mode.teamSize,
-		-- The AI fill travels either way now (MatchHost rebuilds it on a reserved server), so this is a
-		-- POLICY not a limitation: reserving a whole server for one human and three bots costs an
-		-- instance and a teleport to gain nothing. Flip BotFillRunsHere to push them out too.
-		-- An ONBOARDING match ignores BotFillRunsHere: its whole promise is the trip a global match
-		-- takes, which is a reserved server of its own rather than a slot on the busy hub. MatchLaunch
-		-- still falls back to an in-lobby arena when no match place is armed.
+		-- A queued match leaves for a reserved server, bots included: the AI fill travels (MatchHost
+		-- rebuilds it there), so a grid with bots in it is not a reason to stay. The only way to keep a
+		-- menu match here is the player asking for it -- the "lobby" channel -- and the pads, which are
+		-- in-lobby by definition. MatchLaunch still falls back to an arena here when no match place is
+		-- armed or in Studio.
 		runHere = channel == "lobby"
-			or (bots > 0 and MatchmakingConfig.BotFillRunsHere and not onboarding)
 			or (onboarding == true and MatchmakingConfig.OnboardingRunsHere),
 		bots = if bots > 0 then bots else nil,
 		botTeamIds = botTeamIds,

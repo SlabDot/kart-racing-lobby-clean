@@ -30,123 +30,123 @@ return {
 		},
 
 		Inventory = {
-			["none-owned"] = "You have none of those",
-			["player-left"] = "They left the server",
-			["not-giftable"] = "That can't be gifted",
-			["not-yourself"] = "Pick someone else",
+			["none-owned"] = "You have none of those!",
+			["player-left"] = "They left the server!",
+			["not-giftable"] = "That can't be gifted!",
+			["not-yourself"] = "Pick someone else!",
 		},
 
 		Gift = {
-			["not-giftable"] = "That can't be gifted",
-			["none-owned"] = "You have none to give",
-			["player-left"] = "They left the server",
-			["not-yourself"] = "Pick someone else",
+			["not-giftable"] = "That can't be gifted!",
+			["none-owned"] = "You have none to give!",
+			["player-left"] = "They left the server!",
+			["not-yourself"] = "Pick someone else!",
 		},
 
 		Shop = {
-			["not-sold"] = "That isn't for sale",
-			["not-enough-volts"] = "Not enough Volts",
-			["none-owned"] = "You have none to sell",
+			["not-sold"] = "That isn't for sale!",
+			["not-enough-volts"] = "Not enough Volts!",
+			["none-owned"] = "You have none to sell!",
 		},
 
 		Hourly = {
-			["not-for-volts"] = "Robux only",
-			["not-enough-volts"] = "Not enough Volts",
-			["owned"] = "You already own it",
+			["not-for-volts"] = "Robux only!",
+			["not-enough-volts"] = "Not enough Volts!",
+			["owned"] = "You already own it!",
 		},
 
 		Stock = {
-			["not-enough-volts"] = "Not enough Volts",
-			["already-owned"] = "You already own it",
+			["not-enough-volts"] = "Not enough Volts!",
+			["already-owned"] = "You already own it!",
 		},
 
 		Teleport = {},
 
 		-- Reads as the tail of "{who} is ___", so every line finishes that sentence.
 		Busy = {
-			match = "in a match",
-			spectate = "spectating",
-			training = "in training",
-			pad = "on a queue pad",
-			queue = "in the queue",
-			away = "not in this server",
+			match = "in a match!",
+			spectate = "spectating!",
+			training = "in training!",
+			pad = "on a queue pad!",
+			queue = "in the queue!",
+			away = "not in this server!",
 		},
 	},
 
 	Text = {
 		-- garage
-		DontOwnAbility = "You don't own this ability",
-		DontOwnKart = "You don't own this kart",
-		KartOutOfStock = "That kart is out of stock",
-		GarageRefused = "That didn't go through",
+		DontOwnAbility = "You don't own this ability!",
+		DontOwnKart = "You don't own this kart!",
+		KartOutOfStock = "That kart is out of stock!",
+		GarageRefused = "That didn't go through!",
 
 		-- economy
-		NotEnoughVolts = "Not enough Volts",
-		CantBuy = "Can't buy that",
-		CodeRedeemed = "Code redeemed",
-		CodeFailed = "Code didn't work",
+		NotEnoughVolts = "Not enough Volts!",
+		CantBuy = "Can't buy that!",
+		CodeRedeemed = "Code redeemed!",
+		CodeFailed = "Code didn't work!",
 
 		-- gifting
-		NothingToGift = "Nothing to gift",
-		NobodyHere = "Nobody else is here yet",
-		GiftFailed = "The gift didn't go through",
-		CantGiftThat = "Can't gift that",
+		NothingToGift = "Nothing to gift!",
+		NobodyHere = "Nobody else is here yet!",
+		GiftFailed = "The gift didn't go through!",
+		CantGiftThat = "Can't gift that!",
 
 		-- the lobby's like/group board
-		RewardClaimed = "Reward claimed",
-		JoinGroup = "Join the group first",
-		GroupRequestSent = "Join request sent",
-		GroupSyncing = "Press Claim again in a moment",
-		LikeFirst = "Like the game first",
-		AlreadyClaimed = "You already claimed this",
+		RewardClaimed = "Reward claimed!",
+		JoinGroup = "You need to join the group first!",
+		GroupRequestSent = "Join request sent!",
+		GroupSyncing = "Try again in a few minutes!",
+		LikeFirst = "Failed to verify! Are you sure you liked the game?",
+		AlreadyClaimed = "You already claimed this!",
 
 		-- queue, match and duel
-		PadFull = "That pad is full, try another",
-		RankedSoon = "Ranked is coming soon",
-		DuelFailed = "1v1 couldn't start",
-		MatchStartFailed = "Couldn't start the match",
+		PadFull = "This pad is full, try another!",
+		RankedSoon = "Ranked is coming soon!",
+		DuelFailed = "1v1 couldn't start!",
+		MatchStartFailed = "Couldn't start the match!",
 
 		-- racing
-		LapMissed = "Lap missed a checkpoint",
-		DuoGunner = "You're the GUNNER",
-		DuoDriver = "You're DRIVING",
+		LapMissed = "Lap missed a checkpoint!",
+		DuoGunner = "You're the GUNNER!",
+		DuoDriver = "You're DRIVING!",
 
 		Unreachable = "Couldn't reach the server!",
 	},
 
 	Say = {
-		Unlocked = "{name} unlocked",
-		CantBuyItem = "Can't buy {name}",
-		AlreadyOwn = "You already own {name}",
-		AlreadyYours = "{name} is already yours",
-		CodeRedeemedFor = "Code redeemed for {what}",
+		Unlocked = "{name} unlocked!",
+		CantBuyItem = "Can't buy {name}!",
+		AlreadyOwn = "You already own {name}!",
+		AlreadyYours = "{name} is already yours!",
+		CodeRedeemedFor = "Code redeemed for {what}!",
 		-- Said instead of the flat "Not enough Volts" when the price is known, because the pack prompt
 		-- that follows is sized off exactly this number.
-		NeedMoreVolts = "Need {amount} more Volts",
+		NeedMoreVolts = "Need {amount} more Volts!",
 
-		GiftSent = "{item} went to {who}",
-		GiftReceived = "{who} sent you {item}",
+		GiftSent = "{item} went to {who}!",
+		GiftReceived = "{who} sent you {item}!",
 
-		CantInvite = "Can't invite {who}",
-		RemovedYou = "{who} removed you",
-		OnlyThey = "Only {who} can do that",
-		PartyTooBig = "Party too big for {mode}",
-		PlayerBusy = "{who} is {why}", -- {why} comes from Reason.Busy
+		CantInvite = "Can't invite {who}!",
+		RemovedYou = "{who} removed you!",
+		OnlyThey = "Only {who} can do that!",
+		PartyTooBig = "Party too big for {mode}!",
+		PlayerBusy = "{who} is {why}!", -- {why} comes from Reason.Busy
 
-		DuelSent = "1v1 sent to {who}",
-		DuelDeclined = "{who} declined the 1v1",
+		DuelSent = "1v1 sent to {who}!",
+		DuelDeclined = "{who} declined the 1v1!",
 
-		DuoGunnerWith = "You shoot, {who} drives",
-		DuoDriverWith = "You drive, {who} shoots",
+		DuoGunnerWith = "You shoot, {who} drives!",
+		DuoDriverWith = "You drive, {who} shoots!",
 
 		-- the payout rides in the same sentence, so the reward is not lost to a second line
-		QuestDone = "{name} complete",
-		QuestAchieved = "{name} achieved",
-		QuestWithReward = "{done}, {reward}",
+		QuestDone = "{name} complete!",
+		QuestAchieved = "{name} achieved!",
+		QuestWithReward = "{done}, {reward}!",
 
-		KartsRestocked = "New karts on the shelf",
-		AbilitiesRestocked = "New abilities in stock",
-		ShelvesRestocked = "Karts and abilities restocked",
+		KartsRestocked = "New karts on the shelf!",
+		AbilitiesRestocked = "New abilities in stock!",
+		ShelvesRestocked = "Karts and abilities restocked!",
 	},
 
 	-- RewardNotice composes every purchase toast out of these, so they stay together: dropping one
@@ -156,15 +156,15 @@ return {
 	-- "→ Garage"), which spent a third of the line telling a player who just pressed the Backpack
 	-- button that their item is in the Backpack.
 	Reward = {
-		Bought = "Bought",
-		Unlocked = "Unlocked",
+		Bought = "Bought!",
+		Unlocked = "Unlocked!",
 		Tier = "{tier}!", -- Epic and up lead on the rarity instead
-		Volts = "{amount} Volts",
-		Item = "{name}{count}",
-		Unlock = "{name}",
+		Volts = "{amount} Volts!",
+		Item = "{name}{count!}",
+		Unlock = "{name}!",
 		-- The kart stays: a spray unlocks on ONE kart, so this is which thing you got, not where it sits.
-		ForKart = "{name} for {kart}",
-		AndMore = "{line} +{count} more",
-		Line = "{verb} {what}",
+		ForKart = "{name} for {kart}!",
+		AndMore = "{line} +{count} more!",
+		Line = "{verb} {what}!",
 	},
 }

@@ -337,6 +337,14 @@ function ActionFeed.serve()
 	end)
 	Players.PlayerRemoving:Connect(function(player)
 		limiter:CleanSource(player)
+		-- A cast's victim set is only ever replaced by that caster's NEXT cast, so a leaver's sets
+		-- (one per ability they used) had nothing left to retire them.
+		local prefix = `{player.UserId}!`
+		for key in namedByCast do
+			if string.sub(key, 1, #prefix) == prefix then
+				namedByCast[key] = nil
+			end
+		end
 	end)
 end
 

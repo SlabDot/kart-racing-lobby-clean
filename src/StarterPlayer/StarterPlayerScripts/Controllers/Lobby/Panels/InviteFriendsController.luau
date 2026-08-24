@@ -58,8 +58,9 @@ local SCRIM_ALPHA = 0.45
 
 local RECEIPT_TIME = 2
 local CARD_STAGGER = 0.03
--- Only the rows on screen get the entrance. Past this the stagger is running behind the scroll and
--- every one of them is a tween per descendant, which is pure cost for something nobody sees.
+-- Floor for the entrance, in CARDS, used only when the grid can't be measured yet. Past what the
+-- window shows the stagger runs behind the scroll and every card is a tween per descendant, which is
+-- pure cost for something nobody sees.
 local FADE_ROWS = 12
 -- Friends are a web call, so the list is cached and only refetched when an open finds it this stale.
 local FRIENDS_TTL = 60
@@ -83,7 +84,7 @@ local TABS = {
 local player = Players.LocalPlayer
 
 local panel: Frame?
-local scrim: TextButton?
+local scrim: Frame?
 local grid: ScrollingFrame?
 -- The two authored card looks. WHICH ONE a row gets is the answer to "can I 1v1 them?": UserNormal
 -- ships Invite + Challenge for someone in THIS server, UserFriend ships Invite alone for a friend who
@@ -510,6 +511,21 @@ local function cardAt(kind: string, index: number): Frame?
 	return card
 end
 
+-- FADE_ROWS counts CARDS, and the grid is 4 wide, so the fixed number dressed three rows and left the
+-- rest of the screenful to pop in. Measure instead: the entrance covers whatever the window shows.
+local function fadeCards(): number
+	local list = grid and grid:FindFirstChildOfClass("UIGridLayout")
+	if not (grid and list) then
+		return FADE_ROWS
+	end
+	local step = list.AbsoluteCellSize.Y + list.CellPadding.Y.Scale * grid.AbsoluteSize.Y + list.CellPadding.Y.Offset
+	if step <= 0 then
+		return FADE_ROWS
+	end
+	local rows = math.ceil(grid.AbsoluteWindowSize.Y / step)
+	return math.max(FADE_ROWS, rows * math.max(list.FillDirectionMaxCells, 1))
+end
+
 local function fillGrid(animate: boolean?)
 	if not (grid and templates.normal) then
 		return
@@ -520,6 +536,7 @@ local function fillGrid(animate: boolean?)
 	Log.printf("[InviteFriends] fill tab=%s query=%q -> %d rows (friendsCached=%d, pool=%d/%d)",
 		activeSource, query, #entries, #friends, #pools.normal, #pools.friend)
 
+	local fadeLimit = if animate then fadeCards() else 0
 	local used = { normal = 0, friend = 0 }
 	for i, entry in entries do
 		local kind = if entry.present then "normal" else "friend"
@@ -536,7 +553,7 @@ local function fillGrid(animate: boolean?)
 		end
 		-- The entrance is for the OPEN only, and only for the rows you can actually see: fading a few
 		-- hundred trees is a tween per descendant, and doing it again per keystroke was most of the lag.
-		if animate and i <= FADE_ROWS then
+		if animate and i <= fadeLimit then
 			UIAnim.fadeTree(card, 1, 0)
 			task.delay(CARD_STAGGER * (i - 1), function()
 				if card.Parent then
@@ -614,7 +631,7 @@ local function selectTab(source: string)
 			end
 		end)
 	end
-	fillGrid(true) -- a tab switch is a new screenful, so it gets the entrance (capped at FADE_ROWS)
+	fillGrid(true) -- a tab switch is a new screenful, so it gets the entrance (capped at what fits)
 end
 
 -- PARTY RAIL ----------------------------------------------------------------
@@ -792,22 +809,19 @@ end
 
 -- OPEN / CLOSE --------------------------------------------------------------
 
-local function ensureScrim(under: Instance): TextButton
+local function ensureScrim(under: Instance): Frame
 	local existing = under:FindFirstChild("InviteScrim")
-	if existing and existing:IsA("TextButton") then
+	if existing and existing:IsA("Frame") then
 		return existing
 	end
-	-- A button so it SWALLOWS presses aimed at the picker behind it. It deliberately does NOT close:
-	-- this panel is a list you read and type in, and a stray click landing between two cards must not
-	-- throw it away. The corner X is the way out.
-	local f = Instance.new("TextButton")
+	-- Active, so it swallows presses aimed at the picker behind it without being a button of its own.
+	local f = Instance.new("Frame")
 	f.Name = "InviteScrim"
 	f.Size = UDim2.fromScale(1, 1)
 	f.BackgroundColor3 = SCRIM_COLOR
 	f.BackgroundTransparency = SCRIM_ALPHA
 	f.BorderSizePixel = 0
-	f.Text = ""
-	f.AutoButtonColor = false
+	f.Active = true
 	f.Visible = false
 	f.ZIndex = SCRIM_Z
 	f.Parent = under
@@ -960,8 +974,10 @@ function InviteFriendsController:Init()
 	if sampleTitle and sampleTitle:IsA("TextLabel") and sampleTitle.Text ~= "" then
 		inviteLabel = sampleTitle.Text
 	end
+	-- Padding* are authored spacers, not sample cards: taking the tail one clipped the last row.
 	for _, extra in scroll:GetChildren() do
-		if extra:IsA("Frame") and extra ~= templates.normal and extra ~= templates.friend then
+		if extra:IsA("Frame") and extra ~= templates.normal and extra ~= templates.friend
+			and extra.Name:sub(1, 7) ~= "Padding" then
 			extra:Destroy() -- the design ships a dozen filled samples; the roster decides the count
 		end
 	end
@@ -1004,7 +1020,7 @@ function InviteFriendsController:Init()
 	if yourParty then
 		youSlot = yourParty:FindFirstChild("You") :: Frame?
 		for _, slot in yourParty:GetChildren() do
-			if slot:IsA("Frame") and slot ~= youSlot then
+			if slot:IsA("Frame") and slot ~= youSlot and slot.Name:sub(1, 7) ~= "Padding" then
 				table.insert(partySlots, slot)
 				bindSeat(slot)
 			end

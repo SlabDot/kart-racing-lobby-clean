@@ -105,6 +105,7 @@ local function collect(): { string }
 	end
 	for _, banner in BannerConfig do
 		add(banner.word)
+		add(banner.line)
 	end
 	return urls
 end
@@ -127,8 +128,94 @@ function AssetPreload.warm()
 	finished = true
 end
 
--- Kept as a no-op so callers don't break: the authored race art loads when its screen first draws.
-function AssetPreload.warmAuthored() end
+-- FETCHED IS NOT DRAWN. PreloadAsync gets the bytes; the decode into a drawable texture happens on
+-- the first frame the image is actually RENDERED, and on a phone that is a visible beat. It is only
+-- ever noticed on art that appears for well under a second on a beat that cannot wait — 3 / 2 / 1 /
+-- GO, the +1 LAP and OVERTIME banners — which is why those pop in exactly once, on the run where it
+-- matters. Drawing each id at one pixel under everything else pays the decode while nobody is
+-- looking. Cheap: a handful of 1px labels for two frames.
+local PRIME_FRAMES = 2
+local function primeImages(ids: { string })
+	if #ids == 0 then
+		return
+	end
+	local pg = Players.LocalPlayer:FindFirstChildOfClass("PlayerGui")
+	if not pg then
+		return
+	end
+	local screen = Instance.new("ScreenGui")
+	screen.Name = "AssetPrime"
+	screen.DisplayOrder = -1000
+	screen.ResetOnSpawn = false
+	screen.Parent = pg
+	for _, id in ids do
+		local img = Instance.new("ImageLabel")
+		img.BackgroundTransparency = 1
+		-- Rendered, so it rasterises; not 1, which lets the engine skip it entirely.
+		img.ImageTransparency = 0.99
+		img.Size = UDim2.fromOffset(1, 1)
+		img.Image = id
+		img.Parent = screen
+	end
+	for _ = 1, PRIME_FRAMES do
+		RunService.RenderStepped:Wait()
+	end
+	screen:Destroy()
+end
+
+-- THE AUTHORED RACE MOMENTS. Most authored art is the engine's to load: it ships with the screen and
+-- is on screen from the moment that screen opens, so it is resident by the time anyone reads it. These
+-- are the exception -- art authored INVISIBLE and revealed for under a second on a beat that cannot
+-- wait for a fetch (3 / 2 / 1 / GO, the banner words, the result panels). Cold on a phone they arrive
+-- after the beat they were the point of, which is exactly the pop-in this exists to remove.
+--
+-- Whole containers rather than a list of paths: the art lives in Studio, so any list here would be a
+-- second copy of the layout that goes stale the first time a frame is renamed.
+local AUTHORED_SCREENS = { "SharedUI", "WinPanel" }
+local AUTHORED_WAIT = 20
+local authoredWarmed = false
+
+function AssetPreload.warmAuthored()
+	if authoredWarmed then
+		return
+	end
+	authoredWarmed = true
+	local pg = Players.LocalPlayer:WaitForChild("PlayerGui", AUTHORED_WAIT)
+	if not pg then
+		return
+	end
+	local items: { Instance } = {}
+	local ids: { string } = {}
+	local seen: { [string]: true } = {}
+	for _, name in AUTHORED_SCREENS do
+		local screen = pg:WaitForChild(name, AUTHORED_WAIT)
+		for _, d in if screen then screen:GetDescendants() else {} do
+			-- Only uploaded art. An rbxthumb:// avatar bust is per-player and written at runtime, so
+			-- there is nothing here to warm for it.
+			local image = if d:IsA("ImageLabel") or d:IsA("ImageButton") then (d :: any).Image else ""
+			if string.match(image, "^rbxassetid://") then
+				table.insert(items, d)
+				if not seen[image] then
+					seen[image] = true
+					table.insert(ids, image)
+				end
+			end
+		end
+	end
+	preloadBatch(items, "authored")
+	-- The banner WORDS are swapped in at runtime from BannerConfig, so they are in no authored screen
+	-- to be found by the walk above — and they are the other art that has to be right on the frame it
+	-- appears (+1 LAP over the road, OVERTIME, the result words).
+	for _, banner in BannerConfig do
+		for _, id in { banner.word, banner.line } do
+			if type(id) == "string" and string.match(id, "^rbxassetid://") and not seen[id] then
+				seen[id] = true
+				table.insert(ids, id)
+			end
+		end
+	end
+	primeImages(ids)
+end
 
 -- Instances whose content the engine has to fetch. Passing the holder rather than the id string lets
 -- ContentProvider resolve every content property it owns (a MeshPart is mesh AND texture).

@@ -73,7 +73,6 @@ local priceLabel: TextLabel?
 -- The LobbyHUD badge. Held apart from the modal's own nodes because it binds on its own thread and
 -- must survive the modal being missing entirely.
 local badgeRoot: GuiObject?
-local badgeTitle: TextLabel?
 local badgeScale: UIScale?
 
 -- One offer per loss: raised when LostStreak lands, spent the moment the modal opens, so a garage
@@ -128,12 +127,12 @@ local function paintBadge()
 		return
 	end
 	local lost = recoverable()
-	root.Visible = lost > 0
+	-- Down for the whole matchmaking focus, the same one that takes PLAY and the hotbar: standing on a
+	-- pad is a state the lobby chrome clears for, and a badge that opens a modal over it is a way back
+	-- into the lobby from a screen that is no longer offering one.
+	root.Visible = lost > 0 and not UI.contextActive("matchmaking")
 	if lost <= 0 then
 		return -- leave the size alone; it is re-set on the way back in
-	end
-	if badgeTitle then
-		badgeTitle.Text = tostring(lost)
 	end
 	if badgeScale then
 		badgeScale.Scale = tierScale(lost)
@@ -182,7 +181,7 @@ local function bindHudBadge()
 		warn("[StreakRecover] LobbyHUD.Main.Streak badge missing; the recover shortcut is not shown")
 		return
 	end
-	badgeRoot, badgeTitle = badge, title
+	badgeRoot = badge
 	-- The TIER scale rides the circle; the hover/press scale rides the badge (UIAnim owns that one).
 	-- Roblox honours one UIScale per object, so the two must not share a node or the hover would
 	-- stamp on the tier every time the pointer left.
@@ -198,6 +197,8 @@ local function bindHudBadge()
 
 	-- Its own OnReady, not the modal's: this must still light up on a board whose RecoverStreak frame
 	-- failed to bind, and OnReady is per-caller.
+	UI.onChanged(paintBadge)
+
 	DataController:OnReady(function()
 		DataController:OnChange("LostStreak", paintBadge)
 		DataController:OnChange("WinStreak", paintBadge)

@@ -9,6 +9,9 @@
 	markers → nil, and Match skips straight to the results.
 ]]
 
+local Import = require(script:FindFirstAncestor("Services").Import)
+local BotDriver = Import("BotDriver")
+
 local PodiumShowcase = {}
 
 local GROUND_CLEARANCE = 0.05
@@ -212,6 +215,20 @@ function PodiumShowcase.build(results: { any }, kartFolder: Folder?, gameLogic: 
 
 	local cameraPart = showcase:FindFirstChild("Camera")
 	local cameraCFrame = (cameraPart and cameraPart:IsA("BasePart")) and (cameraPart :: BasePart).CFrame or nil
+
+	-- BOT KARTS ARE DRAWN BY THE CLIENT. A bot's kart has no server bodywork at all (thin
+	-- replication) and its probe is parked off the arena, so present()'s PivotTo below moves nothing
+	-- anyone can see — the winning bot stayed out on the track while the human karts posed. The spots
+	-- travel instead, and each viewer plants its own copy (WinnerShowcaseController.poseKarts).
+	local camPos = if cameraCFrame then cameraCFrame.Position else nil
+	local poses = {}
+	for _, pl in placements do
+		table.insert(poses, {
+			userId = pl.entry.userId,
+			ground = pl.ground,
+			look = if camPos then camPos - pl.pos else pl.dir,
+		})
+	end
 	local fov = cameraPart and cameraPart:GetAttribute("FOV")
 	local anchorCFrame = if showcase:IsA("BasePart") then (showcase :: BasePart).CFrame else CFrame.new(center)
 
@@ -224,6 +241,7 @@ function PodiumShowcase.build(results: { any }, kartFolder: Folder?, gameLogic: 
 			cameraFOV = if type(fov) == "number" then fov else nil,
 			focusPosition = center,
 			winners = winners,
+			poses = poses,
 			teamId = champion.teamId,
 			teams = teams,
 			isTeam = not ffa,
@@ -244,6 +262,13 @@ function PodiumShowcase.present(showcase: Showcase, lift: number?)
 			-- Turn each kart to LOOK AT the camera (fallback: the Spot's own facing).
 			local dir = if camPos then camPos - pl.pos else pl.dir
 			poseKart(pl.kart, pl.ground + bump, dir)
+			-- A BOT is still being simulated: its next step rewrites this CFrame from the sim state and
+			-- the kart is back on the track. Hand the pose to the sim instead. No-op for a human.
+			local owner = tonumber(pl.kart:GetAttribute("OwnerUserId"))
+			local body = pl.kart.PrimaryPart
+			if owner and body then
+				BotDriver.parkAt(owner, body.CFrame)
+			end
 		end
 	end
 end

@@ -897,6 +897,17 @@ local function cmdMatchVerbose(_deps: Deps, player: Player, args: { string })
 	print(string.format("%s /matchverbose: %s", tag(player), if on then "ON" else "off"))
 end
 
+-- /leak [mark] — what has grown on this server since the baseline (memory tags, containers, classes).
+local function cmdLeak(_deps: Deps, player: Player, args: { string })
+	local LeakProbe = Import("LeakProbe")
+	print(string.format("%s /leak", tag(player)))
+	if (args[1] or ""):lower() == "mark" then
+		LeakProbe.mark()
+	else
+		LeakProbe.report()
+	end
+end
+
 -- Round-flow dev commands, cutting a LIVE race short. All four relay to AdminActions.roundOp — the
 -- same door the panel's ROUND section uses — which picks the round system the caller's race is on.
 --   /skip                     cut the current phase (vote / selection / loading / countdown / race /
@@ -3253,6 +3264,7 @@ local HELP: { { title: string, lines: { string } } } = {
 		"/botperf [reset]                              ms/frame the AI costs this server",
 		"/preloadaudit                                 failed fetches + hidden/unfetched, in YOUR F9 console",
 		"/matchstatus  /matchcheck  /matchsplit  /matchverbose [on|off]",
+		"/leak [mark]                   what has grown on this server since the baseline",
 		"/duo [2|3|4]  driver + gunner pairs race (2v2 … 2v2v2v2)   ·   /duo status",
 	} },
 	{ title = "SHOW", lines = {
@@ -3624,6 +3636,8 @@ handlers = {
 	matchstatus = cmdMatchStatus,
 	matches = cmdMatchStatus,
 	matchverbose = cmdMatchVerbose,
+	leak = cmdLeak,
+	leakprobe = cmdLeak,
 	cruise = cmdCruise,
 	drive = cmdCruise,
 	lobbykart = cmdCruise,
@@ -3802,6 +3816,7 @@ local NEVER_GLOBAL: { [string]: true } = {
 	listkarts = true, karts = true, listabilities = true, abilities = true,
 	listitems = true, items = true, codes = true,
 	matchstatus = true, matches = true, matchcheck = true,
+	leak = true, leakprobe = true,
 	purgescan = true, rollback = true, purge = true, strip = true,
 	wipe = true, resetdata = true,
 	navarrow = true, navarrows = true, banner = true,

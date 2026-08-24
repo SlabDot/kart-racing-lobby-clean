@@ -8,7 +8,6 @@ local BadgeConfig = {}
 -- so a dev resetting their data mid-test would keep every badge they re-earned. Flip to test the flow.
 BadgeConfig.AwardInStudio = false
 
-BadgeConfig.Tutorial = 3476611533761147 -- Finish Tutorial
 BadgeConfig.Friendship = 3796177092602008 -- raced with someone from your party
 BadgeConfig.Traveler = 588288287934457 -- played every map in MapConfig
 BadgeConfig.Streak = 2629390877580799 -- The Streak

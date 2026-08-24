@@ -53,8 +53,7 @@ local COUNTDOWN_SECONDS = 3
 -- short-handed. Nobody is dropped when it fires: whoever is on the pads is the team they play, and
 -- with pad bot fill on (MatchmakingConfig.PadBotFillSeconds) the empty seats become AI racers instead
 -- of launching a smaller format. PadBotFillSeconds, NOT BotFillSeconds: a pad you stand on and a queue
--- you cannot see out of are not the same kind of waiting, and the pad's is the longer one (45s, the
--- wait it always had) because standing there is a choice the player can walk away from.
+-- you cannot see out of are not the same kind of waiting, so the two are tuned separately.
 local WAIT_SECONDS = if MatchmakingConfig.PadBotFillSeconds > 0 then MatchmakingConfig.PadBotFillSeconds else 45
 -- Cap on how long a launched station stays latched waiting for its party to leave (see launch).
 local LAUNCH_RELEASE_TIMEOUT = 30
@@ -357,7 +356,7 @@ end
 -- and the card spends them recruiting on its InviteFriends banner instead. A fixed count rather than a
 -- share of the wait, so retuning the bot-fill timer can't silently move it — and clamped to the wait,
 -- because a window that outlasts the timer is a button nobody ever sees.
-local START_OPEN_AFTER = 15
+local START_OPEN_AFTER = 8
 local function isStartOpen(station: QueueLayout.Station): boolean
 	if not canStartEarly(station) then
 		return false
@@ -546,9 +545,10 @@ local function launch(station: QueueLayout.Station)
 		teamSize = teamSize,
 		bots = if #botTeamIds > 0 then #botTeamIds else nil,
 		botTeamIds = if #botTeamIds > 0 then botTeamIds else nil,
-		-- The fill travels across a teleport too (MatchHost rebuilds it), so keeping it here is a
-		-- policy — see MatchmakingConfig.BotFillRunsHere.
-		runHere = if #botTeamIds > 0 and MatchmakingConfig.BotFillRunsHere then true else nil,
+		-- A pad match is the LOBBY's match and always runs on an arena here, bots or no bots. The pads
+		-- are the thing you walk up to in this server with the people stood next to you; taking that
+		-- party out to a reserved server is the trip the Play menu exists for.
+		runHere = true,
 	}, function(ok, reason)
 		if not ok then
 			warn(string.format("[LobbyQueueService] station %q could not launch (%d player(s)): %s — the countdown restarts",
@@ -691,8 +691,10 @@ local function tick()
 			r.deadline = nil
 			-- Two occupied pads is a match, whatever the station is nominally sized for: the timer needs a
 			-- real OPPONENT, not just company on your own team, or it would count down to a match of one.
-			-- With bot fill on, ONE pad is enough — the empty seats become AI racers at launch.
-			local needPads = if MatchmakingConfig.PadBotFillSeconds > 0 then 1 else 2
+			-- Bot fill does NOT lower this. It dresses the empty SEATS of a station that already has an
+			-- opponent standing on it; a lone player watching a timer run down to a lobby of AI is a
+			-- countdown that means nothing to them.
+			local needPads = math.min(2, #station.pads)
 			if occupiedPads(station) >= needPads then
 				if not r.waitUntil then
 					r.waitUntil = os.clock() + WAIT_SECONDS

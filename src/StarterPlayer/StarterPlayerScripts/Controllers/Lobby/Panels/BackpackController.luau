@@ -232,7 +232,8 @@ function BackpackController.Close()
 	if searchBox then
 		searchBox.Text = ""
 	end
-	-- sinkOut hides `holder`; drop the panel with it so its backdrop stops eating clicks.
+	-- sinkOut hides `holder`; drop the panel with it so it stops eating clicks (it is Active,
+	-- full-bleed, so the lobby behind it is unreachable while it is up).
 	UIAnim.sinkOut(holder, nil, function()
 		if panel then
 			panel.Visible = false
@@ -303,9 +304,6 @@ function BackpackController:Start()
 	else
 		warn("[Backpack] Header.Close missing; panel can only be closed from outside")
 	end
-
-	-- The backdrop stays a button so it SWALLOWS clicks aimed at the lobby behind it, but it does not
-	-- close: a stray click beside the grid must not throw the panel away. The X is the way out.
 
 	searchBox = pathTo(holder, "SearchBar", "TextBox")
 	if searchBox then

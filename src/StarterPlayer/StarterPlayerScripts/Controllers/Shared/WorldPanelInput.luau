@@ -47,6 +47,7 @@ end
 
 local player = Players.LocalPlayer
 local characterConn: RBXScriptConnection? = nil
+local partsConn: RBXScriptConnection? = nil
 
 local function clearCharacter(character: Model)
 	for _, d in character:GetDescendants() do
@@ -64,7 +65,12 @@ local function ownCharacter()
 	end
 	local function bind(character: Model)
 		clearCharacter(character)
-		character.DescendantAdded:Connect(function(d)
+		-- Retired on the next body: a respawn that REPLACES the character rather than destroying it
+		-- leaves the old one's signal connected, and every respawn would add another.
+		if partsConn then
+			partsConn:Disconnect()
+		end
+		partsConn = character.DescendantAdded:Connect(function(d)
 			if d:IsA("BasePart") then
 				d.CanQuery = false
 			end

@@ -215,8 +215,10 @@ local function clearChooser()
 		return
 	end
 	-- No per-tile animation handles to stop here: tiles carry no running loops of their own.
+	-- PaddingBefore/PaddingAfter are authored spacers, not tiles: destroying the tail one let the last
+	-- kart sit flush against the clipped edge, half off screen.
 	for _, c in S.kartScroll:GetChildren() do
-		if c:IsA("GuiObject") then
+		if c:IsA("GuiObject") and c.Name:sub(1, 7) ~= "Padding" then
 			c:Destroy()
 		end
 	end

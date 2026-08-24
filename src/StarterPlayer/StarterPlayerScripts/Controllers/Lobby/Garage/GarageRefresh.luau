@@ -316,7 +316,7 @@ local function setCta(opts: {
 	if robuxPrice and S.buyRobuxWidget then
 		local title = S.buyRobuxWidget:FindFirstChild("Title")
 		if title and title:IsA("TextLabel") then
-			title.Text = Money.robux(robuxPrice)
+			title.Text = Money.robuxSpaced(robuxPrice)
 		end
 	end
 	-- EQUIP stays on the KART strip and is gone on sprays / skins, which is why it is a per-call flag

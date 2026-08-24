@@ -155,14 +155,12 @@ local function lockInput()
 	-- Our own blocker rather than Active on the authored children: those are sized for the art, so a
 	-- button behind a gap in it is still clickable. This one covers the screen whatever the art does,
 	-- and sits above it so no authored child can take a click either.
-	local blocker = Instance.new("TextButton")
+	local blocker = Instance.new("Frame")
 	blocker.Name = "InputBlocker"
 	blocker.Size = UDim2.fromScale(1, 1)
 	blocker.BackgroundTransparency = 1
-	blocker.Text = ""
-	blocker.AutoButtonColor = false
+	blocker.BorderSizePixel = 0
 	blocker.Active = true
-	blocker.Modal = true
 	blocker.ZIndex = 1000
 	blocker.Parent = loading
 

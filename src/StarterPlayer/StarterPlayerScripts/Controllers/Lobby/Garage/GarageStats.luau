@@ -245,7 +245,7 @@ function GarageStats.init(screen: ScreenGui)
 	end
 	-- The design ships a handful of sample rows. The first is the master this clones from; the rest go.
 	for _, c in scroll:GetChildren() do
-		if c:IsA("Frame") then
+		if c:IsA("Frame") and c.Name:sub(1, 7) ~= "Padding" then
 			if template then
 				c:Destroy()
 			else

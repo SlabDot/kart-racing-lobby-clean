@@ -91,7 +91,14 @@ local MAX_HEIGHT = 0.2 -- of viewport height, at NEAR_SCALE
 local MIN_FIT = 0.3
 local TOUCH_SHRINK = 0.85
 
-local SMOOTH_RATE = 12 -- exponential follow on x/y; a kart weaving behind you swings the bearing hard
+local SMOOTH_RATE = 12 -- exponential follow on y; a kart weaving behind you swings the bearing hard
+
+-- x is SPRUNG rather than followed, because the one move that has to look right is the crossing: a
+-- target passing dead behind swaps margins, and an exponential follow on a goal that jumped the width
+-- of the screen reads as a teleport. A critically damped spring carries velocity through it, so the
+-- sign travels the gap and settles without overshoot. Integrated analytically -- the closed form is
+-- stable at any dt, which an Euler step at this stiffness is not.
+local CROSS_OMEGA = 11
 
 -- WHITE and flat. A number that changes every frame is read at a glance from the corner of the eye, and
 -- a scrolling ramp over three or four glyphs is movement where the only movement that should mean
@@ -117,6 +124,7 @@ type Sign = {
 	scale: UIScale,
 	x: number?,
 	y: number?,
+	vx: number,
 }
 
 local pool: { Sign } = {}
@@ -175,7 +183,7 @@ local function newSign(): Sign?
 	end
 	distance.TextColor3 = DISTANCE_COLOR
 
-	local sign: Sign = { root = root, avatar = avatar, distance = distance, scale = scale }
+	local sign: Sign = { root = root, avatar = avatar, distance = distance, scale = scale, vx = 0 }
 	table.insert(pool, sign)
 	return sign
 end
@@ -257,6 +265,15 @@ end
 local targets: { Target } = {}
 local placed: { { side: number, out: number } } = {}
 
+-- Critically damped, closed form: no overshoot, and the sign keeps its sideways velocity across a
+-- frame instead of being re-aimed from rest.
+local function springStep(pos: number, vel: number, goal: number, dt: number): (number, number)
+	local d = pos - goal
+	local decay = math.exp(-CROSS_OMEGA * dt)
+	local c = vel + CROSS_OMEGA * d
+	return goal + (d + c * dt) * decay, (vel - c * CROSS_OMEGA * dt) * decay
+end
+
 local function refresh(dt: number)
 	local myKart = MatchScene.findByOwner(player.UserId)
 	local cf = Karts.getCFrame(myKart)
@@ -310,7 +327,7 @@ local function refresh(dt: number)
 		end
 		taken[sign] = true
 		signOf[key] = sign
-		sign.x, sign.y = nil, nil
+		sign.x, sign.y, sign.vx = nil, nil, 0
 		return sign
 	end
 
@@ -348,10 +365,11 @@ local function refresh(dt: number)
 		local closeness = (1 - math.clamp(target.dist / RANGE_STUDS, 0, 1)) ^ SCALE_EASE
 		local y = FAR_Y + (NEAR_Y - FAR_Y) * closeness
 
-		-- Easing ACROSS the centre would walk the sign through the middle every time a target crosses dead
-		-- behind, which is the one place it must never be — a side change snaps.
-		local crossed = sign.x ~= nil and ((sign.x :: number) - 0.5) * side < 0
-		sign.x = if sign.x and not crossed then sign.x + (x - sign.x) * alpha else x
+		if sign.x then
+			sign.x, sign.vx = springStep(sign.x :: number, sign.vx, x, dt)
+		else
+			sign.x, sign.vx = x, 0
+		end
 		sign.y = if sign.y then sign.y + (y - sign.y) * alpha else y
 
 		local root = sign.root

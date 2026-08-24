@@ -16,6 +16,7 @@ local RoundConfig = require(ReplicatedStorage.Config.RoundConfig)
 local MatchLayer = require(ReplicatedStorage.Scripts.MatchLayer)
 local MatchScene = require(ReplicatedStorage.Scripts.MatchScene)
 local Predicted = require(ReplicatedStorage.Scripts.Kart.Util.Predicted)
+local Tweener = require(ReplicatedStorage.Scripts.Tweener)
 
 local Controllers = script:FindFirstAncestor("Controllers")
 local UI = require(Controllers:WaitForChild("Shared"):WaitForChild("UI"))
@@ -36,6 +37,12 @@ local CLIP_LENGTH = 2.875 -- length of the Countdown clip; the numbers span it
 local GO_HOLD = 0.35 -- anticipation beat between the last number and GO
 local GO_VOLUME = 1 -- over the 0.5 authored default; the horn is the payoff, it should cut through
 local GO_INDEX = RoundConfig.CountdownTime + 1 -- the "GO" image sits right after the numbers
+-- The pop, straight off the loading screen's letters: the number starts at START_SCALE and Tweener
+-- springs it to its authored size, overshooting past it and settling — the bounce is the beat. Driven
+-- through Tweener rather than UIAnim so it is the same call the boot sequence makes.
+-- START_SCALE is the knob: 0 grows it in, above 1 slams it down.
+local START_SCALE = 0
+local FADE_IN = 0.35
 -- Tune in later than this past the horn and the countdown is simply over — showing GO to someone
 -- who arrived mid-first-lap is worse than showing them nothing.
 local GO_LATE_GRACE = 1
@@ -114,7 +121,9 @@ local function hideAll()
 	end
 end
 
--- Pop one image in: fade from transparent while it bounces down from 2x scale.
+-- Pop one image in: fade from transparent while it springs to size. The bounce is the number's whole
+-- character -- it overshoots and settles, which an eased tween cannot do, and a number that merely
+-- arrives at its size reads as a label rather than a beat.
 local function showLetter(index: number): ImageLabel?
 	local letter = root and root:FindFirstChild(tostring(index)) :: ImageLabel?
 	if not letter then
@@ -125,18 +134,20 @@ local function showLetter(index: number): ImageLabel?
 	end
 	shown = letter
 
-	local scale = letter:FindFirstChildWhichIsA("UIScale")
 	letter.ImageTransparency = 1
-	if scale then
-		scale.Scale = 2
-	end
 	setRoot(true) -- the frame the numbers live in, not just the number
 	letter.Visible = true
 
-	UIAnim.tween(letter, TweenInfo.new(0.5), { ImageTransparency = 0 })
+	-- HudScale publishes the resting size as _hudBase when it manages a node; springing to a flat 1
+	-- would undo the viewport fit on a phone.
+	local scale = letter:FindFirstChildOfClass("UIScale")
 	if scale then
-		UIAnim.tween(scale, TweenInfo.new(0.45, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = 1 })
+		local base = scale:GetAttribute("_hudBase")
+		Tweener:Stop(scale, "Scale") -- a number cut off mid-spring still owns the property
+		scale.Scale = START_SCALE
+		Tweener:TweenBounce(scale, { Scale = if type(base) == "number" then base else 1 })
 	end
+	Tweener:Tween(letter, TweenInfo.new(FADE_IN), { ImageTransparency = 0 })
 	return letter
 end
 

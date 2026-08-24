@@ -63,18 +63,16 @@ local function backgroundOf(gui: ScreenGui): Frame?
 	return if bg and bg:IsA("Frame") then bg else nil
 end
 
--- Same two locks the boot screen uses, and for the same reason: an Active full-screen button eats
+-- Same two locks the boot screen uses, and for the same reason: an Active full-screen frame eats
 -- mouse and touch aimed at the HUD underneath, and a max-priority ContextAction eats the keyboard,
 -- including the movement keys the default control module binds through the same service.
 local function lockInput(gui: ScreenGui)
-	local blocker = Instance.new("TextButton")
+	local blocker = Instance.new("Frame")
 	blocker.Name = "InputBlocker"
 	blocker.Size = UDim2.fromScale(1, 1)
 	blocker.BackgroundTransparency = 1
-	blocker.Text = ""
-	blocker.AutoButtonColor = false
+	blocker.BorderSizePixel = 0
 	blocker.Active = true
-	blocker.Modal = true
 	blocker.ZIndex = 1000
 	blocker.Parent = gui
 

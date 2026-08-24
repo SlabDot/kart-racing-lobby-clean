@@ -31,9 +31,9 @@ function Money.robux(price: number | string): string
 	return Money.ROBUX_GLYPH .. text
 end
 
--- The ability stock card, and only it. Its price sits in a small authored slot where the glyph and the
--- first digit touch and read as one smudged character. An exception with a reason, not a second
--- convention: everywhere else the tight form above is the right one.
+-- For the slots where the glyph and the first digit touch and read as one smudged character: the
+-- ability stock card, and the garage's buy pair. An exception with a reason, not a second convention --
+-- everywhere else the tight form above is the right one.
 function Money.robuxSpaced(price: number | string): string
 	return Money.ROBUX_GLYPH .. " " .. (if type(price) == "number" then Money.comma(price) else tostring(price))
 end

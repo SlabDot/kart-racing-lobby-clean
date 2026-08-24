@@ -599,7 +599,7 @@ local function addBot(layer: string, cf: CFrame, locked: boolean, teamId: string
 		local seatIndex = #bots
 		task.delay(seatIndex * RIDER_STAGGER, function()
 			if inst.kartModel.Parent then
-				DummyRider.seat(inst.kartModel, kartId, persona.rigName, persona.look, persona.avatarRig)
+				DummyRider.seat(inst.kartModel, kartId, persona.rigName, persona.look, persona.avatarRig, persona.realUserId)
 			end
 		end)
 	end
@@ -1564,6 +1564,32 @@ function BotDriver.stopCasting(layer: string)
 	withheldByLayer[layer] = nil
 end
 
+-- PODIUM. Stop driving and HOLD this pose. stepBot rewrites rootPart.CFrame from `state` every step,
+-- so a PivotTo from outside is gone by the next frame — which is why a bot kart never reached its
+-- showcase Spot while the human karts (frozen client-side) did. The pose goes into the state the sim
+-- writes FROM, and the bot is locked so nothing steers it off again. False = no such bot (a human).
+function BotDriver.parkAt(ownerId: number, cf: CFrame): boolean
+	for _, b in bots do
+		if b.ownerId == ownerId then
+			local st = b.inst.state
+			local _, yaw = cf:ToOrientation()
+			st.position = cf.Position
+			st.yaw = yaw
+			st.velDirAngle = yaw
+			st.velocity = 0
+			st.verticalVel = 0
+			st.airHorizontalVel = nil
+			st.boostTimer = 0
+			st.boostMagnitude = 0
+			b.pushAngle = nil
+			b.locked = true
+			b.inst.kartModel:SetAttribute("Parked", true)
+			return true
+		end
+	end
+	return false
+end
+
 -- Training test DUMMIES: permanently-locked bots that hold a HOME pose. A locked bot already runs
 -- the sim + Effects.apply every step, so it sits still yet reacts to abilities cast on it
 -- (knockback/fling/slow/…); it never drives, casts, or releases. TrainingDummyService places them and
@@ -1780,6 +1806,7 @@ function BotDriver.clearAll()
 	table.clear(fallYByLayer)
 	table.clear(mapFallYByLayer)
 	table.clear(castLiveByLayer)
+	table.clear(withheldByLayer)
 	table.clear(profileByLayer)
 	table.clear(skillByLayer)
 	for _, queued in reservedByLayer do

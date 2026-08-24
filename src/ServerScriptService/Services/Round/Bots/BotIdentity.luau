@@ -384,6 +384,9 @@ end
 function BotIdentity.release(identity: Identity?)
 	if identity then
 		used[identity.userId] = nil
+		-- The published body goes with the template, or the account's rig outlives every bot that ever
+		-- wore it in a folder that replicates to everyone and never streams out.
+		Import("DummyRider").unpublish(identity.userId)
 		if identity.rig then
 			identity.rig:Destroy()
 			identity.rig = nil

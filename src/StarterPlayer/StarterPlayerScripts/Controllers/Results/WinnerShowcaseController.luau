@@ -22,6 +22,8 @@ local Shared = ReplicatedStorage:WaitForChild("Scripts")
 local Network = require(Shared:WaitForChild("Network"))
 local Enums = require(Shared:WaitForChild("Enums"))
 local MatchLayer = require(Shared:WaitForChild("MatchLayer"))
+local MatchScene = require(Shared:WaitForChild("MatchScene"))
+local Karts = require(Shared:WaitForChild("Abilities"):WaitForChild("Util"):WaitForChild("Karts"))
 local AbilitySweep = require(Shared:WaitForChild("Abilities"):WaitForChild("Util"):WaitForChild("AbilitySweep"))
 local KartController = require(script.Parent.Parent:WaitForChild("KartController"))
 local SharedControllers = script.Parent.Parent:WaitForChild("Shared")
@@ -38,6 +40,7 @@ local FALLBACK_DIST = 28 -- fallback shot: studs in front of the anchor when the
 local FALLBACK_HEIGHT = 12 -- fallback shot: camera height above the anchor
 
 local LATE_SWEEP = 0.5 -- second ability sweep, for an effect broadcast on the last racing frame
+local PODIUM_CLEARANCE = 0.05 -- matches PodiumShowcase.GROUND_CLEARANCE
 
 -- One sting per showcase, for every viewer. It is the PODIUM's cue, not a win cue: the winner's own
 -- payoff is the VICTORY banner's sting a beat earlier, and layering a second one here stacked three
@@ -168,6 +171,45 @@ local function teardown(cover: boolean?)
 	releaseScene(cover == true)
 end
 
+-- Plant the podium karts THIS client is responsible for drawing. A bot kart exists server-side as a
+-- parked collision probe and nothing else (thin replication), so the server's own PivotTo never
+-- reaches a viewer: without this the winning bot sits out on the track for the whole cinematic while
+-- the human karts stand on the spots. Humans are skipped — their Body is real, anchored and
+-- server-authoritative, and a second write here would only fight replication.
+-- Runs AFTER freezeAll: the views are detached by then, so nothing overwrites these poses.
+local function poseKarts(payload: any)
+	local list = payload.poses
+	if type(list) ~= "table" then
+		return
+	end
+	local want: { [number]: any } = {}
+	for _, pose in list do
+		local uid = tonumber(pose.userId)
+		-- Bots own the negative half of the id space (docs/bots.md) — that IS the test for "this kart
+		-- is mine to draw".
+		if uid and uid < 0 and typeof(pose.ground) == "Vector3" and typeof(pose.look) == "Vector3" then
+			want[uid] = pose
+		end
+	end
+	if next(want) == nil then
+		return
+	end
+	for _, kart in MatchScene.eachKart() do
+		local owner = tonumber(kart:GetAttribute("OwnerUserId"))
+		local pose = owner and want[owner]
+		if pose and kart.Parent then
+			local flat = Vector3.new(pose.look.X, 0, pose.look.Z)
+			flat = if flat.Magnitude > 1e-3 then flat.Unit else Vector3.new(0, 0, 1)
+			-- Kart forward is local -X, and the ground fit is measured off the CHASSIS (never
+			-- GetBoundingBox: on a grafted kart that box includes VFX carriers and showpieces).
+			kart:PivotTo(CFrame.lookAlong(pose.ground, Vector3.yAxis:Cross(-flat), Vector3.yAxis))
+			local box, size = Karts.chassisBounds(kart)
+			local bottom = box.Position.Y - size.Y * 0.5
+			kart:PivotTo(kart:GetPivot() + Vector3.new(0, pose.ground.Y + PODIUM_CLEARANCE - bottom, 0))
+		end
+	end
+end
+
 local function onWinnerShowcase(payload: any)
 	if type(payload) ~= "table" or typeof(payload.anchorCFrame) ~= "CFrame" then
 		return
@@ -184,6 +226,7 @@ local function onWinnerShowcase(payload: any)
 	heldScene = not uiOnly
 	if heldScene then
 		KartController.freezeAll()
+		poseKarts(payload)
 	end
 
 	-- Kill every ability effect the race left running on this client: in-flight Scopes first, then the

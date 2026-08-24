@@ -557,29 +557,6 @@ local function bindVariant(frame: Frame?, onRematch: () -> ())
 	end
 end
 
--- The lobby's one call to action, lit the way the garage art is: the plate's ramp slides along its own
--- angle (shine) and swings across it (swirl). The WORD is deliberately left out of both -- it carries no
--- ramp of its own and nothing crosses it. Two Backgrounds ship under Play and only one carries a
--- gradient, so the plate is found by its gradient rather than by name. Never stopped -- the frame only
--- toggles Visible.
-local function litPlayButton()
-	if not playFrame then
-		return
-	end
-	local title = playFrame:FindFirstChild("Title")
-	local plate: { UIGradient } = {}
-	for _, node in playFrame:GetDescendants() do
-		if node:IsA("UIGradient") and node.Parent ~= title then
-			table.insert(plate, node)
-		end
-	end
-	-- Slide and swing together, on deliberately unrelated periods: the highlight drifts on a path that
-	-- doesn't repeat for a couple of minutes, so a button that is on screen the whole session never
-	-- settles into a visible loop.
-	UIAnim.shine(plate, { amount = 0.12, period = 3.2 })
-	UIAnim.swirl(plate, { arc = 34, period = 5.3 })
-end
-
 -- The Play frame replaces the lobby HUD's old play button; hide it so the old one never lingers.
 local function hideOldPlayButton()
 	local playMenu = UI.get("LobbyHUD")
@@ -626,7 +603,6 @@ function RematchBarController:Init()
 end
 
 function RematchBarController:Start()
-	litPlayButton()
 	UI.onChanged(applyPlayButton)
 
 	local playBtn = pathTo(playFrame, "Main") :: GuiButton?

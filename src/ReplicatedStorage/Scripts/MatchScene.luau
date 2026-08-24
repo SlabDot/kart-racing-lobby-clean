@@ -253,12 +253,43 @@ function MatchScene.observeKarts(onAdded: (Model) -> (), onRemoved: (Model) -> (
 		end
 	end
 
+	-- Report the karts still in this folder as removed, then drop its group. Guarded on `watched`, so
+	-- whichever teardown route arrives first does the work and the others are no-ops.
+	local function retireKartFolder(kf: Instance)
+		if not watched[kf] then
+			return
+		end
+		for _, m in kf:GetChildren() do
+			if m:IsA("Model") then
+				onRemoved(m)
+			end
+		end
+		unwatch(kf)
+	end
+
+	local function retireScene(scene: Instance)
+		if not watched[scene] then
+			return
+		end
+		local kf = scene:FindFirstChild("Karts")
+		if kf then
+			retireKartFolder(kf)
+		end
+		unwatch(scene)
+	end
+
 	local function watchKartFolder(kf: Instance)
 		if watched[kf] then
 			return
 		end
 		local group: { RBXScriptConnection } = {}
 		watched[kf] = group
+		-- The folder's OWN teardown signal. Re-finding it from the scene (which is what the root's
+		-- ChildRemoved does) only works while it is still a child: a lookup that misses left the group
+		-- keyed on a destroyed folder for the process's life, which is what retained them.
+		table.insert(group, kf.Destroying:Once(function()
+			retireKartFolder(kf)
+		end))
 		table.insert(group, kf.ChildAdded:Connect(function(c)
 			if c:IsA("Model") then
 				onAdded(c)
@@ -282,6 +313,9 @@ function MatchScene.observeKarts(onAdded: (Model) -> (), onRemoved: (Model) -> (
 		end
 		local group: { RBXScriptConnection } = {}
 		watched[scene] = group
+		table.insert(group, scene.Destroying:Once(function()
+			retireScene(scene)
+		end))
 		table.insert(group, scene.ChildAdded:Connect(function(c)
 			if c.Name == "Karts" then
 				watchKartFolder(c)
@@ -304,18 +338,8 @@ function MatchScene.observeKarts(onAdded: (Model) -> (), onRemoved: (Model) -> (
 			-- Scene gone (destroyScene). Roblox fires the scene's removal HERE before its karts'
 			-- own ChildRemoved, and we're about to disconnect that folder's listener -- so those
 			-- per-kart events would never reach onRemoved and every consumer (owner index, contact
-			-- octree, ...) would leak the destroyed karts. Fire onRemoved for each kart still in the
-			-- folder now, THEN drop its + the scene's groups so they don't accumulate.
-			local kf = scene:FindFirstChild("Karts")
-			if kf then
-				for _, m in kf:GetChildren() do
-					if m:IsA("Model") then
-						onRemoved(m)
-					end
-				end
-				unwatch(kf)
-			end
-			unwatch(scene)
+			-- octree, ...) would leak the destroyed karts. Report them now, THEN drop the groups.
+			retireScene(scene)
 		end))
 		for _, scene in root:GetChildren() do
 			watchScene(scene)

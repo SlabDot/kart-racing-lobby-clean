@@ -88,13 +88,23 @@ end
 -- reloads, so a death that fired Roblox's auto-respawn (CharacterAutoLoads is on) would silently break
 -- every HUD. Keep the lobby avatar unkillable so a stray kill part / fall can never respawn it. (Kart
 -- gameplay/effects run on the kart, not this avatar, so it has no reason to take damage.)
-local function keepAlive(character: Model)
+-- Held per player, because the handler below closes over its Humanoid: a body that is REPLACED rather
+-- than destroyed (every RELOAD_AFTER rung is one) keeps its signals, and the closure then roots the
+-- whole old character from Lua for the server's life. Retiring the previous one is what bounds this to
+-- one character per player.
+local aliveConns: { [Player]: RBXScriptConnection } = {}
+
+local function keepAlive(player: Player, character: Model)
 	local humanoid = character:FindFirstChildOfClass("Humanoid")
 	if not humanoid then
 		return
 	end
 	humanoid.BreakJointsOnDeath = false
-	humanoid.HealthChanged:Connect(function(health)
+	local prev = aliveConns[player]
+	if prev then
+		prev:Disconnect()
+	end
+	aliveConns[player] = humanoid.HealthChanged:Connect(function(health)
 		if health < humanoid.MaxHealth then
 			humanoid.Health = humanoid.MaxHealth
 		end
@@ -327,11 +337,11 @@ local function bind(player: Player)
 		player.RespawnLocation = lobbySpawn
 	end
 	player.CharacterAdded:Connect(function(character)
-		keepAlive(character)
+		keepAlive(player, character)
 		landOnSpawn(player, character)
 	end)
 	if player.Character then
-		keepAlive(player.Character)
+		keepAlive(player, player.Character)
 	end
 end
 
@@ -686,6 +696,13 @@ end
 
 function LobbySpawnService:Start()
 	Players.PlayerAdded:Connect(bind)
+	Players.PlayerRemoving:Connect(function(player)
+		local conn = aliveConns[player]
+		if conn then
+			conn:Disconnect()
+		end
+		aliveConns[player] = nil
+	end)
 	for _, p in Players:GetPlayers() do
 		bind(p)
 	end

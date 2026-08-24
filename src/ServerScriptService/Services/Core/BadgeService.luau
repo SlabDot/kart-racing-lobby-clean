@@ -135,9 +135,6 @@ function BadgeService.evaluate(player: Player)
 	if not DataService:GetProfile(player) then
 		return
 	end
-	if DataService:Get(player, { "Tutorial", "Completed" }) == true then
-		award(player, BadgeConfig.Tutorial)
-	end
 	local wins = tonumber(DataService:Get(player, "Wins")) or 0
 	for _, step in BadgeConfig.WinLadder do
 		if wins >= step.wins then
