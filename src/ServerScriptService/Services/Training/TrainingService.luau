@@ -28,6 +28,8 @@ local MatchLayer = require(Shared.MatchLayer)
 local Zones = require(Shared.Zones)
 local KartService = require(Services.KartService.Main)
 local Import = require(script:FindFirstAncestor("Services").Import)
+local PlayerConns = require(script:FindFirstAncestor("Services").Core.PlayerConns)
+
 local DataService = Import("DataService")
 local LobbySpawnService = Import("LobbySpawnService")
 local TrainingDisplay = Import("TrainingDisplay")
@@ -716,11 +718,11 @@ function TrainingService:Start()
 	-- Off the InGarage flag, not the zone: the garage is opened from training with M and Training
 	-- outranks Garage, so the zone never moves and a Changed hook would never fire here.
 	local function watchGarage(player: Player)
-		player:GetAttributeChangedSignal(Zones.GARAGE_ATTR):Connect(function()
+		PlayerConns.track(player, player:GetAttributeChangedSignal(Zones.GARAGE_ATTR):Connect(function()
 			if player:GetAttribute(Zones.GARAGE_ATTR) ~= true then
 				reconcileKart(player)
 			end
-		end)
+		end))
 	end
 	Players.PlayerAdded:Connect(watchGarage)
 	for _, p in Players:GetPlayers() do
@@ -731,11 +733,11 @@ function TrainingService:Start()
 	-- itself hasn't changed when that happens — so without this the card keeps whatever device the player
 	-- walked in on. Only repaints for someone actually on the board.
 	local function watchDevice(player: Player)
-		player:GetAttributeChangedSignal("DeviceType"):Connect(function()
+		PlayerConns.track(player, player:GetAttributeChangedSignal("DeviceType"):Connect(function()
 			if roster[player] then
 				refreshDisplay()
 			end
-		end)
+		end))
 	end
 	Players.PlayerAdded:Connect(watchDevice)
 	for _, p in Players:GetPlayers() do

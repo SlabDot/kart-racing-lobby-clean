@@ -35,6 +35,7 @@ local Zones = require(Shared.Zones)
 local AnalyticsConfig = require(Config.AnalyticsConfig)
 local Log = require(ReplicatedStorage.Scripts.Log)
 local Import = require(script:FindFirstAncestor("Services").Import)
+local PlayerConns = require(script:FindFirstAncestor("Services").Core.PlayerConns)
 
 -- Roblox only charts breakdowns on these keys, and only the first three exist. Read off the enum
 -- rather than hardcoded so a rename upstream doesn't silently drop every custom field.
@@ -400,10 +401,10 @@ local function bindLifecycle(player: Player)
 	joinedAt[player] = os.clock()
 	Analytics.funnel(player, "Session", "Joined")
 
-	player.CharacterAdded:Connect(function()
+	PlayerConns.track(player, player.CharacterAdded:Connect(function()
 		Analytics.onboarding(player, "LobbySpawn")
 		Analytics.funnel(player, "Session", "CharacterSpawned")
-	end)
+	end))
 	if player.Character then
 		Analytics.onboarding(player, "LobbySpawn")
 		Analytics.funnel(player, "Session", "CharacterSpawned")
@@ -411,14 +412,14 @@ local function bindLifecycle(player: Player)
 
 	-- The showroom, not the zone: the garage is also reachable from training, where Training
 	-- outranks Garage and the zone never changes (docs/zones-and-transitions.md).
-	player:GetAttributeChangedSignal(Zones.GARAGE_ATTR):Connect(function()
+	PlayerConns.track(player, player:GetAttributeChangedSignal(Zones.GARAGE_ATTR):Connect(function()
 		if player:GetAttribute(Zones.GARAGE_ATTR) == true then
 			Analytics.funnel(player, "Garage", "GarageOpened")
 			-- The garage IS a shop: without this its kart / skin / ability buys land on step 3 of a
 			-- Purchase funnel that never opened, and get dropped for having no session.
 			Analytics.funnel(player, "Purchase", "ShopOpened")
 		end
-	end)
+	end))
 end
 
 function Analytics:Init()

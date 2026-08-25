@@ -81,7 +81,14 @@ local function bottomY(model: Model): number
 	return cf.Position.Y - size.Y * 0.5
 end
 
+-- Pivot-to-wheel drop. The server kart is THIN — the wheels only exist on the client — so its
+-- bounding box bottoms out at the Body and fitting THAT to the floor buries the wheels by up to a
+-- stud and a half. Spawn stamps the ride height it measured off the full model.
 local function restLift(model: Model): number
+	local rest = model:GetAttribute("RestingYOffset")
+	if type(rest) == "number" then
+		return rest
+	end
 	return model:GetPivot().Position.Y - bottomY(model)
 end
 
@@ -112,7 +119,7 @@ local function poseKart(model: Model, ground: Vector3, dir: Vector3)
 	local target = Vector3.new(dir.X, 0, dir.Z)
 	target = if target.Magnitude > 1e-3 then target.Unit else Vector3.new(0, 0, 1)
 	model:PivotTo(CFrame.lookAlong(ground, Vector3.yAxis:Cross(-target), Vector3.yAxis))
-	model:PivotTo(model:GetPivot() + Vector3.new(0, ground.Y + GROUND_CLEARANCE - bottomY(model), 0))
+	model:PivotTo(model:GetPivot() + Vector3.new(0, restLift(model) + GROUND_CLEARANCE, 0))
 end
 
 export type Showcase = {

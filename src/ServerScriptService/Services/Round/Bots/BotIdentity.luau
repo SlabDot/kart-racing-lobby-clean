@@ -9,7 +9,7 @@
 	  • RANDOM accounts, resolved from sampled userIds. Most ids miss; the rest are discarded.
 	  • FRIENDS of the players in this server (BotConfig.UseFriends). Names you recognise on the grid.
 	  • STAFF (Config/RoleConfig.Staff), the last resort — six ids that always resolve, fetched only
-	    once a refill pass has ended short (BotConfig.IdentityStaffFloor). There are only six, so a
+	    once a refill pass has ended short (the sizing row's staffFloor). There are only six, so a
 	    generated name is still what a grid falls back to past that.
 
 	Alongside them, a small OWNER pool (BotConfig.Owners): the three dev accounts, each carrying the
@@ -27,10 +27,19 @@
 	body parts under the joints. Built here in the background, because each one yields and is heavy;
 	the grid then just clones a ready template.
 
+	Only `warmAvatars` of those rigs are held BUILT at a time -- a rig is ~300 instances, and a whole
+	pool of them parks ~15k in server memory to seat a grid of eight. The rest keep their
+	HumanoidDescription (one instance) and are built by the next refill pass as the warm set drains; a
+	bot that takes a cold identity wears the Assets.Rigs template.
+
+	Every size here comes from BotConfig.IdentityPools, picked by server kind at load: a reserved match
+	server and a private server race ONE grid, and have no use for the hub's depth.
+
 	Pure helper: no Init/Start. ]]
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
 local UserService = game:GetService("UserService")
 
 local BotConfig = require(ReplicatedStorage.Config.BotConfig)
@@ -41,6 +50,16 @@ local RoleConfig = require(ReplicatedStorage.Config.RoleConfig)
 
 local BotIdentity = {}
 
+-- How deep this server pools (BotConfig.IdentityPools). Only a PUBLIC hub earns the deep row: it runs
+-- several arena matches at once and lives for hours. Anything holding a PrivateServerId races one grid
+-- at a time -- a reserved match server empties when its race ends, and a player's private server has a
+-- handful of people in it -- and would otherwise pay the hub's web calls and rig memory for cover it
+-- never hands out. Studio counts as the hub: matches are exercised in-lobby there (see MatchService),
+-- so bot work is tested at full size. Read once -- PrivateServerId cannot change under a live server.
+local sizing = if RunService:IsStudio() or game.PrivateServerId == ""
+	then BotConfig.IdentityPools.hub
+	else BotConfig.IdentityPools.private
+
 export type Source = "random" | "friend" | "staff" | "owner" | "leaderboard"
 
 export type Identity = {
@@ -49,9 +68,12 @@ export type Identity = {
 	display: string,
 	source: Source,
 	look: { skinTone: Color3?, shirt: string?, pants: string? }?,
-	-- That account's real avatar, jointed and ready to seat. nil = the fetch or the build failed, and
-	-- the driver falls back to an Assets.Rigs template. Parent = nil until a bot clones it.
+	-- That account's real avatar, jointed and ready to seat. nil = the fetch failed, or this identity
+	-- is outside the warm set (sizing.warmAvatars) and the driver falls back to an Assets.Rigs
+	-- template until a refill pass builds it. Parent = nil until a bot clones it.
 	rig: Model?,
+	-- What rig is built FROM, kept so a cold identity can be warmed without a second web call.
+	desc: HumanoidDescription?,
 }
 
 -- An owner cameo: the identity plus the kart + skin that account actually owns (BotConfig.Owners).
@@ -91,33 +113,66 @@ end
 -- white torso, which is worse than the outfit the rig shipped with, and there is no way to find out
 -- from here whether it resolved. Body colour has no such failure mode. Curated outfits go in
 -- BotConfig.Outfits, where the ids are known-good.
-local function appearanceOf(userId: number): ({ skinTone: Color3?, shirt: string?, pants: string? }?, Model?)
+local function appearanceOf(userId: number): ({ skinTone: Color3?, shirt: string?, pants: string? }?, HumanoidDescription?)
 	local ok, desc = pcall(function()
 		return Players:GetHumanoidDescriptionFromUserId(userId)
 	end)
 	if not ok or not desc then
 		return nil, nil
 	end
-
-	local rig: Model? = nil
-	if BotConfig.UseRealAvatars then
-		-- The Wingman route (Abilities/Util/RocketLauncher): the ONLY call that returns a real avatar
-		-- with joints, so the kart's Idle clip actually poses it. R15 is forced because every driver
-		-- clip in this game is R15.
-		local okRig, built = pcall(function()
-			return Players:CreateHumanoidModelFromDescription(desc, Enum.HumanoidRigType.R15)
-		end)
-		if okRig and built and built:IsA("Model") and built:FindFirstChild("HumanoidRootPart") then
-			built.Name = "_BotAvatar"
-			rig = built
-		elseif okRig and built then
-			(built :: Instance):Destroy() -- built something unusable; don't leak it
-		end
-	end
-
 	local skin = desc.HeadColor
 	local look = if typeof(skin) == "Color3" then { skinTone = skin } else nil
-	return look, rig
+	return look, desc
+end
+
+-- The Wingman route (Abilities/Util/RocketLauncher): the ONLY call that returns a real avatar with
+-- joints, so the kart's Idle clip actually poses it. R15 is forced because every driver clip in this
+-- game is R15. Yields, and costs ~300 instances a rig -- see warmRigs.
+local function buildRig(desc: HumanoidDescription?): Model?
+	if not (desc and BotConfig.UseRealAvatars) then
+		return nil
+	end
+	local ok, built = pcall(function()
+		return Players:CreateHumanoidModelFromDescription(desc, Enum.HumanoidRigType.R15)
+	end)
+	if ok and built and built:IsA("Model") and built:FindFirstChild("HumanoidRootPart") then
+		built.Name = "_BotAvatar"
+		return built
+	elseif ok and built then
+		(built :: Instance):Destroy() -- built something unusable; don't leak it
+	end
+	return nil
+end
+
+local function warmRigs(): number
+	local n = 0
+	for _, id in pool do
+		n += if id.rig then 1 else 0
+	end
+	for _, id in staffPool do
+		n += if id.rig then 1 else 0
+	end
+	return n
+end
+
+-- Build rigs for pooled identities that have none, up to the warm count. Walked back to front, the
+-- order takeFrom hands them out in, so the warm set is the identities about to race rather than the
+-- oldest ones in the pool. Yields per build, so it only ever runs on the refill thread.
+local function topUpRigs()
+	if not BotConfig.UseRealAvatars then
+		return
+	end
+	local warm = warmRigs()
+	for i = #pool, 1, -1 do
+		if warm >= sizing.warmAvatars then
+			return
+		end
+		local id = pool[i]
+		if not id.rig and id.desc then
+			id.rig = buildRig(id.desc)
+			warm += if id.rig then 1 else 0
+		end
+	end
 end
 
 local function alreadyHave(userId: number): boolean
@@ -148,14 +203,15 @@ local function addIdentity(userId: number, user: string, display: string?, sourc
 	if alreadyHave(userId) or #user == 0 then
 		return
 	end
-	local look, rig = appearanceOf(userId)
+	local look, desc = appearanceOf(userId)
 	table.insert(if source == "staff" then staffPool else pool, {
 		userId = userId,
 		user = user,
 		display = if display and #display > 0 then display else user,
 		source = source,
 		look = look,
-		rig = rig,
+		desc = desc,
+		rig = if warmRigs() < sizing.warmAvatars then buildRig(desc) else nil,
 	})
 end
 
@@ -191,7 +247,7 @@ local function scanOwners()
 		if not held then
 			local user, display = nameOf(row.userId)
 			if user then
-				local look, rig = appearanceOf(row.userId)
+				local look, desc = appearanceOf(row.userId)
 				table.insert(ownerPool, {
 					userId = row.userId,
 					kartId = row.kartId,
@@ -202,7 +258,10 @@ local function scanOwners()
 						display = display,
 						source = "owner",
 						look = look,
-						rig = rig,
+						desc = desc,
+						-- Cameos always carry theirs: three accounts at most, and the whole point of the
+						-- 1% roll is that the face is ready the frame it fires.
+						rig = buildRig(desc),
 					},
 				})
 			end
@@ -230,7 +289,7 @@ local function scanFriends(player: Player)
 		return
 	end
 	for _, f in items do
-		if #pool >= BotConfig.IdentityPoolSize then
+		if #pool >= sizing.size then
 			return
 		end
 		if typeof(f.Id) == "number" and typeof(f.Username) == "string" then
@@ -248,13 +307,13 @@ local function scanLeaderboard()
 	if not ok or not LeaderboardService or not LeaderboardService.topUserIds then
 		return
 	end
-	local ids: { number } = LeaderboardService.topUserIds(BotConfig.IdentityPoolSize * 3)
+	local ids: { number } = LeaderboardService.topUserIds(sizing.size * 3)
 	for i = #ids, 2, -1 do
 		local j = math.random(i)
 		ids[i], ids[j] = ids[j], ids[i]
 	end
 	for _, userId in ids do
-		if #pool >= BotConfig.IdentityPoolSize then
+		if #pool >= sizing.size then
 			return
 		end
 		if not Players:GetPlayerByUserId(userId) and not alreadyHave(userId) then
@@ -268,8 +327,8 @@ local function scanLeaderboard()
 end
 
 local function scanRandom()
-	for _ = 1, BotConfig.IdentityRandomTries do
-		if #pool >= BotConfig.IdentityPoolSize then
+	for _ = 1, sizing.randomTries do
+		if #pool >= sizing.size then
 			return
 		end
 		local id = randomId()
@@ -288,7 +347,7 @@ end
 -- random sample this either fills or the web is down entirely.
 local function scanStaff()
 	for userId in RoleConfig.Staff do
-		if #pool + #staffPool >= BotConfig.IdentityStaffFloor then
+		if #pool + #staffPool >= sizing.staffFloor then
 			return
 		end
 		if not alreadyHave(userId) then
@@ -305,7 +364,8 @@ end
 -- yields the caller and never runs twice at once.
 function BotIdentity.refill()
 	local ownersWanted = BotConfig.OwnerChance > 0 and #ownerPool < #BotConfig.Owners
-	if refilling or (#pool >= BotConfig.IdentityPoolSize and not ownersWanted) then
+	local rigsWanted = BotConfig.UseRealAvatars and warmRigs() < sizing.warmAvatars
+	if refilling or (#pool >= sizing.size and not ownersWanted and not rigsWanted) then
 		return
 	end
 	refilling = true
@@ -318,14 +378,14 @@ function BotIdentity.refill()
 			end
 			if BotConfig.UseLeaderboard then
 				scanLeaderboard()
-				if #pool >= BotConfig.IdentityPoolSize then
+				if #pool >= sizing.size then
 					return
 				end
 			end
 			if BotConfig.UseFriends then
 				for _, p in Players:GetPlayers() do
 					scanFriends(p)
-					if #pool >= BotConfig.IdentityPoolSize then
+					if #pool >= sizing.size then
 						return
 					end
 				end
@@ -333,24 +393,37 @@ function BotIdentity.refill()
 			if BotConfig.UseRandomAccounts then
 				scanRandom()
 			end
-			if #pool < BotConfig.IdentityStaffFloor then
+			if #pool < sizing.staffFloor then
 				scanStaff()
 			end
 		end)
 		if not okAll then
 			warn("[BotIdentity] refill failed: " .. tostring(err))
 		end
+		-- After the names, never before: a warm rig is worth nothing on an identity that does not exist,
+		-- and every early return above skips straight to here.
+		local okRigs, rigErr = pcall(topUpRigs)
+		if not okRigs then
+			warn("[BotIdentity] rig top-up failed: " .. tostring(rigErr))
+		end
 		refilling = false
 	end)
 end
 
+-- One identity of this source, preferring a warm one: a rig-less identity races the authored template
+-- body, so handing out a built face first is free and keeps the warm set from silting up at the head
+-- of the pool where nothing ever reaches it.
 local function takeFrom(source: Source): Identity?
+	local fallback: number? = nil
 	for i = #pool, 1, -1 do
 		if pool[i].source == source then
-			return table.remove(pool, i)
+			if pool[i].rig then
+				return table.remove(pool, i)
+			end
+			fallback = fallback or i
 		end
 	end
-	return nil
+	return if fallback then table.remove(pool, fallback) else nil
 end
 
 -- One identity, or nil if every pool is dry. NEVER yields — a bot spawns on the frame the grid is
@@ -390,6 +463,10 @@ function BotIdentity.release(identity: Identity?)
 		if identity.rig then
 			identity.rig:Destroy()
 			identity.rig = nil
+		end
+		if identity.desc then
+			identity.desc:Destroy()
+			identity.desc = nil
 		end
 	end
 end

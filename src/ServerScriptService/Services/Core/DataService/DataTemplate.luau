@@ -136,6 +136,18 @@ return {
 		Paid = {} :: { string },
 		Sprays = {} :: { string },
 	},
+	-- The ability shelf (Config.StockShopConfig) is a pure function of the clock, so nothing about it is
+	-- stored -- except for a player who PAID Robux to restock early: Cycle is the cycle they bought in,
+	-- Salt the private roll it bought, and both expire when the cycle turns over. On the profile rather
+	-- than in memory so a rejoin or a server hop inside that cycle lands back on the shelf they paid for.
+	StockShop = {
+		Cycle = -1,
+		Salt = 0,
+	},
+	-- Which experience events the RSVP prompt has already been raised for: { [eventId] = { n, at } }.
+	-- See docs/event-prompts.md.
+	EventPrompts = {} :: { [string]: { n: number, races: number, at: number } },
+
 	-- Highest onboarding funnel step already reported (see Config.AnalyticsConfig). Roblox discards a
 	-- repeated one-time step anyway; this stops a returning player's every join from spending rate
 	-- limit re-sending the whole funnel.

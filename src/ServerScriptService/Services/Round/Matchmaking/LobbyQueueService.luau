@@ -53,8 +53,9 @@ local COUNTDOWN_SECONDS = 3
 -- short-handed. Nobody is dropped when it fires: whoever is on the pads is the team they play, and
 -- with pad bot fill on (MatchmakingConfig.PadBotFillSeconds) the empty seats become AI racers instead
 -- of launching a smaller format. PadBotFillSeconds, NOT BotFillSeconds: a pad you stand on and a queue
--- you cannot see out of are not the same kind of waiting, so the two are tuned separately.
-local WAIT_SECONDS = if MatchmakingConfig.PadBotFillSeconds > 0 then MatchmakingConfig.PadBotFillSeconds else 45
+-- you cannot see out of are not the same kind of waiting, so the two are tuned separately. The wait
+-- is per MODE (MatchmakingConfig.PadWaitSeconds): a 1v1 has one seat to dress and a 5v5 has nine.
+local WAIT_FALLBACK = 45
 -- Cap on how long a launched station stays latched waiting for its party to leave (see launch).
 local LAUNCH_RELEASE_TIMEOUT = 30
 
@@ -128,6 +129,11 @@ local function rt(name: string): Runtime
 		runtime[name] = r
 	end
 	return r
+end
+
+local function waitSecondsFor(station: QueueLayout.Station): number
+	local secs = MatchmakingConfig.PadWaitFor(station.mode)
+	return if secs > 0 then secs else WAIT_FALLBACK
 end
 
 -- Closest pad (across all stations) a player is currently standing on, or nil.
@@ -370,8 +376,9 @@ local function isStartOpen(station: QueueLayout.Station): boolean
 	if not r.waitUntil then
 		return false
 	end
-	local waited = WAIT_SECONDS - ((r.waitUntil :: number) - os.clock())
-	return waited >= math.min(START_OPEN_AFTER, WAIT_SECONDS)
+	local total = waitSecondsFor(station)
+	local waited = total - ((r.waitUntil :: number) - os.clock())
+	return waited >= math.min(START_OPEN_AFTER, total)
 end
 
 -- ONE press is enough. It used to need every seated player, which meant the short-handed station the
@@ -545,10 +552,13 @@ local function launch(station: QueueLayout.Station)
 		teamSize = teamSize,
 		bots = if #botTeamIds > 0 then #botTeamIds else nil,
 		botTeamIds = if #botTeamIds > 0 then botTeamIds else nil,
-		-- A pad match is the LOBBY's match and always runs on an arena here, bots or no bots. The pads
-		-- are the thing you walk up to in this server with the people stood next to you; taking that
-		-- party out to a reserved server is the trip the Play menu exists for.
-		runHere = true,
+		-- A station that FILLED with humans races on an arena here: the pads are the thing you walk up
+		-- to in this server with the people stood next to you. One that timed out and dressed its empty
+		-- seats with AI is a different match — nobody in this lobby is waiting to watch it — so it takes
+		-- its own reserved server, where the party is alone behind an access code and the arena it would
+		-- have eaten stays free (MatchmakingConfig.PadBotMatchesGoPrivate; 1v1 is exempt). Falls back to
+		-- an in-lobby arena on its own when no match place is armed or in Studio.
+		runHere = #botTeamIds == 0 or MatchmakingConfig.PadBotMatchRunsHere(station.mode),
 	}, function(ok, reason)
 		if not ok then
 			warn(string.format("[LobbyQueueService] station %q could not launch (%d player(s)): %s — the countdown restarts",
@@ -689,15 +699,14 @@ local function tick()
 			end
 		else
 			r.deadline = nil
-			-- Two occupied pads is a match, whatever the station is nominally sized for: the timer needs a
-			-- real OPPONENT, not just company on your own team, or it would count down to a match of one.
-			-- Bot fill does NOT lower this. It dresses the empty SEATS of a station that already has an
-			-- opponent standing on it; a lone player watching a timer run down to a lobby of AI is a
-			-- countdown that means nothing to them.
-			local needPads = math.min(2, #station.pads)
+			-- The timer needs a real OPPONENT or it would count down to a match of one -- which is two
+			-- occupied pads when the station launches human-only. With pad bot fill armed for this mode
+			-- the opponent is the AI, so one occupied pad is enough: a lone player on a 1v1 waits
+			-- PadWaitSeconds and races a bot rather than standing there with no timer at all.
+			local needPads = if MatchmakingConfig.PadWaitFor(station.mode) > 0 then 1 else math.min(2, #station.pads)
 			if occupiedPads(station) >= needPads then
 				if not r.waitUntil then
-					r.waitUntil = os.clock() + WAIT_SECONDS
+					r.waitUntil = os.clock() + waitSecondsFor(station)
 				elseif os.clock() >= r.waitUntil then
 					launch(station)
 				end

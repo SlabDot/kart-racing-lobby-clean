@@ -16,6 +16,7 @@ local Shared = ReplicatedStorage.Scripts
 local MatchLayer = require(Shared.MatchLayer)
 local MatchmakingConfig = require(ReplicatedStorage.Config.MatchmakingConfig)
 local Import = require(script:FindFirstAncestor("Services").Import)
+local PlayerConns = require(script:FindFirstAncestor("Services").Core.PlayerConns)
 
 local AfkService = {}
 
@@ -91,9 +92,9 @@ function AfkService:Start()
 	end
 
 	local function bind(player: Player)
-		player.Idled:Connect(function(seconds: number)
+		PlayerConns.track(player, player.Idled:Connect(function(seconds: number)
 			onIdled(player, seconds)
-		end)
+		end))
 	end
 	for _, player in Players:GetPlayers() do
 		bind(player)

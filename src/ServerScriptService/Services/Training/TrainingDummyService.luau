@@ -23,6 +23,7 @@ local BotDriver = Import("BotDriver")
 local DummyRider = require(script.Parent.DummyRider)
 local MatchScene = require(ReplicatedStorage.Scripts.MatchScene)
 local KartRegistry = require(ServerScriptService.Services.KartService.Registry)
+local PlayerConns = require(script:FindFirstAncestor("Services").Core.PlayerConns)
 
 local TrainingDummyService = {}
 
@@ -307,7 +308,7 @@ function TrainingDummyService:Start()
 	end)
 
 	local function bindPlayer(p: Player)
-		p:GetAttributeChangedSignal("InTraining"):Connect(reconcile)
+		PlayerConns.track(p, p:GetAttributeChangedSignal("InTraining"):Connect(reconcile))
 	end
 	for _, p in Players:GetPlayers() do
 		bindPlayer(p)

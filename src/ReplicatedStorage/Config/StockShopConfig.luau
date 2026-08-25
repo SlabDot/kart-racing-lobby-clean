@@ -32,6 +32,11 @@ StockShopConfig.ResetSeconds = 10 * 60
 -- How many units the shelf carries. Capped by the pool -- no ability appears twice on one shelf.
 StockShopConfig.Slots = 5
 
+-- The dashboard product that buys an instant restock: a fresh shelf for that player alone, until the
+-- cycle turns over and puts everyone back on the clock's. No price is written on our side -- the
+-- button prompts and Roblox's own dialog is where the cost is read (docs/monetization.md).
+StockShopConfig.RestockProduct = "Ability Restock"
+
 -- ─────────────────────────────────────────────────────────────────────────────
 -- 2. WHAT CAN APPEAR
 -- ─────────────────────────────────────────────────────────────────────────────
@@ -148,12 +153,19 @@ export type Offer = {
 	rarity: string,
 }
 
-function StockShopConfig.shelfAt(cycle: number, pool: { string }): { Offer }
+-- `salt` is a paid restock: 0 is the shelf the clock implies (what every server draws), anything else
+-- a private roll that player bought. It only reaches the seed, so a restocked shelf is drawn by exactly
+-- the same weights as a free one.
+function StockShopConfig.shelfAt(cycle: number, pool: { string }, salt: number?): { Offer }
+	local roll = salt or 0
 	local offers: { Offer } = {}
 	local taken: { [string]: boolean } = {}
 
 	local shelved: { string } = {}
-	for _, id in StockShopConfig.Pool.Pinned do
+	-- Pinned ids hold the front slots of the CLOCK's shelf only. They are there so the tutorial's target
+	-- is never a cycle away, which is answered the moment the base shelf carries them -- and a player who
+	-- has just paid for a restock would otherwise be sold a slot they already knew was coming.
+	for _, id in (if roll == 0 then StockShopConfig.Pool.Pinned else {}) do
 		if not taken[id] then
 			taken[id] = true
 			table.insert(shelved, id)
@@ -170,7 +182,7 @@ function StockShopConfig.shelfAt(cycle: number, pool: { string }): { Offer }
 	for slot = #shelved + 1, math.min(StockShopConfig.Slots, #shelved + free) do
 		local chosen: string? = nil
 		for attempt = 0, 12 do
-			local candidate = draw(cycle * 1013 + slot * 17 + attempt, pool)
+			local candidate = draw(cycle * 1013 + roll * 7919 + slot * 17 + attempt, pool)
 			if not taken[candidate] then
 				chosen = candidate
 				break

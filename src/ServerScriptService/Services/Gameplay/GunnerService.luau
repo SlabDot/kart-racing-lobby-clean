@@ -23,6 +23,7 @@ local Karts = require(Shared.Abilities.Util.Karts)
 local GunnerConfig = require(ReplicatedStorage.Config.GunnerConfig)
 local Import = require(script:FindFirstAncestor("Services").Import)
 local KartService = require(ServerScriptService.Services.KartService.Main)
+local PlayerConns = require(script:FindFirstAncestor("Services").Core.PlayerConns)
 
 local GunnerService = {}
 
@@ -427,9 +428,9 @@ function GunnerService:Start()
 	-- A respawn hands the rider a fresh character with no weld and no launcher, so the ride is over
 	-- in every way except the bookkeeping.
 	local function watch(player: Player)
-		player.CharacterAdded:Connect(function()
+		PlayerConns.track(player, player.CharacterAdded:Connect(function()
 			GunnerService.dropRidesFor(player.UserId)
-		end)
+		end))
 	end
 	for _, p in Players:GetPlayers() do
 		watch(p)

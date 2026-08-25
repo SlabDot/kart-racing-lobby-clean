@@ -37,12 +37,11 @@ local CLIP_LENGTH = 2.875 -- length of the Countdown clip; the numbers span it
 local GO_HOLD = 0.35 -- anticipation beat between the last number and GO
 local GO_VOLUME = 1 -- over the 0.5 authored default; the horn is the payoff, it should cut through
 local GO_INDEX = RoundConfig.CountdownTime + 1 -- the "GO" image sits right after the numbers
--- The pop, straight off the loading screen's letters: the number starts at START_SCALE and Tweener
--- springs it to its authored size, overshooting past it and settling — the bounce is the beat. Driven
--- through Tweener rather than UIAnim so it is the same call the boot sequence makes.
--- START_SCALE is the knob: 0 grows it in, above 1 slams it down.
-local START_SCALE = 0
-local FADE_IN = 0.35
+-- The number lands from ABOVE its size: it starts at START_SCALE and eases back down past its resting
+-- size. Slamming down is the beat — grown in from nothing it reads as a label arriving instead.
+local START_SCALE = 2
+local SLAM_TIME = 0.45
+local FADE_IN = 0.5
 -- Tune in later than this past the horn and the countdown is simply over — showing GO to someone
 -- who arrived mid-first-lap is worse than showing them nothing.
 local GO_LATE_GRACE = 1
@@ -121,9 +120,7 @@ local function hideAll()
 	end
 end
 
--- Pop one image in: fade from transparent while it springs to size. The bounce is the number's whole
--- character -- it overshoots and settles, which an eased tween cannot do, and a number that merely
--- arrives at its size reads as a label rather than a beat.
+-- Pop one image in: fade from transparent while it bounces down from START_SCALE.
 local function showLetter(index: number): ImageLabel?
 	local letter = root and root:FindFirstChild(tostring(index)) :: ImageLabel?
 	if not letter then
@@ -135,19 +132,25 @@ local function showLetter(index: number): ImageLabel?
 	shown = letter
 
 	letter.ImageTransparency = 1
+
+	-- HudScale publishes the resting size as _hudBase when it manages a node; landing on a flat 1
+	-- would undo the viewport fit on a phone.
+	local scale = letter:FindFirstChildOfClass("UIScale")
+	local base = 1
+	if scale then
+		local authored = scale:GetAttribute("_hudBase")
+		base = if type(authored) == "number" then authored else 1
+		Tweener:Stop(scale, "Scale") -- a number cut off mid-motion still owns the property
+		scale.Scale = base * START_SCALE
+	end
 	setRoot(true) -- the frame the numbers live in, not just the number
 	letter.Visible = true
 
-	-- HudScale publishes the resting size as _hudBase when it manages a node; springing to a flat 1
-	-- would undo the viewport fit on a phone.
-	local scale = letter:FindFirstChildOfClass("UIScale")
+	UIAnim.tween(letter, TweenInfo.new(FADE_IN), { ImageTransparency = 0 })
 	if scale then
-		local base = scale:GetAttribute("_hudBase")
-		Tweener:Stop(scale, "Scale") -- a number cut off mid-spring still owns the property
-		scale.Scale = START_SCALE
-		Tweener:TweenBounce(scale, { Scale = if type(base) == "number" then base else 1 })
+		UIAnim.tween(scale, TweenInfo.new(SLAM_TIME, Enum.EasingStyle.Back, Enum.EasingDirection.Out),
+			{ Scale = base })
 	end
-	Tweener:Tween(letter, TweenInfo.new(FADE_IN), { ImageTransparency = 0 })
 	return letter
 end
 

@@ -18,6 +18,7 @@ local Network = require(Shared.Network)
 local Zones = require(Shared.Zones)
 local MatchLayer = require(Shared.MatchLayer)
 local RateLimit = require(Shared.RateLimit)
+local PlayerConns = require(script:FindFirstAncestor("Services").Core.PlayerConns)
 
 local ZoneService = {}
 
@@ -224,9 +225,9 @@ end
 
 local function bind(player: Player)
 	for _, attr in WATCHED do
-		player:GetAttributeChangedSignal(attr):Connect(function()
+		PlayerConns.track(player, player:GetAttributeChangedSignal(attr):Connect(function()
 			refresh(player)
-		end)
+		end))
 	end
 	local zone = compute(player)
 	player:SetAttribute(Zones.ATTR, zone)

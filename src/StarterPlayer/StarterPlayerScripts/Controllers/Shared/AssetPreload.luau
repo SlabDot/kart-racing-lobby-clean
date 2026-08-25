@@ -8,7 +8,6 @@
 
 	API:
 		AssetPreload.warm()               -- idempotent; safe from any thread that may yield
-		AssetPreload.warmAuthored()       -- race-moment authored art (countdown, result panels); yields
 		AssetPreload.warmAbility(id)      -- that ability's content + clone prewarm; never yields
 		AssetPreload.warmRacers()         -- every ability on the current grid
 		AssetPreload.warmKart(id, model?) -- that kart template's meshes/liveries; never yields
@@ -85,56 +84,43 @@ local function preloadBatch(items: { any }, label: string, onResolved: (() -> ()
 	end
 end
 
--- The join catalog: only what a player certainly sees before opening anything — the map vote images
--- and the race banner words. Icons draw inside panels the player opens (the open animation hides the
--- fetch) and sounds fetch themselves when a Sound replicates.
-local function collect(): { string }
-	local seen: { [string]: true } = {}
-	local urls: { string } = {}
-	local function add(id: any)
-		if type(id) ~= "string" or id == "" or seen[id] then
-			return
-		end
-		seen[id] = true
-		table.insert(urls, id)
-	end
-
-	for _, mapName in MapConfig.GetAll() do
-		local cfg = MapConfig.Get(mapName)
-		add(cfg and cfg.ImageId)
-	end
-	for _, banner in BannerConfig do
-		add(banner.word)
-		add(banner.line)
-	end
-	return urls
-end
-
-function AssetPreload.warm()
-	if warmed then
-		return
-	end
-	warmed = true
-	-- A bug in a config must cost the art, not the boot.
-	local ok, urls = pcall(collect)
-	if not ok then
-		warn("[AssetPreload] collect failed: " .. tostring(urls))
-		urls = {}
-	end
-	total = #urls
-	preloadBatch(urls, "catalog", function()
-		loaded += 1
-	end)
-	finished = true
-end
+-- The 3 / 2 / 1 / GO art. Authored into SharedUI.Countdown, but listed here as ids so the warm never
+-- has to wait for that screen to land. An image swapped in Studio and not swapped here costs the warm,
+-- not the countdown -- the overlay reads the labels, never this.
+local COUNTDOWN_IDS = {
+	"rbxassetid://115595476844031",
+	"rbxassetid://81185941574172",
+	"rbxassetid://126138847034383",
+	"rbxassetid://112493068351617",
+}
 
 -- FETCHED IS NOT DRAWN. PreloadAsync gets the bytes; the decode into a drawable texture happens on
 -- the first frame the image is actually RENDERED, and on a phone that is a visible beat. It is only
--- ever noticed on art that appears for well under a second on a beat that cannot wait — 3 / 2 / 1 /
--- GO, the +1 LAP and OVERTIME banners — which is why those pop in exactly once, on the run where it
--- matters. Drawing each id at one pixel under everything else pays the decode while nobody is
--- looking. Cheap: a handful of 1px labels for two frames.
-local PRIME_FRAMES = 2
+-- ever noticed on art that appears for well under a second on a beat that cannot wait -- 3 / 2 / 1 /
+-- GO, the +1 LAP and OVERTIME banners -- which is why those pop in exactly once, on the run where it
+-- matters. These are that list; primeImages draws each one at a pixel under everything else, which
+-- pays the decode while nobody is looking.
+local function beatIds(): { string }
+	local ids = table.clone(COUNTDOWN_IDS)
+	local seen: { [string]: true } = {}
+	for _, id in ids do
+		seen[id] = true
+	end
+	for _, banner in BannerConfig do
+		for _, id in { banner.word, banner.line } do
+			if type(id) == "string" and string.match(id, "^rbxassetid://") and not seen[id] then
+				seen[id] = true
+				table.insert(ids, id)
+			end
+		end
+	end
+	return ids
+end
+
+local PRIME_FRAMES = 6
+-- The rasterise is asynchronous: destroying the copies on the next frame threw away the decode they
+-- were there to pay for, which is how art that WAS preloaded still popped in on its first real use.
+local PRIME_HOLD = 1
 local function primeImages(ids: { string })
 	if #ids == 0 then
 		return
@@ -160,61 +146,9 @@ local function primeImages(ids: { string })
 	for _ = 1, PRIME_FRAMES do
 		RunService.RenderStepped:Wait()
 	end
-	screen:Destroy()
-end
-
--- THE AUTHORED RACE MOMENTS. Most authored art is the engine's to load: it ships with the screen and
--- is on screen from the moment that screen opens, so it is resident by the time anyone reads it. These
--- are the exception -- art authored INVISIBLE and revealed for under a second on a beat that cannot
--- wait for a fetch (3 / 2 / 1 / GO, the banner words, the result panels). Cold on a phone they arrive
--- after the beat they were the point of, which is exactly the pop-in this exists to remove.
---
--- Whole containers rather than a list of paths: the art lives in Studio, so any list here would be a
--- second copy of the layout that goes stale the first time a frame is renamed.
-local AUTHORED_SCREENS = { "SharedUI", "WinPanel" }
-local AUTHORED_WAIT = 20
-local authoredWarmed = false
-
-function AssetPreload.warmAuthored()
-	if authoredWarmed then
-		return
-	end
-	authoredWarmed = true
-	local pg = Players.LocalPlayer:WaitForChild("PlayerGui", AUTHORED_WAIT)
-	if not pg then
-		return
-	end
-	local items: { Instance } = {}
-	local ids: { string } = {}
-	local seen: { [string]: true } = {}
-	for _, name in AUTHORED_SCREENS do
-		local screen = pg:WaitForChild(name, AUTHORED_WAIT)
-		for _, d in if screen then screen:GetDescendants() else {} do
-			-- Only uploaded art. An rbxthumb:// avatar bust is per-player and written at runtime, so
-			-- there is nothing here to warm for it.
-			local image = if d:IsA("ImageLabel") or d:IsA("ImageButton") then (d :: any).Image else ""
-			if string.match(image, "^rbxassetid://") then
-				table.insert(items, d)
-				if not seen[image] then
-					seen[image] = true
-					table.insert(ids, image)
-				end
-			end
-		end
-	end
-	preloadBatch(items, "authored")
-	-- The banner WORDS are swapped in at runtime from BannerConfig, so they are in no authored screen
-	-- to be found by the walk above — and they are the other art that has to be right on the frame it
-	-- appears (+1 LAP over the road, OVERTIME, the result words).
-	for _, banner in BannerConfig do
-		for _, id in { banner.word, banner.line } do
-			if type(id) == "string" and string.match(id, "^rbxassetid://") and not seen[id] then
-				seen[id] = true
-				table.insert(ids, id)
-			end
-		end
-	end
-	primeImages(ids)
+	task.delay(PRIME_HOLD, function()
+		screen:Destroy()
+	end)
 end
 
 -- Instances whose content the engine has to fetch. Passing the holder rather than the id string lets
@@ -250,6 +184,53 @@ local function warmInstances(items: { Instance }, label: string)
 	task.spawn(function()
 		preloadBatch(items, label)
 	end)
+end
+
+-- The join catalog: only what a player certainly sees before opening anything — the map vote images
+-- and the race banner words. Icons draw inside panels the player opens (the open animation hides the
+-- fetch) and sounds fetch themselves when a Sound replicates.
+local function collect(): { string }
+	local seen: { [string]: true } = {}
+	local urls: { string } = {}
+	local function add(id: any)
+		if type(id) ~= "string" or id == "" or seen[id] then
+			return
+		end
+		seen[id] = true
+		table.insert(urls, id)
+	end
+
+	for _, mapName in MapConfig.GetAll() do
+		local cfg = MapConfig.Get(mapName)
+		add(cfg and cfg.ImageId)
+	end
+	for _, banner in BannerConfig do
+		add(banner.word)
+		add(banner.line)
+	end
+	for _, id in COUNTDOWN_IDS do
+		add(id)
+	end
+	return urls
+end
+
+function AssetPreload.warm()
+	if warmed then
+		return
+	end
+	warmed = true
+	-- A bug in a config must cost the art, not the boot.
+	local ok, urls = pcall(collect)
+	if not ok then
+		warn("[AssetPreload] collect failed: " .. tostring(urls))
+		urls = {}
+	end
+	total = #urls
+	preloadBatch(urls, "catalog", function()
+		loaded += 1
+	end)
+	finished = true
+	primeImages(beatIds())
 end
 
 -- Per ability, at the moments a cast becomes likely (picked in Selection, equipped in training, on

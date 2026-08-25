@@ -14,6 +14,7 @@
 local Players = game:GetService("Players")
 
 local Import = require(script:FindFirstAncestor("Services").Import)
+local PlayerConns = require(script:FindFirstAncestor("Services").Core.PlayerConns)
 
 local PhysicsGuard = {}
 
@@ -171,9 +172,9 @@ end
 
 function PhysicsGuard:Start()
 	local function bind(player: Player)
-		player.CharacterAdded:Connect(function(character)
+		PlayerConns.track(player, player.CharacterAdded:Connect(function(character)
 			task.spawn(watchCharacter, player, character)
-		end)
+		end))
 		if player.Character then
 			task.spawn(watchCharacter, player, player.Character)
 		end

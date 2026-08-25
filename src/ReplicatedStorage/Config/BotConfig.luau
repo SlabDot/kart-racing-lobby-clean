@@ -80,19 +80,30 @@ BotConfig.UseRandomAccounts = true
 -- more parts per kart than the authored rig does, so this is the knob to turn off if a packed grid
 -- ever costs too much.
 BotConfig.UseRealAvatars = true
--- Sized for the 30-matches-with-bots target: at 12 the pool drained after the fourth grid and every
--- later bot rolled a generated name with NO avatar (blank photo on the action feed / leaderboards).
--- Drained-anyway stragglers are healed by BotDriver's late-bound avatar adoption.
-BotConfig.IdentityPoolSize = 48
--- Sampled ids per refill pass. Most miss (a free id, a deleted account); this bounds the web calls a
--- refill can make, not how many it needs to succeed.
-BotConfig.IdentityRandomTries = 24
+-- The identity pool is sized per SERVER KIND (BotIdentity picks the row at load; PrivateServerId is
+-- fixed for a server's life).
+--   • hub — the public lobby, and Studio. Several arena matches run at once and the server lives for
+--     hours, so it wants deep cover: sized for the 30-matches-with-bots target, because at 12 the pool
+--     drained after the FOURTH grid and every later bot rolled a generated name with no avatar (blank
+--     photo on the action feed / leaderboards).
+--   • private — anything with a PrivateServerId: a reserved match server (one grid, then everyone
+--     teleports out) and a player's own private server (a handful of people). One grid at a time, so
+--     the hub's depth is web calls and rig memory spent on cover that is never handed out.
+-- Drained-anyway stragglers are healed by BotDriver's late-bound avatar adoption, so a short pool
+-- costs a face, never a racer.
+--
+-- size         — identities held. warmAvatars — how many of them hold a BUILT rig; the rest keep only
+-- their HumanoidDescription (ONE instance against a rig's ~300) and are built by the next refill pass
+-- as the warm set drains. randomTries — sampled ids per refill pass; most miss (a free id, a deleted
+-- account), so this bounds the web calls a pass can make, not how many it needs to succeed.
+-- staffFloor  — when a pass ends under this, the STAFF accounts (Config/RoleConfig.Staff) are fetched
+-- to fill the gap: six known-good ids that always resolve, so a rate-limited server still races real
+-- names and real headshots instead of generated handles. 0 turns it off.
+BotConfig.IdentityPools = {
+	hub = { size = 48, warmAvatars = 10, randomTries = 24, staffFloor = 4 },
+	private = { size = 12, warmAvatars = 4, randomTries = 8, staffFloor = 4 },
+}
 BotConfig.IdentityFetchGap = 0.15 -- seconds between id lookups, so a refill can't trip the throttle
--- Last resort: when a refill pass ends with fewer than this many identities, the STAFF accounts
--- (Config/RoleConfig.Staff) are fetched to fill the gap. Six known-good ids that always resolve, so a
--- server where the web is rate-limited or the random sample came up dry still races real names and
--- real headshots instead of generated handles. 0 turns it off.
-BotConfig.IdentityStaffFloor = 4
 
 -- OWNER CAMEOS. Rarely, a bot is one of the three owners: their real account (name, display name and
 -- their own avatar as the driver) on the kart + admin skin that belongs to them. This is the one place

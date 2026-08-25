@@ -7,7 +7,7 @@
 
 local Config = {}
 
--- Ability targeting shapes → colour + label (mirrors AbilityLoadoutPanel).
+-- Ability targeting shapes → colour + label.
 Config.SHAPE_COLOR = {
 	self = Color3.fromRGB(100, 200, 130),
 	trap = Color3.fromRGB(230, 170, 70),

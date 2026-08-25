@@ -842,12 +842,20 @@ local function step(rawDt: number)
 
 	local focus = orbitFocus(anchor)
 	local blend = 0
-	local fl = if firstPerson then nil else freeLook
+	-- Both views drag, neither the same way. The chase lens ORBITS the kart and keeps looking at it;
+	-- the first-person lens is bolted to the driver's head, so it TURNS on the spot -- moving it would
+	-- pull the eye out of the seat, and lerping its target onto the focus below would spin the view
+	-- straight back onto the kart it is already inside.
+	local fl = freeLook
 	if fl then
 		fl.step(dt, cameraSpeed)
 		blend = fl.blend()
 		if blend > 0 then
-			camPos = fl.applyOffset(camPos, focus, right)
+			if firstPerson then
+				lookAt = camPos + fl.rotate(lookAt - camPos, right)
+			else
+				camPos = fl.applyOffset(camPos, focus, right)
+			end
 		end
 	end
 	-- Keep the lens outside the world, in two separate moves, because a wall and a floor want
@@ -925,7 +933,7 @@ local function step(rawDt: number)
 	end
 	camPos += Vector3.yAxis * Sm.groundLift
 
-	local finalLookAt = lookAt:Lerp(focus, blend)
+	local finalLookAt = if firstPerson then lookAt else lookAt:Lerp(focus, blend)
 
 	-- Kart_CAMERA_LOG. Every channel that can move the lens VERTICALLY, plus the two per-frame casts
 	-- that feed them, because "the camera shakes up and down" has three candidate owners and the only

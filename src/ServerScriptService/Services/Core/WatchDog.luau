@@ -33,6 +33,8 @@ local AnalyticsConfig = require(ReplicatedStorage.Config.AnalyticsConfig)
 local MatchLayer = require(ReplicatedStorage.Scripts.MatchLayer)
 
 local Import = require(script:FindFirstAncestor("Services").Import)
+local PlayerConns = require(script:FindFirstAncestor("Services").Core.PlayerConns)
+
 local DataService = Import("DataService")
 
 local WatchDog = {}
@@ -113,17 +115,17 @@ local function bind(player: Player)
 	if player.Character then
 		s.characterAt = os.clock()
 	end
-	player.CharacterAdded:Connect(function()
+	PlayerConns.track(player, player.CharacterAdded:Connect(function()
 		s.characterAt = s.characterAt or os.clock()
-	end)
+	end))
 
 	-- Counted off the layer attribute rather than a round hook: the server writes it for every way into
 	-- a match (queue, party, rematch, admin), so nothing new has to remember to tell us.
-	player:GetAttributeChangedSignal(MatchLayer.KART_ATTR):Connect(function()
+	PlayerConns.track(player, player:GetAttributeChangedSignal(MatchLayer.KART_ATTR):Connect(function()
 		if MatchLayer.isMatch(MatchLayer.kartLayer(player)) then
 			s.matches += 1
 		end
-	end)
+	end))
 end
 
 local function release(player: Player)

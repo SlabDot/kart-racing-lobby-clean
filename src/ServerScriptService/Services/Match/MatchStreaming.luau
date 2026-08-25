@@ -103,6 +103,8 @@ end
 -- focus rides an invisible part that follows the field off BotDriver's sim state (~1 Hz), one part
 -- per layer -- the only match-owned instance that stands on a shared arena at all.
 local Import = require(script:FindFirstAncestor("Services").Import)
+local PlayerConns = require(script:FindFirstAncestor("Services").Core.PlayerConns)
+
 local focusParts: { [string]: BasePart } = {}
 local focusMoverRunning = false
 
@@ -405,15 +407,15 @@ end
 
 local function bindPlayer(player: Player)
 	reconcile(player)
-	player:GetAttributeChangedSignal(MatchLayer.KART_ATTR):Connect(function()
+	PlayerConns.track(player, player:GetAttributeChangedSignal(MatchLayer.KART_ATTR):Connect(function()
 		reconcile(player)
-	end)
-	player:GetAttributeChangedSignal(MatchLayer.VIEW_ATTR):Connect(function()
+	end))
+	PlayerConns.track(player, player:GetAttributeChangedSignal(MatchLayer.VIEW_ATTR):Connect(function()
 		reconcile(player)
-	end)
-	player:GetAttributeChangedSignal(MatchLayer.VIEW_KART_ATTR):Connect(function()
+	end))
+	PlayerConns.track(player, player:GetAttributeChangedSignal(MatchLayer.VIEW_KART_ATTR):Connect(function()
 		refocus(player)
-	end)
+	end))
 end
 
 function MatchStreaming:Init() end

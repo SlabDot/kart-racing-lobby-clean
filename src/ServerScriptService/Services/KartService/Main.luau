@@ -42,6 +42,7 @@ local Unstuck = require(script.Parent.Lifecycle.Unstuck)
 local Network = require(script.Parent.Net.Inbound)
 local KartRegistry = require(script.Parent.Registry)
 local PoseBatcher = require(script.Parent.Net.PoseBatcher)
+local PlayerConns = require(script:FindFirstAncestor("Services").Core.PlayerConns)
 
 local G = CollisionGroups.Groups
 
@@ -678,9 +679,9 @@ function KartService:Start()
 	end
 
 	local function bindPlayer(player: Player)
-		player.CharacterAdded:Connect(function(character)
+		PlayerConns.track(player, player.CharacterAdded:Connect(function(character)
 			onCharacterAdded(player, character)
-		end)
+		end))
 		if player.Character then
 			task.defer(onCharacterAdded, player, player.Character)
 		end

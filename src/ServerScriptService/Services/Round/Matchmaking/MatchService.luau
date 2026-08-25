@@ -34,6 +34,8 @@ local RoundConfig = require(Config.RoundConfig)
 local MatchmakingConfig = require(Config.MatchmakingConfig)
 local Log = require(ReplicatedStorage.Scripts.Log)
 local Import = require(script:FindFirstAncestor("Services").Import)
+local PlayerConns = require(script:FindFirstAncestor("Services").Core.PlayerConns)
+
 local DataService = Import("DataService")
 local Analytics = Import("Analytics")
 
@@ -402,7 +404,7 @@ function MatchService:Start()
 
 	-- Dev override: `/mode <n>` / `/mode clear` admin chat command.
 	local function bindChat(player: Player)
-		player.Chatted:Connect(function(message)
+		PlayerConns.track(player, player.Chatted:Connect(function(message)
 			if not isAdmin(player) then return end
 			local arg = message:match("^/mode%s+(%S+)$")
 			if not arg then return end
@@ -412,7 +414,7 @@ function MatchService:Start()
 				local n = tonumber(arg)
 				if n then MatchService:SetModeOverride(n) end
 			end
-		end)
+		end))
 	end
 	for _, p in Players:GetPlayers() do bindChat(p) end
 	Players.PlayerAdded:Connect(bindChat)

@@ -1,7 +1,7 @@
 --@title: ProfileService
 --[[@description: Serves the public player-profile card (PlayerProfileController). Answers the
 	"ProfileRequest" RemoteFunction with a summary of any userId: name, level, wins, win rate, and the
-	most-played kart + top 3 abilities (from the KartPlays/AbilityPlays tallies, falling back to the
+	most-played kart + top 3 abilities (from the KartPlays / AbilityStats race tallies, falling back to the
 	live loadout for players who haven't raced yet) + the skins they wear on those + their most-raced
 	map, which the card wears as its backdrop. A player in this server is read live; anyone else (a global leaderboard entry) is read
 	from their saved profile, cached. ]]
@@ -65,6 +65,33 @@ local function topKeys(map: any, n: number, fallback: { string }): { string }
 	return out
 end
 
+-- What the profile means by "most used": races, per ability. AbilityPlays is the older tally and is
+-- NOT written any more -- ItemStatsService counts the same race under AbilityStats[id].races, so a
+-- ranking off AbilityPlays alone found nothing and fell straight through to the equipped loadout,
+-- which is the CURRENT three rather than the most used ones. Higher of the two, the same rule the
+-- garage stat sheet uses, so profiles saved before the move still rank.
+local function playCounts(plays: any, stats: any): { [string]: number }
+	local out: { [string]: number } = {}
+	if type(plays) == "table" then
+		for id, value in plays do
+			if type(id) == "string" and type(value) == "number" then
+				out[id] = value
+			end
+		end
+	end
+	if type(stats) == "table" then
+		for id, row in stats do
+			if type(id) == "string" and type(row) == "table" then
+				local races = tonumber(row.races) or 0
+				if races > (out[id] or 0) then
+					out[id] = races
+				end
+			end
+		end
+	end
+	return out
+end
+
 -- The skin `key` actually WEARS, or nil. Mirrors GarageData.equippedSkinOf: an equip row for a skin
 -- the player no longer owns is not worn, so the card must not paint it either. `legacy` allows the old
 -- "<owner>:<skinId>" ownership entries the kart-paint and ability-skin lists still carry.
@@ -102,7 +129,7 @@ local function build(userId: number, displayName: string, username: string, data
 		then data.EquippedAbilities
 		else defaults.EquippedAbilities
 
-	local topAbilities = topKeys(data.AbilityPlays, 3, equippedAbilities)
+	local topAbilities = topKeys(playCounts(data.AbilityPlays, data.AbilityStats), 3, equippedAbilities)
 
 	-- Cosmetics ride along so the card shows the loadout they actually race with. The kart slot is a
 	-- flat icon, so only the MODEL skin can re-art it; the paint has no art of its own and travels as a

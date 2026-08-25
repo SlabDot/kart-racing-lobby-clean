@@ -119,9 +119,6 @@ local function afterIntro(warm: () -> ())
 	end)
 end
 afterIntro(AssetPreload.warm)
--- The authored beats (countdown, result panels) wait on their own screens landing, so they are a
--- separate thread rather than a step inside warm().
-afterIntro(AssetPreload.warmAuthored)
 -- The kart we will actually race in, warmed while we are still in the lobby: its meshes otherwise
 -- only start downloading when the grid spawns it, which is the one moment they cannot be late.
 afterIntro(function()

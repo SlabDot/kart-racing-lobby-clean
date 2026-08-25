@@ -5,6 +5,9 @@
 	on a free pad of that station; the VS between the teams counts a filling station down.
 	Driven by the "QueueSnapshot" broadcast from LobbyQueueService; the station YOU are standing in is
 	left out, because that one is already the QueueCard VsHudController raises.
+	The board authors ONE CARD PER SHAPE -- `Card_1v1`, `Card_2v2`, `Card_2v2v2`, ... -- and a station
+	takes the card matching its own. Anything with no card authored for it is grown out of the fallback
+	instead, so a shape added to the world is never a station with nowhere to show.
 	The authored geometry is the design: nothing here writes a card's Size or the board's Position. Code
 	owns two measurements — the avatar footprint, which the art draws differently per team size, and the
 	share of the row each team box takes once a station has more than the two the card authors. ]]
@@ -45,7 +48,10 @@ local VS_W = 0.2387
 local BOX_H = 0.2427
 
 local board: Frame
-local cardTemplate: Frame
+-- "2v2" -> the authored card for that shape. The key is the SHAPE, not the station: two pads run 1v1
+-- and the art is about what the row looks like, not about which corner of the lobby it is in.
+local templates: { [string]: Frame } = {}
+local cardTemplate: Frame -- what a shape with no card of its own is grown out of
 local sideTemplate: Frame
 local separatorTemplate: TextLabel
 local vsText = "VS"
@@ -208,10 +214,27 @@ local function setSideCount(entry: Entry, n: number, teamSize: number)
 	end
 end
 
-local function makeCard(stationName: string): Entry
-	local card = cardTemplate:Clone()
+-- The shape as the art names it: 2 teams of 2 is "2v2", 3 teams of 2 is "2v2v2". Derived rather than
+-- read off the snapshot, which carries the numbers but not the word -- and the word is what the
+-- authored cards are keyed by.
+local function modeKey(teamCount: number, teamSize: number): string
+	local parts = table.create(teamCount)
+	for _ = 1, teamCount do
+		table.insert(parts, tostring(teamSize))
+	end
+	return table.concat(parts, "v")
+end
+
+local function makeCard(stationName: string, mode: string): Entry
+	local card = (templates[mode] or cardTemplate):Clone()
 	card.Name = "Station_" .. stationName
 	card.Visible = true
+	-- Only where the art draws one. The caption is the whole reason a shape gets its own card, and a
+	-- fallback card grown to some other shape would otherwise keep the wrong one.
+	local caption = card:FindFirstChild("Mode")
+	if caption and caption:IsA("TextLabel") then
+		ShadowText.set(caption, mode .. " Race")
+	end
 	local join = card:FindFirstChild("Join")
 	local button = join and join:FindFirstChildWhichIsA("GuiButton")
 	if button then
@@ -316,6 +339,18 @@ local function paint(entry: Entry, info: any, silent: boolean): (boolean, number
 	return counting, countdown
 end
 
+-- A station you can no longer walk into: every seat taken, or the party already on its way out. The
+-- board is a JOIN surface -- a card whose Join button can only be refused is worse than no card, and a
+-- full station is one countdown away from being a match anyway.
+local function closed(info: any): boolean
+	if info.launching == true then
+		return true
+	end
+	local capacity = tonumber(info.capacity)
+		or (math.max(tonumber(info.teamCount) or 1, 1) * math.max(tonumber(info.teamSize) or 1, 1))
+	return (tonumber(info.count) or 0) >= capacity
+end
+
 local function myStation(snap: any): string?
 	for name, info in snap do
 		for _, members in (info.pads or {}) do
@@ -335,11 +370,11 @@ local function onSnapshot(snap: any)
 
 	local wanted: { { name: string, info: any } } = {}
 	for name, info in snap do
-		if name ~= mine and (tonumber(info.count) or 0) > 0 and info.launching ~= true then
+		if name ~= mine and (tonumber(info.count) or 0) > 0 and not closed(info) then
 			table.insert(wanted, { name = name, info = info })
 		end
 	end
-	-- Closest to starting first: a full station outranks one with a single player standing on it.
+	-- Fullest first: the station nearest to starting is the one worth walking to.
 	table.sort(wanted, function(a, b)
 		local ca, cb = tonumber(a.info.count) or 0, tonumber(b.info.count) or 0
 		if ca ~= cb then
@@ -354,7 +389,9 @@ local function onSnapshot(snap: any)
 		local entry = cards[item.name]
 		local fresh = entry == nil
 		if not entry then
-			entry = makeCard(item.name)
+			entry = makeCard(item.name, modeKey(
+				math.max(tonumber(item.info.teamCount) or 1, 1),
+				math.max(tonumber(item.info.teamSize) or 1, 1)))
 			cards[item.name] = entry
 		end
 		entry.frame.LayoutOrder = i
@@ -389,22 +426,55 @@ function QueueBoardController:Init()
 	-- Bounded: on a reserved match server the lobby HUD never arrives, and a bare WaitForChild here
 	-- would stall the whole loader.
 	local found = UI.wait("QueueBoard", 5)
-	local template = found and found:FindFirstChildWhichIsA("Frame")
-	if not (found and template) then
-		warn("[QueueBoardController] LobbyUI.QueueBoard is missing its card; queue board disabled")
+	if not found then
+		warn("[QueueBoardController] LobbyUI.QueueBoard is missing; queue board disabled")
 		return
 	end
 	board = found :: Frame
-	cardTemplate = (template :: Frame):Clone()
 
-	-- Down to one avatar per side up front: paint clones back up to the station's team size, and the
-	-- mock roster the designer left in would otherwise be the floor rather than the template.
+	-- One card per authored shape, plus the one everything else is grown out of. 1v1 is the fallback
+	-- by name rather than by position: it is the smallest row, so growing it is only ever adding.
+	local generic: Frame? = nil
+	for _, c in board:GetChildren() do
+		local mode = c:IsA("Frame") and string.match(c.Name, "^Card_(.+)$")
+		if mode then
+			templates[mode] = (c :: Frame):Clone()
+		elseif c:IsA("Frame") and not generic then
+			generic = c :: Frame
+		end
+	end
+	if not next(templates) then
+		-- An un-renamed board: whatever card is in it is THE card, exactly as this worked before the
+		-- shapes were authored separately.
+		if not generic then
+			warn("[QueueBoardController] LobbyUI.QueueBoard has no Card_<shape> and no card; queue board disabled")
+			board = nil :: any
+			return
+		end
+		warn("[QueueBoardController] no Card_<shape> in the QueueBoard; every station gets the one card")
+		templates["1v1"] = (generic :: Frame):Clone()
+	end
+	cardTemplate = templates["1v1"]
+	if not cardTemplate then
+		-- No 1v1 authored: take the first shape by name so the fallback is the same card every session
+		-- rather than whatever GetChildren happened to hand back first.
+		local keys = {}
+		for mode in templates do
+			table.insert(keys, mode)
+		end
+		table.sort(keys)
+		cardTemplate = templates[keys[1]]
+	end
+
+	-- Down to one avatar per side on the FALLBACK only: paint clones back up to the station's team
+	-- size, and the mock roster the designer left in would otherwise be the floor rather than the
+	-- template. The per-shape cards are already drawn at their own size.
 	local sides, seps = readRow(cardTemplate)
 	for _, holder in sides do
 		tilesOf(holder, 1)
 	end
 	if not (sides[1] and seps[1]) then
-		warn("[QueueBoardController] the QueueBoard card has no team box or no VS; queue board disabled")
+		warn("[QueueBoardController] the QueueBoard fallback card has no team box or no VS; queue board disabled")
 		board = nil :: any
 		return
 	end

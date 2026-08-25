@@ -11,6 +11,7 @@ local Workspace = game:GetService("Workspace")
 
 local Zones = require(game:GetService("ReplicatedStorage").Scripts.Zones)
 local Log = require(game:GetService("ReplicatedStorage").Scripts.Log)
+local PlayerConns = require(script:FindFirstAncestor("Services").Core.PlayerConns)
 
 local GarageStreaming = {}
 
@@ -132,13 +133,13 @@ end
 function GarageStreaming:Start()
 	auditPodiums()
 	local function watch(player: Player)
-		player:GetAttributeChangedSignal(Zones.GARAGE_ATTR):Connect(function()
+		PlayerConns.track(player, player:GetAttributeChangedSignal(Zones.GARAGE_ATTR):Connect(function()
 			if player:GetAttribute(Zones.GARAGE_ATTR) == true then
 				acquire(player)
 			else
 				release(player)
 			end
-		end)
+		end))
 	end
 	Players.PlayerAdded:Connect(watch)
 	for _, p in Players:GetPlayers() do

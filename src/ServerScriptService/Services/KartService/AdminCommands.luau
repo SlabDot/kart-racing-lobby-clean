@@ -45,6 +45,8 @@ local RoundConfig = require(ReplicatedStorage.Config.RoundConfig)
 local SlotConfig = require(ReplicatedStorage.Scripts.Abilities.Util.AbilitySlotConfig)
 -- Shared admin gate (same allowlist the abuse panel uses).
 local Import = require(script:FindFirstAncestor("Services").Import)
+local PlayerConns = require(script:FindFirstAncestor("Services").Core.PlayerConns)
+
 local AdminAuth = Import("AdminAuth")
 
 local AdminCommands = {}
@@ -3942,9 +3944,9 @@ function AdminCommands.attach(deps: Deps)
 	end)
 
 	local function bind(player: Player)
-		player.Chatted:Connect(function(message)
+		PlayerConns.track(player, player.Chatted:Connect(function(message)
 			handleMessage(deps, player, message)
-		end)
+		end))
 	end
 	Players.PlayerAdded:Connect(bind)
 	Players.PlayerRemoving:Connect(function(player)

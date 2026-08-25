@@ -315,6 +315,11 @@ local function lobbyPreset(): string
 	if garageOpen() or not presets or not presets:FindFirstChild(LOBBY_DAY_PRESET) then
 		return "Lobby"
 	end
+	-- Device rule, like bloomTarget: the night preset reads as mud at phone resolution, so a phone
+	-- never runs the cycle, the admin override, or the player's own row.
+	if InputMode.isTouchDevice() then
+		return LOBBY_DAY_PRESET
+	end
 	-- An admin override outranks the player's setting: it is deliberate, temporary and server-wide,
 	-- so an event look isn't invisible to whoever pinned their lobby to day.
 	local forced = ReplicatedStorage:GetAttribute(LOBBY_LIGHTING_ATTR)

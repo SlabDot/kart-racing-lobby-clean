@@ -145,12 +145,20 @@ local function graft(kart: Model): boolean
 	-- (wheel Motor6Ds under Body) are re-pointed and re-homed instead of dying with the clone.
 	local remap: { [Instance]: Instance } = { [clone] = kart }
 	local skip: { [Instance]: true } = {}
+	-- A contract NAME can also be worn by bodywork: Kart2_Voltquad carries a MeshPart "Seat" (the
+	-- cushion) beside the real Seat. Matching on the name alone claimed both for the live Seat, so the
+	-- cushion never migrated and died with the clone. The class has to agree, and one live part may
+	-- stand in for one clone child only.
+	local claimed: { [Instance]: true } = {}
 	for _, child in clone:GetChildren() do
 		if CONTRACT[child.Name] then
-			local live = kart:FindFirstChild(child.Name)
-			if live then
-				remap[child] = live
-				skip[child] = true
+			for _, live in kart:GetChildren() do
+				if not claimed[live] and live.Name == child.Name and live.ClassName == child.ClassName then
+					claimed[live] = true
+					remap[child] = live
+					skip[child] = true
+					break
+				end
 			end
 		end
 	end

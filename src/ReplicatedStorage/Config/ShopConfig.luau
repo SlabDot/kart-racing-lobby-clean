@@ -157,6 +157,26 @@ ShopConfig.Products = {
 		shelf = "wheels",
 		grant = { items = { crate_gold = 8 } },
 	},
+	-- The stock shop's Restock button: a fresh ability shelf for the buyer alone, until the cycle turns
+	-- over. `shelf` keeps it off the Volt-pack cards while still reaching the storefront, which is what
+	-- the button reads to know the product exists -- no price is drawn on our side, so the Robux dialog
+	-- is where the cost is read.
+	{
+		product = "Ability Restock",
+		id = 3709115839, -- dashboard name: "Restock"
+		title = "Ability Restock",
+		icon = "🔄",
+		rarity = "Epic",
+		shelf = "stock",
+		grant = {
+			-- The one grant that isn't an item. Required lazily inside the call because this config is
+			-- shared and the service is not: a grant only ever runs on the server, off a receipt.
+			fn = function(player: Player)
+				local Services = game:GetService("ServerScriptService"):WaitForChild("Services")
+				require(Services.Import)("StockShopService").Restock(player)
+			end,
+		},
+	},
 	-- Retired ladders. A dashboard product cannot be deleted, only taken off sale, and an unhandled
 	-- receipt is retried forever -- so every product ever sold keeps a row here to be honoured on
 	-- arrival. `hidden` only takes it off the shelf.

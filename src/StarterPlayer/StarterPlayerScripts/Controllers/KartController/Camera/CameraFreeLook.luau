@@ -7,7 +7,12 @@
 	Free-look orbit for KartCamera: right-mouse-drag on desktop, one-finger drag on touch, RIGHT STICK
 	on a controller (deflection is the hold; it recentres when you let go). Pure
 	transform module: step(dt) advances state, applyOffset() returns the orbited position; it
-	never touches the Camera object. WindowFocusReleased is treated as a synthetic mouse-up so the
+	never touches the Camera object.
+
+	The same drag serves both views, through two different calls. A chase lens ORBITS -- applyOffset
+	swings the camera around the kart and it keeps looking at it. A first-person lens cannot move at
+	all (it is bolted to the driver's head), so it TURNS instead: rotate() takes the view direction
+	through the identical yaw/pitch, which is the same rotation orbiting works out to. WindowFocusReleased is treated as a synthetic mouse-up so the
 	camera doesn't latch on when alt-tabbing mid-drag.
 
 	Touch drags are ignored when gameProcessedEvent is set, which is how a finger on MobileHud's
@@ -47,6 +52,7 @@ local DEFAULT_PITCH = 0
 export type Handle = {
 	step: (dt: number, returnSpeed: number?) -> (),
 	applyOffset: (cameraPos: Vector3, focusPos: Vector3, rightDir: Vector3) -> Vector3,
+	rotate: (dir: Vector3, rightDir: Vector3) -> Vector3,
 	blend: () -> number,
 	detach: () -> (),
 }
@@ -218,6 +224,19 @@ function CameraFreeLook.attach(): Handle
 		local yawedRight = yawRotation:VectorToWorldSpace(rightDir)
 		local pitchRotation = CFrame.fromAxisAngle(yawedRight, -currentPitch)
 		return focusPos + pitchRotation:VectorToWorldSpace(yawedOffset)
+	end
+
+	-- The look direction under the same drag, for a lens that has nowhere to orbit to. Composed in the
+	-- order applyOffset uses -- yaw about world Y, then pitch about the YAWED right -- so a drag reads
+	-- identically whichever view it happens in, and switching views mid-drag doesn't jump.
+	function handle.rotate(dir: Vector3, rightDir: Vector3): Vector3
+		if freeLookBlend <= 0 then
+			return dir
+		end
+		local yawRotation = CFrame.fromAxisAngle(Vector3.yAxis, currentYaw)
+		local yawedRight = yawRotation:VectorToWorldSpace(rightDir)
+		local pitchRotation = CFrame.fromAxisAngle(yawedRight, -currentPitch)
+		return pitchRotation:VectorToWorldSpace(yawRotation:VectorToWorldSpace(dir))
 	end
 
 	function handle.blend(): number

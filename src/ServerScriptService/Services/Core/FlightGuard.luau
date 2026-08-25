@@ -17,6 +17,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local RoleConfig = require(ReplicatedStorage.Config.RoleConfig)
 local Import = require(script:FindFirstAncestor("Services").Import)
+local PlayerConns = require(script:FindFirstAncestor("Services").Core.PlayerConns)
 
 local FlightGuard = {}
 
@@ -192,12 +193,12 @@ function FlightGuard:Start()
 	-- and putting a fresh character back on it would be the guard doing the teleporting. Corrections
 	-- deliberately stay.
 	local function bind(player: Player)
-		player.CharacterAdded:Connect(function()
+		PlayerConns.track(player, player.CharacterAdded:Connect(function()
 			local entry = entryFor(player)
 			entry.grounded = nil
 			entry.groundlessSince = os.clock()
 			entry.airborneFor = 0
-		end)
+		end))
 	end
 	for _, player in Players:GetPlayers() do
 		bind(player)

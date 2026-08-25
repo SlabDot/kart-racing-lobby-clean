@@ -19,6 +19,7 @@ local Zones = require(Shared:WaitForChild("Zones"))
 local MatchLayer = require(Shared:WaitForChild("MatchLayer"))
 local PlayerReset = require(script.Parent:WaitForChild("PlayerReset"))
 local Import = require(script:FindFirstAncestor("Services").Import)
+local PlayerConns = require(script:FindFirstAncestor("Services").Core.PlayerConns)
 
 local LobbySpawnService = {}
 
@@ -336,10 +337,10 @@ local function bind(player: Player)
 	if lobbySpawn and lobbySpawn:IsA("SpawnLocation") then
 		player.RespawnLocation = lobbySpawn
 	end
-	player.CharacterAdded:Connect(function(character)
+	PlayerConns.track(player, player.CharacterAdded:Connect(function(character)
 		keepAlive(player, character)
 		landOnSpawn(player, character)
-	end)
+	end))
 	if player.Character then
 		keepAlive(player, player.Character)
 	end

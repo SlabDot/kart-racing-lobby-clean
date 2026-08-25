@@ -67,8 +67,8 @@ function GarageActions.stopPreview()
 	GarageHud.setCinematic(false)
 end
 
--- Preview the ability's real effect on the focused kart (reuses the AbilityPreviews engine that
--- AbilityLoadoutPanel used). `cinematic` clears the HUD chrome for the duration.
+-- Preview the ability's real effect on the focused kart. `cinematic` clears the HUD chrome for the
+-- duration.
 function GarageActions.previewAbilityLocal(id: string, cinematic: boolean?)
 	local kart = GarageFocus.kart()
 	if not kart then

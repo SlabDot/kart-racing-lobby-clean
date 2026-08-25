@@ -40,21 +40,17 @@ local alphas = { resting = 0.5, selected = 0 }
 local to: Recipient? = nil
 local listeners: { () -> () } = {}
 
--- Two-state authored art, the same swap the category tabs use: the `Selected` gradient comes on and the
--- button steps forward. The fade base goes with it or UIAnim would restore the opacity it first saw.
+-- Unlike the category tabs it sits with, this one keeps its authored gradient and full opacity in both
+-- states: gift mode is an errand, not a page you are on, and the tabs' resting alpha reads as a
+-- disabled button rather than one that is simply off. The banner is what says the mode is running. The
+-- fade base goes with the alpha or UIAnim would restore the opacity it first saw.
 local function paintButton()
 	local btn = button
 	if not btn then
 		return
 	end
-	local on = to ~= nil
-	local alpha = if on then alphas.selected else alphas.resting
-	btn.BackgroundTransparency = alpha
-	btn:SetAttribute("_uiFadeBaseBackgroundTransparency", alpha)
-	local selected = btn:FindFirstChild("Selected")
-	if selected and selected:IsA("UIGradient") then
-		selected.Enabled = on
-	end
+	btn.BackgroundTransparency = alphas.selected
+	btn:SetAttribute("_uiFadeBaseBackgroundTransparency", alphas.selected)
 end
 
 local function paint()

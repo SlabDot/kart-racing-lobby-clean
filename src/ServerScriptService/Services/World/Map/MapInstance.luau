@@ -282,6 +282,10 @@ function MapInstance.new(template: Instance, parent: Instance, mapName: string, 
 		end
 		container:SetAttribute(MatchLayer.KART_ATTR, layerId)
 		container.ModelStreamingMode = Enum.ModelStreamingMode.PersistentPerPlayer
+		-- PersistentPerPlayer cannot DENY: the arena region is open to every match sharing the clone, so
+		-- without this tag each match sees every other match's copy standing in the same spot. Collision
+		-- is already handled (G.LayeredProp); this is the visibility half.
+		CollectionService:AddTag(container, MatchLayer.LAYER_RIG_TAG)
 		container.Parent = clone -- stamped FIRST, so the props register off this stamp, not off nothing
 		Import("InteractiblePropService").scan(container)
 		return container, function()

@@ -134,17 +134,22 @@ end
 -- Every currently-live shield wall we could actually reach (skip the tagged map TEMPLATES sitting in
 -- ReplicatedStorage). Scoped to our own arena: every concurrent match's walls are tagged too, and each
 -- one registers four faces + guis that can never light, since we're never within reveal range of them.
--- Outside a match that means Workspace minus the arenas entirely.
+--
+-- NO SCENE MEANS NO SHIELD. This used to fall back to bare `workspace` (minus Arenas), which in the
+-- LOBBY matched the lobby's own tagged walls: eight walls times four faces times a 49-tile surface grid,
+-- 1568 GuiObjects built into PlayerGui — measured at 23% of the whole client UI — for a reveal that
+-- cannot fire, since there is no kart to reveal it. Only a real scene is worth shielding, so the one
+-- fallback left is the legacy single map (see MobileAssist, which scopes the same way). Leaving a match
+-- now empties the set, and reconcile's own teardown pass takes the faces down with it.
 local function liveBarriers(): { BasePart }
-	local arena = myArena()
-	local root: Instance = arena or workspace
-	local arenas = if arena then nil else workspace:FindFirstChild("Arenas")
+	local root: Instance? = myArena() or workspace:FindFirstChild("CurrentMap")
+	if not root then
+		return {}
+	end
 	local out = {}
 	for _, inst in CollectionService:GetTagged(TAG) do
 		if inst:IsA("BasePart") and inst:IsDescendantOf(root) then
-			if not (arenas and inst:IsDescendantOf(arenas)) then
-				table.insert(out, inst)
-			end
+			table.insert(out, inst)
 		end
 	end
 	return out

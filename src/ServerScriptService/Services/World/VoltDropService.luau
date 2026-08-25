@@ -43,6 +43,7 @@ local KartRegistry = require(ServerScriptService.Services.KartService.Registry)
 local CollisionGroups = require(ServerScriptService.Services.KartService.Physics.Groups)
 local Network = require(ReplicatedStorage.Scripts.Network)
 local Import = require(script:FindFirstAncestor("Services").Import)
+local PlayerConns = require(script:FindFirstAncestor("Services").Core.PlayerConns)
 
 local VoltDropService = {}
 
@@ -1023,9 +1024,9 @@ function VoltDropService:Start()
 	-- Racing, spectating, back in the lobby: the set of bolts a player can see changes with the match
 	-- they perceive, and a snapshot is the whole answer.
 	local function watch(player: Player)
-		player:GetAttributeChangedSignal(MatchLayer.VIEW_ATTR):Connect(function()
+		PlayerConns.track(player, player:GetAttributeChangedSignal(MatchLayer.VIEW_ATTR):Connect(function()
 			sendSnapshot(player)
-		end)
+		end))
 	end
 	for _, player in Players:GetPlayers() do
 		watch(player)

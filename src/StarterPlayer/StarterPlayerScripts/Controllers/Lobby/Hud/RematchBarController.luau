@@ -60,7 +60,7 @@ local player = Players.LocalPlayer
 
 local winPanel: Instance? -- StarterGui.WinPanel, the whole end screen
 local postScreen: Frame? -- WinPanel.Actions
-local playFrame: Frame?
+local playFrame: GuiObject?
 local rematchFrame: Frame?
 local unavailableFrame: Frame?
 local statsFrame: Frame?
@@ -266,6 +266,89 @@ end
 
 local ACCEPT_FLASH = Color3.fromRGB(255, 214, 110)
 
+-- Is there anything to play again? A rematch is "these people, again", so a session that counts one
+-- person (everyone else left, or the match was solo) has no rematch in it -- accepting alone can only
+-- fall through to the queue. The button says so instead of taking a press that does nothing.
+local function rematchOffered(): boolean
+	return session.active and session.total > 1
+end
+
+-- The authored "this is off" look, BORROWED rather than computed: the garage already ships one in its
+-- Equip/Equipped pair, and a second grey derived some other way reads as a second state. Matched by
+-- ROLE, because that look is three ramps -- the plate, its rim and the word each have their own, and
+-- pasting the fill ramp onto a label is how a grey button ends up with an unreadable word.
+--
+-- Colour only. The ramps are opaque at both ends and so is this button: a disabled plate you can read
+-- the podium through stops looking like a button at all (same reason the garage tabs grey, never fade).
+local authoredRamp: { [UIGradient]: ColorSequence } = {}
+local offRamps: { [string]: ColorSequence }? = nil
+
+local function roleOf(g: UIGradient): string
+	local p = g.Parent
+	if p and p:IsA("UIStroke") then
+		return "rim"
+	elseif p and p:IsA("TextLabel") then
+		return "label"
+	end
+	return "fill"
+end
+
+-- Read off the live garage widget rather than transcribed here, so retinting Equipped in Studio
+-- retints this button with it. Cached only once it finds something: a lookup that lands before the
+-- zone folders are hoisted would otherwise pin an empty answer for the session.
+local function offRampFor(role: string): ColorSequence?
+	if not offRamps then
+		local garage = UI.get("KartsGarage")
+		local equip = garage and garage:FindFirstChild("Equip", true)
+		local art: { [string]: ColorSequence } = {}
+		local found = false
+		for _, d in (if equip then equip:GetDescendants() else {}) do
+			if d:IsA("UIGradient") and d.Name == "Equipped" then
+				art[roleOf(d)] = d.Color
+				found = true
+			end
+		end
+		if not found then
+			return nil
+		end
+		offRamps = art
+	end
+	return (offRamps :: any)[role]
+end
+
+-- Only for a role the Equipped pair doesn't ship: pulled PART of the way to its own luminance so the
+-- art keeps its shape and a trace of its hue.
+local GREY_MIX = 0.6
+local GREY_DIM = 0.95
+
+local function greyOf(seq: ColorSequence): ColorSequence
+	local keys = table.create(#seq.Keypoints)
+	for i, k in seq.Keypoints do
+		local c = k.Value
+		local lum = 0.299 * c.R + 0.587 * c.G + 0.114 * c.B
+		local mixed = c:Lerp(Color3.new(lum, lum, lum), GREY_MIX)
+		keys[i] = ColorSequenceKeypoint.new(k.Time, Color3.new(mixed.R * GREY_DIM, mixed.G * GREY_DIM, mixed.B * GREY_DIM))
+	end
+	return ColorSequence.new(keys)
+end
+
+-- Interactable, not Visible: the slot stays where the eye already found it, and dropping the button
+-- would move Leave under the layout mid-screen. It also takes the hover with it, which is the point --
+-- a plate that still lifts under the cursor reads as pressable however grey it is.
+local function setDisabled(button: GuiButton, off: boolean)
+	button.Interactable = not off
+	for _, d in button:GetDescendants() do
+		if d:IsA("UIGradient") then
+			local authored = authoredRamp[d]
+			if not authored then
+				authored = d.Color
+				authoredRamp[d] = authored
+			end
+			d.Color = if off then (offRampFor(roleOf(d)) or greyOf(authored)) else authored
+		end
+	end
+end
+
 -- "Rematch 2/4" — how many of the people you just raced have accepted. ShadowText, so the twin behind
 -- the label carries the same count instead of the designer's placeholder ("Rematch 0/1", which is what
 -- the fallback variant has been showing in every mode).
@@ -274,11 +357,13 @@ local function refreshRematchLabel()
 	if not button then
 		return
 	end
+	local dead = not (tutorialEnd or rematchOffered())
 	local text = if tutorialEnd
 		then "Play Again"
-		elseif session.active and session.total > 0 then ("Rematch %d/%d"):format(session.count, session.total)
-		else "Rematch"
+		elseif dead then "Unavailable"
+		else ("Rematch %d/%d"):format(session.count, session.total)
 	ShadowText.set(button, text)
+	setDisabled(button, dead)
 end
 
 local OUTCOME_TEXT = {
@@ -388,7 +473,7 @@ local function onScoreboard(results: any)
 	-- A live server session. This used to be "did we ever see a MatchmakeStatus searching packet",
 	-- which the queue pads never send at all and which a player whose join instantly filled the queue
 	-- never receives — so it was nil for nearly everyone, and every mode got the fallback variant.
-	local canRematch = session.active and not spectatorBar
+	local canRematch = rematchOffered() and not spectatorBar
 	-- NEVER LEAVE THEM WITH NO WAY OFF. The preferred variant is the one that matches this match, but a
 	-- missing one used to mean the screen opened with an empty Actions frame: stats, no buttons, and
 	-- nothing to do but wait out RoundConfig.PostRaceTime. A first race is the worst case for it --
@@ -477,10 +562,8 @@ local function doRematch()
 		doFirstRaceExit(true)
 		return
 	end
-	if not session.active then
-		PlayMenuController.Open() -- nothing to play again (a bare /testwin, or the session already closed)
-		showLobby()
-		return
+	if not rematchOffered() then
+		return -- the button is greyed and reads Unavailable; nothing to vote in
 	end
 	session.mine = not session.mine
 	Network:FireServer("RematchVote", { want = session.mine })
@@ -571,7 +654,7 @@ function RematchBarController:Init()
 
 	player:WaitForChild("PlayerGui")
 	local playMenu = UI.wait("LobbyHUD", 10) -- the PlayMenu frames are merged into LobbyHUD now
-	playFrame = (playMenu and playMenu:FindFirstChild("Play", true)) :: Frame?
+	playFrame = (playMenu and playMenu:FindFirstChild("Play", true)) :: GuiObject?
 	if not playFrame then
 		warn("[RematchBar] LobbyHUD.Play missing")
 	end
@@ -591,7 +674,7 @@ function RematchBarController:Init()
 		-- designer's "Rematch 0/1" placeholder — that string is what made a dead button look like a
 		-- live vote stuck at zero.
 		if unavailableFrame then
-			ShadowText.set(unavailableFrame:FindFirstChild("Rematch"), "Rematch")
+			ShadowText.set(unavailableFrame:FindFirstChild("Rematch"), "Unavailable")
 		end
 	else
 		warn("[RematchBar] StarterGui.WinPanel.Actions missing")
@@ -605,7 +688,12 @@ end
 function RematchBarController:Start()
 	UI.onChanged(applyPlayButton)
 
-	local playBtn = pathTo(playFrame, "Main") :: GuiButton?
+	-- Both shapes, same as buttonIn() above: the current art authors Play AS the button, the older
+	-- one wrapped it in a frame whose `Main` child was the hit target.
+	local playBtn = (if playFrame and playFrame:IsA("GuiButton") then playFrame else pathTo(playFrame, "Main")) :: GuiButton?
+	if not playBtn then
+		warn("[RematchBar] LobbyHUD.Play has no button — the PLAY button will do nothing")
+	end
 	if playBtn then
 		UIAnim.bindButton(playBtn)
 		playBtn.Activated:Connect(function()

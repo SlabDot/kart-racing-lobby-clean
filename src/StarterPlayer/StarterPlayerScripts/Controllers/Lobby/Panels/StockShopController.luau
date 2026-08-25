@@ -94,6 +94,7 @@ local REFUSAL = NoticeConfig.Reason.Stock
 local panel: Frame?
 local scroll: ScrollingFrame?
 local timerLabel: TextLabel?
+local restockButton: GuiButton?
 
 -- Tier -> the authored card drawn for it (UnitRare..UnitMythic), lifted out of the ScrollingFrame at
 -- Init. The tier art is the DESIGN here rather than one card re-hued per rarity, which is why nothing
@@ -208,6 +209,28 @@ local function paintTimer()
 	end
 end
 
+-- The instant restock, sold for Robux. Shown only once the storefront prices its product: an unmade
+-- dashboard product is a button that would prompt nothing (docs/monetization.md). No price is drawn on
+-- it -- what it costs is what Roblox's own dialog says, which is the only figure that can't go stale.
+-- Hidden in gift mode with the clock, for the same reason: this restocks YOUR shelf, not theirs.
+local function paintRestock()
+	local button = restockButton
+	if not button then
+		return
+	end
+	local store = Monetization.storefront()
+	local priced = false
+	if type(store) == "table" and type(store.products) == "table" then
+		for _, row in store.products do
+			if row.product == StockShopConfig.RestockProduct then
+				priced = true
+				break
+			end
+		end
+	end
+	button.Visible = priced and shelf ~= nil and giftTo == nil
+end
+
 -- Whose wall this is. The header is the only thing on screen that says a press will spend YOUR Robux
 -- on someone ELSE, so it says it for as long as the errand lasts.
 local function applyGiftMode()
@@ -217,6 +240,7 @@ local function applyGiftMode()
 		(bagTabNode :: GuiObject).Visible = to ~= nil
 	end
 	paintTimer()
+	paintRestock()
 end
 
 -- nil hides the Robux half. What the storefront returns is what the prompt charges, so there is no
@@ -1017,6 +1041,21 @@ function StockShopController:Init()
 		warn("[StockShop] Header.Timer has no Countdown label; the reset clock is off")
 	end
 	paintTimer() -- the placeholder digits must not survive the first frame
+
+	-- Skip the wait: the clock beside it is the pressure, and this is the way out of it.
+	local restock = header and header:FindFirstChild("Restock")
+	if restock and restock:IsA("GuiButton") then
+		restockButton = restock :: GuiButton
+		;(restock :: GuiObject).Visible = false
+		UIAnim.bindButton(restock :: GuiButton)
+		;(restock :: GuiButton).Activated:Connect(function()
+			-- The press reacts here and the SHELF reacts when the receipt lands, which is what stops an
+			-- abandoned prompt from having already played the payoff.
+			UIAnim.punch(restock :: GuiObject, 1.06)
+			UiSound.play(UiSound.TICK, 0.5, 1.4)
+			Monetization:PromptProduct(StockShopConfig.RestockProduct)
+		end)
+	end
 
 	-- The close plate is drawn art with a full-bleed transparent hit area over it: binding the plate
 	-- itself would do nothing (an ImageLabel takes no Activated), so the button drives and the plate is

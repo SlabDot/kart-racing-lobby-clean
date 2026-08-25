@@ -164,6 +164,26 @@ local MatchmakingConfig = {
 	-- counts at all: nobody watches a countdown to a lobby of AI.
 	PadBotFillSeconds = 20,
 
+	-- PER-MODE overrides of that wait, by mode id. A 1v1 station has one empty seat to dress and a 5v5
+	-- has nine, so one number cannot be right for both: the small formats start fast, the big ones stay
+	-- open long enough for the rest of the lobby to walk over. Anything absent falls back to the number
+	-- above.
+	PadWaitSeconds = {
+		["1v1"] = 15,
+		["2v2"] = 30,
+		["3v3"] = 30,
+		["5v5"] = 45,
+	},
+
+	-- A pad station whose timer ran out and dressed the empty seats with AI reserves its own server
+	-- instead of racing on an arena here. A station that FILLED with humans is untouched — racing in
+	-- this server with the people stood next to you is the whole point of walking up to a pad.
+	--
+	-- Listed modes stay here either way: a bot-filled 1v1 is two karts, never worth a server of its own.
+	-- Falls back to an in-lobby arena on its own when MatchPlaceId is 0 or in Studio.
+	PadBotMatchesGoPrivate = true,
+	PadPrivateExemptModes = { "1v1" },
+
 	-- ONBOARDING. A player's first few trips through the Play menu skip the wait entirely: the match
 	-- forms the moment they press it, with AI racers in every other seat.
 	--
@@ -235,6 +255,29 @@ function MatchmakingConfig.tutorialSkipSet(kind: "Services" | "Controllers" | "S
 		set[name] = true
 	end
 	return set
+end
+
+-- The pad station's bot-fill wait for one mode, in seconds. 0 means the pads launch human-only.
+function MatchmakingConfig.PadWaitFor(modeId: string?): number
+	local base = MatchmakingConfig.PadBotFillSeconds
+	if base <= 0 then
+		return 0
+	end
+	local override = modeId and MatchmakingConfig.PadWaitSeconds[modeId]
+	return if override then override else base
+end
+
+-- Whether a pad match that needed AI to fill its seats stays in this server.
+function MatchmakingConfig.PadBotMatchRunsHere(modeId: string?): boolean
+	if not MatchmakingConfig.PadBotMatchesGoPrivate then
+		return true
+	end
+	for _, id in MatchmakingConfig.PadPrivateExemptModes do
+		if id == modeId then
+			return true
+		end
+	end
+	return false
 end
 
 -- The place a finished match server returns players to.

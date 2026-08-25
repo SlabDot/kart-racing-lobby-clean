@@ -40,6 +40,95 @@ local DEFAULT_KART_ID = "Kart5"
 local PROFILE_WAIT_TIMEOUT = 10
 local KART_BODY_TAG = "Kart"
 local KART_PROBE_TAG = "KartProbe"
+-- Opt-in (workspace attribute, default off). Build the kart from its CONTRACT parts instead of
+-- cloning the whole template, welding the bodywork, measuring it and then deleting all of it a few
+-- lines later. Falls back to the full clone per template whenever it cannot reproduce one faithfully.
+local LEAN_SPAWN_ATTR = "Kart_LeanSpawn"
+local THIN_KARTS_ATTR = "Kart_ThinKarts"
+
+type Measure = { stats: any, bbRel: CFrame, bbSize: Vector3 }
+
+-- Keyed by kart AND template: the same model serves as a skin for more than one kart, and the stats
+-- resolve per kart.
+local measured: { [string]: Measure } = {}
+local leanWarned = false
+
+-- Everything the probe and the stats are built from is a property of the TEMPLATE -- identical for
+-- every kart ever built from it -- so it is measured once, in place, with nothing cloned and nothing
+-- thrown away. The box is stored relative to Body because that is the only frame that survives the
+-- kart being moved to its spawn.
+local function measureTemplate(template: Model, kartId: string): Measure
+	local key = `{kartId}/{template.Name}`
+	local hit = measured[key]
+	if hit then
+		return hit
+	end
+	local body = template:FindFirstChild("Body") :: BasePart?
+	local bbCFrame, bbSize = template:GetBoundingBox()
+	local m: Measure = {
+		stats = KartConfigs.resolveForModel(kartId, template),
+		bbRel = if body then body.CFrame:Inverse() * bbCFrame else CFrame.identity,
+		bbSize = bbSize,
+	}
+	measured[key] = m
+	return m
+end
+
+local function leanEnabled(): boolean
+	if workspace:GetAttribute(LEAN_SPAWN_ATTR) ~= true then
+		return false
+	end
+	-- The strip pass is what stamps ThinKart, and ThinKart is what tells a client to graft the
+	-- bodywork back. Lean without it ships a kart no client is ever told to draw.
+	if workspace:GetAttribute(THIN_KARTS_ATTR) == false then
+		if not leanWarned then
+			leanWarned = true
+			warn(`[Lifecycle] {LEAN_SPAWN_ATTR} ignored — it needs {THIN_KARTS_ATTR} on, or the kart ships with no bodywork and nothing tells a client to build it`)
+		end
+		return false
+	end
+	return true
+end
+
+-- The contract, cloned straight off the template: Body, the driver Seat, and nothing else. nil when
+-- the template cannot be reproduced this way -- the caller then takes the full clone, so a kart is
+-- never mis-built, only built the slower way.
+local function leanClone(template: Model): Model?
+	local tBody = template:FindFirstChild("Body") :: BasePart?
+	if not tBody then
+		return nil
+	end
+	-- The full path pivots on the template's own PrimaryPart, assigning Body only when there is none.
+	-- A template pivoting on anything else cannot be placed from Body alone.
+	if template.PrimaryPart and template.PrimaryPart ~= tBody then
+		return nil
+	end
+	local model = Instance.new("Model")
+	model.Name = template.Name
+	-- Clone() carries these and things downstream read them (DriverAnims picks the driver's rig).
+	for name, value in template:GetAttributes() do
+		model:SetAttribute(name, value)
+	end
+	for _, tag in template:GetTags() do
+		CollectionService:AddTag(model, tag)
+	end
+	local body = tBody:Clone()
+	body.Parent = model
+	model.PrimaryPart = body
+	local tSeat = template:FindFirstChildOfClass("Seat")
+	if tSeat then
+		local seat = tSeat:Clone()
+		seat.Parent = model
+		-- The full path's weld pass gives the Seat this; it is what survives the strip and what
+		-- DriverMount rides on.
+		local weld = Instance.new("WeldConstraint")
+		weld.Name = "_kartBodyWeld"
+		weld.Part0 = body
+		weld.Part1 = seat
+		weld.Parent = seat
+	end
+	return model
+end
 
 local Lifecycle = {}
 
@@ -101,7 +190,9 @@ function Lifecycle.new(ctx: Context)
 			return nil
 		end
 
-		local kartModel = template:Clone()
+		local leanModel = if leanEnabled() then leanClone(template :: Model) else nil
+		local lean = leanModel ~= nil
+		local kartModel = leanModel or template:Clone()
 		kartModel:SetAttribute("KartId", kartId)
 		kartModel:SetAttribute("Coins", 0)
 		-- Per-player streaming (no global bandwidth cost): a match's karts replicate only to players
@@ -175,14 +266,27 @@ function Lifecycle.new(ctx: Context)
 			w.Part1 = descendant
 			w.Parent = descendant
 		end
-		local stats = KartConfigs.resolveForModel(kartId, kartModel)
+		-- A lean kart has no bodywork left to measure, so both the stats and the box come off the
+		-- TEMPLATE instead, measured once and cached. Copied because the instance keeps `stats` and the
+		-- cache must not become shared mutable state.
+		local measure = if lean then measureTemplate(template :: Model, kartId) else nil
+		local stats = if measure then table.clone(measure.stats) else KartConfigs.resolveForModel(kartId, kartModel)
+		-- Measured with the bodywork still standing -- on the template when lean, on the clone before
+		-- the strip otherwise. Either way it is the only honest Body-centre-to-wheel drop anything
+		-- downstream can still read (PodiumShowcase).
+		kartModel:SetAttribute("RestingYOffset", stats.RestingYOffset)
 		local state = Tick.initialState(body.CFrame, 0)
 
 		-- Wall-detection probe: yaw-oriented box matching the kart's OBB footprint,
 		-- so collision response depends on which face hits the wall. Y band runs
 		-- from body bottom to OBB top: walls register while the bottom seam stays
 		-- above the floor so ramps/floor seams slip under.
-		local bbCFrame, bbSize = kartModel:GetBoundingBox()
+		local bbCFrame, bbSize
+		if measure then
+			bbCFrame, bbSize = body.CFrame * measure.bbRel, measure.bbSize
+		else
+			bbCFrame, bbSize = kartModel:GetBoundingBox()
+		end
 		local bodyBottomY = body.Position.Y - body.Size.Y / 2
 		local obbTopY = bbCFrame.Position.Y + bbSize.Y / 2
 		-- Wallcast caps the step-climb band at the probe's own height, so a model as flat as
