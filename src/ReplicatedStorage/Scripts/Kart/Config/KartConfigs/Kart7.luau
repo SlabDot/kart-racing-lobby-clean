@@ -20,4 +20,9 @@ cfg.Image = "rbxassetid://91519884357856"
 -- as an Epic (commoner, larger batches) — use KartStockConfig.WeightOverrides if that needs tuning
 -- rather than re-tiering it, which would also recolour its garage card.
 cfg.Rarity = "Epic"
+
+-- Enclosed cab: the cockpit lens sits behind the Truck's own windscreen, so the reactive FOV
+-- stack widened the cabin in and out of frame instead of selling speed. Pinned.
+cfg.FirstPersonFov = 74
+
 return cfg

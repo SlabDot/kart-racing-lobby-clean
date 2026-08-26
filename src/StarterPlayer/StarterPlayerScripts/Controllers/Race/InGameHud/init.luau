@@ -144,8 +144,8 @@ end
 -- which already makes their footprint a constant fraction of the screen. Fitting on top of that is the
 -- double-scale this file excludes the control clusters for (docs/responsive-ui.md), and it lands hardest
 -- on phones: the fit bottoms out at its 0.65 clamp there, so the lap/timer block and the leaderboard
--- rendered a third smaller on the device with the least room to read them. UI.init's autoGroup still
--- binds them to the "hud" slider — the multiplier without the fit, which is all they need.
+-- rendered a third smaller on the device with the least room to read them. The aspect constraints are
+-- all they need; nothing binds them.
 
 -- StarterGui is always populated at load, so this presence check is race-free (same guard the retired
 -- MobileHud / RaceHUDController / MatchHudController use to stand down).
@@ -184,13 +184,15 @@ local enabled = false
 -- Visibility is owned by applyVisibility (kart held + non-touch + the Control Hints setting).
 --
 -- `pad` rows are the CONSOLE-only extras. A keyboard player can see their hands and knows where WASD
--- and V are; a pad player has every control under a thumb they can't look at, so the pedals and the
+-- and the action keys are; a pad player has every control under a thumb they can't look at, so the pedals and the
 -- stick clicks are worth naming too. The legend grows upward to fit them (see rowMetrics).
+-- `kbd` is the mirror: an action with no pad bind at all, whose chip would otherwise read as unbound.
 local KEYBIND_ROWS = {
 	{ row = "Drift", action = "drift", title = "Drift" },
 	{ row = "Brake", action = "slow", title = "Brake" },
 	{ row = "Accelerate", action = "throttle", title = "Accelerate", pad = true },
 	{ row = "LookBehind", action = "lookBehind", title = "Look Behind" },
+	{ row = "FirstPerson", action = "cameraView", title = "First Person", kbd = true },
 }
 
 -- The legend is authored for three rows: each is ROW_H of the frame's height with ROW_PAD between, and
@@ -275,12 +277,16 @@ local function bindConsoleHints(find: (string) -> Instance?)
 		return HINT_ROW_H / factor
 	end
 
+	local function rowShown(r: any, pad: boolean): boolean
+		return (r.pad ~= true or pad) and (r.kbd ~= true or not pad)
+	end
+
 	local function refresh()
 		local device = hintDevice()
 		local pad = device == "gamepad"
 		local count = 0
 		for _, r in KEYBIND_ROWS do
-			if r.pad ~= true or pad then
+			if rowShown(r, pad) then
 				count += 1
 			end
 		end
@@ -288,7 +294,7 @@ local function bindConsoleHints(find: (string) -> Instance?)
 		local order = 0
 		for _, r in KEYBIND_ROWS do
 			local row = frame:FindFirstChild(r.row)
-			local on = r.pad ~= true or pad
+			local on = rowShown(r, pad)
 			if row and row:IsA("GuiObject") then
 				row.Visible = on
 				if on then

@@ -27,7 +27,6 @@ local Controllers = script:FindFirstAncestor("Controllers")
 local SharedUI = Controllers:WaitForChild("Shared")
 local UI = require(SharedUI:WaitForChild("UI"))
 local UIAnim = require(SharedUI:WaitForChild("UIAnim"))
-local HudScale = require(SharedUI:WaitForChild("HudScale"))
 local MenuManager = require(SharedUI:WaitForChild("MenuManager"))
 local Icon = require(ReplicatedStorage.Scripts.Utilities.ClientModuleUtils._Icon) -- TopbarPlus v3
 local Keybinds = require(SharedUI:WaitForChild("Keybinds"))
@@ -66,7 +65,6 @@ local FPS_ORDER = 100
 -- shorter viewport; hardware check (isTouchDevice), because the readout must not resize on a keypress.
 local FPS_TEXT_SIZE = if InputMode.isTouchDevice() then 11 else 14
 local FPS_COLOR = Color3.new(1, 1, 1)
--- (The HUD/menu size sliders that used to consume a 0.5..1.5 range are disabled — see applyAll.)
 -- Half, so the slider has room to go UP as well as down. Read in TWO places (the row below and
 -- applyAll's fallback); a mismatch shows up as the panel disagreeing with what you hear.
 local SFX_DEFAULT = 0.5
@@ -179,13 +177,13 @@ local TABS = {
 	} },
 	{ name = "Interface", rows = {
 		{ kind = "header", inst = "Header" },
-		-- OFF until the size settings are designed properly. Left in the table rather than deleted so
-		-- the authored rows are actively HIDDEN (a row this file never mentions is one nobody switches
-		-- off — it just sits in the panel, wired to nothing) and so turning them back on is one word.
+		-- The size sliders are GONE: HudScale no longer has a user multiplier at all, only the viewport
+		-- fit. Listed so the authored rows stay actively HIDDEN (a row this file never mentions just
+		-- sits in the panel, wired to nothing); delete these once the two frames leave the panel art.
 		{ kind = "slider", inst = "HudScaleHud", pref = "HudScaleHud", default = 0.5, disabled = true },
 		{ kind = "slider", inst = "HudScaleMenu", pref = "HudScaleMenu", default = 0.5, disabled = true },
 		{ kind = "toggle", inst = "ControlHints", pref = "ControlHints", default = true },
-		-- OFF, same deal as the size sliders above: hidden AND pinned in applyAll.
+		-- OFF: hidden here AND pinned in applyAll, so a value saved before it was switched off is inert.
 		{ kind = "toggle", inst = "ReducedMotion", pref = "ReducedMotion", default = false, disabled = true },
 		{ kind = "toggle", inst = "StockNotifications", pref = "StockNotifications", default = true },
 		-- Off = 1v1 challenges are refused before the popup is ever built. Nothing local reads it:
@@ -485,13 +483,6 @@ local function applyAll()
 	-- Camera FOV (Setting_Fov), the lobby day/night choice (Setting_LobbyTime) and shake strength
 	-- (Setting_CameraShake) are owned by CameraFov, LightingController and CameraShake, which watch
 	-- their attribute themselves; nothing to apply here.
-	-- SIZE SLIDERS ARE OFF (their rows carry `disabled` in TABS): both groups sit at the authored size.
-	-- PINNED, not merely unapplied — anyone who moved a slider before it was switched off still carries
-	-- the saved value, and leaving it unread would strand them at a scale with no row left to undo it.
-	-- To restore: drop `disabled` from the two rows and map the 0..1 slider back onto 0.5..1.5, where
-	-- the midpoint is authored size.
-	HudScale.setGroupScale("hud", 1)
-	HudScale.setGroupScale("menu", 1)
 	-- REDUCED MOTION IS OFF (its row carries `disabled` too), and pinned for the same reason: anyone who
 	-- switched it on before it was hidden would otherwise be stuck with a still UI and no row to undo it.
 	-- CLEARED as well as pinned -- CameraShake, RaceBanner, PlayMenu and AbilityCameraFX read
@@ -1447,7 +1438,8 @@ function SettingsController:Init()
 			end
 		end,
 	})
-	HudScale.attach(root)
+	-- No HudScale: the panel sizes itself off its authored constraints, and a UIScale on top of that
+	-- double-scales it (see docs/responsive-ui.md).
 
 	-- Widget prototypes live in SettingsPanel.Templates -- authored, never rendered. Only two things
 	-- still need a prototype: the switch's two endpoints (a push-only knob can't derive its own off

@@ -35,6 +35,7 @@ local SKIN_GEOMETRY_BY_MODEL: { [string]: {
 	heightBonus: number?,
 	yTau: number?,
 	landDip: number?,
+	fpFov: number?,
 } } = {}
 for _, list in KartSkinConfig.Skins do
 	for _, s in list do
@@ -43,6 +44,7 @@ for _, list in KartSkinConfig.Skins do
 		end
 		if s.CameraHalfHeight or s.HitboxHeight or s.WheelSpinScale or s.CameraLookDown
 			or s.CameraDistBonus or s.CameraHeightBonus or s.CameraYTauScale or s.CameraLandDipScale
+			or s.FirstPersonFov
 		then
 			SKIN_GEOMETRY_BY_MODEL[s.Model] = {
 				camera = s.CameraHalfHeight,
@@ -53,6 +55,7 @@ for _, list in KartSkinConfig.Skins do
 				heightBonus = s.CameraHeightBonus,
 				yTau = s.CameraYTauScale,
 				landDip = s.CameraLandDipScale,
+				fpFov = s.FirstPersonFov,
 			}
 		end
 		if s.Play then
@@ -185,6 +188,10 @@ export type PerKart = {
 	CameraDistBonus: number?,
 	CameraHeightBonus: number?,
 	CameraYTauScale: number?,
+	-- Cockpit lens FOV, PINNED to this value in first person. An enclosed kart (the Truck) frames
+	-- the world through its own windscreen, and the speed/boost swing that sells pace from the
+	-- chase rig only pumps the cabin in and out of frame. nil = the normal reactive stack.
+	FirstPersonFov: number?,
 
 	AirYawRateMultiplier: number,
 	RampLaunchVelocityScale: number,
@@ -230,6 +237,8 @@ export type Extents = {
 	CameraHeightBonus: number,
 	CameraYTauScale: number,
 	CameraLandDipScale: number,
+	-- Pinned cockpit FOV, or nil for the reactive stack. See PerKart.FirstPersonFov.
+	FirstPersonFov: number?,
 	KartCenter: Vector3,
 	-- Body-center height above the ground, derived so the model's lowest point (wheels)
 	-- rests on the road. Scaled by sizeScale at runtime (GiantMode/MiniMode).
@@ -410,6 +419,7 @@ function KartConfigs.resolveForModel(kartId: string, model: Model): Stats
 	out.CameraHeightBonus = dial(geom and geom.heightBonus, pk.CameraHeightBonus, 0)
 	out.CameraYTauScale = dial(geom and geom.yTau, pk.CameraYTauScale, 1)
 	out.CameraLandDipScale = dial(geom and geom.landDip, pk.CameraLandDipScale, 1)
+	out.FirstPersonFov = dial(geom and geom.fpFov, pk.FirstPersonFov, nil)
 	out.KartCenter = centerLocal
 	-- From the Body part alone, so a tall decoration doesn't inflate it.
 	out.ChassisHalfHeight = primary.Size.Y / 2

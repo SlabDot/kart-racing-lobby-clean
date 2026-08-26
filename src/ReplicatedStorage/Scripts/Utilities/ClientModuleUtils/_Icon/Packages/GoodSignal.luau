@@ -34,9 +34,14 @@ local freeRunnerThread = nil
 local function acquireRunnerThreadAndCallEventHandler(fn, ...)
 	local acquiredRunnerThread = freeRunnerThread
 	freeRunnerThread = nil
-	fn(...)
+	-- pcall, because an unprotected error abandons this thread mid-stack; the next fire makes a new one
+	-- and the dead one pins the listener closure and its captured arguments forever.
+	local ok, err = pcall(fn, ...)
 	-- The handler finished running, this runner thread is free again.
 	freeRunnerThread = acquiredRunnerThread
+	if not ok then
+		task.spawn(error, err)
+	end
 end
 
 -- Coroutine runner that we create coroutines of. The coroutine can be 

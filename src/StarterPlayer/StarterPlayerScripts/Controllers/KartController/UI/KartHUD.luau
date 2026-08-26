@@ -297,7 +297,7 @@ function KartHUD.attach(state: any, stats: any): Handle
 	local speedScale = ensureScale(speedLabel)
 	local barScale = ensureScale(if barNode then barNode.Parent :: GuiObject? else nil)
 	-- The AUTHORED scale is the base everything multiplies, not 1. These nodes may already carry a
-	-- UIScale from the HUD size slider, and writing an absolute value would quietly undo it.
+	-- UIScale from the designer, and writing an absolute value would quietly undo it.
 	local speedBase = if speedScale then speedScale.Scale else 1
 	local barBase = if barScale then barScale.Scale else 1
 
@@ -508,12 +508,9 @@ function KartHUD.attach(state: any, stats: any): Handle
 	if unitLabel then
 		unitLabel.Text = UNIT_TEXT
 	end
-	-- No HudScale.attach here: UI.autoScale already binds this frame to the "hud" group (it descends
-	-- the full-bleed KartHUD wrapper), and attach() would claim that binding away for the FIXED path --
-	-- size-only, never moves. The readout sits at y 0.764, a long way off the bottom edge, so staying
-	-- put while the ability bar below travels is what left it stranded mid-screen when the HUD was
-	-- shrunk and buried under the Q/E/R badges when it was grown. Auto-bound it travels by its anchor
-	-- (0.5, 1) instead, keeping its distance to the bottom -- and to the ability bar -- proportional.
+	-- No HudScale.attach here: the readout hangs off a Width-dominant wrapper (docs/responsive-ui.md),
+	-- so its footprint and its gap to the ability bar are already a constant fraction of the screen. A
+	-- viewport fit on top is the double-scale this file excludes the control clusters for.
 
 	local bound = true
 	gui.Visible = false -- until refresh() decides otherwise, on the frame after this

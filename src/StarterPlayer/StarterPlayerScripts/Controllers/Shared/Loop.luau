@@ -20,6 +20,11 @@ function Loop.every(interval: number, fn: () -> (), opts: { active: (() -> boole
 	local active = if opts then opts.active else nil
 	local idle = (if opts then opts.idle else nil) or 1
 	local alive = true
+	-- Caller's module name, read here because the spawned thread below has no caller stack. Only the
+	-- last component: the profiler truncates a label at 63 chars and the full path is 46 chars of
+	-- `Players.<name>.PlayerScripts.Controllers.` before the part that identifies the loop.
+	local source = debug.info(2, "s")
+	local label = `Loop {string.match(source, "[^.]+$") or source}`
 
 	task.spawn(function()
 		while alive do
@@ -27,11 +32,13 @@ function Loop.every(interval: number, fn: () -> (), opts: { active: (() -> boole
 				task.wait(idle)
 				continue
 			end
+			debug.profilebegin(label)
 			-- xpcall, not pcall: `fn` returns nothing, and `local ok, err = pcall(fn)` is a type error
 			-- because the checker sees one return value where two are asked for.
 			xpcall(fn, function(err)
 				warn(`[Loop] tick errored, loop continues: {err}`)
 			end)
+			debug.profileend()
 			task.wait(interval)
 		end
 	end)

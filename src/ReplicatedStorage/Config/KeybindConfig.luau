@@ -38,12 +38,12 @@ KeybindConfig.Devices = {
 KeybindConfig.FixedDevices = { touch = true } :: { [string]: boolean }
 
 -- Slot N's default key. Deliberately avoids drive (WASD/arrows), drift (Shift), brake (Space),
--- unstuck (V), look-behind (Ctrl), the charged modifier (LeftAlt), the menu close key (X) and every
--- debug key (P/J/H/K/O/F2/F7/1/2) -- V and H used to be here and double-fired with unstuck and the
--- hitbox viz.
+-- unstuck (C), the view toggle (V), look-behind (Ctrl), the charged modifier (LeftAlt), the menu close
+-- key (X) and every debug key (P/J/H/K/O/F2/F7/1/2) -- V and H used to be here and double-fired with
+-- unstuck and the hitbox viz. Slot 5 gave C back to unstuck and took I, the one letter nothing claims.
 local ABILITY_KEYS = {
 	Enum.KeyCode.Q, Enum.KeyCode.E, Enum.KeyCode.R, Enum.KeyCode.F,
-	Enum.KeyCode.C, Enum.KeyCode.Z, Enum.KeyCode.G, Enum.KeyCode.B,
+	Enum.KeyCode.I, Enum.KeyCode.Z, Enum.KeyCode.G, Enum.KeyCode.B,
 	Enum.KeyCode.T, Enum.KeyCode.Y, Enum.KeyCode.N,
 }
 
@@ -95,12 +95,19 @@ local Actions: { Action } = {
 	-- for mid-corner (which is why lookBehind sits on R3, not L3) — but unstuck is pressed when you are
 	-- already stopped and stuck, so the one thing it never collides with is steering.
 	{ id = "unstuck", title = "Unstuck", group = "movement", touch = true,
-		keyboard = { Enum.KeyCode.V }, gamepad = { Enum.KeyCode.ButtonL3 } },
+		keyboard = { Enum.KeyCode.C }, gamepad = { Enum.KeyCode.ButtonL3 } },
 	-- No touch flag on slow/lookBehind: MobileHud only authors steer/gas/brake/drift/unstuck.
 	-- R3, not L3: the LEFT stick is the steering stick now, and a peek you have to press it to get is
 	-- one you trigger by accident mid-corner and can't reach on purpose. Nothing else uses the right one.
 	{ id = "lookBehind", title = "Look Behind", group = "movement",
 		keyboard = { Enum.KeyCode.LeftControl, Enum.KeyCode.RightControl }, gamepad = { Enum.KeyCode.ButtonR3 } },
+	-- Flips Settings > Camera > View (KartCamera.toggleView), so the key and the dropdown are the same
+	-- saved preference rather than two views of it. V, which unstuck gave up for C: the view you drive in
+	-- gets reached for mid-race, unstuck does not. MMB is the mouse half, the only button on it nothing
+	-- else claims. No pad bind -- the D-pad belongs to the panel shortcuts and the face cluster to the
+	-- abilities.
+	{ id = "cameraView", title = "First Person", group = "movement",
+		keyboard = { Enum.KeyCode.V }, mouse = { Enum.UserInputType.MouseButton3 } },
 }
 
 for slot = 1, AbilitySlotConfig.MAX_SLOTS do

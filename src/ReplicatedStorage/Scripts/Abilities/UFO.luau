@@ -44,7 +44,7 @@ local CONFIG = {
 
 	Lift = 12, -- studs the beam hauls a victim up. Kept low on purpose; the "clips into the ground on the
 	-- way down" was the release free-falling them, now fixed by an eased settle in Effects.Levitate.
-	LevitateDuration = 5.0,
+	LevitateDuration = 3.0,
 
 	-- The saucer ARRIVES over the caster and then hunts: it flies to its mark at Speed and the abduction
 	-- only starts once it is overhead. Server and client derive the delay from this same table and the
@@ -115,7 +115,7 @@ local CONFIG = {
 		Lift = 13,
 		-- Drives BOTH the abduction and how long the hull keeps station before it starts its exit
 		-- (runMothership departs at EntryTime + this), so raising it makes the ship linger too.
-		LevitateDuration = 10.0,
+		LevitateDuration = 3.0,
 		EntryHeight = 240, -- drops in from way up
 		EntryTime = 0.95,
 		HoverHeight = 55, -- looms this high over its FIXED world anchor (locked — it does NOT follow you)

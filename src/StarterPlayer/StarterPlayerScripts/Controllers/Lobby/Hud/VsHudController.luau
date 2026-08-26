@@ -11,8 +11,7 @@
 	into its countdown, however short-handed it is. Leaving is walking off the pad.
 	The card sizes ITSELF (applySize): every authored width inside it resolves off the card's height, so
 	a 5v5 or a 2v2v2 station is a wider card rather than tiles spilling out of the art. That size takes
-	the CARD_SCALE knob, a touch-device boost and the menu scale slider — the card owns its own size, so
-	it drops UI.autoScale's binding rather than take the slider twice. ]]
+	the CARD_SCALE knob and a touch-device boost. ]]
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -23,7 +22,6 @@ local Import = require(Shared:WaitForChild("Import"))
 local UI = require(Shared:WaitForChild("UI"))
 local MatchLayer = require(game:GetService("ReplicatedStorage"):WaitForChild("Scripts"):WaitForChild("MatchLayer"))
 local UIAnim = require(Shared:WaitForChild("UIAnim"))
-local HudScale = require(Shared:WaitForChild("HudScale"))
 local InputMode = require(Shared:WaitForChild("InputMode"))
 local UiSound = require(Shared:WaitForChild("UiSound"))
 local Notice = require(Shared:WaitForChild("Notice"))
@@ -63,7 +61,6 @@ local TOUCH_SCALE = 1.5
 local function touchLayout(): boolean
 	return InputMode.isTouch() or InputMode.isTouchDevice()
 end
-local SCALE_GROUP = "menu" -- lobby chrome, so it follows the menu slider rather than the HUD one
 local MAX_VIEW_W, MAX_VIEW_H = 0.92, 0.36
 
 local CUE_JOIN, CUE_JOIN_VOL, CUE_JOIN_PITCH = "Hop", 0.4, 1.1
@@ -134,9 +131,8 @@ local function applySize(tiles: number, seps: number)
 	local want = math.max(view.Y * DESIGN_H, view.X * DESIGN_W)
 		* CARD_SCALE
 		* (if touchLayout() then TOUCH_SCALE else 1)
-		* HudScale.groupScale(SCALE_GROUP)
-	-- The caps stay outside the multipliers: a wide station or a slider at 2x may not run the card off
-	-- the screen, and it may not eat the lobby behind it.
+	-- The caps stay outside the multipliers: a wide station may not run the card off the screen, and it
+	-- may not eat the lobby behind it.
 	local h = math.min(want, view.X * MAX_VIEW_W / ratio, view.Y * MAX_VIEW_H)
 	card.Size = UDim2.fromOffset(math.round(ratio * h), math.round(h))
 	if aspect then
@@ -516,9 +512,6 @@ function VsHudController:Init()
 	topFrame = top :: Frame
 	aspect = card:FindFirstChildOfClass("UIAspectRatioConstraint")
 	card.Visible = false
-	-- The card sizes ITSELF and folds the slider into that size, so UI.autoScale's binding on it would
-	-- apply the same multiplier a second time (and re-home a frame riseIn is moving).
-	HudScale.releaseAutoAncestors(card)
 
 	local mine = topFrame:FindFirstChild("YourTeamHolder")
 	local other = topFrame:FindFirstChild("OtherTeamHolder")
@@ -619,9 +612,6 @@ function VsHudController:Start()
 			resize()
 		end
 	end)
-	-- Unconditional, unlike the viewport: a slider moved while the card is down has to be in the size it
-	-- comes back up at, and the next show() does not re-measure on its own.
-	HudScale.onGroupChanged(resize)
 	InputMode.changed(resize)
 
 	-- QueueSnapshot is created lazily by LobbyQueueService, which only runs on the hub. On a reserved

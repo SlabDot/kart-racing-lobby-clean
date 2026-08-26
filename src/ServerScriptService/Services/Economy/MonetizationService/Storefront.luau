@@ -69,6 +69,7 @@ local function buildPayload(): any
 		catalog = {} :: { [string]: { [string]: number } },
 		products = {} :: { any },
 		passes = {} :: { any },
+		probe = nil :: number?,
 	}
 	for _, kind in Catalog.ORDER do
 		out.catalog[kind] = {}
@@ -87,6 +88,7 @@ local function buildPayload(): any
 	end
 
 	for _, row in ShopConfig.Products do
+		local productId = if row.id then row.id else products.GetIdByName(row.product)
 		local price = if row.hidden
 			then nil
 			elseif row.id then products.GetPriceById(row.id)
@@ -95,6 +97,13 @@ local function buildPayload(): any
 			local card = cardOf(row, price)
 			card.product = row.product
 			table.insert(out.products, card)
+		end
+		-- Any real product id will do: the client asks MarketplaceService what IT would be charged for
+		-- this one and reads the subscriber discount off the answer (see MonetizationController). A
+		-- discount is per-account, so the server cannot know it -- every number here is the same for
+		-- everyone in the region.
+		if not out.probe and typeof(productId) == "number" then
+			out.probe = productId
 		end
 	end
 
@@ -156,6 +165,7 @@ local function payloadFor(player: Player): any
 		catalog = {} :: { [string]: { [string]: number } },
 		products = scaleCards(base.products, level),
 		passes = scaleCards(base.passes, level),
+		probe = base.probe,
 	}
 	for kind, byId in base.catalog do
 		local scaled = {}

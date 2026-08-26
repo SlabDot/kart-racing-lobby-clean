@@ -135,6 +135,10 @@ local function updateOwnership()
 
 		local current = owner[prop.part]
 		if current and current.Parent ~= Players then
+			-- Clear the TABLE, not just this local: with no kart in range newOwner stays nil, the
+			-- newOwner ~= current test below is false, and setOwner never runs -- so the departed
+			-- player stayed in `owner` (and in the PhysicsGuard closure reading it) for good.
+			setOwner(prop, nil)
 			current = nil
 		end
 

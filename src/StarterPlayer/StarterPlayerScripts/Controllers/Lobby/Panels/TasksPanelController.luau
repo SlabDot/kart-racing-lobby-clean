@@ -26,7 +26,6 @@ local Controllers = script:FindFirstAncestor("Controllers")
 local SharedUI = Controllers:WaitForChild("Shared")
 local UIAnim = require(SharedUI:WaitForChild("UIAnim"))
 local Loop = require(SharedUI:WaitForChild("Loop"))
-local HudScale = require(SharedUI:WaitForChild("HudScale"))
 local MenuManager = require(SharedUI:WaitForChild("MenuManager"))
 local UI = require(SharedUI:WaitForChild("UI"))
 local ShadowText = require(SharedUI:WaitForChild("ShadowText"))
@@ -471,7 +470,8 @@ function TasksPanelController:Init()
 	end
 	main = found :: Frame
 	main.Visible = false
-	HudScale.attach(main)
+	-- No HudScale: the panel sizes itself off its authored constraints, and a UIScale on top of that
+	-- double-scales it (see docs/responsive-ui.md).
 
 	local scroll = main:FindFirstChild("Main")
 	if not (scroll and scroll:IsA("ScrollingFrame")) then

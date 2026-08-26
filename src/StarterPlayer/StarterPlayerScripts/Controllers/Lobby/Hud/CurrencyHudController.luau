@@ -167,9 +167,16 @@ local function bindPill(target: Frame?)
 	if not amount then
 		warn(`[CurrencyHud] {target:GetFullName()} has no Amount label — the balance will not draw on it`)
 	end
-	-- The authored + is an ImageLabel with the click target parented inside it.
+	-- Both authored shapes: the lobby pill draws + AS the button, the garage's wraps an ImageLabel
+	-- around a transparent TextButton. Asking only for a child button is how the lobby + went dead the
+	-- moment its art was redrawn -- and a dead + is invisible from the outside, hence the warning.
 	local plus = target:FindFirstChild("Plus") :: GuiObject?
-	local plusButton = (plus and plus:FindFirstChildWhichIsA("GuiButton")) :: GuiButton?
+	local plusButton = if plus and plus:IsA("GuiButton")
+		then plus :: GuiButton
+		else (plus and plus:FindFirstChildWhichIsA("GuiButton")) :: GuiButton?
+	if plus and not plusButton then
+		warn(`[CurrencyHud] {plus:GetFullName()} is not a button and holds none — the + does nothing`)
+	end
 	if plus and plusButton and not plusWired[plusButton] then
 		plusWired[plusButton] = true
 		UIAnim.bindButton(plusButton, { target = plus })

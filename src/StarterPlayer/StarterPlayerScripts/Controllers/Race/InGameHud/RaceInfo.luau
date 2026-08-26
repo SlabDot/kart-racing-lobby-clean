@@ -790,12 +790,9 @@ function RaceInfo.mount(context: any)
 	local mini = ctx.find("MiniLeaderboard")
 	if mini and mini:IsA("GuiObject") then
 		-- Both boards live under this frame, so one binding covers the FFA podium and the team rows.
-		-- Released first because UI.autoScale already has this frame in the "hud" cluster, which would
-		-- otherwise keep writing its scale underneath us.
-		HudScale.releaseAutoAncestors(mini)
 		-- min == max, so this is a FLAT multiplier, never the viewport fit the section comment in
 		-- init.luau rules out: the authored size is the size on every device, and this only adds the
-		-- touch layout's boost and the "hud" slider.
+		-- touch layout's boost.
 		HudScale.attach(mini, { min = BOARD_SCALE, max = BOARD_SCALE, group = "hud", touch = BOARD_TOUCH })
 	end
 	ffaRoot = mini and mini:FindFirstChild("FFA") :: GuiObject?

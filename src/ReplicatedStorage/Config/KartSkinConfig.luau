@@ -67,6 +67,9 @@ export type KartSkin = {
 	-- Multiplies the touchdown dip. It is a fixed drop per landing, which reads as weight on a kart
 	-- that lands occasionally and as a twitch on something that hops every few seconds. 1 = shared.
 	CameraLandDipScale: number?,
+	-- Cockpit lens FOV, PINNED in first person. See KartConfigs.PerKart.FirstPersonFov -- an
+	-- enclosed skin (a van body over an open kart) wants it where its base kart does not.
+	FirstPersonFov: number?,
 	-- Per-skin DRIVING overrides, merged over the base kart's stats by KartConfigs.resolveForModel.
 	-- Deliberately rare: a skin is normally cosmetic (docs/skins.md says so), and every entry here is
 	-- a skin that plays differently from the kart it sits on — which the garage card does not

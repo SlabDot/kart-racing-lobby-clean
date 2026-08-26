@@ -12,6 +12,8 @@
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local GuiService = game:GetService("GuiService")
+local Workspace = game:GetService("Workspace")
 
 local Shared = ReplicatedStorage.Scripts
 local Config = ReplicatedStorage.Config
@@ -28,6 +30,7 @@ local PadHint = require(SharedFolder:WaitForChild("PadHint"))
 local Notice = require(SharedFolder:WaitForChild("Notice"))
 local UiSound = require(SharedFolder:WaitForChild("UiSound"))
 local Transitions = require(SharedFolder:WaitForChild("Transitions"))
+local HudScale = require(SharedFolder:WaitForChild("HudScale"))
 local PartyController = require(script.Parent:WaitForChild("PartyController"))
 
 local PlayMenuController = {}
@@ -69,6 +72,31 @@ local bannerCancel: GuiButton?
 local searchActive = false
 local searchStart = 0
 local timerRunning = false
+
+-- The banner hangs from the TOP of a CoreUISafeInsets ScreenGui, so an authored `Position.Y` scale is
+-- a fraction of the region UNDER the topbar -- and that inset is a constant pixel count, which is a far
+-- bigger share of a phone's height than a monitor's. At the authored 0.108 it sat 13.8% down a 1080p
+-- screen and 19.4% down a landscape phone, which is the "too low on mobile". Pin the top edge to one
+-- fraction of the WHOLE viewport and hand the inset back, so it reads the same everywhere. Size is
+-- still the art's; where it sits is the controller's (HudScale's contract, docs/responsive-ui.md).
+local BANNER_TOP = 0.138
+local BANNER_MIN_GAP = 6 -- px clear of the topbar, so it can never tuck under it
+-- Pinned base with a touch boost, NOT a viewport fit: the banner is pure Scale + aspect, so it already
+-- holds its footprint on every screen -- the fit would only shrink it again. The boost is the phone
+-- half of the complaint: the same fraction of a screen you hold at arm's length is a smaller thing,
+-- and the Cancel X is the tap target that pays for it.
+local BANNER_TOUCH = 1.25
+
+local function placeBanner()
+	local root = bannerRoot
+	local camera = Workspace.CurrentCamera
+	if not (root and camera) then
+		return
+	end
+	local inset = GuiService:GetGuiInset()
+	local top = math.max(BANNER_MIN_GAP, math.round(BANNER_TOP * camera.ViewportSize.Y - inset.Y))
+	root.Position = UDim2.new(root.Position.X.Scale, root.Position.X.Offset, 0, top)
+end
 
 local function formatTime(t: number): string
 	local s = math.max(0, math.floor(t))
@@ -171,6 +199,7 @@ local function startSearch(modeLabel: string)
 	setBanner(bannerTimer, "0:00")
 	refreshCancel()
 	if bannerRoot and not bannerRoot.Visible then
+		placeBanner() -- before it is on screen: the topbar inset moves with a device rotation
 		UIAnim.popIn(bannerRoot)
 	end
 	if not timerRunning then
@@ -536,6 +565,19 @@ function PlayMenuController:Init()
 		else
 			warn("[PlayMenuController] SearchingForPlayer.Cancel missing; the search cannot be cancelled from the banner")
 		end
+		HudScale.attach(bannerRoot :: Frame, { min = 1, max = 1, touch = BANNER_TOUCH })
+		placeBanner()
+		local camera = Workspace.CurrentCamera
+		if camera then
+			camera:GetPropertyChangedSignal("ViewportSize"):Connect(placeBanner)
+		end
+		Workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
+			local live = Workspace.CurrentCamera
+			if live then
+				live:GetPropertyChangedSignal("ViewportSize"):Connect(placeBanner)
+			end
+			placeBanner()
+		end)
 		sroot.Visible = false
 	else
 		warn("[PlayMenuController] LobbyUI.SearchingForPlayer missing; search banner disabled")

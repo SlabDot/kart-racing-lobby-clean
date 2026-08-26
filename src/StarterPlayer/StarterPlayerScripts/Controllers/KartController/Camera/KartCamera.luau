@@ -29,6 +29,7 @@ local DebugFlags = require(Kart:WaitForChild("Util"):WaitForChild("DebugFlags"))
 local MatchScene = require(Shared:WaitForChild("MatchScene"))
 local CameraFreeLook = require(script.Parent:WaitForChild("CameraFreeLook"))
 local FirstPersonBody = require(script.Parent:WaitForChild("FirstPersonBody"))
+local FirstPersonKart = require(script.Parent:WaitForChild("FirstPersonKart"))
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local InputGather = Import("InputGather")
 local CameraKit = Import("CameraKit")
@@ -274,9 +275,12 @@ Players.LocalPlayer:GetAttributeChangedSignal(CAMERA_HEIGHT_PREF):Connect(readCa
 -- Everything upstream (yaw, roll, shake, look-behind) is shared with the chase rig -- only where the
 -- lens sits and what it aims at change.
 local CAMERA_VIEW_PREF = "Setting_CameraView"
--- The eye rides the DRIVER SEAT, not the bounding box: the seats sit anywhere from 2 studs below the
--- pivot (Kart1) to 5.6 above it (Tank), so a box-derived height put the lens metres over the driver's
--- head on half the roster and framed nothing but road.
+-- Where the lens belongs is a modelling decision, so it is authored per template as a
+-- `FirstPersonEye` Attachment on the kart Body (docs/first-person.md). The constants below drive
+-- the seat-derived fallback for a model that has none: the eye rides the DRIVER SEAT rather than
+-- the bounding box, whose seats sit anywhere from 2 studs below the pivot (Kart1) to 5.6 above it
+-- (Tank) -- a box-derived height framed nothing but road on half the roster.
+local FIRST_EYE_ATTACHMENT = "FirstPersonEye"
 local FIRST_EYE_FORWARD = 0.8 -- ahead of the seat, so the rider's own head is behind the lens
 local FIRST_EYE_UP = 3.2 -- over the seat cushion: roughly where a seated rider's eyes sit
 -- Aimed DOWN the road, not at the horizon: level, the nose sits under the bottom edge and the view
@@ -299,6 +303,14 @@ end
 readCameraView()
 Players.LocalPlayer:GetAttributeChangedSignal(CAMERA_VIEW_PREF):Connect(readCameraView)
 
+-- The keybind (`cameraView`) and the Settings > Camera dropdown write the SAME attribute, so a key
+-- press persists and the panel repaints itself the next time it opens.
+function KartCamera.toggleView(): boolean
+	local nextOn = not firstPersonPref
+	Players.LocalPlayer:SetAttribute(CAMERA_VIEW_PREF, if nextOn then "first" else "third")
+	return nextOn
+end
+
 -- Bound target + connections.
 local kartModel: Model? = nil
 local stateRef: Types.KartState? = nil
@@ -310,6 +322,7 @@ local focusAttachment: Attachment? = nil
 -- and studs above it. Applied yaw-only like the chase rig, so kart pitch and roll never throw it.
 local firstEyeForward = 0
 local firstEyeUp = 0
+local firstEyeSide = 0 -- + is the kart's RIGHT; the offset cab seat is the whole reason this exists
 local respawnConn: RBXScriptConnection? = nil
 local freeLook: CameraFreeLook.Handle? = nil
 local bound = false
@@ -780,6 +793,9 @@ local function step(rawDt: number)
 		firstPersonShown = firstPerson
 		FirstPersonBody.set(firstPerson) -- your own rider: hands on the wheel, nothing else
 	end
+	-- Unconditional, unlike the body: a kart SWITCH remounts a different model without touching the
+	-- first-person edge, and the new roof needs blanking. Early-outs when neither has changed.
+	FirstPersonKart.set(kartModel, firstPerson)
 	local viewYaw = (if firstPerson then Sm.yawFast else Sm.yaw) + Sm.lookBehind * math.pi
 	local fwd = MathUtil.forwardFromYaw(viewYaw)
 	local right = Vector3.new(-fwd.Z, 0, fwd.X)
@@ -818,10 +834,11 @@ local function step(rawDt: number)
 
 	local camPos, lookAt
 	if firstPerson then
-		-- No lateral: the drift swing exists to show the kart's slide from outside, and from the seat
-		-- it just slides the bodywork out from under the lens.
+		-- firstEyeSide is the authored seat offset, NOT Sm.lateral: the drift swing exists to show the
+		-- kart's slide from outside, and from the seat it just slides the bodywork out from under the lens.
 		camPos = anchor
 			+ fwd * firstEyeForward
+			+ right * firstEyeSide
 			+ Vector3.yAxis * (firstEyeUp - Sm.landDip)
 		lookAt = camPos
 			+ fwd * lookAhead
@@ -989,11 +1006,16 @@ local function step(rawDt: number)
 	--
 	-- The player's own offset is added AFTER the ceiling, not into it: inside the clamp a wide setting
 	-- was swallowed at speed (the stack already sits at MAX_FOV there) and only read at a standstill.
+	--
+	-- An enclosed kart pins the cockpit lens (stats.FirstPersonFov): the whole reactive stack reads as
+	-- the cabin breathing in and out of frame when the frame IS the cabin. The player's own offset
+	-- still applies -- it is a comfort setting, not part of the speed feel.
+	local pinned = if firstPerson then stats.FirstPersonFov else nil
 	local targetFov = math.clamp(
-		math.clamp(
+		(if pinned then pinned else math.clamp(
 			Sm.fov + Sm.boostFov + Sm.accelPunch * TUNE.ACCEL_FOV_BONUS + punchFov + warpFov,
 			1, TUNE.MAX_FOV
-		) + CameraFov.offset() + (if firstPerson then FIRST_FOV_BONUS else 0),
+		) + (if firstPerson then FIRST_FOV_BONUS else 0)) + CameraFov.offset(),
 		1, 120 -- Roblox silently caps here
 	)
 
@@ -1043,15 +1065,23 @@ function KartCamera.start(model: Model, state: Types.KartState, stats: KartConfi
 		or model:FindFirstChild("CameraFocusAttachment", true)
 		or model:FindFirstChild("FocusAttachment", true)
 	focusAttachment = if focus and focus:IsA("Attachment") then focus else nil
-	-- Kart forward is local -X (see MathUtil.forwardFromYaw), so the seat's forward offset is -X.
-	local seat = model:FindFirstChildWhichIsA("Seat", true) or model:FindFirstChildWhichIsA("VehicleSeat", true)
-	if seat then
-		local seatLocal = model:GetPivot():ToObjectSpace(seat.CFrame).Position
-		firstEyeForward = -seatLocal.X + FIRST_EYE_FORWARD
-		firstEyeUp = seatLocal.Y + seat.Size.Y / 2 + FIRST_EYE_UP
+	-- Kart forward is body-local -X and its right is -Z (see MathUtil.forwardFromYaw), which is what
+	-- flips the signs coming out of both the attachment and the seat.
+	local eye = model:FindFirstChild(FIRST_EYE_ATTACHMENT, true)
+	if eye and eye:IsA("Attachment") then
+		local p = model:GetPivot():ToObjectSpace(eye.WorldCFrame).Position
+		firstEyeForward, firstEyeUp, firstEyeSide = -p.X, p.Y, -p.Z
 	else
-		firstEyeForward = stats.KartHalfLength * 0.1
-		firstEyeUp = stats.CameraHalfHeight * 0.5
+		local seat = model:FindFirstChildWhichIsA("Seat", true) or model:FindFirstChildWhichIsA("VehicleSeat", true)
+		firstEyeSide = 0
+		if seat then
+			local seatLocal = model:GetPivot():ToObjectSpace(seat.CFrame).Position
+			firstEyeForward = -seatLocal.X + FIRST_EYE_FORWARD
+			firstEyeUp = seatLocal.Y + seat.Size.Y / 2 + FIRST_EYE_UP
+		else
+			firstEyeForward = stats.KartHalfLength * 0.1
+			firstEyeUp = stats.CameraHalfHeight * 0.5
+		end
 	end
 	local silhouette = math.sqrt(stats.KartHalfWidth ^ 2 + stats.CameraHalfHeight ^ 2)
 	sizeMul = math.clamp((silhouette / TUNE.REF_SILHOUETTE) ^ TUNE.SIZE_COMPENSATION,
@@ -1115,6 +1145,7 @@ function KartCamera.stop()
 		firstPersonShown = false
 		FirstPersonBody.set(false)
 	end
+	FirstPersonKart.set(nil, false) -- the kart outlives this camera (showcase, podium): give its roof back
 
 	revertToken += 1
 	local myToken = revertToken

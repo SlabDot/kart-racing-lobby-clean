@@ -29,7 +29,6 @@
 
 local Players = game:GetService("Players")
 
-local HudScale = require(script.Parent:WaitForChild("HudScale"))
 -- Reached through ReplicatedStorage rather than Import: UI is built before the import anchor is, and
 -- the audit is the only thing here that needs it.
 local Log = require(game:GetService("ReplicatedStorage"):WaitForChild("Scripts"):WaitForChild("Log"))
@@ -172,8 +171,8 @@ UI.Containers = {
 
 -- ANY Folder under PlayerGui is a layout folder. It used to be a hardcoded name list, and a folder
 -- that wasn't on it was skipped in silence: someone grouped the in-game screens under `Game`, which
--- nothing hoisted, so MatchTop / Actions / WinPanel kept the Enabled = false they were authored with,
--- got no HudScale binding, and no respawn re-copy warning. The organising folder is a convenience for
+-- nothing hoisted, so MatchTop / Actions / WinPanel kept the Enabled = false they were authored with
+-- and got no respawn re-copy warning. The organising folder is a convenience for
 -- whoever opens the Explorer; it must never be load-bearing.
 local function isLayoutFolder(node: Instance): boolean
 	return node:IsA("Folder")
@@ -324,26 +323,6 @@ end
 -- believing it is already down, and requestHide then does nothing — the stuck "ENTERING SPECTATE"
 -- screen after a watched match ends.
 local SELF_OWNED = { LoadingScreen = true, SelectorUI = true }
-
--- Which scale slider a screen follows. Only screens that DON'T attach themselves need naming: a
--- controller calling HudScale.attach with its own group and reference size keeps ownership.
-local HUD_GROUP = {
-	KartHUD = true,
-	AbilityBar = true,
-	MobileControls = true,
-	MobileSteer = true,
-	MobileJoystick = true,
-	KeybindHints = true,
-	TrainingHud = true,
-	Countdown = true,
-	RaceInfoHud = true,
-	MiniLeaderboard = true,
-	Scoreboard = true,
-	ScoreboardSolo = true,
-	ActionFeed = true,
-	GunnerFire = true, -- the back-seat rider's fire button: gameplay control, not chrome
-	Cue = true, -- the tutorial key prompt (Tutorial/CueCard): read over the road while driving
-}
 
 local pg: Instance? = nil
 local changedSubs: { () -> () } = {}
@@ -1000,15 +979,8 @@ local function noteScreen(s: ScreenGui)
 	end
 end
 
--- The HUD/menu scale sliders used to reach only the eight code-built HUDs that remembered to call
--- HudScale.attach, so moving them did nothing to the authored screens the player is actually looking
--- at. Bind every authored screen's top-level frames to their group instead (a ScreenGui can't carry a
--- UIScale). Purely multiplicative and 1.0 by default, so the designer's layout is untouched until the
--- player asks. Authored screens only — the runtime ones (the topbar) size themselves.
-local autoScaled: { [Instance]: boolean } = {}
-
 -- Code-built screens size themselves (TopbarPlus lays its widgets out against the real topbar
--- inset), so they stay out of this.
+-- inset), so they stay out of the orphan audit.
 local RUNTIME_SCREEN_PREFIXES = { "Topbar", "Menu_" }
 
 local function isRuntimeScreen(name: string): boolean
@@ -1018,45 +990,6 @@ local function isRuntimeScreen(name: string): boolean
 		end
 	end
 	return false
-end
-
-local function autoScale(screen: ScreenGui)
-	if autoScaled[screen] or isRuntimeScreen(screen.Name) then
-		return
-	end
-	autoScaled[screen] = true
-	local fallback = if HUD_GROUP[screen.Name] then "hud" else "menu"
-
-	-- A full-bleed wrapper (size 1,1 at the screen corner) is not a HUD — it's a canvas the real HUDs
-	-- are positioned inside. Scaling IT drags everything toward its corner anchor, which is what made
-	-- shrinking look like the HUD flying off. Scale the frames inside instead: each already carries the
-	-- anchor for the edge it hugs, so it shrinks in place.
-	local function isFullBleed(f: GuiObject): boolean
-		local s = f.Size
-		return s.X.Scale >= 0.99 and s.Y.Scale >= 0.99 and s.X.Offset == 0 and s.Y.Offset == 0
-	end
-
-	local function bindFrame(f: GuiObject, group: string, depth: number)
-		if isFullBleed(f) and depth < 2 then
-			for _, child in f:GetChildren() do
-				if child:IsA("GuiObject") then
-					bindFrame(child, if HUD_GROUP[child.Name] then "hud" else group, depth + 1)
-				end
-			end
-			return
-		end
-		HudScale.autoGroup(f, group)
-	end
-
-	local function bind(child: Instance)
-		if child:IsA("GuiObject") then
-			bindFrame(child, if HUD_GROUP[child.Name] then "hud" else fallback, 0)
-		end
-	end
-	for _, child in screen:GetChildren() do
-		bind(child)
-	end
-	screen.ChildAdded:Connect(bind)
 end
 
 -- Every LayerCollector, not just ScreenGuis: a world board is authored as a SurfaceGui and its
@@ -1072,8 +1005,7 @@ local function hoist(child: Instance)
 	child.Parent = g
 	refreshObservers() -- a re-copy lands here; observers re-bind to the new instance
 	if not child:IsA("ScreenGui") then
-		-- A SurfaceGui draws on a part, in studs: it has no screen-space policy and HudScale would be
-		-- scaling world art against a slider meant for the HUD.
+		-- A SurfaceGui draws on a part, in studs: it has no screen-space visibility policy.
 		return
 	end
 	-- A managed screen that (re)appears — e.g. ResetOnSpawn re-copies it into its folder — must
@@ -1084,7 +1016,6 @@ local function hoist(child: Instance)
 			setShown(child, shown)
 		end
 	end
-	autoScale(child :: ScreenGui)
 end
 
 -- Nested folders are followed too, so no depth of tidying-up in the Explorer can strand a screen.
@@ -1162,7 +1093,6 @@ local function addressedNames(): { [string]: boolean }
 	local names: { [string]: boolean } = {}
 	for name in UI.Huds do names[name] = true end
 	for name in UI.Containers do names[name] = true end
-	for name in HUD_GROUP do names[name] = true end
 	for name in SELF_OWNED do names[name] = true end
 	for _, wl in EXCLUSIVE do
 		for name in wl do names[name] = true end
@@ -1262,14 +1192,13 @@ function UI.init()
 		watchFolder(node)
 	end
 	-- StarterGui's copy can land AFTER this runs (it is tied to the character, not to PlayerScripts
-	-- loading), so binding only what is already here left the authored screens — the ability bar, the
-	-- touch cluster, the lobby chrome — with no scale binding at all in the common case.
+	-- loading), so handling only what is already here left the authored screens unmanaged in the
+	-- common case.
 	g.ChildAdded:Connect(function(node)
 		watchFolder(node)
 		if node:IsA("ScreenGui") then
 			markAuthored(node)
 			noteScreen(node)
-			autoScale(node)
 			if retired[node.Name] then
 				(node :: ScreenGui).Enabled = false
 			end
@@ -1281,11 +1210,6 @@ function UI.init()
 	end)
 	enableContainers(g)
 	retireScreens(g)
-	for _, node in g:GetChildren() do
-		if node:IsA("ScreenGui") then
-			autoScale(node)
-		end
-	end
 	applyHuds()
 	refreshObservers()
 end

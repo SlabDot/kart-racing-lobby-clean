@@ -20,10 +20,30 @@ local RewardNotice = require(SharedUI:WaitForChild("RewardNotice"))
 
 local MonetizationController = {}
 local storefront: any = nil
+-- What the server published, before this account's subscriber discount. Kept so the discount is
+-- always applied to the base numbers: re-applying it to an already-discounted payload compounds.
+local rawStorefront: any = nil
 -- Private: callers want onStorefront, which also covers the already-landed case.
 local storefrontLanded = Signal.New()
 -- A push that beat the initial fetch home is the newer answer; the fetch must not overwrite it.
 local storefrontPushed = false
+
+-- SUBSCRIBER DISCOUNT ---------------------------------------------------------
+-- Roblox Plus takes a percentage off what the player is CHARGED (10% for the first two months, 20%
+-- after). The storefront payload is the dashboard price scaled to their region and knows nothing
+-- about it, so a subscriber was quoted a price the purchase prompt then undercut. The discount is
+-- per-ACCOUNT: the server has no way to read it, and MarketplaceService answers for whoever asks --
+-- which is why this is resolved here, on the buyer's own client.
+--
+-- One probe, not a lookup per product: the discount is a property of the subscription, not of the
+-- item, so the ratio it yields applies to the whole catalogue and to gamepasses too. Rounded the same
+-- way PriceLevels rounds its regional pass, so the two can't disagree by a Robux.
+local DISCOUNT_INFO_TYPE = Enum.InfoType.Product
+-- Absent on older engine builds; without it everyone simply stays at the undiscounted price, which is
+-- exactly how the shop behaved before.
+local discountSupported = typeof((MarketplaceService :: any).GetProductInfoAsync) == "function"
+local discountRatio = 1
+local discountProbed = false
 
 local PROMPT_SETTLE = 0.9
 
@@ -54,6 +74,83 @@ MonetizationController.OnGiftSent = Signal.New()
 MonetizationController.OnGiftFailed = Signal.New()
 MonetizationController.OnGiftReceived = Signal.New()
 MonetizationController.OnGiftValidationFailed = Signal.New()
+
+local function discountPrice(price: any): any
+	if typeof(price) ~= "number" or price <= 0 then
+		return price
+	end
+	return math.max(1, math.round(price * discountRatio))
+end
+
+local function discountCards(rows: any): any
+	if type(rows) ~= "table" then
+		return rows
+	end
+	local out = table.create(#rows)
+	for i, card in rows do
+		local copy = table.clone(card)
+		copy.robux = discountPrice(card.robux)
+		out[i] = copy
+	end
+	return out
+end
+
+-- Returns the payload UNTOUCHED at full price, which is every non-subscriber: no copies, no cost.
+local function discountPayload(payload: any): any
+	if discountRatio >= 1 or type(payload) ~= "table" then
+		return payload
+	end
+	local out = table.clone(payload)
+	out.products = discountCards(payload.products)
+	out.passes = discountCards(payload.passes)
+	if type(payload.catalog) == "table" then
+		local catalog = {}
+		for kind, byId in payload.catalog do
+			local priced = {}
+			for id, price in byId do
+				priced[id] = discountPrice(price)
+			end
+			catalog[kind] = priced
+		end
+		out.catalog = catalog
+	end
+	return out
+end
+
+local function publishStorefront()
+	if not rawStorefront then
+		return
+	end
+	storefront = discountPayload(rawStorefront)
+	storefrontLanded:Fire(storefront)
+end
+
+-- Off the caller's thread: this is a web call, and it must never sit in front of the storefront
+-- landing -- panels open on the undiscounted payload and repaint when the ratio arrives, which is
+-- what onStorefront already promises its listeners.
+local function probeDiscount(probeId: any)
+	if discountProbed or not discountSupported or typeof(probeId) ~= "number" then
+		return
+	end
+	discountProbed = true
+	task.spawn(function()
+		local ok, info = pcall(function()
+			return (MarketplaceService :: any):GetProductInfoAsync(probeId, DISCOUNT_INFO_TYPE)
+		end)
+		if not ok or type(info) ~= "table" then
+			warn(`[Monetization] could not read the price discount: {info}`)
+			return
+		end
+		local base = tonumber(info.UserBasePriceInRobux)
+		local paid = tonumber(info.PriceInRobux)
+		-- Only ever DOWNWARD, and only off a sane pair: a bad read must not invent a discount, and it
+		-- must never quote more than the dashboard price either.
+		if base and paid and base > 0 and paid > 0 and paid < base then
+			discountRatio = paid / base
+			publishStorefront()
+		end
+	end)
+end
 
 function MonetizationController:Init()
 	-- All three close the same piece of screen, and which one fires depends on what was prompted.
@@ -118,9 +215,10 @@ function MonetizationController:Init()
 		if type(updated) ~= "table" then
 			return
 		end
-		storefront = updated
+		rawStorefront = updated
 		storefrontPushed = true
-		storefrontLanded:Fire(storefront)
+		publishStorefront()
+		probeDiscount(updated.probe)
 	end)
 end
 
@@ -143,8 +241,9 @@ function MonetizationController:Start()
 		end
 		-- Settle on an EMPTY storefront rather than leaving it nil: nil means "not answered yet", and
 		-- the shop sits on a loading state forever waiting for an answer that is never coming.
-		storefront = result or { catalog = {}, products = {}, passes = {} }
-		storefrontLanded:Fire(storefront)
+		rawStorefront = result or { catalog = {}, products = {}, passes = {} }
+		publishStorefront()
+		probeDiscount(rawStorefront.probe)
 	end)
 end
 

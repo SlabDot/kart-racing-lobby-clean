@@ -38,7 +38,14 @@ local RateLimits = {} -- {rate_limit = true, ...}
 local RateLimit = {}
 RateLimit.__index = RateLimit
 
-function RateLimit.New(rate : number, is_full_wait : boolean?) --> [RateLimit]
+-- A drop is silent by design -- the remote handler just returns -- so a limiter set too tight reads
+-- exactly like a broken feature: the button does nothing, no error, no line in Output. Report drops,
+-- but AGGREGATED: the whole point of a limiter is that it fires a lot, and one warn per drop would be
+-- the spam it exists to stop. `label` names the limiter in that report; it defaults to the script that
+-- created it, which is usually enough to find the row.
+local DROP_REPORT_PERIOD = 10
+
+function RateLimit.New(rate : number, is_full_wait : boolean?, label : string?) --> [RateLimit]
 	if rate <= 0 then
 		error("[RateLimit]: Invalid rate")
 	end
@@ -47,12 +54,32 @@ function RateLimit.New(rate : number, is_full_wait : boolean?) --> [RateLimit]
 		sources = {},
 		rate_period = 1 / rate,
 		is_full_wait = is_full_wait == true,
+		label = label or debug.info(2, "s") or "?",
+		rate = rate,
+		drops = {}, -- [source] = count since the last report
+		next_report = 0,
 	}
 	setmetatable(self, RateLimit)
 
 	RateLimits[self] = true
 
 	return self
+end
+
+function RateLimit:reportDrop(source)
+	local drops = self.drops
+	drops[source] = (drops[source] or 0) + 1
+	local now = os.clock()
+	if now < self.next_report then
+		return
+	end
+	self.next_report = now + DROP_REPORT_PERIOD
+	for src, n in drops do
+		local who = if typeof(src) == "Instance" then src.Name else tostring(src)
+		warn(string.format("[RateLimit] %s (%.3g/s): dropped %d call(s) from %s in the last %ds",
+			self.label, self.rate, n, who, DROP_REPORT_PERIOD))
+	end
+	table.clear(drops)
 end
 
 function RateLimit:CheckRate(source) : boolean --> is_to_be_processed [bool] -- Whether event should be processed
@@ -73,6 +100,7 @@ function RateLimit:CheckRate(source) : boolean --> is_to_be_processed [bool] -- 
 				sources[source] = rate_time
 				return true
 			else
+				self:reportDrop(source)
 				return false
 			end
 		else
@@ -80,6 +108,7 @@ function RateLimit:CheckRate(source) : boolean --> is_to_be_processed [bool] -- 
 				sources[source] = os_clock + self.rate_period
 				return true
 			else
+				self:reportDrop(source)
 				return false
 			end
 		end

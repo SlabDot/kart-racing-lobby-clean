@@ -96,8 +96,8 @@ local function findRoot(timeout: number): GuiObject?
 end
 
 -- THE ROOT'S VISIBILITY IS OURS. Nothing else owns it: SharedUI.Countdown is a plain Frame in a
--- container, and UI's HUD_GROUP entry only picks which scale slider it follows. So the authored rest
--- state decided whether the overlay worked — with the frame switched off in Studio the numbers were
+-- container. So the authored rest state decided whether the overlay worked — with the frame switched
+-- off in Studio the numbers were
 -- still being made Visible inside an invisible parent, which is a countdown you can hear and cannot
 -- see. Owning it here means the art can rest either way.
 local function setRoot(on: boolean)

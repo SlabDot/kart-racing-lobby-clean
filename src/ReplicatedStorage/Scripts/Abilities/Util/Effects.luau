@@ -94,6 +94,12 @@ local LEVITATE_MAX_CLIMB = 35
 local LEVITATE_VEL_DAMP = 0.985
 local LEVITATE_AIRVEL_DAMP = 0.97
 local LEVITATE_DRIVE_CAP = 0.45 -- fraction of the victim's BaseTopSpeed allowed while beamed
+-- The hold is AIRBORNE, and airborne a kart only answers throttle/steering when `airControl` is set --
+-- so capping state.velocity (the GROUND scalar, frozen the moment the wheels leave) capped nothing the
+-- victim could feel, and the damp above bled the carried momentum to a standstill. Granting air control
+-- is what turns the beam from a freeze into a drag: you still drive, badly, under the cap.
+local LEVITATE_AIR_CONTROL = 0.5
+local LEVITATE_AIR_WINDOW = 0.25 -- refreshed every tick; the Integrator expires it just after the beam
 -- Slow enough to read as "abducted" without making the kart impossible to aim -- at the old 50°/s
 -- the spin overwrote yaw faster than a driver could steer, which is what made it feel helpless.
 local LEVITATE_SPIN_RAD = math.rad(12)
@@ -501,7 +507,26 @@ register({
 				end
 			end
 		end
-		state.airHorizontalVel = (state.airHorizontalVel or Vector3.zero) * LEVITATE_AIRVEL_DAMP
+		-- Air control on a MAX rule so a bigger window (a Jump caught mid-flight) still owns the feel.
+		if (state.airControl or 0) < LEVITATE_AIR_CONTROL then
+			state.airControl = LEVITATE_AIR_CONTROL
+		end
+		state.airControlUntil = math.max(state.airControlUntil or 0, os.clock() + LEVITATE_AIR_WINDOW)
+		-- A float's speed floor would re-inflate the victim to its launch speed every tick, which is
+		-- exactly the cap this is here to enforce: abducted beats ballooning.
+		state.airSpeedFloor = nil
+
+		-- Drag TOWARD the cap, never below it. Damping unconditionally is what stopped the victim dead;
+		-- under the cap the air thrust is left alone, so throttle still gets you moving.
+		local airV = state.airHorizontalVel or Vector3.zero
+		local horiz = Vector3.new(airV.X, 0, airV.Z)
+		local horizSpeed = horiz.Magnitude
+		local airCap = if typeof(stats.BaseTopSpeed) == "number" then stats.BaseTopSpeed * LEVITATE_DRIVE_CAP else 0
+		if airCap > 0 and horizSpeed > airCap then
+			state.airHorizontalVel = horiz.Unit * math.max(airCap, horizSpeed * LEVITATE_AIRVEL_DAMP)
+		else
+			state.airHorizontalVel = horiz
+		end
 
 		-- Lazy abduction drift + a follow-cam so the float reads clearly.
 		state.yaw = state.yaw + LEVITATE_SPIN_RAD * stats.FixedDt

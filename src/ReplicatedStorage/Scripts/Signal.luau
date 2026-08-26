@@ -42,9 +42,15 @@ local FreeRunnerThread: thread?
 local function AcquireRunnerThreadAndCallEventHandler(fn, ...)
 	local acquired_runner_thread = FreeRunnerThread
 	FreeRunnerThread = nil
-	fn(...)
+	-- pcall, because an UNPROTECTED error never reaches the line below: the thread is abandoned
+	-- mid-stack and a fresh one is made on the next Fire, so the dead one pins the listener closure --
+	-- and every Player it captured -- for the server's life.
+	local ok, err = pcall(fn, ...)
 	-- The handler finished running, this runner thread is free again.
 	FreeRunnerThread = acquired_runner_thread
+	if not ok then
+		task.spawn(error, err)
+	end
 end
 
 local function RunEventHandlerInFreeThread(...)

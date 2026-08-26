@@ -274,12 +274,16 @@ local function centrePos(): UDim2
 	return homePos:Lerp(centre, CELEBRATE.TRAVEL)
 end
 
+-- Tolerates `celebrating` already being false: the moment (blur + exclusive context) comes down off
+-- momentUp, so a teardown that arrives after the flags were cleared still clears the screen instead of
+-- trusting the flag pair to stay in step.
 local function endCelebration()
-	if not celebrating then
-		return
-	end
+	local wasCelebrating = celebrating
 	celebrating = false
 	exitMoment()
+	if not wasCelebrating then
+		return
+	end
 	UIAnim.scaleTo(tasksFrame, 1)
 	UIAnim.springTo(tasksFrame, { Position = if collapsed then collapsedPos() else homePos })
 	refreshStrip() -- the flourish was the send-off; with the set finished the strip goes now
@@ -309,6 +313,9 @@ local function celebrateAllDone()
 		end
 		paintReset() -- the clock ticks once a second; don't fly out still reading "Resets in"
 		enterMoment()
+		-- Armed BEFORE the flourish: every call below can raise, and an error between the blur going up
+		-- and the hold being scheduled left the screen blurred + blanked with nothing to take it down.
+		task.delay(CELEBRATE.HOLD, endCelebration)
 		UiSound.play(UiSound.FANFARE, CELEBRATE.VOLUME)
 		UIAnim.springTo(tasksFrame, { Position = centrePos() }, CELEBRATE.OUT)
 		UIAnim.scaleTo(tasksFrame, CELEBRATE.SCALE, CELEBRATE.OUT)
@@ -322,7 +329,6 @@ local function celebrateAllDone()
 				end
 			end)
 		end
-		task.delay(CELEBRATE.HOLD, endCelebration)
 	end)
 end
 

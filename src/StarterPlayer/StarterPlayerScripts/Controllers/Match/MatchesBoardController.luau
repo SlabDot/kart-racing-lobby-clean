@@ -56,17 +56,18 @@ local function releaseHover()
 	table.clear(hoverPosed)
 end
 
-local function trackHover(hit: GuiButton, node: GuiObject, pose: (boolean) -> ())
-	hit.MouseEnter:Connect(function()
+local function trackHover(hit: GuiButton, node: GuiObject, pose: (boolean) -> ()): { RBXScriptConnection }
+	local enter = hit.MouseEnter:Connect(function()
 		hoverPosed[node] = function()
 			pose(false)
 		end
 		pose(true)
 	end)
-	hit.MouseLeave:Connect(function()
+	local leave = hit.MouseLeave:Connect(function()
 		hoverPosed[node] = nil
 		pose(false)
 	end)
+	return { enter, leave }
 end
 
 -- The authored art has no press targets, so each one gets a transparent button on top. Above its
@@ -96,22 +97,26 @@ local function bindRow(row: GuiObject, template: GuiObject?)
 		return
 	end
 	local hit = hitTarget(row, "RowHit", 50)
+	local conns: { RBXScriptConnection } = {}
+	local disposers: { () -> () } = {}
 
 	-- The slot art ships its own UseButton, so the hover lives on THAT rather than on the row: the
 	-- slot is a white fill under a gradient over a texture, and tinting it fights both. Rows from the
 	-- board layout have no button and simply don't pose.
 	local use = row:FindFirstChild("UseButton", true)
 	if use and use:IsA("GuiObject") then
-		UIAnim.bindButton(hit, { hover = USE_HOVER, target = use })
-		trackHover(hit, use, function(on)
+		table.insert(disposers, UIAnim.bindButton(hit, { hover = USE_HOVER, target = use }))
+		for _, c in trackHover(hit, use, function(on)
 			if not on then
 				UIAnim.scaleTo(use, 1)
 			end
-		end)
+		end) do
+			table.insert(conns, c)
+		end
 	end
 
 	local lastFire = 0
-	hit.Activated:Connect(function()
+	table.insert(conns, hit.Activated:Connect(function()
 		-- Belt and braces with the CanQuery drop: a press already in flight when a menu opened still
 		-- lands, and spectating from behind a screen you can't see the panel through is nonsense.
 		if WorldPanelInput.blocked() or os.clock() - lastFire < PRESS_GAP then
@@ -124,6 +129,23 @@ local function bindRow(row: GuiObject, template: GuiObject?)
 			MatchSpectate.WatchMatch(id :: string)
 		else
 			MatchSpectate.WatchAny()
+		end
+	end))
+
+	-- A repaint DESTROYS the row on the SERVER, but that replicates as "parent = nil" -- the client
+	-- never calls Destroy, so these connections stay live, and a live connection is a GC root that
+	-- keeps the dead row and everything its closures captured. Once per row per repaint, forever.
+	local gone: RBXScriptConnection
+	gone = row.AncestryChanged:Connect(function()
+		if row:IsDescendantOf(game) then
+			return
+		end
+		gone:Disconnect()
+		for _, c in conns do
+			c:Disconnect()
+		end
+		for _, dispose in disposers do
+			dispose()
 		end
 	end)
 end
@@ -167,9 +189,13 @@ local function bindSurface(part: BasePart, gui: SurfaceGui)
 	end
 	bound[gui] = true
 	local conn: RBXScriptConnection
+	local added: RBXScriptConnection? = nil
 	conn = part.AncestryChanged:Connect(function()
 		if not part:IsDescendantOf(Workspace) then
 			conn:Disconnect()
+			if added then
+				added:Disconnect()
+			end
 			bound[gui] = nil
 		end
 	end)
@@ -192,7 +218,9 @@ local function bindSurface(part: BasePart, gui: SurfaceGui)
 			bindRow(child, template)
 		end
 	end
-	list.ChildAdded:Connect(function(child)
+	-- Dropped with the part above: a surface that streams out leaves this connected to a list that is
+	-- no longer in the DataModel, pinning it and the template once per stream-out.
+	added = list.ChildAdded:Connect(function(child)
 		if child:IsA("GuiObject") then
 			bindRow(child, template)
 		end

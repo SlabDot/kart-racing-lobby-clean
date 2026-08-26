@@ -106,7 +106,7 @@ local function fireUnstuck()
 	if cb then cb() end
 end
 
--- Lets MobileHud buttons fire the same unstuck path as the V key.
+-- Lets MobileHud buttons fire the same unstuck path as the unstuck key.
 function InputGather.requestUnstuck()
 	fireUnstuck()
 end
@@ -144,6 +144,16 @@ function InputGather.startListening()
 		if gpe then return end
 		-- The held drive actions are polled in snapshot(), so only the edge-triggered ones bind here.
 		if Keybinds.matches("unstuck", input) then fireUnstuck() return end
+		if Keybinds.matches("cameraView", input) then
+			-- Not while a panel is up: MMB is a real bind here, and a saved preference flipping under a
+			-- middle-click aimed at a menu is not something the player can see happen. Lazy requires
+			-- (both cached) -- KartCamera requires this module, so neither can sit at the top.
+			local okMenus, menus = pcall(Import, "MenuManager")
+			if okMenus and menus and menus.groupOpen("panel") then return end
+			local okCam, cam = pcall(Import, "KartCamera")
+			if okCam and cam then cam.toggleView() end
+			return
+		end
 		if not STUDIO then return end
 		if kc == Enum.KeyCode.One then fireCoin(-1)
 		elseif kc == Enum.KeyCode.Two then fireCoin(1)

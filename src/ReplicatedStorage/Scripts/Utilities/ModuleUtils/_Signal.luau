@@ -5,8 +5,13 @@
 local freeThreads: { thread } = {}
 
 local function runCallback(callback, thread, ...)
-	callback(...)
+	-- pcall, because an unprotected error never reaches the recycle below: the thread is dropped
+	-- mid-stack and keeps the callback and its arguments alive for the session.
+	local ok, err = pcall(callback, ...)
 	table.insert(freeThreads, thread)
+	if not ok then
+		task.spawn(error, err)
+	end
 end
 
 local function yielder()

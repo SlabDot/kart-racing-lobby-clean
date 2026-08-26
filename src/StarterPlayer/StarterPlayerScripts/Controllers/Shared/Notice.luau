@@ -299,9 +299,8 @@ local function resolveToasts(): Frame?
 	-- it by a UIListLayout. A UIScale scales around its object's anchor, so scaling the canvas dragged
 	-- everything in it toward the top-left corner — measured, a toast landed 128px left of centre and
 	-- at 70% size on a phone, while a desktop (where the fit clamps to 1.00) showed nothing wrong at
-	-- all. That is the whole "it doesn't spawn right on mobile" report. UI.luau's autoGroup refuses to
-	-- scale full-bleed frames for this exact reason; a direct attach() just walks around that guard.
-	-- Nothing replaces it: the label is sized in SCALE and TextScaled, so its footprint is already a
+	-- all. That is the whole "it doesn't spawn right on mobile" report. NEVER attach a
+	-- full-bleed frame. Nothing replaces it: the label is sized in SCALE and TextScaled, so its footprint is already a
 	-- constant fraction of the screen on every device. Adding a viewport fit on top is the double-scale
 	-- docs/responsive-ui warns about.
 	return holder
