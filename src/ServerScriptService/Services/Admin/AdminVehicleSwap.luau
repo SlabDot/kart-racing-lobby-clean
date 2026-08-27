@@ -28,6 +28,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local KartConfigs = require(ReplicatedStorage.Scripts.Kart.Config.KartConfigs)
 local Karts = require(ReplicatedStorage.Scripts.Abilities.Util.Karts)
 local AdminLoan = require(script.Parent.AdminLoan)
+local Import = require(script:FindFirstAncestor("Services").Import)
 
 local AdminVehicleSwap = {}
 
@@ -106,6 +107,12 @@ function AdminVehicleSwap.giveVehicle(player: Player, kartId: string, by: string
 		return false, "no-model"
 	end
 	if not player.Character then return false, "no-character" end
+	-- ON FOOT is not a state to fix. A player standing in the lobby, in the garage or at a queue pad
+	-- has no kart out, and the old path fell through to RespawnKart -- which claims a LOBBY pad, so a
+	-- swap handed them a kart they had not asked for and pulled them out of wherever they were
+	-- standing. The equip below still persists, so they get the forced kart the moment they next
+	-- spawn one, which is the whole point of a timed event.
+	local live = Karts.findByOwner(player.UserId) ~= nil
 
 	-- Remember the ORIGINAL kart once: a second swap before a restore must not
 	-- overwrite the real kart with the previously-forced one.
@@ -137,12 +144,19 @@ function AdminVehicleSwap.giveVehicle(player: Player, kartId: string, by: string
 
 	d.DataService:Set(player, "EquippedKart", kartId)
 
-	-- Respawn in place: keep their on-track pose if we have one, else a plain
-	-- respawn (lobby-pad / start pad via the lifecycle).
+	if not live then
+		return true -- persisted only; their next spawn is the forced kart
+	end
+
+	-- Rebuilt UNDER them: their own floor pose, never a pad. Training is the case that made this
+	-- matter -- a plain respawn there claims a lobby pad and teleports them out of the training area
+	-- mid-session, so TrainingService rebuilds in place instead.
 	local floor = poseFloor(player)
 	local model: Model?
 	if floor then
 		model = d.KartService:SpawnFor(player, kartId, floor)
+	elseif Import("TrainingService").respawnInPlace(player) then
+		model = Karts.findByOwner(player.UserId)
 	else
 		model = if d.KartService.RespawnKart(player) then Karts.findByOwner(player.UserId) else nil
 	end
@@ -157,6 +171,13 @@ function AdminVehicleSwap.giveVehicle(player: Player, kartId: string, by: string
 		return false, "spawn-failed"
 	end
 	return true
+end
+
+-- Is this player currently held on a forced kart? The kart-equip gate asks before letting them pick
+-- another; the record here is the only authority on it, because a kart-only event writes nothing to
+-- AdminForceLoadout's own books.
+function AdminVehicleSwap.isSwapped(uid: number): boolean
+	return records[uid] ~= nil
 end
 
 -- Put `player` back on their original EquippedKart and respawn it. Idempotent:
@@ -178,11 +199,13 @@ function AdminVehicleSwap.restore(uid: number, respawn: boolean?)
 
 	d.DataService:Set(player, "EquippedKart", rec.originalKart)
 
+	-- Same rule as the swap: only rebuild a kart that is actually out. Handing one back to somebody
+	-- standing in the lobby is the same unwanted spawn in the other direction.
 	if respawn ~= false and player.Character and Karts.findByOwner(uid) then
 		local floor = poseFloor(player)
 		if floor then
 			d.KartService:SpawnFor(player, rec.originalKart, floor)
-		else
+		elseif not Import("TrainingService").respawnInPlace(player) then
 			d.KartService.RespawnKart(player)
 		end
 	end

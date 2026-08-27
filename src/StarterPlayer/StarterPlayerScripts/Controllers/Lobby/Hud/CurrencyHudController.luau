@@ -13,6 +13,7 @@ local UIAnim = Import("UIAnim")
 local VoltFly = Import("VoltFly")
 local Money = Import("Money")
 local CountUp = Import("CountUp")
+local Notice = Import("Notice")
 
 local CurrencyHudController = {}
 
@@ -222,7 +223,19 @@ local function raise(on: boolean)
 	end
 end
 
+-- An announcement is across the top of the screen and this pill is docked top-right, under it. Held
+-- down for as long as one is up: the message is the thing that has to be read, and it is on screen for
+-- seconds, while the wallet is permanent chrome nobody is looking at in that moment.
+--
+-- A LIVE GAIN still wins it back, which is this file's existing rule (see the reveal path). Being paid
+-- is not chrome, and a payout that lands during an announcement would otherwise fly into an invisible
+-- wallet -- the exact failure the reveal path was already written to prevent.
+local announceHold = false
+
 local function wanted(): boolean
+	if announceHold and not revealed then
+		return false
+	end
 	return not transient or revealed
 end
 
@@ -232,8 +245,6 @@ local function applyVisibility(animate: boolean?)
 		return
 	end
 	local show = wanted()
-	local screen = screenOf()
-	print(`[VoltHud] applyVisibility | show={show} animate={animate} hudVisible={frame.Visible} screenEnabled={screen and screen.Enabled} order={screen and screen.DisplayOrder}`)
 	raise(revealed)
 	if not animate then
 		frame.Visible = show
@@ -510,6 +521,16 @@ function CurrencyHudController:Init()
 end
 
 function CurrencyHudController:Start()
+	-- Down while an announcement is up. Notice owns "is a global message on screen" and says so; what
+	-- that means for this pill is decided here, so Notice never has to know the lobby chrome exists.
+	Notice.onGlobals("CurrencyHud", function(up)
+		if announceHold == up then
+			return
+		end
+		announceHold = up
+		applyVisibility(true)
+	end)
+
 	-- Re-docked off the CONTEXT rather than the garage's own open/close: UI.onChanged fires on every
 	-- context flip, and `showcase` is exactly "the garage is up" however it was opened (lobby or
 	-- training). Cheap — dock() returns immediately unless the home actually changed, so in a session

@@ -230,8 +230,6 @@ function GunnerService.dismount(driverId: number): boolean
 	local rider = playerOf(ride.riderId)
 	if rider then
 		rider:SetAttribute(GunnerConfig.RiderAttr, nil)
-		rider:SetAttribute(GunnerConfig.AimYawAttr, nil)
-		rider:SetAttribute(GunnerConfig.AimPitchAttr, nil)
 		stripRide(rider.Character)
 		Network:FireClient(GunnerConfig.StateRemote, rider, { mounted = false })
 		-- They gave up a kart to get on, so don't drop them onto a moving track. A ride the caller
@@ -298,10 +296,6 @@ function GunnerService.mount(driver: Player, rider: Player, opts: MountOptions?)
 	}
 	riderToDriver[rider.UserId] = driver.UserId
 	driver:SetAttribute(GunnerConfig.DriverAttr, rider.UserId)
-	-- Aim before the ride attribute: the clients pose riders off RiderAttr, so it must not be the
-	-- first thing they see or the first frame poses them from a missing aim.
-	rider:SetAttribute(GunnerConfig.AimYawAttr, 0)
-	rider:SetAttribute(GunnerConfig.AimPitchAttr, 0)
 	rider:SetAttribute(GunnerConfig.RiderAttr, driver.UserId)
 	Network:FireClient(GunnerConfig.StateRemote, rider, {
 		mounted = true,
@@ -310,6 +304,22 @@ function GunnerService.mount(driver: Player, rider: Player, opts: MountOptions?)
 			or `You're the gunner on {driver.Name}'s kart — aim with the mouse, FIRE (or F) to shoot`,
 	})
 	return true
+end
+
+-- Where the gunner is pointing, for the clients that pose them. Addressed the same way a shot is --
+-- the match layer that can see the kart -- and sent UNRELIABLY, because only the newest heading means
+-- anything and a resent stale one is worse than a dropped one. This is the whole reason the ride can
+-- be on: as two replicated player attributes it was every client in the server, at AimSendHz, whether
+-- or not they could see the ride at all. The rider is skipped: their own aim is what they are already
+-- posing from, and a round trip behind it would fight their hand.
+local function relayAim(rider: Player, ride: Ride)
+	local kart = Karts.findByOwner(riderToDriver[rider.UserId] or 0)
+	local layer = if kart then Karts.layer(kart) else ""
+	for _, p in Players:GetPlayers() do
+		if p ~= rider and MatchLayer.hears(layer, MatchLayer.viewLayer(p)) then
+			Network:FireClient(GunnerConfig.AimRelayRemote, p, rider.UserId, ride.aimYaw, ride.aimPitch)
+		end
+	end
 end
 
 -- Same reach as AbilityService's own broadcast, so a rocket in one arena isn't drawn in another.
@@ -349,8 +359,7 @@ local function takeAim(ride: Ride, rider: Player, yaw: any, pitch: any)
 	end
 	ride.aimYaw = (y + math.pi) % (2 * math.pi) - math.pi
 	ride.aimPitch = math.clamp(p, math.rad(GunnerConfig.MinPitchDeg), math.rad(GunnerConfig.MaxPitchDeg))
-	rider:SetAttribute(GunnerConfig.AimYawAttr, ride.aimYaw)
-	rider:SetAttribute(GunnerConfig.AimPitchAttr, ride.aimPitch)
+	relayAim(rider, ride)
 end
 
 local function onAim(rider: Player, aimYaw: any, aimPitch: any)
@@ -403,6 +412,7 @@ function GunnerService:Init()
 	Network.getRemoteEvent(GunnerConfig.FireRemote)
 	Network.getRemoteEvent(GunnerConfig.ShotRemote)
 	Network.getRemoteEvent(GunnerConfig.AimRemote)
+	Network.getUnreliableEvent(GunnerConfig.AimRelayRemote)
 end
 
 function GunnerService:Start()

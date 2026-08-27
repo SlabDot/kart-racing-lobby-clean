@@ -181,7 +181,7 @@ local function onPressed(panel: BasePart)
 	UiSound.play(UiSound.TICK, 0.3, 1.35)
 	-- The panel IS the offer -- it carries the price, so pressing it buys. The two cases with nothing to
 	-- charge for fall through to the garage rail: already owned, or no product behind it.
-	if GarageData.owns("Abilities", abilityId) or not Monetization.robuxFor("Abilities", abilityId) then
+	if GarageData.ownsOutright("Abilities", abilityId) or not Monetization.robuxFor("Abilities", abilityId) then
 		KartShowcaseController.OpenTo("abilities", abilityId)
 		return
 	end

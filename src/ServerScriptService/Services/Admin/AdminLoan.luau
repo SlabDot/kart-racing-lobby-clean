@@ -112,6 +112,38 @@ function AdminLoan.close(player: Player, field: string, id: string)
 	d.DataService:Set(player, KEY, if next(book) ~= nil then book else nil)
 end
 
+-- The loan BECAME a purchase: drop the ledger row and leave the ownership standing. Called from the
+-- buy paths, which must sell an item the player is only holding on loan -- the Disco Party pins its
+-- ability to the shelf for exactly that, and a loan read as ownership makes the shelf unsellable.
+-- Returns true when there was a loan to settle, so a caller can tell a sale from a re-grant.
+function AdminLoan.settle(player: Player, field: string, id: string): boolean
+	local d = deps
+	if not d or not d.DataService:GetProfile(player) then
+		return false
+	end
+	local book = ledger(player)
+	local shelf = book[field]
+	if not (shelf and shelf[id]) then
+		return false
+	end
+	shelf[id] = nil
+	if next(shelf) == nil then
+		book[field] = nil
+	end
+	d.DataService:Set(player, KEY, if next(book) ~= nil then book else nil)
+	return true
+end
+
+-- Is this one still held on loan? The buy paths ask before refusing a sale as already-owned.
+function AdminLoan.holds(player: Player, field: string, id: string): boolean
+	local d = deps
+	if not d or not d.DataService:GetProfile(player) then
+		return false
+	end
+	local shelf = ledger(player)[field]
+	return type(shelf) == "table" and shelf[id] ~= nil
+end
+
 -- Hand everything back. Called when the event that opened the loans ends, and on PlayerRemoving --
 -- the profile is about to be released, and it must not be saved holding an admin's kart.
 function AdminLoan.closeAll(player: Player)
@@ -130,6 +162,37 @@ function AdminLoan.closeAll(player: Player)
 	for _, entry in pairsToClose do
 		AdminLoan.close(player, entry[1], entry[2])
 	end
+end
+
+export type Entry = { field: string, id: string, by: string?, at: number }
+
+-- Everything this player currently holds on loan. Flat and sorted, because every caller is printing
+-- it: the ledger's own shape is field -> id -> row, which is three nested loops at each call site.
+-- Reading it is the only way to answer "is anyone still holding something they were not given" --
+-- the leak this whole module exists to prevent is invisible until someone looks.
+function AdminLoan.list(player: Player): { Entry }
+	local d = deps
+	if not d or not d.DataService:GetProfile(player) then
+		return {}
+	end
+	local out: { Entry } = {}
+	for field, shelf in ledger(player) do
+		for id, row in shelf do
+			table.insert(out, {
+				field = field,
+				id = id,
+				by = if type(row) == "table" and type(row.by) == "string" then row.by else nil,
+				at = if type(row) == "table" and type(row.at) == "number" then row.at else 0,
+			})
+		end
+	end
+	table.sort(out, function(a, b)
+		if a.at ~= b.at then
+			return a.at > b.at -- newest first: a leak is the OLD one, and it sinks to the bottom
+		end
+		return a.id < b.id
+	end)
+	return out
 end
 
 function AdminLoan.attach()

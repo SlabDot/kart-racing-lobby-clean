@@ -354,7 +354,27 @@ function GarageHud.build()
 		end
 	end
 
+	-- Scoring picks the most complete sample, but the samples are re-authored ONE AT A TIME, so the
+	-- newest part is regularly on a slot that loses: the Equipped tick landed on one and the "*in stock*"
+	-- word on another, and whichever lost took its part to the bin with the rest of the samples. Adopt
+	-- every marker the winner is missing from whoever does have it, so a part only has to be authored
+	-- once, on any slot.
 	if slot then
+		local base = slot :: Instance
+		for _, marker in { "Equipped", "Notification", "InStock" } do
+			if base:FindFirstChild(marker) then
+				continue
+			end
+			for _, c in kartScroll:GetChildren() do
+				if c ~= base and c.Name == "SlotHolder" then
+					local part = c:FindFirstChild(marker)
+					if part then
+						part:Clone().Parent = base
+						break
+					end
+				end
+			end
+		end
 		local function templateWithLock(showLock: boolean): Instance
 			local copy = slot:Clone()
 			local lockIcon = copy:FindFirstChild("LockedIcon", true)
@@ -465,21 +485,57 @@ function GarageHud.build()
 		restock.Visible = false
 	end
 	require(script.Parent:WaitForChild("GarageStock")).start()
-	local buyWidget = carFrame:FindFirstChild("Buy", true)
-	S.buyWidget = if buyWidget and buyWidget:IsA("GuiObject") then buyWidget else nil
-	local buyRobux = carFrame:FindFirstChild("BuyRobux", true)
-	S.buyRobuxWidget = if buyRobux and buyRobux:IsA("GuiObject") then buyRobux else nil
-	local equipWidget = carFrame:FindFirstChild("Equip", true)
-	S.equipWidget = if equipWidget and equipWidget:IsA("GuiObject") then equipWidget else nil
-	local previewWidget = carFrame:FindFirstChild("Preview", true)
-	S.previewWidget = if previewWidget and previewWidget:IsA("GuiObject") then previewWidget else nil
-	-- Taken from the CTA cluster rather than recursively: "Shop" is also the name of a lobby hotbar
-	-- button and of several gradients, and the pair authored beside Buy is the only one meant here.
-	local shopWidget = buyWidget and buyWidget.Parent and buyWidget.Parent:FindFirstChild("Shop")
-	S.shopWidget = if shopWidget and shopWidget:IsA("GuiObject") then shopWidget else nil
+	-- NAME-MATCHING ALONE IS A TRAP HERE, and it cost the EQUIP button twice over. The two-state art
+	-- convention ships each look as a UIGradient NAMED FOR ITS STATE, so a roster tile's
+	-- `Tile1.InStock.Equip` gradient answers a recursive search for "Equip" from carFrame — and the
+	-- IsA(GuiObject) guard then threw that answer away rather than looking further, leaving
+	-- S.equipWidget NIL. Both of the button's symptoms fall straight out of that: setCta could no
+	-- longer hide it (so EQUIP showed on karts the player doesn't own) and bindWidget had nothing to
+	-- bind (so pressing it did nothing at all).
+	--
+	-- So: search for a GUI OBJECT of that name, and prefer the CTA cluster the button actually lives
+	-- in. Same reasoning the Shop lookup already carried, generalised to its neighbours.
+	local function guiNamed(root: Instance, name: string): GuiObject?
+		local direct = root:FindFirstChild(name)
+		if direct and direct:IsA("GuiObject") then
+			return direct :: GuiObject
+		end
+		for _, d in root:GetDescendants() do
+			if d.Name == name and d:IsA("GuiObject") then
+				return d :: GuiObject
+			end
+		end
+		return nil
+	end
+	local buyWidget = guiNamed(carFrame, "Buy")
+	-- The row Buy sits in: every other CTA is its sibling, which is a far tighter question than "is
+	-- there anything called this anywhere in the garage".
+	local cluster = if buyWidget then buyWidget.Parent else nil
+	local function ctaWidget(name: string): GuiObject?
+		local sibling = if cluster then cluster:FindFirstChild(name) else nil
+		if sibling and sibling:IsA("GuiObject") then
+			return sibling :: GuiObject
+		end
+		return guiNamed(carFrame, name)
+	end
+	S.buyWidget = buyWidget
+	S.buyRobuxWidget = ctaWidget("BuyRobux")
+	S.equipWidget = ctaWidget("Equip")
+	S.previewWidget = ctaWidget("Preview")
+	S.shopWidget = ctaWidget("Shop")
 	-- Retired chip, still authored: looked up only so setCta can keep it hidden. Never bound.
-	local ownedWidget = carFrame:FindFirstChild("Owned", true)
-	S.ownedWidget = if ownedWidget and ownedWidget:IsA("GuiObject") then ownedWidget else nil
+	S.ownedWidget = ctaWidget("Owned")
+	-- Said out loud, because the failure is otherwise mute: an unresolved CTA is a button that can
+	-- never be shown, hidden or pressed, and every symptom of that reads as a gameplay bug.
+	for _, pair in {
+		{ "Buy", S.buyWidget }, { "BuyRobux", S.buyRobuxWidget }, { "Equip", S.equipWidget },
+		{ "Preview", S.previewWidget }, { "Shop", S.shopWidget },
+	} do
+		if not pair[2] then
+			warn(string.format("[Garage] CTA %q not found under CarFrame — that button will never show or respond",
+				tostring(pair[1])))
+		end
+	end
 
 	-- These are authored as FRAMES whose `Main` is the actual ImageButton (same shape as CloseButton),
 	-- so binding the frame would silently do nothing.

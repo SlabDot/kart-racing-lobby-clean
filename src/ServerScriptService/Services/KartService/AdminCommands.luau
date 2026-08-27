@@ -3214,6 +3214,132 @@ local function cmdForce(_deps: Deps, player: Player, args: { string })
 		if here then "THIS server" else "EVERY server", forceLine(rec)))
 end
 
+-- /loans [player] · /loans clean [player|all] — who is holding something an admin lent them.
+--
+-- Every temp grant (a forced kart, a forced ability) is written into OwnedKarts / OwnedAbilities so
+-- the spawn lifecycle will use it, and taken back when the event ends. That undo runs in three places
+-- and one of them is a server that might die first, so the ledger is the only thing that can answer
+-- "did anyone keep something". This prints it, and `clean` runs the sweep by hand.
+--
+-- A loan with NO event running is the leak this is looking for, and it is called out as one rather
+-- than left for the reader to spot: during an event, every line here is expected.
+local function cmdLoans(_deps: Deps, player: Player, args: { string })
+	local AdminLoan = Import("AdminLoan")
+	local Force = Import("AdminForceLoadout")
+	local running = Force.status() ~= nil
+
+	local first = string.lower(args[1] or "")
+	local clean = first == "clean" or first == "sweep" or first == "clear"
+	local who = if clean then args[2] else args[1]
+
+	local targets: { Player } = {}
+	if who == nil or string.lower(who) == "all" or string.lower(who) == "everyone" then
+		targets = Players:GetPlayers()
+	else
+		local one = resolveTarget(player, who)
+		if not one then
+			warn(string.format("%s /loans: no player matching %q", tag(player), tostring(who)))
+			return
+		end
+		targets = { one }
+	end
+
+	if clean then
+		local swept = 0
+		for _, target in targets do
+			local held = #AdminLoan.list(target)
+			if held > 0 then
+				-- The restores first, so the REAL kart and rack are written back while the loaned ids are
+				-- still owned. The other way round the profile is left pointing at a kart it no longer has.
+				Import("AdminVehicleSwap").restore(target.UserId, true)
+				Force.forget(target.UserId)
+				AdminLoan.closeAll(target)
+				swept += held
+			end
+		end
+		print(string.format("%s /loans clean — took back %d loan(s) across %d player(s)%s",
+			tag(player), swept, #targets,
+			if running then " (an event is still running; it will hand them out again)" else ""))
+		return
+	end
+
+	local lines, total = 0, 0
+	for _, target in targets do
+		for _, entry in AdminLoan.list(target) do
+			total += 1
+			if lines < 20 then
+				lines += 1
+				print(string.format("%s   %s: %s (%s) — %ds ago%s", tag(player), target.DisplayName,
+					entry.id, entry.field, os.time() - entry.at,
+					if entry.by then " by " .. entry.by else ""))
+			end
+		end
+	end
+	if total == 0 then
+		print(string.format("%s /loans — nothing is on loan%s", tag(player),
+			if running then " yet (the event has not reached anyone here)" else ""))
+		return
+	end
+	if total > lines then
+		print(string.format("%s   …and %d more", tag(player), total - lines))
+	end
+	print(string.format("%s /loans — %d held.%s", tag(player), total,
+		if running then " An event is running, so this is expected."
+		else " NO event is running: these are leaks. /loans clean takes them back."))
+end
+
+local function discoLine(rec: any): string
+	if not rec then
+		return "no party running"
+	end
+	local left = math.max(0, rec.endsAt - os.time())
+	return string.format("disco party, %dm%02ds left%s", left // 60, left % 60,
+		if rec.by then " (by " .. rec.by .. ")" else "")
+end
+
+-- /disco [minutes] [here]  ·  /disco stop  ·  /disco status
+--
+-- The Disco Party: a ball out of the lobby hole, and for as long as it runs everyone has Dance Party
+-- and Dance Party is on the shop shelf. GLOBAL by default, like /forcekart -- `here` is the opt-out.
+local function cmdDisco(_deps: Deps, player: Player, args: { string })
+	local Disco = Import("DiscoPartyService")
+
+	local minutes: number? = nil
+	local here, stop, status = false, false, false
+	for _, word in args do
+		local low = string.lower(word)
+		local seconds = parseDuration(word)
+		if low == "here" or low == "local" or low == "thisserver" then
+			here = true
+		elseif low == "stop" or low == "off" or low == "end" then
+			stop = true
+		elseif low == "status" then
+			status = true
+		elseif seconds then
+			minutes = seconds / 60
+		end
+	end
+
+	if stop then
+		local was = Disco.stop(here)
+		print(string.format("%s /disco stop%s — %s", tag(player), if here then " here" else "",
+			if was then "party over" else "nothing was running; told anyway"))
+		return
+	end
+	if status then
+		print(string.format("%s /disco: %s", tag(player), discoLine(Disco.status())))
+		return
+	end
+
+	local rec, why = Disco.start(minutes, player.DisplayName, here)
+	if not rec then
+		warn(string.format("%s /disco: %s", tag(player), why or "failed"))
+		return
+	end
+	print(string.format("%s /disco armed on %s — %s", tag(player),
+		if here then "THIS server" else "EVERY server", discoLine(rec)))
+end
+
 local HELP: { { title: string, lines: { string } } } = {
 	{ title = "GRANT", lines = {
 		"/give <volts|item|kart|ability|paint|kartskin|abilityskin|pass|all> <id> [qty] [player]",
@@ -3238,6 +3364,11 @@ local HELP: { { title: string, lines: { string } } } = {
 		"/voltevent stop|status         call the global drop off / report it",
 		"/volttest [count]              hang some in front of your face to watch the pickup anim",
 		"/voltrush [on|off|auto]        volt day: every race starts scattered",
+		"/disco [minutes] [here]        DISCO PARTY: ball out of the lobby hole, everyone gets Dance",
+		"                               Party and it stays on the shelf. EVERY server unless you say here",
+		"/disco stop|status             call it off / report it",
+		"/loans [player|all]            what admins have LENT people: forced karts + abilities",
+		"/loans clean [player|all]      take them back by hand (the event end does it on its own)",
 	} },
 	{ title = "KART", lines = {
 		"/size <0.15-6 | big | small | reset> [player]   grow or shrink a kart (mass + hitbox too)",
@@ -3652,6 +3783,11 @@ handlers = {
 	listkarts = cmdListKarts,
 	karts = cmdListKarts,
 	equipability = cmdEquipAbility,
+	loans = cmdLoans,
+	loan = cmdLoans,
+	disco = cmdDisco,
+	discoparty = cmdDisco,
+	party = cmdDisco,
 	force = cmdForce,
 	forcekart = cmdForce,
 	forceability = cmdForce,
@@ -3801,6 +3937,9 @@ local OWNS_GLOBAL: { [string]: true } = {
 	forceability = true,
 	forceloadout = true,
 	unforce = true,
+	disco = true,
+	discoparty = true,
+	party = true,
 }
 
 -- Commands the relay must not carry. Two reasons, both fatal to a relay: it acts on the CALLER's own
@@ -3815,6 +3954,7 @@ local NEVER_GLOBAL: { [string]: true } = {
 	preloadaudit = true, assetaudit = true,
 	volttest = true, testvolt = true, voltface = true,
 	profile = true, dumpprofile = true, profiledump = true, playerdata = true,
+	loans = true, loan = true,
 	listkarts = true, karts = true, listabilities = true, abilities = true,
 	listitems = true, items = true, codes = true,
 	matchstatus = true, matches = true, matchcheck = true,

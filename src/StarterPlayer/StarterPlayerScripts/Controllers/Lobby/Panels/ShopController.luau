@@ -205,7 +205,7 @@ local function paintCatalog(store: any, kinds: { string })
 	local rows = {}
 	for index, kind in kinds do
 		for id, robux in store.catalog[kind] or {} do
-			if not GarageData.owns(kind, id) then
+			if not GarageData.ownsOutright(kind, id) then
 				table.insert(rows, { kind = kind, id = id, robux = robux, group = index })
 			end
 		end

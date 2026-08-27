@@ -1248,6 +1248,17 @@ function GarageRefresh.refresh()
 	lastFocusKey = key
 	lastFocusOrdinal = ord
 	if S.mode == "abilities" then
+		-- NO EQUIP ON AN ABILITY ITSELF -- the loadout rack owns slots, so the garage has nothing to
+		-- equip and the press can only preview. refreshAbility's setCta already says `equip = false`,
+		-- but BOTH of its early returns (no ability focused, no config) skip that call entirely and
+		-- leave the KART view's EQUIP standing from the last refresh: a live button, on the wrong item,
+		-- that takes a press and does nothing. Hidden here, before anything can return.
+		--
+		-- The ability SKIN strip below re-shows it through refreshAbilitySkinCTA, which is the one
+		-- place in this tab where there IS something to equip.
+		if S.equipWidget then
+			S.equipWidget.Visible = false
+		end
 		refreshAbility()
 		if S.subMode == "abilitySkins" then
 			refreshAbilitySkinCTA()

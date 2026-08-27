@@ -429,10 +429,15 @@ TutorialConfig.StuckHintSeconds = 4
 -- trouble under their own steam.
 TutorialConfig.StuckRescueSeconds = 9
 
--- Shown on the TutorialText line the moment the last ability lesson closes: the lessons are over, so
--- the one sentence left to say is what the race is actually about. Empty string disables it.
-TutorialConfig.LessonsDoneText = "The team with the most laps wins!"
-TutorialConfig.LessonsDoneSeconds = 6
+-- What the race is about, on the TutorialText line. Empty string disables it.
+--
+-- SHOWN IN THE GAP AFTER THIS LESSON INDEX, not once the sequence ends. It used to land after the
+-- last one, where it was both late and crowded; the wait it fills instead is the bomb's `afterLap`
+-- gate, which is the longest silence in the race -- and "most laps wins" is exactly the thing a
+-- player is owed while the lesson plan is waiting on their first lap.
+TutorialConfig.ObjectiveText = "The team with the most laps wins!"
+TutorialConfig.ObjectiveSeconds = 6
+TutorialConfig.ObjectiveAfterLesson = 1
 
 -- How often the drift key may be shown again. It only starts once the ability lessons are done, and
 -- stops the moment the player drifts after seeing it, so a short gap costs nothing — where 25s meant

@@ -695,7 +695,7 @@ function FootballService:Start()
 		return
 	end
 
-	Import("AbilityService").setSlotLockHook(FootballService.lockedSlot)
+	Import("AbilityService").setSlotLockHook("football", FootballService.lockedSlot)
 
 	FootballBall.attach(found)
 	FootballBall.setGoals(goals)

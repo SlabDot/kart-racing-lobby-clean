@@ -77,8 +77,11 @@ end
 -- REMOTE_TIMEOUT. A bare WaitForChild here used to park the caller for the whole session on any remote
 -- whose service this place skips, and a parked thread runs nothing after the call either, so one
 -- missing remote could take a whole controller down without a single line in Output.
-local function getRemoteEvent(remoteName: string, remoteClassName: "RemoteEvent" | "RemoteFunction"?): (RemoteEvent | RemoteFunction)?
-	remoteClassName = remoteClassName or "RemoteEvent"
+local function getRemoteEvent(
+	remoteName: string,
+	remoteClassName: ("RemoteEvent" | "RemoteFunction" | "UnreliableRemoteEvent")?
+): (RemoteEvent | RemoteFunction)?
+	local className = remoteClassName or "RemoteEvent"
 
 	local folder = eventsWait()
 	if not folder then
@@ -89,7 +92,7 @@ local function getRemoteEvent(remoteName: string, remoteClassName: "RemoteEvent"
 		return existing :: any
 	end
 	if IS_SERVER then
-		local new = Instance.new(remoteClassName)
+		local new = Instance.new(className)
 		new.Name = remoteName
 		new.Parent = folder
 		return new
@@ -113,6 +116,14 @@ end
 
 function Network.getRemoteFunction(remoteName: string): RemoteFunction
 	return getRemoteEvent(remoteName, "RemoteFunction") :: RemoteFunction
+end
+
+-- For a STREAM whose latest packet is the only one that matters (an aim heading, a pose): dropped in
+-- congestion instead of queued, so a stall never turns into a burst of stale frames. Same API as a
+-- RemoteEvent from here on -- FireClient/OnClientEvent both exist on it -- so only the CREATION
+-- differs, and the server has to have created it before anything else asks for the name.
+function Network.getUnreliableEvent(remoteName: string): RemoteEvent
+	return getRemoteEvent(remoteName, "UnreliableRemoteEvent") :: RemoteEvent
 end
 
 function Network:FireServer(remoteName: string, ...)

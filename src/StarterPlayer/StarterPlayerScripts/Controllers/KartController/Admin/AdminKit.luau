@@ -52,6 +52,33 @@ function AdminKit.title(node: Instance, name: string?): TextLabel?
 	return if lbl and lbl:IsA("TextLabel") then lbl else nil
 end
 
+-- The Action card's Title is TextScaled with no ceiling, so every card sizes its text to its OWN
+-- string: "Disco 5m" fills the card edge to edge while "Speed Off: Everyone" wraps to two small
+-- lines, and a grid of them reads as ransom-note rather than as a menu. A max size makes the short
+-- labels stop growing; the long ones still shrink to fit, which is what TextScaled is for.
+local CARD_TEXT_MAX = 20
+
+function AdminKit.capText(label: TextLabel?, max: number?)
+	if not label then
+		return
+	end
+	local existing = label:FindFirstChildWhichIsA("UITextSizeConstraint")
+	local cap = existing or Instance.new("UITextSizeConstraint")
+	cap.MaxTextSize = max or CARD_TEXT_MAX
+	cap.MinTextSize = math.min(8, cap.MaxTextSize)
+	cap.Parent = label
+end
+
+-- Seconds as a clock an admin can read at a glance. Minutes:seconds under an hour, because "1m left"
+-- is the moment you most want to know whether it is 1:59 or 0:04.
+function AdminKit.clock(seconds: number): string
+	local whole = math.max(0, math.floor(seconds))
+	if whole >= 3600 then
+		return string.format("%dh%02dm", whole // 3600, (whole % 3600) // 60)
+	end
+	return string.format("%d:%02d", whole // 60, whole % 60)
+end
+
 -- Designs ship several copies of a row as placeholders. Keep the first as the template (hidden, so
 -- the layout skips it) and drop the rest. `className` matters where the art reuses one name for two
 -- classes -- the gift grid holds both an Ability card and an Ability caption label.

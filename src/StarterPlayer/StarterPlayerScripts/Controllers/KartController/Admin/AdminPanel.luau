@@ -32,7 +32,13 @@ local AdminPageVolts = require(script.Parent.AdminPageVolts)
 local AdminPageFootball = require(script.Parent.AdminPageFootball)
 local AdminPageGlobal = require(script.Parent.AdminPageGlobal)
 local AdminPagePolls = require(script.Parent.AdminPagePolls)
+local AdminPageChaos = require(script.Parent.AdminPageChaos)
+local AdminPageForce = require(script.Parent.AdminPageForce)
+local AdminPageFfa = require(script.Parent.AdminPageFfa)
+local AdminPageGunner = require(script.Parent.AdminPageGunner)
+local AdminScope = require(script.Parent.AdminScope)
 local AdminScreenGift = require(script.Parent.AdminScreenGift)
+local AdminScreenPicker = require(script.Parent.AdminScreenPicker)
 local AdminScreenRoles = require(script.Parent.AdminScreenRoles)
 
 local AdminPanel = {}
@@ -53,7 +59,12 @@ local STATUS_HOLD = 5
 -- Category rail button -> the header label and body frame it reveals inside Main. `extra` lists frames
 -- shown between the two, for a page the art draws as widgets plus a card grid.
 -- The four action groups are one page module each: 45 cards on a single tab was a wall to read.
-local CATEGORIES = {
+-- `header` and `body` are optional: the Server tab's page is laid out by hand (see paintMain), so it
+-- names neither. Annotated rather than inferred, or the first row's shape becomes the type and a row
+-- without those two fields stops compiling.
+type Category = { id: string, header: string?, body: string?, extra: { string }? }
+
+local CATEGORIES: { Category } = {
 	{ id = "Player", header = "PlayerText", body = "Player" },
 	{ id = "Kart", header = "KartText", body = "Kart" },
 	{ id = "Round", header = "RoundText", body = "Round" },
@@ -62,7 +73,15 @@ local CATEGORIES = {
 	{ id = "Volts", header = "VoltsText", body = "Volts", extra = { "VoltsAmount" } },
 	{ id = "Stats", header = "StatsText", body = "Stats" },
 	{ id = "Football", header = "FootballText", body = "Football" },
+	-- No header/body: this one's page is a dozen sections in a fixed order, which the header/body/extra
+	-- scheme above cannot express (it pins body to LayoutOrder 9, in the middle of them). paintMain
+	-- lays it out explicitly instead; the entry is here so the tab lights and unlights like the rest.
+	{ id = "Server" },
 }
+
+-- The rail button for the Server tab is CLONED from this one: the design predates the tab, and an
+-- authored button carries the rail's own art, its Selected pair and its hover.
+local RAIL_TEMPLATE = "Round"
 
 -- Actions that mean the same thing whoever is selected, so pointing at EVERYONE is not a wider blast
 -- and does not need confirming.
@@ -258,7 +277,9 @@ function AdminPanel.attach(): Handle
 			setStatus("AdminActionRequest remote not ready yet", false)
 			return
 		end
-		payload.target = selectedTarget
+		-- A card that named its own target MEANS it: the Chaos page's "Speed: Everyone" is server-wide
+		-- whatever the rail has picked, and overwriting it here made it quietly aim at one player.
+		payload.target = payload.target or selectedTarget
 		payload.intensity = intensity
 		remote:FireServer(payload)
 	end
@@ -282,10 +303,27 @@ function AdminPanel.attach(): Handle
 		setStatus("Click again to confirm: " .. why, false)
 	end
 
+	-- "Which kart?" as a screen. Cloned from Gift because that screen already IS this shape -- a
+	-- category row, a search box, a grid of cards and a Back button -- so the picker needs nothing
+	-- authored and the two look alike for free.
+	local picker: GuiObject? = nil
+	do
+		local source = gui:FindFirstChild("Gift")
+		if source and source:IsA("Frame") and not gui:FindFirstChild("Picker") then
+			local copy = source:Clone()
+			copy.Name = "Picker"
+			copy.Visible = false
+			copy.Parent = gui
+			track(copy)
+			picker = copy
+		end
+	end
+
 	local screens = {
 		Main = main,
 		Gift = gui:FindFirstChild("Gift") :: GuiObject?,
 		Roles = gui:FindFirstChild("Roles") :: GuiObject?,
+		Picker = picker,
 	}
 	local function show(name: string)
 		for id, frame in screens do
@@ -314,14 +352,36 @@ function AdminPanel.attach(): Handle
 	-- Categories reveal one header/body pair inside Main; GlobalMode swaps the whole of Main for the
 	-- server-wide page and is the only child that stays visible across both.
 	local currentCategory = CATEGORIES[1].id
-	local globalOn = false
+	-- The Server tab IS the old global mode; nothing else toggles it any more.
+	local function serverTab(): boolean
+		return currentCategory == "Server"
+	end
+	-- Declared here, filled in below: paintMain closes over them, and a local declared after it would
+	-- be a global lookup from inside it -- nil, silently, for the whole session.
+	local chaosSection: Frame? = nil
+	local chaosHeader: GuiObject? = nil
+	local gunnerSection: Frame? = nil
+	local gunnerHeader: GuiObject? = nil
+	local forceSection: Frame? = nil
+	local forceHeader: GuiObject? = nil
+	local stockRow: Frame? = nil
+	local voltPlaceRow: Frame? = nil
+	local announceRow: Frame? = nil
+	local pollRow: Frame? = nil
+	local forceRow: Frame? = nil
+	local forcePickRow: Frame? = nil
+	local chaosRow: Frame? = nil
+	local ffaSection: Frame? = nil
+	local ffaHeader: GuiObject? = nil
+	local ffaRow: Frame? = nil
 	local railBtns: { [string]: GuiObject } = {}
 
 	local function paintMain()
 		for _, cat in CATEGORIES do
-			local on = not globalOn and cat.id == currentCategory
-			local head = main:FindFirstChild(cat.header) :: GuiObject?
-			local body = main:FindFirstChild(cat.body) :: GuiObject?
+			local on = cat.id == currentCategory
+			-- nil for the Server tab, and FindFirstChild(nil) THROWS rather than returning nil.
+			local head = if cat.header then main:FindFirstChild(cat.header) :: GuiObject? else nil
+			local body = if cat.body then main:FindFirstChild(cat.body) :: GuiObject? else nil
 			if head then
 				head.Visible = on
 				head.LayoutOrder = 1
@@ -342,24 +402,58 @@ function AdminPanel.attach(): Handle
 				StateArt.toggle(btn, on, "Selected", "UIGradient")
 			end
 		end
-		if globalSection then
-			globalSection.Visible = globalOn
-			globalSection.LayoutOrder = 4
+		-- The Server tab, in reading order: say something, ask something, then the timed events. Laid
+		-- out by hand because these are a dozen separate authored and borrowed widgets, and the
+		-- header/body/extra scheme every other category uses cannot order that many.
+		--
+		-- Any entry can be nil: each is either authored (a design may not ship it) or a clone of one.
+		local onServer = serverTab()
+		local serverRows: { GuiObject? } = {
+			globalSection, announceRow, stockRow, voltPlaceRow, -- announce + stock + the global Volt event
+			pollsSection, pollRow,
+			forceHeader, forcePickRow, forceRow, forceSection,
+			ffaHeader, ffaRow, ffaSection,
+			chaosHeader, chaosRow, chaosSection,
+			gunnerHeader, gunnerSection,
+		}
+		for i, node in serverRows do
+			if node then
+				node.Visible = onServer
+				node.LayoutOrder = i
+			end
 		end
-		-- Authored Visible and never hidden until now, so it drew over whichever category was open.
-		if pollsSection then
-			pollsSection.Visible = globalOn
-			pollsSection.LayoutOrder = 5
-		end
+		-- The authored "global on/off at the top", repurposed. It used to switch PAGES, which the rail
+		-- tab does now; it is the REACH switch, and it governs every block below it. First thing on the
+		-- page and nowhere else, so there is one of it and it is above what it decides.
 		if globalToggle then
+			globalToggle.Visible = onServer
 			globalToggle.LayoutOrder = 0
-			StateArt.toggle(globalToggle, globalOn, "On", "Off")
+			StateArt.toggle(globalToggle, AdminScope.isGlobal(), "On", "Off")
 			local label = AdminKit.title(globalToggle)
 			if label then
-				label.Text = if globalOn then "Global: ON" else "Global: OFF"
+				label.Text = AdminScope.label()
 			end
 		end
 		main.CanvasPosition = Vector2.zero
+	end
+
+	-- Before the loop below, which binds whatever the rail holds: the tab has to exist to be bound.
+	-- Everything server-wide used to hide behind the `Global: ON` toggle, which is a MODE and reads as
+	-- one -- you had to know it was there, and while it was on the rail still showed a category as
+	-- selected. A tab is what the rest of the panel already is.
+	do
+		local source = rail:FindFirstChild(RAIL_TEMPLATE)
+		if source and source:IsA("GuiObject") and not rail:FindFirstChild("Server") then
+			local copy = source:Clone()
+			copy.Name = "Server"
+			copy.LayoutOrder = 99 -- last in the rail; it is the odd one out and reads better at the end
+			copy.Parent = rail
+			track(copy)
+			local label = AdminKit.title(copy)
+			if label then
+				label.Text = "Server"
+			end
+		end
 	end
 
 	for _, cat in CATEGORIES do
@@ -372,7 +466,6 @@ function AdminPanel.attach(): Handle
 		motion(clicker)
 		bind(clicker.Activated:Connect(function()
 			currentCategory = cat.id
-			globalOn = false
 			show("Main")
 			paintMain()
 		end))
@@ -382,11 +475,13 @@ function AdminPanel.attach(): Handle
 		local clicker = AdminKit.clicker(globalToggle)
 		motion(clicker)
 		bind(clicker.Activated:Connect(function()
-			globalOn = not globalOn
-			show("Main")
-			paintMain()
+			-- No repaint here: the listener below is what redraws, so the switch cannot end up drawn
+			-- from the click path and from the module in two slightly different ways.
+			AdminScope.toggle()
 		end))
 	end
+	-- Repainted from the module too, so the switch still tells the truth if anything else ever moves it.
+	AdminScope.onChange("panel", paintMain)
 
 	local function backFrom(screen: GuiObject?)
 		local back = screen and screen:FindFirstChild("Back") :: GuiObject?
@@ -396,11 +491,15 @@ function AdminPanel.attach(): Handle
 		local clicker = AdminKit.clicker(back)
 		motion(clicker)
 		bind(clicker.Activated:Connect(function()
+			-- Leaving without choosing has to drop the pending request, or the next thing to open the
+			-- picker would answer whoever opened it last.
+			AdminScreenPicker.cancel()
 			show("Main")
 		end))
 	end
 	backFrom(screens.Gift)
 	backFrom(screens.Roles)
+	backFrom(screens.Picker)
 
 	local targets = AdminTargets.attach({
 		rail = targetRail,
@@ -438,6 +537,59 @@ function AdminPanel.attach(): Handle
 	local reasonRow = borrowRow("ModReason")
 	local unbanRow = borrowRow("ModUnban")
 
+	-- Neither the Chaos block nor the Force block has an authored section: the design predates every
+	-- command on them. Borrowed the same way the Mod rows are -- a copy of an existing grid section,
+	-- which brings the Action card template, the UIGridLayout and the section's own proportions with
+	-- it, so neither page needs a look of its own. Cloned BEFORE the Round page is built:
+	-- AdminKit.template destroys the spare Action cards it finds, and a copy taken afterwards would
+	-- have no template left to clone from.
+	local function borrowSection(name: string, heading: string): (Frame?, GuiObject?)
+		local body: Frame? = nil
+		local head: GuiObject? = nil
+		local source = main:FindFirstChild("Round")
+		if source and source:IsA("Frame") then
+			local copy = source:Clone()
+			copy.Name = name
+			copy.Visible = false
+			copy.Parent = main
+			track(copy)
+			body = copy
+		end
+		-- An empty heading means the block has no header of its own (the poll's reach switch sits under
+		-- the Polls section's own title), and a blank label in the list is worse than none.
+		local sourceHead = if #heading > 0 then main:FindFirstChild("RoundText") else nil
+		if sourceHead and sourceHead:IsA("GuiObject") then
+			local copy = sourceHead:Clone()
+			copy.Name = name .. "Text"
+			copy.Visible = false
+			copy.Parent = main
+			track(copy)
+			local label = if copy:IsA("TextLabel") then copy else AdminKit.title(copy)
+			if label then
+				label.Text = heading
+			end
+			head = copy
+		end
+		return body, head
+	end
+	forceSection, forceHeader = borrowSection("Force", "~ Force everyone ~")
+	chaosSection, chaosHeader = borrowSection("Chaos", "~ Chaos ~")
+	-- Last, and its header says who it aims at: it is the only block on this tab that answers the
+	-- player rail rather than the reach switch.
+	gunnerSection, gunnerHeader = borrowSection("Gunner", "~ Gunner (selected player) ~")
+	-- The typed duration + countdown each of those two blocks needs. The Action grid has nowhere to
+	-- type, and a card per duration is a menu of guesses rather than an answer -- so both borrow the
+	-- authored Volts amount row, which already ships a box, a button and a heading.
+	ffaSection, ffaHeader = borrowSection("Ffa", "~ Free-for-all ~")
+	announceRow = borrowRow("AnnounceSeconds")
+	stockRow = borrowRow("StockTime")
+	voltPlaceRow = borrowRow("VoltPlace")
+	pollRow = borrowRow("PollScope")
+	forcePickRow = borrowRow("ForcePick")
+	forceRow = borrowRow("ForceMinutes")
+	chaosRow = borrowRow("DiscoMinutes")
+	ffaRow = borrowRow("FfaFill")
+
 	for _, group in { "Player", "Kart", "Round", "Mod" } do
 		local section = main:FindFirstChild(group) :: Frame?
 		if section then
@@ -465,16 +617,31 @@ function AdminPanel.attach(): Handle
 		AdminPageFootball.build(footballSection, ctx)
 	end
 	if globalSection then
-		AdminPageGlobal.build(globalSection, ctx)
+		AdminPageGlobal.build(globalSection, voltPlaceRow, stockRow, announceRow, ctx)
 	end
 	if pollsSection then
-		AdminPagePolls.build(pollsSection, ctx)
+		AdminPagePolls.build(pollsSection, pollRow, ctx)
+	end
+	if forceSection then
+		AdminPageForce.build(forceSection, forceRow, forcePickRow, ctx)
+	end
+	if ffaSection then
+		AdminPageFfa.build(ffaSection, ffaRow, ctx)
+	end
+	if chaosSection then
+		AdminPageChaos.build(chaosSection, chaosRow, ctx)
+	end
+	if gunnerSection then
+		AdminPageGunner.build(gunnerSection, ctx)
 	end
 	if screens.Gift then
 		AdminScreenGift.build(screens.Gift :: Frame, ctx)
 	end
 	if screens.Roles then
 		AdminScreenRoles.build(screens.Roles :: Frame, ctx)
+	end
+	if picker then
+		AdminScreenPicker.build(picker :: Frame, ctx)
 	end
 
 	show("Main")

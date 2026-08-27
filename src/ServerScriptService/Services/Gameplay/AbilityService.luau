@@ -82,11 +82,25 @@ local ANIM_RELAY_MIN_INTERVAL = 0.4
 local animRelayLast: { [Player]: number } = {}
 
 -- A mode may pin one loadout slot for as long as a player is in it (football hands out Jump and lets
--- you pick only the other two). Registered by that mode rather than looked up here, so nothing on the
--- equip path depends on a mode being installed.
-local slotLockHook: ((Player) -> number?)? = nil
-function AbilityService.setSlotLockHook(fn: (Player) -> number?)
-	slotLockHook = fn
+-- you pick only the other two; the admin Force event pins the slot it handed out). Registered by that
+-- mode rather than looked up here, so nothing on the equip path depends on a mode being installed.
+--
+-- KEYED, because there is more than one locker and they overlap: a football match running during a
+-- Force event had whichever registered last silently replace the other, so one of the two pinned
+-- slots became editable again. A slot is locked if ANY holder claims it.
+local slotLockHooks: { [string]: (Player) -> number? } = {}
+function AbilityService.setSlotLockHook(key: string, fn: ((Player) -> number?)?)
+	slotLockHooks[key] = fn
+end
+
+local function slotLocked(player: Player, slot: number): boolean
+	for _, fn in slotLockHooks do
+		local ok, locked = pcall(fn, player)
+		if ok and locked == slot then
+			return true
+		end
+	end
+	return false
 end
 
 local function ensureRemote(name: string): RemoteEvent
@@ -997,7 +1011,13 @@ function AbilityService.GrantAbility(player: Player, abilityId: string, source: 
 		owned = {}
 	end
 	if table.find(owned, abilityId) then
-		return false
+		-- Unless it is only there on loan (an event grant): the grant is what they are paying to keep,
+		-- so settling the loan IS the grant. Anything else takes the purchase and hands nothing over.
+		if not Import("AdminLoan").settle(player, "OwnedAbilities", abilityId) then
+			return false
+		end
+		Analytics.reward(player, AnalyticsConfig.RewardKind.Ability, abilityId, source or AnalyticsConfig.RewardSource.Purchase)
+		return true
 	end
 	local copy = table.clone(owned)
 	table.insert(copy, abilityId)
@@ -1033,7 +1053,11 @@ function AbilityService.BuyWithVolts(player: Player, abilityId: string): (boolea
 	end
 	local owned = DataService:Get(player, "OwnedAbilities")
 	if type(owned) ~= "table" then owned = {} end
-	if table.find(owned, abilityId) then
+	-- An ability held on ADMIN LOAN is in the owned list without having been bought (a Disco Party
+	-- grant, a forced pick), and the event pins it to the shelf precisely so the people who do NOT own
+	-- it can buy it. Refusing them as already-owned made that shelf unsellable for the whole event.
+	local loaned = Import("AdminLoan").holds(player, "OwnedAbilities", abilityId)
+	if table.find(owned, abilityId) and not loaned then
 		return false, "already-owned"
 	end
 	local price = AbilityShopConfig.priceOf(abilityId)
@@ -1058,9 +1082,15 @@ function AbilityService.BuyWithVolts(player: Player, abilityId: string): (boolea
 	})
 	DataService:Increment(player, "Coins", -price)
 	Analytics.spentVolts(player, price, AnalyticsConfig.Transaction.AbilityPurchase, abilityId)
-	local copy = table.clone(owned)
-	table.insert(copy, abilityId)
-	DataService:Set(player, "OwnedAbilities", copy)
+	-- Paid for: the loan is settled rather than closed, so the ownership already standing becomes
+	-- theirs and the event's own revoke leaves it alone when the party ends.
+	if loaned then
+		Import("AdminLoan").settle(player, "OwnedAbilities", abilityId)
+	else
+		local copy = table.clone(owned)
+		table.insert(copy, abilityId)
+		DataService:Set(player, "OwnedAbilities", copy)
+	end
 	Analytics.funnel(player, "Purchase", "PaymentFinished")
 	Analytics.funnel(player, "Purchase", "ItemGranted")
 	Analytics.reward(player, AnalyticsConfig.RewardKind.Ability, abilityId, AnalyticsConfig.RewardSource.Purchase)
@@ -1258,7 +1288,7 @@ function AbilityService:Start()
 			AbilitySlotConfig.DEFAULT_SLOTS,
 			AbilitySlotConfig.MAX_SLOTS)
 		local idx = if type(slot) == "number" then math.clamp(math.floor(slot), 1, width) else 1
-		if slotLockHook and slotLockHook(player) == idx then
+		if slotLocked(player, idx) then
 			return shopReply(player, "equip", false, abilityId, "slot-locked")
 		end
 		local single = DataService:Get(player, "EquippedAbility")

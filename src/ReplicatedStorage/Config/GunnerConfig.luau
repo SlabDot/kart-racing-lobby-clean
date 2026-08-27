@@ -6,11 +6,12 @@
 ]]
 
 local GunnerConfig = {
-	-- OFF. The one switch for every ride: /gunner, /duo and DuoMode all reach GunnerService.mount, so
-	-- nothing can start a ride while this is false. Disabled because an active gunner streams its aim
-	-- as two REPLICATED player attributes at AimSendHz -- 24 writes/s each, reliable and global (see
-	-- docs/attribute-audit.md). Turn back on once the aim rides a pose stream instead.
-	Enabled = false,
+	-- The one switch for every ride: /gunner, /duo and DuoMode all reach GunnerService.mount, so
+	-- nothing can start a ride while this is false. It was off while the aim streamed as two REPLICATED
+	-- player attributes at AimSendHz -- reliable, and sent to every client in the server whether or not
+	-- they could see the kart (docs/attribute-audit.md). It now rides AimRemoteRelay: unreliable, and
+	-- addressed to the match layer that can actually see the ride.
+	Enabled = true,
 
 	RiderAttr = "GunnerRidingFor", -- driver's userId, replicated for the client + the explorer
 	DriverAttr = "GunnerRiderId",
@@ -19,12 +20,11 @@ local GunnerConfig = {
 	FireRemote = "GunnerFire", -- C->S: aimYaw, aimPitch (radians)
 	ShotRemote = "GunnerShot", -- S->C on the layer: { driverId, riderId, aimYaw, aimPitch }
 	AimRemote = "GunnerAim", -- C->S: aimYaw, aimPitch, throttled to AimSendHz
+	AimRelayRemote = "GunnerAimRelay", -- S->C on the layer, UNRELIABLE: { riderId, aimYaw, aimPitch }
 
 	-- Aim is relayed KART-LOCAL, as the tank turret's is: yaw 0 points straight out the back (the
 	-- authored seat pose) and grows counter-clockwise, so a pose sampled at AimSendHz still lands on
 	-- the right heading after the kart has turned under it. Pitch is world, measured off the horizon.
-	AimYawAttr = "GunnerAimYaw", -- both on the rider Player: how every OTHER client poses them
-	AimPitchAttr = "GunnerAimPitch",
 	AimSendHz = 12,
 	AimRate = 24, -- flood guard on the aim remote; AimSendHz is what the client actually sends at
 	MinPitchDeg = -35,

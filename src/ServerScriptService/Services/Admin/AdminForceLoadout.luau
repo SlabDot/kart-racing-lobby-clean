@@ -14,15 +14,24 @@
 	because nothing else needed it: same shape -- remember the rack, temp-grant the forced id, put it
 	in slot 1, undo all three on restore.
 
-	Slot 1 only, deliberately: AbilitySlotConfig floors a rack at 3 slots and normalizeLoadout drops
-	duplicates, so "every slot is Rocket" is not a state the loadout invariant can hold.
+	The forced ability is ADDED, not substituted: it takes the LAST slot (the third, by default) and
+	the player keeps the two they chose. Slot 1 used to be taken instead, which reads as having your
+	loadout replaced rather than as being handed something -- and it took the slot most players have
+	their main on. Every slot is not an option either: AbilitySlotConfig floors a rack at 3 and
+	normalizeLoadout drops duplicates, so "all three are Rocket" is not a state the invariant holds.
+
+	While the event runs that slot is LOCKED (AbilityService's keyed slot-lock hook) and so is the
+	kart, so the thing being handed out cannot be immediately swapped back out in the garage or in
+	training. Both locks lift with the event.
 ]]
 
 local DataStoreService = game:GetService("DataStoreService")
+local RunService = game:GetService("RunService")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local AbilityConfigs = require(ReplicatedStorage.Scripts.Abilities)
+local SlotConfig = require(ReplicatedStorage.Scripts.Abilities.Util.AbilitySlotConfig)
 local KartConfigs = require(ReplicatedStorage.Scripts.Kart.Config.KartConfigs)
 local Network = require(ReplicatedStorage.Scripts.Network)
 
@@ -53,6 +62,10 @@ export type Event = {
 	ability: string?,
 	endsAt: number,
 	by: string?,
+	-- Set by a caller that announces the event ITSELF. The Disco Party is a forced ability with its own
+	-- name and its own two lines; without this it also said "Admin event -- everyone is on DiscoFever",
+	-- which is the same news told twice, in the wrong words the second time.
+	quiet: boolean?,
 }
 
 export type Deps = {
@@ -118,11 +131,50 @@ local function forceAbility(player: Player, abilityId: string, by: string?): boo
 
 	local rack = d.DataService:Get(player, "EquippedAbilities")
 	rack = if type(rack) == "table" then table.clone(rack) else {}
-	rack[1] = abilityId
+	-- The LAST slot, and the rack is floored at DEFAULT_SLOTS first so a torn or short profile still
+	-- has one to take. Their own picks in slots 1..n-1 are left exactly where they were.
+	local width = SlotConfig.clampCount(math.max(#rack, SlotConfig.DEFAULT_SLOTS))
+	rack[width] = abilityId
+	-- A duplicate is what normalizeLoadout exists to remove, and it would remove THIS one: if they
+	-- already had it in an earlier slot, that slot gives way instead.
+	for i = 1, width - 1 do
+		if rack[i] == abilityId then
+			rack[i] = nil
+		end
+	end
 	d.DataService:Set(player, "EquippedAbilities", rack)
-	d.DataService:Set(player, "EquippedAbility", abilityId)
-	Import("AbilityService").normalizeLoadout(player)
+	-- `EquippedAbility` is the legacy single and mirrors SLOT ONE, which is still theirs. Writing the
+	-- forced id there is what made this read as a loadout replacement; normalizeLoadout keeps the
+	-- mirror pointing at whatever slot one ends up holding.
+	local AbilityService = Import("AbilityService")
+	AbilityService.normalizeLoadout(player)
+	-- Stamped explicitly: normalizeLoadout only stamps when IT changed something, and the rack was
+	-- already written above -- so a player mid-race would have kept the old slot attributes, which is
+	-- what the HUD and every spectator read the cards from.
+	AbilityService.stampLoadout(player)
 	return true
+end
+
+-- Which slot the running event pinned, or nil. Read by AbilityService's equip gate, so the ability
+-- handed out cannot be swapped straight back out in the garage while the event is still running.
+function AdminForceLoadout.lockedSlot(player: Player): number?
+	local live = event
+	if not live or not live.ability or not records[player.UserId] then
+		return nil
+	end
+	local d = deps
+	local rack = if d then d.DataService:Get(player, "EquippedAbilities") else nil
+	local width = SlotConfig.clampCount(if type(rack) == "table" then math.max(#rack, SlotConfig.DEFAULT_SLOTS) else SlotConfig.DEFAULT_SLOTS)
+	return width
+end
+
+-- Whether `player` is currently held on a forced KART. The kart equip gate asks before letting them
+-- pick another: a swap they can undo in the garage two seconds later is not an event.
+function AdminForceLoadout.kartLocked(player: Player): boolean
+	-- AdminVehicleSwap's books, not this module's: a kart-only event never touches `records` here, so
+	-- asking those would have left every kart-only force unlocked.
+	local live = event
+	return live ~= nil and live.kart ~= nil and AdminVehicleSwap.isSwapped(player.UserId)
 end
 
 local function restoreAbility(uid: number)
@@ -141,10 +193,14 @@ local function restoreAbility(uid: number)
 		AdminLoan.close(player, "OwnedAbilities", rec.tempGranted)
 	end
 	d.DataService:Set(player, "EquippedAbilities", rec.rack)
+	-- Restored even though the force no longer writes it: a record saved by an OLDER build did, and a
+	-- session that started before this change still has to be handed its own slot-one id back.
 	if rec.mirror then
 		d.DataService:Set(player, "EquippedAbility", rec.mirror)
 	end
-	Import("AbilityService").normalizeLoadout(player)
+	local AbilityService = Import("AbilityService")
+	AbilityService.normalizeLoadout(player)
+	AbilityService.stampLoadout(player)
 end
 
 local function applyTo(player: Player): (boolean, string?)
@@ -191,6 +247,7 @@ local function sanitize(raw: any): Event?
 		ability = ability,
 		endsAt = math.floor(raw.endsAt),
 		by = if type(raw.by) == "string" then raw.by else nil,
+		quiet = raw.quiet == true,
 	}
 end
 
@@ -227,7 +284,9 @@ local function setEvent(rec: Event?)
 	if not rec then
 		if previous then
 			restoreEveryone()
-			announce("Admin event over — back to your own kart")
+			if not previous.quiet then
+				announce("Admin event over — back to your own kart")
+			end
 		end
 		return
 	end
@@ -243,8 +302,10 @@ local function setEvent(rec: Event?)
 	local minutes = math.max(1, math.floor((rec.endsAt - os.time()) / 60 + 0.5))
 	-- Says ADMIN out loud. A kart that changes under you is alarming, and "you have been given
 	-- something, briefly, by a person" is the only reading that isn't a bug report.
-	announce(string.format("Admin event%s — everyone is on %s for %d min",
-		if rec.by then " by " .. rec.by else "", describe(rec), minutes))
+	if not rec.quiet then
+		announce(string.format("Admin event%s — everyone is on %s for %d min",
+			if rec.by then " by " .. rec.by else "", describe(rec), minutes))
+	end
 
 	task.spawn(function()
 		while event == rec do
@@ -267,7 +328,14 @@ end
 -- A server that boots mid-event never heard the Broadcast. The record is written once when the event
 -- is armed and cleared when it is called off; it is read ONCE at boot, never polled -- the deadline
 -- travels with it, so a stale record costs at most the remainder of a window that was already paid for.
+-- STUDIO NEVER WRITES IT. Broadcast already keeps a Studio publish local (there is nowhere else to
+-- send it), but the record is the other half of "global" and it outlives the session: a `/disco` typed
+-- to see what it looks like would be picked up by every LIVE server that booted afterwards, for the
+-- rest of its window. Testing must not reach production, so in Studio the event is this session only.
 local function writeRecord(rec: Event?)
+	if RunService:IsStudio() then
+		return
+	end
 	local ds = store()
 	if not ds then
 		return
@@ -289,7 +357,14 @@ end
 -- Arm the event on EVERY live server. minutes defaults to 5, kartId/abilityId are both optional but
 -- at least one is required. `here` keeps it to THIS server: no record, no publish, so no other server
 -- and no future one ever hears about it. Returns the event, or nil + why not.
-function AdminForceLoadout.start(kartId: string?, abilityId: string?, minutes: number?, by: string?, here: boolean?): (Event?, string?)
+function AdminForceLoadout.start(
+	kartId: string?,
+	abilityId: string?,
+	minutes: number?,
+	by: string?,
+	here: boolean?,
+	quiet: boolean?
+): (Event?, string?)
 	if kartId and not KartConfigs.exists(kartId) then
 		return nil, `no kart called '{kartId}'`
 	end
@@ -309,6 +384,7 @@ function AdminForceLoadout.start(kartId: string?, abilityId: string?, minutes: n
 		ability = abilityId,
 		endsAt = os.time() + math.floor(mins * 60),
 		by = by,
+		quiet = quiet == true,
 	}
 	if here then
 		setEvent(rec)
@@ -343,6 +419,9 @@ function AdminForceLoadout.forget(uid: number)
 end
 
 function AdminForceLoadout.attach()
+	-- Keyed, so a football match running at the same time keeps its own pinned slot.
+	Import("AbilityService").setSlotLockHook("forceLoadout", AdminForceLoadout.lockedSlot)
+
 	Import("Broadcast").subscribe(TOPIC, function(msg)
 		if type(msg) ~= "table" then
 			return
@@ -371,6 +450,11 @@ function AdminForceLoadout.attach()
 	end)
 
 	task.spawn(function()
+		-- Isolated in both directions: a Studio session must not inherit a LIVE event either, or an
+		-- admin testing something unrelated finds their kart swapped by a party running in production.
+		if RunService:IsStudio() then
+			return
+		end
 		local ds = store()
 		if not ds then
 			return

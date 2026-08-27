@@ -140,6 +140,26 @@ function GarageData.owns(kind: string, id: string): boolean
 	return CatalogKinds.listHas(DataController:Get(spec.ownedField), kind, id)
 end
 
+-- Held on ADMIN LOAN: in the owned list without having been bought (a Disco Party grant, a forced
+-- pick), and handed back when the event ends. The spawn lifecycle and the loadout invariant refuse
+-- anything not owned, which is why a loan is written as ownership at all.
+local function onLoan(kind: string, id: string): boolean
+	local spec = CatalogKinds.Kinds[kind]
+	if not spec then
+		return false
+	end
+	local book = DataController:Get("AdminLoans")
+	local shelf = if type(book) == "table" then book[spec.ownedField] else nil
+	return type(shelf) == "table" and shelf[id] ~= nil
+end
+
+-- What a BUY surface has to ask instead of owns(). The Disco Party pins its ability to the shelf for
+-- the people who do not own it; reading the event's own loan as ownership greys that card out for
+-- everyone and the shelf sells nobody anything for the whole event.
+function GarageData.ownsOutright(kind: string, id: string): boolean
+	return GarageData.owns(kind, id) and not onLoan(kind, id)
+end
+
 -- Per-kart progression + play data (server-owned maps keyed by kart id; missing = 0/level 1).
 function GarageData.mapGet(key: string, kartId: string): number
 	local m = DataController:Get(key)

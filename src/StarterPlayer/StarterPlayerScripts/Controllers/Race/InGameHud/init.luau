@@ -178,21 +178,30 @@ end
 
 local enabled = false
 
+-- The view row names the state the key takes you TO, not the one you are in: a legend reading "First
+-- Person" while you are already in it is naming what the key undoes. Same attribute KartCamera reads,
+-- same rule (absent = third).
+local VIEW_PREF = "Setting_CameraView"
+
+local function viewTitle(): string
+	return if player:GetAttribute(VIEW_PREF) == "first" then "Third Person" else "First Person"
+end
+
 -- PC / console keybind legend: the non-obvious action keys (WASD steering is omitted — everyone knows
 -- it). Each authored row (named for its action) carries a Keybind chip + a Title; this fills both from
 -- the live bind for the ACTIVE device, so a controller shows R1/L3/B and a keyboard shows SHIFT/CTRL/V.
 -- Visibility is owned by applyVisibility (kart held + non-touch + the Control Hints setting).
 --
 -- `pad` rows are the CONSOLE-only extras. A keyboard player can see their hands and knows where WASD
--- and the action keys are; a pad player has every control under a thumb they can't look at, so the pedals and the
--- stick clicks are worth naming too. The legend grows upward to fit them (see rowMetrics).
+-- and the action keys are; a pad player has every control under a thumb they can't look at, so the
+-- pedals and the stick clicks are worth naming too. The legend grows upward to fit (rowMetrics).
 -- `kbd` is the mirror: an action with no pad bind at all, whose chip would otherwise read as unbound.
 local KEYBIND_ROWS = {
 	{ row = "Drift", action = "drift", title = "Drift" },
 	{ row = "Brake", action = "slow", title = "Brake" },
 	{ row = "Accelerate", action = "throttle", title = "Accelerate", pad = true },
 	{ row = "LookBehind", action = "lookBehind", title = "Look Behind" },
-	{ row = "FirstPerson", action = "cameraView", title = "First Person", kbd = true },
+	{ row = "FirstPerson", action = "cameraView", titleFn = viewTitle, kbd = true },
 }
 
 -- The legend is authored for three rows: each is ROW_H of the frame's height with ROW_PAD between, and
@@ -256,6 +265,11 @@ local function bindConsoleHints(find: (string) -> Instance?)
 			end
 		end
 		if titleFrame then
+			-- The row's Title is a bare TextLabel on this legend and a Frame of labels on the older one, so
+			-- paint the node itself as well as its descendants -- the walk alone never touched this design.
+			if titleFrame:IsA("TextLabel") then
+				titleFrame.Text = title
+			end
 			for _, d in titleFrame:GetDescendants() do
 				if d:IsA("TextLabel") then
 					d.Text = title
@@ -306,7 +320,7 @@ local function bindConsoleHints(find: (string) -> Instance?)
 			if not on then
 				continue
 			end
-			setLabels(row, hintKeyLabel(r.action, device), r.title)
+			setLabels(row, hintKeyLabel(r.action, device), if r.titleFn then r.titleFn() else r.title)
 		end
 	end
 	refresh()
@@ -410,6 +424,7 @@ local function bindConsoleHints(find: (string) -> Instance?)
 		setHeld(rowForInput(input), false)
 	end)
 	Keybinds.onChanged(refresh)
+	player:GetAttributeChangedSignal(VIEW_PREF):Connect(refresh) -- the view row's title IS the state
 	-- Swap the whole legend keyboard<->gamepad the moment the player picks up / plugs in a controller.
 	InputMode.changed(refresh)
 end

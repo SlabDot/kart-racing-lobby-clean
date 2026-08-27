@@ -470,6 +470,31 @@ local function resolveGlobals(): (Frame?, Frame?)
 	return holder, row
 end
 
+-- Who else has to stand aside while a global message is up. The row is authored across the top of
+-- the screen and the lobby's top-right chrome sits under it -- the Volts pill overlapped the text,
+-- which is unreadable rather than merely untidy. Notice does not know or care WHO listens; it says
+-- when the row is on screen and each owner decides what that means for its own widget.
+--
+-- Keyed by listener, not appended: controllers are rebuilt per character, and a rebuilt one must
+-- replace its entry rather than stack another onto a module that outlives it.
+local globalListeners: { [string]: (boolean) -> () } = {}
+
+local function announceGlobals(on: boolean)
+	for _, listener in globalListeners do
+		task.spawn(listener, on)
+	end
+end
+
+-- Is a global announcement on screen right now?
+function Notice.globalsUp(): boolean
+	return globalsOnScreen
+end
+
+function Notice.onGlobals(key: string, listener: (boolean) -> ())
+	globalListeners[key] = listener
+	task.spawn(listener, globalsOnScreen)
+end
+
 local function retireGlobal(card: Frame)
 	local idx = table.find(liveGlobals, card)
 	if not idx then
@@ -486,6 +511,7 @@ local function retireGlobal(card: Frame)
 			-- message still on its way out is the jump this whole thing exists to avoid.
 			globalsOnScreen = false
 			syncToastTop()
+			announceGlobals(false)
 		end
 	end)
 end
@@ -532,8 +558,12 @@ function Notice.global(text: string, opts: GlobalOpts?)
 	card.Parent = holder
 	holder.Visible = true
 	table.insert(liveGlobals, card)
+	local wasUp = globalsOnScreen
 	globalsOnScreen = true
 	syncToastTop() -- make room above the toasts for the row that just appeared
+	if not wasUp then
+		announceGlobals(true)
+	end
 
 	UIAnim.fadeTree(card, 1, 0)
 	UIAnim.fadeTree(card, 0, GLOBAL_IN)

@@ -30,7 +30,8 @@ local Types = require(Kart:WaitForChild("Types"))
 local MatchScene = require(Shared:WaitForChild("MatchScene"))
 local MatchLayer = require(Shared:WaitForChild("MatchLayer"))
 local KartRegistry = require(script.Parent.Parent:WaitForChild("Registry"))
-local PlayerReset = require(script:FindFirstAncestor("Services").Import)("PlayerReset")
+local Import = require(script:FindFirstAncestor("Services").Import)
+local PlayerReset = Import("PlayerReset")
 
 -- The kart every fallback lands on. MUST be a real model in KartTemplates.Base, not a stat preset:
 -- this was "Default", which has a KartConfigs row but no template, so every fallback path ended in
@@ -777,6 +778,12 @@ function Lifecycle.new(ctx: Context)
 		local owned = ctx.DataService:Get(player, "OwnedKarts")
 		if type(owned) ~= "table" or not table.find(owned, kartId) then
 			return false, "not-owned"
+		end
+		-- Held on the kart an admin event handed out, for as long as it runs. This is the one gate
+		-- every player-facing equip goes through -- the garage, the pedestals, the training rack -- so
+		-- refusing here covers all of them rather than each surface remembering to ask.
+		if Import("AdminForceLoadout").kartLocked(player) then
+			return false, "forced"
 		end
 		ctx.DataService:Set(player, "EquippedKart", kartId)
 		-- Only respawn live if a kart is active; in the on-foot lobby we must NOT

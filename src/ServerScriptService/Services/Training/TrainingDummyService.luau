@@ -212,7 +212,12 @@ local function stepPush()
 	end
 
 	for _, d in dummies do
-		local body = if d.model.Parent then d.model:FindFirstChild("Body") :: BasePart? else nil
+		-- PrimaryPart as well: a dummy is a bot kart, and the thin-replication strip ships a bot as its
+		-- overlapProbe alone (no `Body` server-side — the client grafts one). Asking only for Body
+		-- skipped every dummy here, which is the whole shove feature.
+		local body = if d.model.Parent
+			then (d.model:FindFirstChild("Body") :: BasePart?) or d.model.PrimaryPart
+			else nil
 		if not body then
 			continue
 		end

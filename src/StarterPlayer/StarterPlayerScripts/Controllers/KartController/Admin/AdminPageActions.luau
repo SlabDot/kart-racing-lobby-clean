@@ -33,9 +33,6 @@ local INTENSITY_NAMES = { "Mild", "Wild", "Insane" }
 local ROSTER_REMOTE = "OnboardingRoster"
 local ROSTER_REFRESH = 2
 local SIZE_STEP = 1.4 -- one Bigger/Smaller click; ~4 clicks spans the server's 0.15..6 clamp
--- How long a Force card hands everyone the kart for. Fixed on the panel because the Kart grid has no
--- typed field; /forcekart takes any duration.
-local FORCE_MINUTES = 5
 
 -- Kart ids with a spawnable model, in catalogue order. Mirrors AdminVehicleSwap's own hasTemplate
 -- gate, so a card is only offered for a swap the server will accept.
@@ -243,19 +240,10 @@ function AdminPageActions.build(section: Frame, ctx: AdminKit.Ctx, group: string
 			act("Give " .. ((cfg and cfg.Name) or id), { action = "changeCar", kartId = id })
 		end
 
-		-- The timed global event (AdminForceLoadout), one card per kart. It lives on THIS grid rather
-		-- than in the Global section because that section has no layout -- 11 hand-placed children with
-		-- no free space, where anything added lands on top of what is already there. This grid is built
-		-- to grow (AdminKit.rowFitter re-derives the cell scale from the row count).
-		--
-		-- `danger`, because it is every player on every live server: two clicks, like the teardowns.
-		-- Minutes are fixed here; /forcekart <kart> <minutes> is the door for anything else.
-		for _, id in kartTemplateIds() do
-			local cfg = KartConfigs.descriptorOf(id)
-			danger(string.format("Force %s %dm", (cfg and cfg.Name) or id, FORCE_MINUTES),
-				{ action = "forceLoadout", kartId = id, minutes = FORCE_MINUTES })
-		end
-		danger("Force: STOP", { action = "forceLoadout", mode = "stop" })
+		-- The timed global event used to be one card PER kart here, at a fixed five minutes. That is a
+		-- wall to read rather than a thing to pick from, and it could not express "a kart AND an ability"
+		-- or any other duration. It lives on the Global page's Force block now (AdminPageForce), as three
+		-- cards that cycle the selection.
 	elseif group == "Round" then
 		-- The target picker means "who wins" here; EVERYONE falls back to no forced winner server-side.
 		danger("Fast Win", { action = "round", op = "fastwin", forceWinner = true })

@@ -516,7 +516,7 @@ function Karts.sameLayer(a: Model?, b: Model?): boolean
 end
 
 -- Every kart whose OwnerUserId differs from excludeOwnerId, on the same match layer as the
--- excluder, and that has a Body. Cloaked karts are skipped unless includeCloaked = true, immune
+-- excluder, and that HAS A POSITION. Cloaked karts are skipped unless includeCloaked = true, immune
 -- (shielded) karts unless includeImmune = true — a support scan that legitimately reaches a
 -- shielded ally passes it. Teammates are skipped as well — this is the broad phase every
 -- offensive path runs through, so default-deny here is what keeps a missed call site ally-safe.
@@ -527,12 +527,17 @@ function Karts.opponents(excludeOwnerId: number, includeCloaked: boolean?, inclu
 	for _, m in MatchScene.eachKart() do
 		local oid = m:GetAttribute("OwnerUserId")
 		if typeof(oid) == "number" and oid ~= excludeOwnerId then
+			-- POSITION IS THE TEST, not the part. Server-side a kart's truth is its sim state
+			-- (KartRegistry, through the position provider) and the part is only an anchor -- a thin
+			-- bot has no Body at all, and gating on one silently dropped every bot in the match from
+			-- the broad phase that every offensive ability runs through.
+			local pos = Karts.getPos(m)
 			local body = Karts.getBody(m)
-			if body and (includeCloaked or not Karts.isCloaked(m)) and Karts.sameLayer(m, selfKart)
+			if pos and body and (includeCloaked or not Karts.isCloaked(m)) and Karts.sameLayer(m, selfKart)
 				and (includeImmune or not Karts.isImmune(m))
 				and (includeAllies or not Karts.areAllies(selfKart, m))
 			then
-				table.insert(out, { kart = m, body = body, pos = Karts.getPos(m) or body.Position, ownerId = oid :: number })
+				table.insert(out, { kart = m, body = body, pos = pos, ownerId = oid :: number })
 			end
 		end
 	end

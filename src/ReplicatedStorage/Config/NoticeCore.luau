@@ -27,6 +27,11 @@ return {
 			["not-enough-volts"] = "You don't have enough Volts!",
 			["not-owned"] = "You don't own that yet!",
 			["owned"] = "You already own that!",
+			-- The admin Force event, from both ends of it: the kart gate refuses the swap and the
+			-- ability gate refuses the slot it pinned. Says EVENT rather than "locked" on its own,
+			-- because a lock with no cause reads as something broken.
+			["forced"] = "An event picked your kart! Back to normal soon.",
+			["slot-locked"] = "That slot is held by an event!",
 		},
 
 		Inventory = {
@@ -144,8 +149,8 @@ return {
 		QuestAchieved = "{name} achieved!",
 		QuestWithReward = "{done}, {reward}!",
 
-		KartsRestocked = "New karts on the shelf!",
-		AbilitiesRestocked = "New abilities in stock!",
+		KartsRestocked = "Karts shop has been restocked!!",
+		AbilitiesRestocked = "Abilities shop has been restocked!",
 		ShelvesRestocked = "Karts and abilities restocked!",
 	},
 

@@ -46,9 +46,16 @@ local function whenReady(name: string, bind: (RemoteEvent) -> ())
 end
 
 function AnnounceBanner.attach()
+	-- Takes the authored placeholder card off the screen. It has to happen whether or not a poll ever
+	-- runs, so it is here rather than inside the AdminPoll binding below.
+	PollPrompt.attach()
+
 	whenReady("AdminAnnounce", function(remote)
-		remote.OnClientEvent:Connect(function(fromName, text, fromUserId)
+		remote.OnClientEvent:Connect(function(fromName, text, fromUserId, seconds)
 			if type(text) ~= "string" then return end
+			-- Nil is the row's own default, not a zero: a sender that names no time (FootballService,
+			-- the Disco Party's own announcements) must not be read as "gone immediately".
+			local hold = if type(seconds) == "number" and seconds > 0 then seconds else nil
 			-- ALWAYS the authored GlobalMessages row (avatar + name + message). The old Notice.banner was
 			-- two labels in a frame Notice placed by hand; the design ships the real thing.
 			--
@@ -58,11 +65,11 @@ function AnnounceBanner.attach()
 			-- username slot it was never written for.
 			if type(fromUserId) == "number" then
 				local name = if type(fromName) == "string" then fromName else "Admin"
-				Notice.global(text, { userId = fromUserId, name = name })
+				Notice.global(text, { userId = fromUserId, name = name, duration = hold })
 			elseif type(fromName) == "string" and #fromName > 0 then
-				Notice.global(`{fromName} · {text}`)
+				Notice.global(`{fromName} · {text}`, { duration = hold })
 			else
-				Notice.global(text)
+				Notice.global(text, { duration = hold })
 			end
 		end)
 	end)

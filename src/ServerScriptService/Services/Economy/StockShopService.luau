@@ -22,6 +22,7 @@
 		StockBuyResult   (S->C)   ok, abilityId, reason
 ]]
 
+local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Shared = ReplicatedStorage.Scripts
@@ -38,9 +39,32 @@ local StockShopService = {}
 local BUY_RATE = 2
 
 local pool: { string } = {}
+-- Abilities the shelf must carry whatever the clock rolled, for as long as something holds them
+-- there: the Disco Party event puts Dance Party on sale for its whole run, and an admin can hold one
+-- by hand. Runtime, and deliberately not StockShopConfig.Pool.Pinned -- that one is authored and
+-- permanent, these have to arrive and leave mid-cycle without redrawing anybody's shelf.
+--
+-- KEYED BY HOLDER, because there is more than one: a single slot meant a disco starting mid-session
+-- silently replaced an admin's pin and then cleared it on the way out. Same lesson as the ability
+-- slot-lock hooks, which had exactly this bug between football and the Force event.
+local pinned: { [string]: string } = {}
+
+local function pinnedIds(): { string }
+	local out: { string } = {}
+	for _, id in pinned do
+		if not table.find(out, id) then
+			table.insert(out, id)
+		end
+	end
+	return out
+end
 local cycle = -1
 local resetsAt = 0
 local offers: { StockShopConfig.Offer } = {}
+
+-- Forward-declared: broadcast has to send each player THEIR shelf, and the shelf a player is on is
+-- decided by a restock stamp and the pin, both of which need the cycle this file sets up below.
+local shelfFor: (player: Player) -> { StockShopConfig.Offer }
 
 local function payload(shelf: { StockShopConfig.Offer }?): any
 	local rows = {}
@@ -56,8 +80,12 @@ local function payload(shelf: { StockShopConfig.Offer }?): any
 	return { cycle = cycle, resetsAt = resetsAt, offers = rows }
 end
 
+-- Per player, because a paid restock and the event pin can both be live at once and the shelf they
+-- imply is not the same for two people.
 local function broadcast()
-	Network:FireAllClients("StockShelfUpdate", payload())
+	for _, p in Players:GetPlayers() do
+		Network:FireClient("StockShelfUpdate", p, payload(shelfFor(p)))
+	end
 end
 
 -- Rebuilds the shelf if `now` belongs to a cycle we haven't drawn yet. Returns the seconds until the
@@ -88,11 +116,67 @@ local function saltOf(player: Player): number
 	return tonumber(row.Salt) or 0
 end
 
+local function isShelved(shelf: { StockShopConfig.Offer }, abilityId: string): boolean
+	for _, offer in shelf do
+		if offer.abilityId == abilityId then
+			return true
+		end
+	end
+	return false
+end
+
+-- A pinned ability REPLACES THE LAST slot; the clock's picks keep the slots they drew. Front-loading
+-- it moved every card the shelf was already showing, so a pin changed the whole shelf instead of one
+-- of it. Same shape as the Force event taking the LAST loadout slot.
+--
+-- Every row is rebuilt rather than renumbered in place: the drawn offers are shared with `offers`, and
+-- writing a new slot number onto one of those would renumber the shelf everybody else is looking at.
+local function withPin(shelf: { StockShopConfig.Offer }): { StockShopConfig.Offer }
+	local ids = pinnedIds()
+	if #ids == 0 then
+		return shelf
+	end
+	local out: { StockShopConfig.Offer } = {}
+	local isPinned: { [string]: boolean } = {}
+	for _, id in ids do
+		isPinned[id] = true
+	end
+	local room = math.max(0, StockShopConfig.Slots - #ids)
+	for _, offer in shelf do
+		if #out >= room then
+			break
+		end
+		-- A pinned ability the clock ALSO rolled would otherwise appear twice, once in each half.
+		if not isPinned[offer.abilityId] then
+			table.insert(out, {
+				slot = #out + 1,
+				abilityId = offer.abilityId,
+				volts = offer.volts,
+				robux = offer.robux,
+				rarity = offer.rarity,
+			})
+		end
+	end
+	for _, id in ids do
+		if #out >= StockShopConfig.Slots then
+			break
+		end
+		table.insert(out, {
+			slot = #out + 1,
+			abilityId = id,
+			volts = StockShopConfig.voltsOf(id),
+			robux = StockShopConfig.robuxOf(id),
+			rarity = StockShopConfig.rarityOf(id),
+		})
+	end
+	return out
+end
+
 -- What this player is actually being shown. Re-derived rather than cached: the draw is a handful of
 -- weighted picks, and a cache would have to be invalidated on every reset anyway.
-local function shelfFor(player: Player): { StockShopConfig.Offer }
+function shelfFor(player: Player): { StockShopConfig.Offer }
 	local salt = saltOf(player)
-	return if salt == 0 then offers else StockShopConfig.shelfAt(cycle, pool, salt)
+	return withPin(if salt == 0 then offers else StockShopConfig.shelfAt(cycle, pool, salt))
 end
 
 local function offerAt(shelf: { StockShopConfig.Offer }, slot: number): StockShopConfig.Offer?
@@ -102,15 +186,6 @@ local function offerAt(shelf: { StockShopConfig.Offer }, slot: number): StockSho
 		end
 	end
 	return nil
-end
-
-local function isShelved(shelf: { StockShopConfig.Offer }, abilityId: string): boolean
-	for _, offer in shelf do
-		if offer.abilityId == abilityId then
-			return true
-		end
-	end
-	return false
 end
 
 local function isSellable(abilityId: string): boolean
@@ -125,6 +200,27 @@ end
 -- Whether `abilityId` can be bought with Volts right now, for the OTHER surfaces that sell the same
 -- abilities (the garage's ability tab). Only an ability the shelf can carry is gated: a starter, an
 -- excluded one or an empty pool answers true. Same shape as KartStockService.canBuy.
+-- Hold `abilityId` on every shelf until `key` calls it off with nil. Each holder owns its own entry,
+-- so an event and an admin can both pin without one clearing the other's.
+function StockShopService.setPin(key: string, abilityId: string?)
+	if pinned[key] == abilityId then
+		return
+	end
+	if abilityId then
+		pinned[key] = abilityId
+	else
+		-- Removed, not blanked: pinnedIds walks the table, and an empty string would shelve nothing
+		-- under a real-looking slot.
+		pinned[key] = nil
+	end
+	broadcast()
+end
+
+-- What is currently held, for anything that reports it.
+function StockShopService.pinnedFor(key: string): string?
+	return pinned[key]
+end
+
 function StockShopService.canBuy(player: Player, abilityId: string): boolean
 	return not isSellable(abilityId) or isShelved(shelfFor(player), abilityId)
 end

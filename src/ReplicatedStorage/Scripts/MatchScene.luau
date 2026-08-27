@@ -219,6 +219,20 @@ end
 
 -- Cached "Body" BasePart of a kart (replaces the per-call FindFirstChild in Karts.getBody).
 -- Only tracked (scene) karts are cached; an untracked model falls through to a direct lookup.
+--
+-- A THIN BOT KART HAS NO `Body`, and this returning nil for one made every bot in every match
+-- untargetable by every offensive ability: `Karts.opponents` drops a kart with no body, so the
+-- broad phase each ability runs through came back empty in a full race. The strip pass ships a bot
+-- as its overlapProbe ALONE (Spawn's thin-replication pass) and the client grafts the bodywork
+-- locally, so "no Body" is the normal state of a bot server-side, not a broken kart.
+--
+-- The probe IS the kart's part there: its assembly root, its PrimaryPart, what inst.rootPart points
+-- at. But it is PARKED far outside every arena (the skeleton is moved out of the streaming regions),
+-- and on a PLAYER kart the Body is never moved server-side either -- so this part answers "which
+-- instance is this kart", never "where is it". Read position through Karts.getPos / KartRegistry.
+--
+-- The fallback is deliberately NOT cached: on a client the graft adds a real Body a moment later,
+-- and a cached probe would outlive it.
 function MatchScene.bodyOf(kart: Model?): BasePart?
 	if not kart then return nil end
 	local b = bodyByKart[kart]
@@ -229,7 +243,8 @@ function MatchScene.bodyOf(kart: Model?): BasePart?
 		if tracked[kart] then bodyByKart[kart] = found :: BasePart end
 		return found :: BasePart
 	end
-	return nil
+	local primary = kart.PrimaryPart
+	return if primary and primary.Parent then primary else nil
 end
 
 -- Watch every scene's Karts folder (present + future scenes / Karts subfolders), firing onAdded /

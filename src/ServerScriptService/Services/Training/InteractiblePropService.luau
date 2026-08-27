@@ -219,18 +219,28 @@ end
 
 -- Which match a prop answers to. A race prop rides inside its match's own copy of the authored set,
 -- which is stamped with the match id before it is parented (an exclusive arena stamps the whole
--- clone instead); anything else (the training set) is on the shared free-roam layer. Resolved ONCE
--- at registration — a prop never changes arena.
+-- clone instead). Resolved ONCE at registration — a prop never changes arena.
+--
+-- The TRAINING set is stamped by nothing: it is authored straight into Workspace.Training and never
+-- cloned. It still has to answer `training` rather than "", because kartsOnLayer matches a kart's
+-- MatchId EXACTLY and a training kart carries MatchLayer.TRAINING. Answering "" asked for lobby
+-- karts, of which there are none — no kart ever claimed a training prop, so nothing could kick one
+-- and no barrel could ever be lit. Read off the folder name for the same reason `Arenas` is below:
+-- there is no attribute on the authored area to read.
 local function layerOf(inst: Instance): string
 	local node: Instance? = inst
-	local inArena = false
+	local inArena, inTraining = false, false
 	while node and node ~= workspace do
 		local v = node:GetAttribute(MatchLayer.KART_ATTR)
 		if typeof(v) == "string" and v ~= "" then
 			return v
 		end
 		inArena = inArena or node.Name == "Arenas"
+		inTraining = inTraining or node.Name == "Training"
 		node = node.Parent
+	end
+	if inTraining then
+		return MatchLayer.TRAINING
 	end
 	-- A prop sitting loose in a SHARED arena (no stamp anywhere above it) belongs to no match: it was
 	-- tagged after the stash was taken, so no match ever got a copy of it. Answering "" would hand it

@@ -49,9 +49,15 @@ local conns: { RBXScriptConnection } = {}
 local savedMouseIcon = true
 local mouseTaken = false
 
--- Smoothed aim per REMOTE rider: their attributes land at AimSendHz, so posing straight off them
--- steps the gunner round in visible notches.
+-- Smoothed aim per REMOTE rider: packets land at AimSendHz, so posing straight off them steps the
+-- gunner round in visible notches.
 local remoteAim: { [number]: { yaw: number, pitch: number } } = {}
+
+-- The newest heading the relay has delivered for each rider, by userId. Separate from remoteAim
+-- because that one is the SMOOTHED pose chasing this one, and a packet that arrives mid-chase must
+-- move the target rather than the thing tracking it. Unreliable, so a gap is a dropped packet and not
+-- a rider who stopped aiming -- the last heading stands until a newer one lands.
+local aimIn: { [number]: { yaw: number, pitch: number } } = {}
 
 -- Who is riding as a gunner right now, and whose kart. Kept as a SET off the rider attribute's change
 -- signal rather than discovered by sweeping Players every frame: duo is opt-in (`/duo`), so the honest
@@ -143,8 +149,9 @@ local function poseStep(dt: number)
 			continue
 		end
 
-		local ty = tonumber(p:GetAttribute(GunnerConfig.AimYawAttr)) or 0
-		local tp = tonumber(p:GetAttribute(GunnerConfig.AimPitchAttr)) or 0
+		local target = aimIn[p.UserId]
+		local ty = if target then target.yaw else 0
+		local tp = if target then target.pitch else 0
 		local a = remoteAim[p.UserId]
 		if not a then
 			a = { yaw = ty, pitch = tp }
@@ -394,6 +401,7 @@ local function watchRider(p: Player)
 			-- Dismounting clears the smoothing, so remounting starts from where they are aiming rather
 			-- than sweeping round from their last pose.
 			remoteAim[p.UserId] = nil
+			aimIn[p.UserId] = nil
 		end
 		refreshPosing()
 	end
@@ -402,12 +410,20 @@ local function watchRider(p: Player)
 end
 
 function GunnerAim.startPosing()
+	Network.onClient(GunnerConfig.AimRelayRemote, function(riderId, aimYaw, aimPitch)
+		if type(riderId) ~= "number" or type(aimYaw) ~= "number" or type(aimPitch) ~= "number" then
+			return
+		end
+		aimIn[riderId] = { yaw = aimYaw, pitch = aimPitch }
+	end)
+
 	for _, p in Players:GetPlayers() do
 		watchRider(p)
 	end
 	Players.PlayerAdded:Connect(watchRider)
 	Players.PlayerRemoving:Connect(function(p)
 		remoteAim[p.UserId] = nil
+		aimIn[p.UserId] = nil
 		riders[p] = nil
 		refreshPosing()
 	end)

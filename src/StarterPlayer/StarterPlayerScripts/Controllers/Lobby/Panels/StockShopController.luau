@@ -263,7 +263,7 @@ local function paintCard(offer: any)
 	-- reason not to send them one, and theirs is every reason.
 	local owned = if giftTo
 		then giftOwned[offer.abilityId] == true
-		else GarageData.owns("Abilities", offer.abilityId)
+		else GarageData.ownsOutright("Abilities", offer.abilityId)
 	-- Written on BOTH branches: a card hidden while gifting has to come back when the errand ends, and
 	-- leaving Visible alone outside gift mode left the shop permanently short a few cards.
 	if giftTo then
@@ -659,7 +659,7 @@ local function build(ordered: { any })
 				-- The button no longer disappears when you own the ability, it relabels itself OWNED -- and
 				-- paintBuy's Active false doesn't hold, because the hover binding forces Active back on. So
 				-- ownership is checked here, where it can't be undone.
-				if GarageData.owns("Abilities", abilityId) then
+				if GarageData.ownsOutright("Abilities", abilityId) then
 					return
 				end
 				Telemetry.step("Purchase", "ItemViewed", { itemId = abilityId })
@@ -676,7 +676,7 @@ local function build(ordered: { any })
 			robux.Activated:Connect(function()
 				-- bindButton forces Active back on at the first hover, so an owned ability is refused
 				-- here rather than by the Active false paintCard writes.
-				if GarageData.owns("Abilities", abilityId) then
+				if GarageData.ownsOutright("Abilities", abilityId) then
 					return
 				end
 				Telemetry.step("Purchase", "ItemViewed", { itemId = abilityId })

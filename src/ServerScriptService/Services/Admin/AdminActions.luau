@@ -53,12 +53,14 @@ local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local ServerScriptService = game:GetService("ServerScriptService")
 local Debris = game:GetService("Debris")
+local RunService = game:GetService("RunService")
 local TweenService = game:GetService("TweenService")
 
 local AdminAuth = require(script.Parent.AdminAuth)
 local Import = require(script:FindFirstAncestor("Services").Import)
 local AbilityService = Import("AbilityService")
 local AbilityConfigs = require(ReplicatedStorage.Scripts.Abilities)
+local KartConfigs = require(ReplicatedStorage.Scripts.Kart.Config.KartConfigs)
 local Effects = require(ReplicatedStorage.Scripts.Abilities.Util.Effects)
 local Karts = require(ReplicatedStorage.Scripts.Abilities.Util.Karts)
 local KartEffects = require(ReplicatedStorage.Scripts.Abilities.Util.KartEffects)
@@ -72,7 +74,15 @@ local Broadcast = Import("Broadcast")
 
 -- Topic names shared by the publishers and the per-server handlers in Start.
 local ANNOUNCE_TOPIC = "AdminAnnounce"
+-- Long enough for a couple of sentences: the row wraps, and the old 200 cut a written-out event
+-- notice mid-word. The cap is a sanity bound on a string fanned out to every client, not a style rule.
+local ANNOUNCE_MAX_CHARS = 400
+local ANNOUNCE_MAX_SECONDS = 120
 local KICK_TOPIC = "AdminKick"
+-- One panel action, run on every live server. The chat side has had this since `/<cmd> global`; the
+-- panel had no equivalent, so every card on it silently meant "the handful of people standing near
+-- me" -- which in a hub-plus-match-servers game is a fraction of what the card's label says.
+local PANEL_TOPIC = "AdminPanelAction"
 local AdminRocketRain = require(script.Parent.AdminRocketRain)
 local AdminMothership = require(script.Parent.AdminMothership)
 local AdminVehicleSwap = require(script.Parent.AdminVehicleSwap)
@@ -806,15 +816,42 @@ local function questOp(admin: Player, payload: any): (string, boolean?)
 	return summary, ok
 end
 
--- One poll at a time, server-wide: the question goes out as a two-button prompt, each player answers
--- once, and the admin who asked gets the tally when it closes. Kept here rather than in a service
--- because nothing else in the game asks the room a question.
+-- One poll at a time, and it may span every live server. The question goes out as a two-button
+-- prompt, each player answers once, and the counts everyone watches are the WHOLE game's.
+--
+-- Cross-server tallying is a sum of SUBTOTALS, not a shared counter: each server owns the votes cast
+-- on it and publishes its own pair, and every server adds up what it has heard. Nothing has to agree
+-- on an order, a lost message costs one refresh rather than a wrong total, and a server that dies
+-- simply stops contributing. The cost is small and honest: a vote cast elsewhere appears within about
+-- a second, while a vote cast HERE repaints immediately.
+--
+-- The deadline travels with the poll, so every server closes on its own clock and none has to be told.
 local POLL_TTL = 30
-local livePoll: {
+local POLL_MIN_SECONDS, POLL_MAX_SECONDS = 5, 300
+local POLL_TOPIC = "AdminPollAsk"
+local POLL_TALLY_TOPIC = "AdminPollCount"
+-- Cross-server pushes are throttled to this: a vote storm must not become a MessagingService storm.
+local POLL_PUSH_INTERVAL = 1
+-- After the deadline, how long to keep listening for other servers' final subtotals before declaring
+-- the result. Each of them sends its last push the instant it closes, which is this same instant.
+local POLL_SETTLE = 1.5
+
+type Poll = {
+	id: string,
+	text: string,
 	options: { string },
+	endsAt: number,
+	-- Votes cast on THIS server, by userId. One entry per player, so changing your mind overwrites.
 	votes: { [number]: number },
-	admin: Player,
-}? = nil
+	-- What every OTHER server has said it holds, by their JobId. Replaced wholesale on each push.
+	remote: { [string]: { number } },
+	-- Only the server the admin asked on has one; it is who the closing summary goes back to.
+	admin: Player?,
+	global: boolean,
+	dirty: boolean,
+	closed: boolean,
+}
+local livePoll: Poll? = nil
 
 -- The panel's Force button: the same timed "everyone drives X" event /forcekart arms, so it goes
 -- through AdminForceLoadout rather than reimplementing the swap. `here` keeps it to this server.
@@ -836,12 +873,230 @@ local function forceOp(admin: Player, payload: any): (string, boolean?)
 		if payload.here == true then " (this server)" else " on EVERY server"), true
 end
 
-local function countVotes(poll: any): (number, number)
+-- The Chaos page's Disco cards. Server-wide by nature (DiscoPartyService fans it out itself), so the
+-- selected target is ignored -- `here` is the only narrowing, and it is what the panel sends when an
+-- admin wants to try it without arming every live server.
+-- The Set button: hold one kart or ability in the SHOP until it is cleared. Not the same lever as
+-- Force -- that HANDS everyone the thing for a few minutes; this puts it on sale, so a player still
+-- has to want it and pay for it. The shelves are otherwise clock-derived and identical everywhere.
+--
+-- One typed word decides which shelf: ids and display names both, case-insensitive and exact, the
+-- same reading `/forcekart` and the Force picker do. "Tank" is a kart, "Dance Party" is an ability,
+-- and nothing has to say which.
+local PIN_KEY = "admin"
+local STOCK_DEFAULT_MINUTES = 30
+local STOCK_MAX_MINUTES = 720
+-- Replicated so the panel can show what is pinned and how long is left, with no remote and no
+-- join-time handshake -- the same channel the Force event and the Disco party use.
+local STOCK_ATTR = "StockPin"
+local STOCK_ENDS_ATTR = "StockPinEnds"
+local STOCK_BY_ATTR = "StockPinBy"
+
+-- The admin pin's own clock. The SERVICES hold no deadline: a pin is a lever, and whoever pulled it
+-- owns when it lets go -- exactly as AdminForceLoadout owns its event's clock rather than the modules
+-- it drives. `gen` is what makes re-arming safe: an expiry from a replaced pin must not clear the new
+-- one, and comparing a generation is cheaper than cancelling a thread that may already be dead.
+local stockGen = 0
+
+local function clearStock()
+	stockGen += 1
+	Import("KartStockService").setPin(PIN_KEY, nil)
+	Import("StockShopService").setPin(PIN_KEY, nil)
+	workspace:SetAttribute(STOCK_ATTR, nil)
+	workspace:SetAttribute(STOCK_ENDS_ATTR, nil)
+	workspace:SetAttribute(STOCK_BY_ATTR, nil)
+end
+
+local function holdStock(kind: "kart" | "ability", id: string, name: string, minutes: number, by: string?)
+	clearStock() -- one pin at a time; a second replaces the first rather than stacking on the shelf
+	local gen = stockGen
+	local endsAt = os.time() + math.floor(minutes * 60)
+
+	if kind == "kart" then
+		Import("KartStockService").setPin(PIN_KEY, id)
+	else
+		Import("StockShopService").setPin(PIN_KEY, id)
+	end
+	workspace:SetAttribute(STOCK_ATTR, name)
+	workspace:SetAttribute(STOCK_ENDS_ATTR, endsAt)
+	workspace:SetAttribute(STOCK_BY_ATTR, by)
+
+	task.delay(math.max(1, endsAt - os.time()), function()
+		if stockGen == gen then
+			clearStock()
+		end
+	end)
+end
+
+local function stockOp(admin: Player, payload: any): (string, boolean?)
+	if payload.op == "stop" or payload.clear == true then
+		local was = workspace:GetAttribute(STOCK_ATTR)
+		clearStock()
+		return if was then "🧺 shop back to the usual rotation" else "nothing was pinned; told anyway", true
+	end
+
+	local word = if type(payload.id) == "string" then payload.id else ""
+	local needle = string.lower((string.gsub(word, "%s", "")))
+	if #needle == 0 then
+		return "pick a kart or ability first", false
+	end
+	local minutes = math.clamp(math.floor(tonumber(payload.minutes) or STOCK_DEFAULT_MINUTES),
+		1, STOCK_MAX_MINUTES)
+
+	for _, id in KartConfigs.allKartIds() do
+		local cfg = KartConfigs.descriptorOf(id)
+		local name = (cfg and cfg.Name) or id
+		if string.lower(id) == needle or string.lower(name) == needle then
+			holdStock("kart", id, name, minutes, admin.DisplayName)
+			return string.format("🧺 %s is in the shop for %dm", name, minutes), true
+		end
+	end
+	for _, id in AbilityConfigs.allIds() do
+		local cfg = AbilityConfigs.get(id)
+		local name = (cfg and cfg.Name) or id
+		if string.lower(id) == needle or string.lower(name) == needle then
+			if AbilityConfigs.isDisabled(id) then
+				return string.format("%s is disabled; it cannot be sold", name), false
+			end
+			holdStock("ability", id, name, minutes, admin.DisplayName)
+			return string.format("🧺 %s is in the shop for %dm", name, minutes), true
+		end
+	end
+	return string.format("no kart or ability called %q", word), false
+end
+
+local function discoOp(admin: Player, payload: any): (string, boolean?)
+	local Disco = Import("DiscoPartyService")
+	local here = payload.here == true
+
+	if payload.op == "stop" then
+		local was = Disco.stop(here)
+		return if was then "🪩 disco party over" else "no party was running", true
+	end
+
+	local rec, why = Disco.start(tonumber(payload.minutes), admin.DisplayName, here)
+	if not rec then
+		return why or "could not start it", false
+	end
+	local minutes = math.max(1, math.floor((rec.endsAt - os.time()) / 60 + 0.5))
+	return string.format("🪩 DISCO PARTY for %dm%s", minutes,
+		if here then " (this server)" else " on EVERY server"), true
+end
+
+-- The back-seat rider, both directions: "mount" puts the target on the ADMIN's kart, "ride" puts the
+-- admin on THEIRS. Both are GunnerService.mount with the pair swapped -- the same thing /gunner does,
+-- and the reason both exist is that a content creator wants to be at either end of it.
+local function gunnerOp(admin: Player, victim: Player?, payload: any): (string, boolean?)
+	local Gunner = Import("GunnerService")
+
+	if payload.op == "off" then
+		-- dropRidesFor, not dismount: with `ride` in the picture the admin can be at either end, and
+		-- dismount only knows how to let go of the DRIVER's.
+		local riding = Gunner.riderOf(admin.UserId) ~= nil or Gunner.driverOf(admin.UserId) ~= nil
+		if not riding then
+			return "you are not in a ride", false
+		end
+		Gunner.dropRidesFor(admin.UserId)
+		return "ride ended", true
+	end
+
+	if not victim then
+		return "pick a player first", false
+	end
+	if victim == admin then
+		return "you can't ride your own kart", false
+	end
+
+	local ride = payload.op == "ride"
+	local ok, why = Gunner.mount(if ride then victim else admin, if ride then admin else victim)
+	if not ok then
+		return why or "couldn't start the ride", false
+	end
+	return if ride
+		then string.format("you're on %s's back seat", victim.DisplayName)
+		else string.format("%s is on your back seat", victim.DisplayName), true
+end
+
+-- This server's own votes only. The cross-server sum is countAll, and keeping the two apart is what
+-- stops a subtotal we published from being added back on top of the votes it was made of.
+local function countVotes(poll: Poll): (number, number)
 	local tally = { 0, 0 }
 	for _, choice in poll.votes do
 		tally[choice] += 1
 	end
 	return tally[1], tally[2]
+end
+
+local function countAll(poll: Poll): (number, number)
+	local a, b = countVotes(poll)
+	for _, pair in poll.remote do
+		a += pair[1] or 0
+		b += pair[2] or 0
+	end
+	return a, b
+end
+
+local function pushTally(poll: Poll, closed: boolean)
+	local a, b = countAll(poll)
+	ensureRemote("AdminPollTally"):FireAllClients(a, b, closed)
+end
+
+-- Tell the other servers what we hold. Nothing is sent for a local poll, and nothing can leave Studio
+-- in any case: Broadcast keeps a Studio publish local, which is exactly the isolation wanted there.
+local function pushSubtotal(poll: Poll)
+	if not poll.global then
+		return
+	end
+	local a, b = countVotes(poll)
+	Broadcast.publish(POLL_TALLY_TOPIC, { id = poll.id, from = game.JobId, a = a, b = b })
+end
+
+-- Run the poll on THIS server: show it, keep the counts moving, close it on its own deadline. Every
+-- server runs this, including the one it was asked on, so there is one code path for both.
+local function runPoll(poll: Poll)
+	livePoll = poll
+	local seconds = math.max(1, poll.endsAt - os.time())
+	ensureRemote("AdminPoll"):FireAllClients(poll.text, poll.options[1], poll.options[2], seconds)
+
+	task.spawn(function()
+		while livePoll == poll and not poll.closed do
+			task.wait(POLL_PUSH_INTERVAL)
+			if livePoll ~= poll then
+				return
+			end
+			if poll.dirty then
+				poll.dirty = false
+				pushSubtotal(poll)
+			end
+		end
+	end)
+
+	task.spawn(function()
+		task.wait(math.max(0, poll.endsAt - os.time()))
+		if livePoll ~= poll then
+			return
+		end
+		poll.closed = true
+		-- Our final count leaves BEFORE we settle, so every other server is doing the same thing at the
+		-- same moment and each of them hears the rest.
+		pushSubtotal(poll)
+		if poll.global then
+			task.wait(POLL_SETTLE)
+		end
+		if livePoll ~= poll then
+			return
+		end
+		livePoll = nil
+		local one, two = countAll(poll)
+		-- Everyone sees how it landed. A poll whose result only the admin ever reads is a survey, and
+		-- the authored card has two vote counters and a result state precisely because it is not one.
+		pushTally(poll, true)
+		local summary = string.format("🗳 %s: %s %d · %s %d (%d voted)", poll.text,
+			poll.options[1], one, poll.options[2], two, one + two)
+		if poll.admin and poll.admin.Parent then
+			ensureRemote("AdminActionResult"):FireClient(poll.admin, summary, true)
+		end
+	end)
 end
 
 local function pollOp(admin: Player, payload: any): (string, boolean?)
@@ -852,23 +1107,48 @@ local function pollOp(admin: Player, payload: any): (string, boolean?)
 	if #a == 0 or #b == 0 then return "a poll needs both options", false end
 	if livePoll then return "a poll is already running", false end
 
-	local poll = { options = { a, b }, votes = {}, admin = admin }
-	livePoll = poll
-	ensureRemote("AdminPoll"):FireAllClients(text, a, b, POLL_TTL)
+	local seconds = math.clamp(math.floor(tonumber(payload.seconds) or POLL_TTL),
+		POLL_MIN_SECONDS, POLL_MAX_SECONDS)
+	-- STUDIO IS NEVER GLOBAL. Broadcast already keeps a Studio publish local, so nothing would have
+	-- left either way -- but the reply said "EVERY server" regardless, and a test that reports itself
+	-- as the real thing is worse than one that refuses.
+	local studio = RunService:IsStudio()
+	local wanted = payload.scope == "global"
+	local global = wanted and not studio
 
-	task.delay(POLL_TTL, function()
-		if livePoll ~= poll then return end
-		livePoll = nil
-		local one, two = countVotes(poll)
-		-- Everyone sees how it landed. A poll whose result only the admin ever reads is a survey, and
-		-- the authored card has two vote counters and a result state precisely because it is not one.
-		ensureRemote("AdminPollTally"):FireAllClients(one, two, true)
-		local summary = string.format("🗳 %s: %s %d · %s %d (%d voted)", text, a, one, b, two, one + two)
-		if poll.admin.Parent then
-			ensureRemote("AdminActionResult"):FireClient(poll.admin, summary, true)
-		end
-	end)
-	return string.format("🗳 poll sent — results in %ds", POLL_TTL), true
+	local rec: Poll = {
+		-- JobId plus the second it was asked. Unique enough to tell a straggling subtotal from the last
+		-- poll apart from this one's, which is all an id has to do here.
+		id = string.format("%s:%d", game.JobId, os.time()),
+		text = text,
+		options = { a, b },
+		endsAt = os.time() + seconds,
+		votes = {},
+		remote = {},
+		admin = admin,
+		global = global,
+		dirty = false,
+		closed = false,
+	}
+
+	if not global then
+		runPoll(rec)
+		return string.format("🗳 poll asked here — results in %ds%s", seconds,
+			if wanted and studio then " (Studio: a poll cannot leave this server)" else ""), true
+	end
+	-- Dispatches locally before it leaves, so this server runs it through the same subscriber.
+	Broadcast.publish(POLL_TOPIC, {
+		id = rec.id,
+		text = text,
+		optionA = a,
+		optionB = b,
+		endsAt = rec.endsAt,
+		-- Who asked, so the closing summary finds them. Resolved per server rather than kept here: the
+		-- global path never uses `rec`, and every server has to be able to answer "is the asker on me?"
+		-- for itself -- including the one they hopped to while the poll was running.
+		askedBy = admin.UserId,
+	})
+	return string.format("🗳 poll asked on EVERY server — results in %ds", seconds), true
 end
 
 -- The Volts tab, behind the same ops as /voltdrop · /volttest · /voltrush. Server-wide by nature, so
@@ -938,6 +1218,21 @@ end
 -- dispatch returns a short human summary which the server relays back to the
 -- admin (AdminActionResult). An optional 2nd return = "did it land" (false =>
 -- the panel renders the status red instead of green).
+-- Panel actions that MEAN something on a server the caller is not in. Deliberately short: everything
+-- else either acts on the CALLER's own session (gunner, spectate, the teleport family) or aims at one
+-- player picked off a rail that only exists on this server. `disco` and `forceLoadout` are absent on
+-- purpose -- they carry their own fan-out and their own `here`, and relaying them would arm the same
+-- event once per server.
+local RELAYABLE: { [string]: boolean } = {
+	speed = true,
+	ffa = true,
+	lighting = true,
+	-- A pin is runtime state per server, so "every server" genuinely means telling each of them. It
+	-- does NOT survive a restart -- unlike the disco, there is no record behind it, because this is a
+	-- lever an admin holds rather than an event with a deadline.
+	stock = true,
+}
+
 local function dispatch(player: Player, payload: any): (string, boolean?)
 	if type(payload) ~= "table" then return "bad payload", false end
 	local action = payload.action
@@ -949,10 +1244,30 @@ local function dispatch(player: Player, payload: any): (string, boolean?)
 	local amount: number? = if type(payload.amount) == "number" then payload.amount else nil
 	local adminKart = Karts.findByOwner(player.UserId)
 
+	-- The global half. Published rather than looped over here, and Broadcast dispatches LOCALLY first,
+	-- so this server runs it through the very same subscriber as every other one -- there is exactly
+	-- one code path, and no way for "here" and "everywhere" to drift apart.
+	if payload.scope == "global" and RELAYABLE[action] then
+		local sent = table.clone(payload)
+		sent.scope = nil
+		-- There is no caller and no target rail on the other servers; an action that reaches them at
+		-- all reaches everyone on them.
+		sent.target = "all"
+		sent.by = player.DisplayName
+		local reached = Broadcast.publish(PANEL_TOPIC, sent)
+		return if reached
+			then string.format("%s on EVERY server", action)
+			else string.format("%s HERE only — cross-server send failed", action), true
+	end
+
 	if action == "announce" then
 		local text = payload.text
 		if type(text) ~= "string" or #text == 0 then return "empty message", false end
-		text = string.sub(text, 1, 200)
+		text = string.sub(text, 1, ANNOUNCE_MAX_CHARS)
+		-- How long the row holds, in SECONDS, chosen by whoever sent it. Clamped rather than trusted:
+		-- this reaches every client on every server, and a typed 99999 is a banner nobody can dismiss.
+		local seconds = tonumber(payload.seconds)
+		seconds = if seconds then math.clamp(math.floor(seconds), 3, ANNOUNCE_MAX_SECONDS) else nil
 		-- EVERY server, not just this one. FireAllClients reaches only the players sharing a server
 		-- with the admin, which in a hub + match-servers game is a fraction of "everyone"; Broadcast
 		-- fans it out and each server fires its own clients (see announceLocally).
@@ -960,6 +1275,7 @@ local function dispatch(player: Player, payload: any): (string, boolean?)
 			name = player.DisplayName,
 			text = text,
 			userId = player.UserId,
+			seconds = seconds,
 		})
 		return if reached then "📢 announced to everyone" else "📢 announced HERE only — cross-server send failed", true
 	elseif action == "lighting" then
@@ -1043,6 +1359,19 @@ local function dispatch(player: Player, payload: any): (string, boolean?)
 		return questOp(player, payload)
 	elseif action == "volts" then
 		return voltsOp(player, payload)
+	elseif action == "ffa" then
+		-- Named map skips the vote, `fill` tops the grid up with bots; both optional.
+		local mapName = if type(payload.mapName) == "string" and #payload.mapName > 0 then payload.mapName else nil
+		return AdminActions.ffaOp(mapName, tonumber(payload.fill))
+	elseif action == "stock" then
+		return stockOp(player, payload)
+	elseif action == "disco" then
+		return discoOp(player, payload)
+	elseif action == "gunner" then
+		-- ONE player, never the everyone-word: a back seat holds one rider, and "all" would mount
+		-- whoever the loop reached last while reporting success for every one of them.
+		local ids = resolveTargets(payload.target)
+		return gunnerOp(player, if #ids == 1 then Players:GetPlayerByUserId(ids[1]) else nil, payload)
 	elseif action == "poll" then
 		return pollOp(player, payload)
 	elseif action == "forceLoadout" then
@@ -1382,7 +1711,7 @@ function AdminActions:Start()
 		if type(msg.text) ~= "string" then
 			return
 		end
-		ensureRemote("AdminAnnounce"):FireAllClients(msg.name, msg.text, msg.userId)
+		ensureRemote("AdminAnnounce"):FireAllClients(msg.name, msg.text, msg.userId, msg.seconds)
 	end)
 
 	-- The rank check (canModerate + outranks, per target) already ran on the server that published
@@ -1400,6 +1729,27 @@ function AdminActions:Start()
 			end
 		end
 	end)
+	-- The receiving end of a panel card sent globally. Every server runs this, INCLUDING the one the
+	-- admin clicked on, so a relayed action can never drift from a local one.
+	Broadcast.subscribe(PANEL_TOPIC, function(msg)
+		if type(msg) ~= "table" or type(msg.action) ~= "string" or not RELAYABLE[msg.action] then
+			return
+		end
+		-- The ops want a Player for their reply prefix; nobody else's screen should light up with
+		-- another server's card, so the answer goes to the console rather than back to a client.
+		local caller = Players:GetPlayers()[1]
+		if not caller then
+			return -- empty server; there is nobody for the action to land on anyway
+		end
+		local sent = table.clone(msg)
+		sent.scope = nil -- belt and braces: a relayed action must never relay again
+		local ok, result = pcall(function()
+			return (dispatch(caller, sent))
+		end)
+		print(string.format("[AdminActions] relayed %s (from %s): %s", msg.action, tostring(msg.by),
+			if ok then tostring(result) else "errored " .. tostring(result)))
+	end)
+
 	ensureRemote("AdminQuestState")
 	ensureRemote("AdminPoll")
 
@@ -1408,15 +1758,71 @@ function AdminActions:Start()
 	ensureRemote("AdminPollTally")
 	ensureRemote("AdminPollVote").OnServerEvent:Connect(function(voter, choice)
 		local poll = livePoll
-		if not poll or (choice ~= 1 and choice ~= 2) then return end
+		if not poll or poll.closed or (choice ~= 1 and choice ~= 2) then return end
+		-- The deadline, not just the flag: a client whose close packet was lost would otherwise keep
+		-- posting into a poll whose result has already been read out.
+		if os.time() >= poll.endsAt then return end
 		local before = poll.votes[voter.UserId]
 		poll.votes[voter.UserId] = choice
 		-- Only when the count actually moved: a player re-pressing the button they already chose would
 		-- otherwise be a free FireAllClients per press.
 		if before ~= choice then
-			local one, two = countVotes(poll)
-			ensureRemote("AdminPollTally"):FireAllClients(one, two, false)
+			-- Repaint HERE at once, and mark the subtotal for the next throttled push. A vote you cast
+			-- must land on your own screen immediately; the rest of the game can be a second behind.
+			pushTally(poll, false)
+			poll.dirty = true
 		end
+	end)
+
+	-- The receiving end of a global poll: every server shows the same question, on the same deadline.
+	Broadcast.subscribe(POLL_TOPIC, function(msg)
+		if type(msg) ~= "table" or type(msg.id) ~= "string" then
+			return
+		end
+		if type(msg.text) ~= "string" or type(msg.optionA) ~= "string" or type(msg.optionB) ~= "string" then
+			return
+		end
+		local endsAt = tonumber(msg.endsAt)
+		if not endsAt or os.time() >= endsAt then
+			return -- already over by the time it got here
+		end
+		if livePoll then
+			return -- one at a time; a second question would replace a card people are still answering
+		end
+		runPoll({
+			id = msg.id,
+			text = string.sub(msg.text, 1, 120),
+			options = { string.sub(msg.optionA, 1, 40), string.sub(msg.optionB, 1, 40) },
+			endsAt = math.floor(endsAt),
+			votes = {},
+			remote = {},
+			-- Only the server the asker is actually ON owes them a summary; everywhere else this is nil.
+			admin = if type(msg.askedBy) == "number" then Players:GetPlayerByUserId(msg.askedBy) else nil,
+			global = true,
+			dirty = false,
+			closed = false,
+		})
+	end)
+
+	-- Another server's subtotal. Stored by THEIR JobId and replaced wholesale, so a duplicate or an
+	-- out-of-order push is worth nothing more than a repaint -- there is no counter to corrupt.
+	Broadcast.subscribe(POLL_TALLY_TOPIC, function(msg)
+		local poll = livePoll
+		if not poll or type(msg) ~= "table" then
+			return
+		end
+		if msg.id ~= poll.id or type(msg.from) ~= "string" then
+			return -- a straggler from the previous poll
+		end
+		if msg.from == game.JobId then
+			return -- our own, dispatched back to us; `votes` already holds it
+		end
+		local a, b = tonumber(msg.a), tonumber(msg.b)
+		if not a or not b then
+			return
+		end
+		poll.remote[msg.from] = { math.max(0, math.floor(a)), math.max(0, math.floor(b)) }
+		pushTally(poll, poll.closed)
 	end)
 	AdminVehicleSwap.configure({ KartService = KartService, DataService = DataService })
 	-- Before AdminForceLoadout.attach: the boot sweep must be listening for ProfileLoaded before a

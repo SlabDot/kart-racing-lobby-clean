@@ -90,6 +90,7 @@ type Coach = {
 	raceStartedAt: number?,
 	lesson: number,
 	taught: number,
+	saidObjective: boolean?,
 	nextLessonAt: number?,
 	lessonOpenedAt: number?,
 	staged: boolean, -- has the threat fired AT ALL (latched; the stall timeout reads this)
@@ -1012,6 +1013,20 @@ local function holdUntaught(coach: Coach)
 	end
 end
 
+-- Said once, in the gap after ObjectiveAfterLesson closes. A player who never reaches that lesson
+-- never hears it, which is the right trade: the line is context for the race, not a step in it.
+local function sayObjective(coach: Coach, justClosed: number)
+	if coach.saidObjective or justClosed ~= TutorialConfig.ObjectiveAfterLesson then
+		return
+	end
+	if type(TutorialConfig.ObjectiveText) ~= "string" or #TutorialConfig.ObjectiveText == 0 then
+		return
+	end
+	coach.saidObjective = true
+	Network:FireClient("TutorialCue", coach.player, { kind = "text",
+		text = TutorialConfig.ObjectiveText, duration = TutorialConfig.ObjectiveSeconds })
+end
+
 local function runLessons(coach: Coach, kart: Instance)
 	local lesson = TutorialConfig.Lessons[coach.lesson]
 	if not lesson or not coach.raceStarted then
@@ -1131,6 +1146,9 @@ local function runLessons(coach: Coach, kart: Instance)
 	-- the wait belongs to the beat it is buying room for.
 	local incoming = TutorialConfig.Lessons[coach.lesson]
 	coach.nextLessonAt = os.clock() + ((incoming and incoming.gap) or TutorialConfig.LessonGap)
+	-- The objective, spoken INTO the gap that follows this lesson rather than after the last one. The
+	-- bomb waits on a completed lap, so this is the longest stretch of the race with nothing on screen.
+	sayObjective(coach, coach.lesson - 1)
 	coach.staged, coach.stagedAt, coach.stageMark, coach.stageLog = false, nil, nil, nil
 	coach.cued, coach.cuedAt = false, nil
 	if TutorialConfig.Lessons[coach.lesson] then
@@ -1144,11 +1162,6 @@ local function runLessons(coach: Coach, kart: Instance)
 	end
 	-- Nothing left to point at; the client drops the pulse on a slotless payload.
 	Network:FireClient("TutorialCue", coach.player, { kind = "cue", clearHud = true, text = "" })
-	-- The lessons are over, so the one sentence left is what the race is about.
-	if type(TutorialConfig.LessonsDoneText) == "string" and #TutorialConfig.LessonsDoneText > 0 then
-		Network:FireClient("TutorialCue", coach.player, { kind = "text",
-			text = TutorialConfig.LessonsDoneText, duration = TutorialConfig.LessonsDoneSeconds })
-	end
 	-- Hand the whole bar back. Safe on every ability including the one just cast: a release drops the
 	-- lesson LOCK and leaves the ability's own recharge running underneath (AbilityService.holdAbility).
 	for _, id in TutorialConfig.AllowedAbilities do

@@ -30,9 +30,72 @@ local cycle = -1
 local resetsAt = 0
 local offers: { KartStockConfig.Offer } = {}
 
+-- Karts the shelf must carry whatever the clock rolled, keyed by whoever is holding them there (an
+-- admin's Set, an event). Runtime only: it is a lever, not a schedule, and it lasts as long as the
+-- server does. Same shape as StockShopService's, so the two shelves behave alike.
+local pinned: { [string]: string } = {}
+
+local function pinnedIds(): { string }
+	local out: { string } = {}
+	for _, id in pinned do
+		if not table.find(out, id) then
+			table.insert(out, id)
+		end
+	end
+	return out
+end
+
+-- The shelf as everyone sees it. A pinned kart REPLACES THE LAST slot rather than taking the first:
+-- the clock's picks keep the slots they drew, and only the tail is the admin's. Front-loading it moved
+-- everything the shelf was already showing, so a pin changed three cards instead of one.
+--
+-- Same shape as the Force event putting a forced ability in the LAST loadout slot: what was already
+-- there stays where it was, and the thing being imposed is the one that gives way.
+local function shelved(): { KartStockConfig.Offer }
+	local ids = pinnedIds()
+	if #ids == 0 then
+		return offers
+	end
+	local out: { KartStockConfig.Offer } = {}
+	local isPinned: { [string]: boolean } = {}
+	for _, id in ids do
+		isPinned[id] = true
+	end
+	-- However many slots the pins do not need. More pins than slots is all pins.
+	local room = math.max(0, KartStockConfig.Slots - #ids)
+	for _, offer in offers do
+		if #out >= room then
+			break
+		end
+		-- A pinned kart the clock ALSO rolled would otherwise appear twice, once in each half.
+		if not isPinned[offer.kartId] then
+			table.insert(out, {
+				slot = #out + 1,
+				kartId = offer.kartId,
+				volts = offer.volts,
+				robux = offer.robux,
+				rarity = offer.rarity,
+			})
+		end
+	end
+	for _, id in ids do
+		if #out >= KartStockConfig.Slots then
+			break
+		end
+		table.insert(out, {
+			slot = #out + 1,
+			kartId = id,
+			volts = KartStockConfig.voltsOf(id),
+			robux = KartStockConfig.robuxOf(id),
+			rarity = KartStockConfig.rarityOf(id),
+		})
+	end
+	return out
+end
+
 local function payload(): any
 	local rows = {}
-	for _, offer in offers do
+	for _, offer in shelved() do
 		table.insert(rows, {
 			slot = offer.slot,
 			kartId = offer.kartId,
@@ -75,7 +138,7 @@ local function refresh(): number
 end
 
 local function isShelved(kartId: string): boolean
-	for _, offer in offers do
+	for _, offer in shelved() do
 		if offer.kartId == kartId then
 			return true
 		end
@@ -98,6 +161,26 @@ end
 -- excluded kart or an empty pool answers true and always has.
 function KartStockService.canBuy(kartId: string): boolean
 	return not isSellable(kartId) or isShelved(kartId)
+end
+
+-- Hold `kartId` on the shelf until `key` calls it off with nil. Keyed so two holders cannot clear
+-- each other; broadcasting is what makes the garage and the lobby stands repaint.
+function KartStockService.setPin(key: string, kartId: string?)
+	if pinned[key] == kartId then
+		return
+	end
+	if kartId then
+		pinned[key] = kartId
+	else
+		-- Removed, not blanked: pinnedIds walks the table, and an empty string would shelve nothing
+		-- under a real-looking slot.
+		pinned[key] = nil
+	end
+	broadcast()
+end
+
+function KartStockService.pinnedFor(key: string): string?
+	return pinned[key]
 end
 
 function KartStockService:Init()

@@ -116,7 +116,18 @@ local function ballHost(ball: Instance): BasePart?
 	return ballParts(ball)[1]
 end
 
-local function newBall(skinId: string?): Instance?
+-- Everything on the ball that GLOWS or throws light, switched as one. The lobby event's ball arrives
+-- bare and only becomes a party once it is down (DiscoPartyController), and a ball whose emitters were
+-- destroyed instead of disabled could never be turned back on.
+local function setBallVfx(ball: Instance, on: boolean)
+	for _, d in ball:GetDescendants() do
+		if d:IsA("ParticleEmitter") or d:IsA("Beam") or d:IsA("Trail") or d:IsA("Light") then
+			d.Enabled = on
+		end
+	end
+end
+
+local function newBall(skinId: string?, parent: Instance?): Instance?
 	local sphere = Assets.get(ABILITY_ID, BALL_PATH, skinId)
 	if not sphere then return nil end
 	-- ScaleTo already carries the emitters (Size and Speed) with the mesh, so VfxScale is the
@@ -137,28 +148,41 @@ local function newBall(skinId: string?): Instance?
 		p.Massless = true
 		p.Anchored = true
 	end
-	sphere.Parent = MatchScene.localVfxParent()
+	sphere.Parent = parent or MatchScene.localVfxParent()
 	return sphere
 end
 
 -- Drift-cast: the ball is thrown clear of the kart and left hanging over `origin`, marking a zone that
 -- no longer follows anyone. Rises out of the kart, then just spins in place.
-local function launchBallAt(origin: Vector3, skinId: string?, life: number?): Instance?
-	local sphere = newBall(skinId)
+--
+-- `life` nil = the CALLER owns it, the same contract dropBallAbove states -- which is what lets the
+-- lobby's Disco Party hang one over the hole for as long as the event runs. `parent` likewise: the
+-- viewer's VFX folder is swept when a match scene is torn down, and a lobby fixture must outlive that.
+-- `arc` overrides the cast's own rise with any travel between two heights above `origin` -- the lobby
+-- event hands it a DESCENT (high above the hole down to the hang), which is the same interpolation
+-- read backwards. Nil keeps the drift-cast rise every race path expects.
+export type Arc = { from: number, to: number, time: number }
+
+local function launchBallAt(origin: Vector3, skinId: string?, life: number?, parent: Instance?, arc: Arc?): Instance?
+	local sphere = newBall(skinId, parent)
 	if not sphere then return nil end
-	local fromY, toY = origin.Y + CONFIG.BallHeight, origin.Y + CONFIG.ZoneBallHeight
+	local fromY = origin.Y + (if arc then arc.from else CONFIG.BallHeight)
+	local toY = origin.Y + (if arc then arc.to else CONFIG.ZoneBallHeight)
+	local span = if arc then math.max(arc.time, 0.01) else CONFIG.ZoneRiseTime
 	task.spawn(function()
 		local spin = 0
 		local t0 = os.clock()
 		while sphere.Parent do
 			local dt = RunService.Heartbeat:Wait()
 			spin += CONFIG.SpinRate * dt
-			local a = math.clamp((os.clock() - t0) / CONFIG.ZoneRiseTime, 0, 1)
+			local a = math.clamp((os.clock() - t0) / span, 0, 1)
 			a = a * a * (3 - 2 * a)
 			poseBall(sphere, spunCFrame(sphere, CFrame.new(origin.X, fromY + (toY - fromY) * a, origin.Z), spin))
 		end
 	end)
-	Debris:AddItem(sphere, life or CONFIG.Duration)
+	if life then
+		Debris:AddItem(sphere, life)
+	end
 	return sphere
 end
 
@@ -298,6 +322,24 @@ return {
 	-- itself: lockY keeps it centred above the kart instead of orbiting with the turntable, and no
 	-- life is passed — AbilityPreviews.clearShowpiece owns it, and the spin loop ends by itself once
 	-- the ball is destroyed. Skin-aware through the same getSkin the race path uses.
+	-- The lobby's Disco Party event (DiscoPartyService) hangs this same ball over a fixed point in the
+	-- world -- the hole it rises out of -- for as long as the event runs. Same contract as ShowPiece,
+	-- at a PLACE instead of a kart: no life and its own parent, so the event owns it and the spin loop
+	-- ends by itself once it is destroyed. Exported rather than reimplemented so the event's ball is
+	-- the ability's ball, skins and all.
+	Beacon = {
+		hang = function(origin: Vector3, parent: Instance?, skinId: string?, arc: Arc?): Instance?
+			return launchBallAt(origin, skinId, nil, parent, arc)
+		end,
+		vfx = setBallVfx,
+		-- The disco track, spatial from `host`, fading out `life` seconds in. nil host means the caller
+		-- found no part to hang it on, which is silence rather than a flat sound playing everywhere.
+		music = function(host: BasePart?, life: number?, skinId: string?): Sound?
+			return if host then playMusic(host, skinId, life) else nil
+		end,
+		host = ballHost,
+	},
+
 	ShowPiece = {
 		build = function(kart: Model): Instance?
 			local body = Karts.getBody(kart)
@@ -403,7 +445,7 @@ return {
 		-- BALL so a detached zone keeps thumping from the zone, not from the caster driving off.
 		local zone = zoneOrigin(ctx, epicentreId)
 		-- Life passed explicitly: a nil life now means "caller owns it", which is the garage showpiece.
-		local ball = if zone then launchBallAt(zone, skinId) else dropBallAbove(body, skinId, CONFIG.Duration)
+		local ball = if zone then launchBallAt(zone, skinId, CONFIG.Duration) else dropBallAbove(body, skinId, CONFIG.Duration)
 		-- The ball IS the zone (a drift-cast one is left hanging where it was thrown), so it is the thing
 		-- worth marking rather than the caster who has driven off.
 		Threat.mark(ball, ownerId)

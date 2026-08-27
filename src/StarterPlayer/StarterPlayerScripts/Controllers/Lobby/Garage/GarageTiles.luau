@@ -257,16 +257,30 @@ function GarageTiles.makeTile(order: number, title: string, sub: string, opts: {
 	-- Rides the lock rather than being applied once at build: buying re-asks every tile
 	-- (repaintLocks) instead of rebuilding the rail, and a card left bright under a padlock — or dim
 	-- after a purchase — is the whole reason that path exists.
+	-- STOCK WORD. Authored on the slot as `InStock` ("*in stock*"), and it answers the question the
+	-- padlock cannot: not "do you own this" but "is it buyable right now". It ships Visible from the art,
+	-- so it is driven on EVERY tile rather than only on the ones that offer -- otherwise a strip with no
+	-- notion of stock would wear the word on all of it.
+	local stockWord = tile:FindFirstChild("InStock", true)
+
 	local function paintLock(locked: boolean)
 		local tint = Cfg.TILE_LOCKED_TINT
 		-- The padlock and the grey answer two different questions. The padlock is OWNERSHIP: you do not
 		-- have this. The grey is REACH: nothing is selling it to you today. Something on a shelf right
-		-- now keeps its full-brightness art under the padlock, so the rail reads as a shop rather than
-		-- as a wall of things you can't have — and it agrees with the CTA, which is already offering a
-		-- price for exactly these.
-		local dim = locked and not (opts.offered ~= nil and opts.offered() == true)
+		-- now wears NEITHER: full-brightness art, and the "*in stock*" word where the padlock would be,
+		-- which says the useful half (buy it now) rather than the discouraging one. The rail reads as a
+		-- shop rather than a wall of things you can't have, and it agrees with the CTA, which is already
+		-- quoting a price for exactly these.
+		local offered = opts.offered ~= nil and opts.offered() == true
+		local dim = locked and not offered
+		-- Both only on something you do not already own: the shelf keeps offering karts that are already
+		-- in your garage, and neither the word nor the padlock has anything to say about those.
+		local onShelf = offered and locked
+		if stockWord and stockWord:IsA("GuiObject") then
+			stockWord.Visible = onShelf
+		end
 		if lockIcon and lockIcon:IsA("GuiObject") then
-			lockIcon.Visible = locked
+			lockIcon.Visible = locked and not onShelf
 		end
 		if icon and icon:IsA("ImageLabel") and not opts.clearImage then
 			icon.ImageColor3 = if dim then tint else Color3.new(1, 1, 1)
