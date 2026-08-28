@@ -11,6 +11,7 @@
 	    one as the tiles are actually clicked. ]]
 
 local Players = game:GetService("Players")
+local Workspace = game:GetService("Workspace")
 
 local Controllers = script:FindFirstAncestor("Controllers")
 local DataController = require(Controllers:WaitForChild("DataController"))
@@ -23,6 +24,7 @@ local Network = Import("Scripts/Network")
 local Notice = Import("Notice")
 local IconConfig = Import("Config/IconConfig")
 local NoticeConfig = Import("Config/NoticeConfig")
+local CatalogKinds = Import("Config/CatalogKinds")
 local GarageNew = Import("GarageNew")
 local Log = Import("Scripts/Log")
 
@@ -47,6 +49,14 @@ local RESTOCK_TOAST: { [string]: { text: string, icon: string } } = {
 -- identical thumps. One piece of news, one card. The window only has to outlast the gap between the
 -- two packets — long enough to catch the pair, short enough that the notice still reads as a reaction
 -- to the clock the player just watched run out.
+-- The admin stock pin (AdminActions.holdStock). Read off Workspace rather than a remote, the same way
+-- the admin panel's own row reads it -- the pin is already replicated, so an announcement needs nothing
+-- new to travel on.
+local STOCK_ID_ATTR = "StockPinId"
+local STOCK_KIND_ATTR = "StockPinKind"
+local STOCK_BY_ATTR = "StockPinBy"
+local STOCK_KINDS: { [string]: string } = { kart = "Karts", ability = "Abilities" }
+
 local RESTOCK_MERGE_WINDOW = 0.4
 local MERGED_RESTOCK = { text = NoticeConfig.Say.ShelvesRestocked, icon = IconConfig.SHOP }
 
@@ -74,6 +84,30 @@ local function flushRestockToast()
 	end
 	-- `ambient`: background news, so Notice drops it outright in a match or while spectating.
 	Notice.ok(text.text, { icon = text.icon, ambient = true })
+end
+
+-- Somebody PUT something on the shelf, which is a restock with a name on it: same setting, same
+-- ambient rule, one door. White with the thing's own tier ramp under its name rather than the usual
+-- green -- this is news about an item, not an answer to something the player pressed.
+--
+-- Only fires on a CHANGE, so a player who joins into a running pin is not told about it: they were not
+-- here for the news, and the shelf itself is where a pin belongs by then.
+local function announceStockPin()
+	local id = Workspace:GetAttribute(STOCK_ID_ATTR)
+	local kind = Workspace:GetAttribute(STOCK_KIND_ATTR)
+	local by = Workspace:GetAttribute(STOCK_BY_ATTR)
+	if type(id) ~= "string" or type(by) ~= "string" or not STOCK_KINDS[tostring(kind)] then
+		return -- unpinned, or a pin from a server that did not say what it was
+	end
+	if Players.LocalPlayer:GetAttribute("Setting_StockNotifications") == false then
+		return
+	end
+	local look = CatalogKinds.look({ kind = STOCK_KINDS[kind :: string], id = id })
+	Notice.ok(NoticeConfig.fill(NoticeConfig.Say.Stocked, { by = by, name = look.name, kind = kind }), {
+		ambient = true,
+		highlight = look.name,
+		highlightRarity = look.rarity,
+	})
 end
 
 local function queueRestockToast(tab: string)
@@ -302,6 +336,10 @@ function HotbarNotifications:Init()
 end
 
 function HotbarNotifications:Start()
+	-- ABOVE the badge guard on purpose: the announcement is not a hotbar mark, and a place with no
+	-- authored hotbar (a match server) still has players who should hear that the shop changed.
+	Workspace:GetAttributeChangedSignal(STOCK_ID_ATTR):Connect(announceStockPin)
+
 	if not next(badges) then
 		return
 	end

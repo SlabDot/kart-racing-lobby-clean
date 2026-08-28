@@ -8,9 +8,12 @@
 	the root-motion pin poses it, exactly as when the server built it. ]]
 
 local CollectionService = game:GetService("CollectionService")
+local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local DriverSeat = require(ReplicatedStorage.Scripts.Kart.Util.DriverSeat)
+local MatchLayer = require(ReplicatedStorage.Scripts.MatchLayer)
+local Signal = require(ReplicatedStorage.Scripts.Signal)
 
 local BotRiderController = {}
 
@@ -22,17 +25,49 @@ local AVATAR_FOLDER = "BotRigs"
 -- DriverMount's lift; the sit pose here must match the server mount players go through.
 local SEAT_OFFSET = Vector3.new(0, 1.5, 0)
 -- A tagged kart with no seat or template yet is a timing state, not an error: under Legacy model
--- streaming a foreign kart can sit hollow for minutes. Slow-poll for the whole kart lifetime.
+-- streaming a foreign kart can sit hollow for minutes. Slow-poll while the kart is one we can see.
 local SETTLE_WAIT = 0.5
 
 type Session = {
 	rig: Model?,
 	conns: { RBXScriptConnection },
 	alive: boolean,
+	building: boolean,
 }
 
 local sessions: { [Model]: Session } = {}
 local riderFolder: Folder? = nil
+local localPlayer = Players.LocalPlayer
+-- The rig for OUR kart. One, because you drive one.
+local ownRig: Model? = nil
+
+-- Fired (kart, rig?) when a kart's drawn rider appears or goes. A HUMAN driver's body is one of
+-- these under Kart_LocalRiders, and DriverAnimator binds its Animator exactly as it used to bind the
+-- character's -- so the driver clips need to know the moment it exists.
+-- Annotated, not inferred: T... off the first Fire() would fix the second argument to Model and
+-- reject the nil that teardown sends.
+BotRiderController.rigChanged = (Signal.New() :: any) :: Signal.Signal<Model, Model?>
+
+function BotRiderController.rigFor(kart: Model): Model?
+	local session = sessions[kart]
+	local rig = session and session.rig
+	return if rig and rig.Parent then rig else nil
+end
+
+-- The rig drawn for the LOCAL player's own kart, for callers that hold no kart reference (first
+-- person hides whichever body is in the seat). You drive one kart, so this is one reference kept in
+-- step by buildRider/teardown, not a search.
+function BotRiderController.ownRig(): Model?
+	return if ownRig and ownRig.Parent then ownRig else nil
+end
+
+-- Same gate KartVisualGraft puts on bodywork, and for the same reason. Without it this built a full
+-- avatar for every bot in every co-located match and let LayerVisibilityController hide it -- and a
+-- foreign BOT kart ships as its probe ALONE, so DriverSeat.part() never finds a seat and the settle
+-- poll below never terminated: one 2Hz thread per foreign bot, for the life of the session.
+local function perceives(layer: string): boolean
+	return MatchLayer.perceives(layer, MatchLayer.perceivedLayer(localPlayer))
+end
 
 local function holder(): Folder
 	if riderFolder and riderFolder.Parent then
@@ -192,6 +227,9 @@ local function buildRider(kart: Model, session: Session): boolean
 	-- Set before the tag so its tag listener never sees an unscoped body.
 	local layer = kart:GetAttribute("MatchId")
 	rig:SetAttribute("MatchId", if typeof(layer) == "string" then layer else "")
+	-- Carried over so LayerVisibilityController can exempt OUR driver the way it exempts our kart and
+	-- our body: first person hides it, and a transition repainting it would pop it into the lens.
+	rig:SetAttribute("OwnerUserId", kart:GetAttribute("OwnerUserId"))
 
 	-- The same sit pose the server mount computes (DriverMount.mount folds the anchor into C0).
 	local pose = DriverSeat.poseOf(DriverSeat.marker(kart)) or seat.CFrame
@@ -207,7 +245,15 @@ local function buildRider(kart: Model, session: Session): boolean
 	rig.Parent = holder()
 	CollectionService:AddTag(rig, RIG_TAG)
 	session.rig = rig
-	playIdle(rig, kart, tostring(kart:GetAttribute("KartId")))
+	-- The LOCAL player's own driver is DriverAnimator's to pose: it loads the full clip set into this
+	-- same Animator off rigChanged below, and a second looping Idle here blends against every one of
+	-- them. Everyone else's driver has no such owner and idles here.
+	if kart:GetAttribute("OwnerUserId") == localPlayer.UserId then
+		ownRig = rig
+	else
+		playIdle(rig, kart, tostring(kart:GetAttribute("KartId")))
+	end
+	BotRiderController.rigChanged:Fire(kart, rig)
 
 	-- The victory showcase hides a losing kart by attribute and walks the KART's descendants,
 	-- which a rider parked outside the kart is not.
@@ -240,8 +286,34 @@ local function teardown(kart: Model)
 		c:Disconnect()
 	end
 	if session.rig then
+		if ownRig == session.rig then
+			ownRig = nil
+		end
 		session.rig:Destroy()
+		session.rig = nil
+		BotRiderController.rigChanged:Fire(kart, nil)
 	end
+end
+
+-- Parks instead of spinning: a kart we can't see gets no thread at all, and rescan() below restarts
+-- the ones that become visible when the perceived layer moves.
+local function startBuild(kart: Model, session: Session)
+	if session.building or session.rig or not session.alive then
+		return
+	end
+	if not perceives(MatchLayer.kartLayer(kart)) then
+		return
+	end
+	session.building = true
+	task.spawn(function()
+		while session.alive and not session.rig and perceives(MatchLayer.kartLayer(kart)) do
+			if buildRider(kart, session) then
+				break
+			end
+			task.wait(SETTLE_WAIT)
+		end
+		session.building = false
+	end)
 end
 
 local function watch(inst: Instance)
@@ -249,7 +321,7 @@ local function watch(inst: Instance)
 		return
 	end
 	local kart = inst
-	local session: Session = { rig = nil, conns = {}, alive = true }
+	local session: Session = { rig = nil, conns = {}, alive = true, building = false }
 	sessions[kart] = session
 
 	table.insert(session.conns, kart.Destroying:Connect(function()
@@ -263,14 +335,16 @@ local function watch(inst: Instance)
 		end
 	end))
 
-	task.spawn(function()
-		while session.alive and not session.rig do
-			if buildRider(kart, session) then
-				break
-			end
-			task.wait(SETTLE_WAIT)
+	startBuild(kart, session)
+end
+
+-- Entering a match or switching the spectated layer makes a parked kart's rider ours to draw.
+local function rescan()
+	for kart, session in sessions do
+		if kart.Parent then
+			startBuild(kart, session)
 		end
-	end)
+	end
 end
 
 function BotRiderController:Init() end
@@ -284,6 +358,10 @@ function BotRiderController:Start()
 	end)
 	for _, inst in CollectionService:GetTagged(TAG) do
 		watch(inst)
+	end
+
+	for _, attr in { MatchLayer.VIEW_ATTR, MatchLayer.KART_ATTR } do
+		localPlayer:GetAttributeChangedSignal(attr):Connect(rescan)
 	end
 end
 

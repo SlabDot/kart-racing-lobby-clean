@@ -37,6 +37,7 @@ local BASE_KARTS = { "Kart5", "Default" }
 
 local CollisionGroups = require(script.Parent.Physics.Groups)
 local DriverMount = require(script.Parent.Lifecycle.DriverMount)
+local PlayerRider = require(script.Parent.Lifecycle.PlayerRider)
 local Lifecycle = require(script.Parent.Lifecycle.Spawn)
 local Unstuck = require(script.Parent.Lifecycle.Unstuck)
 local Network = require(script.Parent.Net.Inbound)
@@ -679,6 +680,10 @@ function KartService:Start()
 	end
 
 	local function bindPlayer(player: Player)
+		-- Their avatar, built and published once so the grid does not pay for it (Kart_LocalRiders; a
+		-- no-op while the flag is off).
+		PlayerRider.warm(player)
+		PlayerRider.watch(player) -- hands a stowed body back on any route out of a match
 		PlayerConns.track(player, player.CharacterAdded:Connect(function(character)
 			onCharacterAdded(player, character)
 		end))
@@ -696,6 +701,7 @@ function KartService:Start()
 		-- ability props) sit in the scene until match teardown. Idempotent — teardown's DespawnAll
 		-- just finds nothing left.
 		KartService:DespawnFor(player)
+		PlayerRider.release(player)
 		lastRoadCFrame[player] = nil
 		lastRecoveryAt[player] = nil
 		drowning[player] = nil
@@ -800,6 +806,12 @@ function KartService:Start()
 			for player, inst in karts do
 				if drowning[player] then continue end
 				if inst.respawnGuardUntil and os.clock() < inst.respawnGuardUntil then continue end
+				-- A DRAWN rider (Kart_LocalRiders) has no seat weld to find, so every poll here would
+				-- strike and the strikes would reset a player who is sitting perfectly well.
+				if PlayerRider.isDrawn(inst.kartModel) then
+					seatStrikes[player] = nil
+					continue
+				end
 				local character = player.Character
 				local hum: Humanoid? = if character then character:FindFirstChildOfClass("Humanoid") else nil
 				-- A dead or absent character is the death path's business, not ours.

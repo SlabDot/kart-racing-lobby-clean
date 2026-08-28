@@ -672,8 +672,20 @@ local GHOST_WP_REACH = 12
 local GHOST_PACE_BASE = 0.62 -- fraction of BaseTopSpeed the slowest ghost cruises at
 local GHOST_PACE_STEP = 0.02 -- per-bot spread so a ghost field strings out instead of stacking
 
+-- The gate is a hand-set switch; reading it per Heartbeat is 60 lookups a second to learn a
+-- boolean that changes when a developer flips it.
+local GHOST_ATTR = "Kart_GhostSim"
+local ghostSimOff = workspace:GetAttribute(GHOST_ATTR) == false
+workspace:GetAttributeChangedSignal(GHOST_ATTR):Connect(function()
+	ghostSimOff = workspace:GetAttribute(GHOST_ATTR) == false
+end)
+
+-- Resolved once per Heartbeat by the step below; isGhost reads it as an upvalue so the closure is
+-- built once at load instead of once per frame.
+local ghosts: { [string]: boolean }? = nil
+
 local function ghostLayerSet(): { [string]: boolean }?
-	if workspace:GetAttribute("Kart_GhostSim") == false then
+	if ghostSimOff then
 		return nil
 	end
 	local set: { [string]: boolean } = {}
@@ -691,6 +703,10 @@ local function ghostLayerSet(): { [string]: boolean }?
 		end
 	end
 	return set
+end
+
+local function isGhost(b: Bot): boolean
+	return ghosts ~= nil and ghosts[b.layer] == true
 end
 
 local function ghostStep(b: Bot, dt: number)
@@ -1067,10 +1083,7 @@ local function ensureRunning()
 		end
 		-- Ghost tier resolved once per Heartbeat (see ghostLayerSet): a nil set means the gate is off
 		-- and every bot runs full.
-		local ghosts = ghostLayerSet()
-		local function isGhost(b: Bot): boolean
-			return ghosts ~= nil and ghosts[b.layer] == true
-		end
+		ghosts = ghostLayerSet()
 		-- Who each bot could touch this frame. Membership (not position) is what changes slowly, so the
 		-- list is rebuilt once per Heartbeat and the substeps read live state through it. Dummies are
 		-- parked scenery and resolve contact on the RAMMING player's client, so they need none.

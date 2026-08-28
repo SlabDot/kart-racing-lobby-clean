@@ -90,6 +90,19 @@ local function publish(prebuilt: Model, userId: number?): string
 	return name
 end
 
+-- Publish an account's body without seating anything, so a caller that knows the account long before
+-- the kart exists (a human driver, warmed at join) can pay the build cost off the spawn path.
+function DummyRider.publishAvatar(prebuilt: Model, userId: number): string
+	return publish(prebuilt, userId)
+end
+
+function DummyRider.isPublished(userId: number?): boolean
+	if not (userId and userId > 0) then
+		return false
+	end
+	return avatarFolder():FindFirstChild(avatarName(userId)) ~= nil
+end
+
 -- Drop an account's published body. Called when BotIdentity hands the account back: `used` frees the
 -- userId at the same moment, so no other live bot can be wearing this face.
 function DummyRider.unpublish(userId: number?)
@@ -107,6 +120,10 @@ end
 function DummyRider.seat(kart: Model, kartId: string, rigName: string?, look: Look?, prebuilt: Model?, avatarUserId: number?)
 	if prebuilt then
 		kart:SetAttribute("RiderAvatar", publish(prebuilt, avatarUserId))
+	elseif DummyRider.isPublished(avatarUserId) then
+		-- Already in the folder, which IS the cache: a second kart for the same identity, or a human
+		-- driver whose avatar was warmed at join. Costs a name, not a build.
+		kart:SetAttribute("RiderAvatar", avatarName(avatarUserId :: number))
 	else
 		kart:SetAttribute("RiderRig", rigName or "")
 	end

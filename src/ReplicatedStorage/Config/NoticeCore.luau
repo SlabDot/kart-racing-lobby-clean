@@ -152,6 +152,11 @@ return {
 		KartsRestocked = "Karts shop has been restocked!!",
 		AbilitiesRestocked = "Abilities shop has been restocked!",
 		ShelvesRestocked = "Karts and abilities restocked!",
+		-- An admin putting one thing on the shelf. Names WHO, because unlike the hourly rotation somebody
+		-- did this on purpose and the shelf is going back afterwards. No clock in the line: the shop's
+		-- own header already counts the pin down, and a toast that starts a countdown nobody can watch
+		-- is asking to be re-read.
+		Stocked = "{by} just stocked {name} {kind}!",
 	},
 
 	-- RewardNotice composes every purchase toast out of these, so they stay together: dropping one
@@ -165,11 +170,17 @@ return {
 		Unlocked = "Unlocked!",
 		Tier = "{tier}!", -- Epic and up lead on the rarity instead
 		Volts = "{amount} Volts!",
-		Item = "{name}{count!}",
+		-- No "!": `Line` puts one on the end. `{count!}` here was outside the {placeholder} pattern,
+		-- so every item toast printed a literal "{count!}" where the count belonged.
+		Item = "{name}{count}",
 		Unlock = "{name}!",
 		-- The kart stays: a spray unlocks on ONE kart, so this is which thing you got, not where it sits.
 		ForKart = "{name} for {kart}!",
 		AndMore = "{line} +{count} more!",
 		Line = "{verb} {what}!",
+		-- A GIFT names the giver, because "you got a wheel" from nowhere reads as a bug. The Backpack is
+		-- spelled out here and nowhere else: a player handed something they did not ask for has no
+		-- surface open to find it in.
+		Gift = "{by} gave you x{count} {name}! Check your Backpack",
 	},
 }

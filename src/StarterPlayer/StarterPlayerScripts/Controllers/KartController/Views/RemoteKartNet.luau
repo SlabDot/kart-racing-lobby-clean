@@ -297,6 +297,46 @@ local netLog = false
 local recoveryMode = "catchup"
 local pinnedSnapDist: number? = nil
 
+-- These eight are tuning pins a developer sets by hand; they used to be re-read on every render frame
+-- by the KartNetLag bind, which is 480 attribute lookups a second to learn nothing.
+local PINS: { [string]: () -> () } = {
+	[DEBUG_ATTR] = function()
+		debugOn = workspace:GetAttribute(DEBUG_ATTR) == true
+	end,
+	[NETLOG_ATTR] = function()
+		netLog = workspace:GetAttribute(NETLOG_ATTR) == true
+	end,
+	[LAG_ATTR] = function()
+		local v = workspace:GetAttribute(LAG_ATTR)
+		pinnedLag = if typeof(v) == "number" and v > 0 then v else nil
+	end,
+	[LEAD_ATTR] = function()
+		local v = workspace:GetAttribute(LEAD_ATTR)
+		pinnedLead = if typeof(v) == "number" and v >= 0 then v else nil
+	end,
+	[WARP_ATTR] = function()
+		local v = workspace:GetAttribute(WARP_ATTR)
+		pinnedWarp = if typeof(v) == "number" and v >= 0 then v else nil
+	end,
+	[SNAP_DIST_ATTR] = function()
+		local v = workspace:GetAttribute(SNAP_DIST_ATTR)
+		pinnedSnapDist = if typeof(v) == "number" and v > 0 then v else nil
+	end,
+	[CORRECTION_ATTR] = function()
+		local v = workspace:GetAttribute(CORRECTION_ATTR)
+		correctionMode = if type(v) == "string" then v else "smooth"
+	end,
+	[RECOVERY_ATTR] = function()
+		local v = workspace:GetAttribute(RECOVERY_ATTR)
+		recoveryMode = if type(v) == "string" then v else "catchup"
+	end,
+}
+
+for attr, read in PINS do
+	read()
+	workspace:GetAttributeChangedSignal(attr):Connect(read)
+end
+
 local function record(kind: string, owner: number, detail: string)
 	counts[kind] = (counts[kind] or 0) + 1
 	table.insert(events, { at = os.clock(), kind = kind, owner = owner, detail = detail })
@@ -345,22 +385,6 @@ local function ensureDriver()
 	driverBound = true
 	RunService:BindToRenderStep("KartNetLag", Enum.RenderPriority.First.Value, function()
 		local lp = Players.LocalPlayer
-		debugOn = workspace:GetAttribute(DEBUG_ATTR) == true
-
-		local pin = workspace:GetAttribute(LAG_ATTR)
-		pinnedLag = if typeof(pin) == "number" and pin > 0 then pin else nil
-		local lead = workspace:GetAttribute(LEAD_ATTR)
-		pinnedLead = if typeof(lead) == "number" and lead >= 0 then lead else nil
-		local warp = workspace:GetAttribute(WARP_ATTR)
-		pinnedWarp = if typeof(warp) == "number" and warp >= 0 then warp else nil
-		local corr = workspace:GetAttribute(CORRECTION_ATTR)
-		correctionMode = if type(corr) == "string" then corr else "smooth"
-		local rec = workspace:GetAttribute(RECOVERY_ATTR)
-		recoveryMode = if type(rec) == "string" then rec else "catchup"
-		local sd = workspace:GetAttribute(SNAP_DIST_ATTR)
-		pinnedSnapDist = if typeof(sd) == "number" and sd > 0 then sd else nil
-		netLog = workspace:GetAttribute(NETLOG_ATTR) == true
-
 		if pinnedLag then
 			sharedLag = pinnedLag
 			return

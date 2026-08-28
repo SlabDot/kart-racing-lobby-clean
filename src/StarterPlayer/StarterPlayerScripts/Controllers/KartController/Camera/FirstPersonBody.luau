@@ -13,7 +13,15 @@
 
 local Players = game:GetService("Players")
 
+local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
+
 local FirstPersonBody = {}
+
+-- The body actually in the seat: the real character, or the rig this client drew for our own kart
+-- under Kart_LocalRiders. First person hides whichever it is.
+local function seatedBody(): Model?
+	return Import("BotRiderController").ownRig() or Players.LocalPlayer.Character
+end
 
 -- The R15 arms, whole: shoulder to fingertips. DriverGripIK poses this exact chain onto the wheel
 -- (see its RIG table), so keeping the lot is what makes the hands read as attached to you rather
@@ -115,18 +123,19 @@ function FirstPersonBody.set(on: boolean)
 		return
 	end
 	if on == active then
-		if on and player.Character ~= watched then
-			watch(player.Character)
+		local body = seatedBody()
+		if on and body ~= watched then
+			watch(body)
 		end
 		return
 	end
 	active = on
 
 	if on then
-		watch(player.Character)
-		charConn = player.CharacterAdded:Connect(function(char)
+		watch(seatedBody())
+		charConn = player.CharacterAdded:Connect(function()
 			if active then
-				watch(char)
+				watch(seatedBody())
 			end
 		end)
 	else
@@ -142,7 +151,7 @@ function FirstPersonBody.set(on: boolean)
 			sentinelConn:Disconnect()
 			sentinelConn = nil
 		end
-		local rig = watched or player.Character
+		local rig = watched or seatedBody()
 		if rig then
 			paint(rig, false)
 		end

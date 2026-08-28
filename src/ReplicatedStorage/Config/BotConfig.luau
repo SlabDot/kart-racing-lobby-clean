@@ -218,7 +218,7 @@ BotConfig.Kits = {
 	-- The ones the player is meant to REMEMBER: cast at them, and visibly. This is the slot that
 	-- teaches that the game has a roster, so it wants spectacle over efficiency.
 	-- BlackHole is deliberately absent — see KitDeny.
-	fun = { "DiscoFever", "UFO", "Magnetizer", "SlimeThrow", "FrostBlast", "SmokeScreen", "Shockwave" },
+	fun = { "DiscoFever", "UFO", "Magnetizer", "SlimeThrow" },
 } :: { [string]: { string } }
 
 -- Never rolled for a bot, whatever a kit says. BlackHole takes control of the kart it catches and
@@ -228,6 +228,28 @@ BotConfig.KitDeny = { "BlackHole" }
 
 -- Roles filled, in order. Slot 1 is the one a spectator's row shows first.
 BotConfig.KitRoles = { "boost", "assist", "fun" }
+
+-- HOW GOOD A BOT'S KIT IS. Read off the ability's own rarity, which AbilityShopConfig already derives
+-- from its price -- pricing a new ability therefore tiers it here too, and there is no second ladder
+-- to drift. Same 0..1 scale as a Tier's `level`, so a rookie draws from the bottom of the roster and
+-- an ace can reach all of it.
+BotConfig.KitLevels = {
+	Common = 0.10,
+	Rare = 0.35,
+	Epic = 0.60,
+	Legendary = 0.85,
+	Mythic = 1.00,
+	Admin = 1.00,
+} :: { [string]: number }
+
+BotConfig.Kit = {
+	-- Unrated abilities (no price, no override) sit mid-roster rather than at either end.
+	DefaultLevel = 0.50,
+	-- How far above its own level a bot may still reach. Beyond this the weight falls off fast rather
+	-- than to zero: the occasional surprise is what stops a tier reading as a fixed loadout.
+	Reach = 0.30,
+	Floor = 0.08,
+}
 
 -- PACING PROFILES, keyed by MatchModes id (`default` when a mode has no row). A profile is how hard
 -- the field tries to stay level with the player — see BotGovernor. Everything is expressed as a GAP
@@ -431,8 +453,8 @@ BotConfig.Profiles = {
 		-- tutorial being tuned has to be the same race twice. Each is boost / assist / fun, and the
 		-- fun slot is what shows a first-timer the game has a roster — but it is chosen to be a
 		-- MOMENT rather than a takeover, because a lesson is running underneath it. Nothing here
-		-- steers, blinds or parks the player: Magnetizer is the one they are taught to answer,
-		-- SlimeThrow and Shockwave are hits you drive out of.
+		-- steers, blinds or parks the player: Magnetizer is the one they are taught to answer, and
+		-- SlimeThrow is a hit you drive out of.
 		roster = {
 			-- [1] is the player's PARTNER: quick enough to be worth following, and the governor holds
 			-- it just ahead of them anyway. [2] and [3] are the opposition and are the fastest tiers —
@@ -441,7 +463,7 @@ BotConfig.Profiles = {
 			-- PARTNER — the governor deliberately holds it just AHEAD of the player (allyGap), so its
 			-- wall lands in the player's path. The wall has no ally filter; it blocks teammates too.
 			-- That is a real obstacle in a first race, not a cosmetic one. Move it to a roster entry
-			-- below (or back to Shockwave) if a beginner keeps hitting it.
+			-- below if a beginner keeps hitting it.
 			{ tier = "solid", kartId = "Kart1", -- Toy Car, 200 Volts
 				abilities = { "NitroBoost", "Jump", "BEWARE" } },
 			-- [2] carries the magnet. The shield lesson force-casts it anyway (forceActivate ignores
@@ -464,10 +486,16 @@ BotConfig.Profiles = {
 	default = {
 		tiers = {},
 		abilities = {},
-		deadzone = 0.09,
-		full = 0.32,
+		-- WIDE ON PURPOSE. The band is the half of the difficulty a player can SEE -- a bot easing off
+		-- mid-corner is the tell -- and BotSkill now carries the difficulty by picking the field before
+		-- the lights. So the ahead side is loosened: nearly a lap of free racing before anything bends,
+		-- and a leading bot gives up 5% of its pace at the very worst instead of 12%.
+		deadzone = 0.14,
+		full = 0.45,
+		-- The BEHIND side is untouched. A dropped bot closing back up is a race, and it costs the
+		-- player nothing they had already won.
 		fullBehind = 0.16,
-		minForm = 0.88,
+		minForm = 0.95,
 		maxForm = 1.12,
 		slew = 0.12,
 		allyGap = 0,
@@ -502,6 +530,14 @@ BotConfig.Skill = {
 	Floor = 0.15,
 	Min = 0.05,
 	Max = 1.0,
+	-- A WIN STREAK says what a single win cannot: this field has been beatable several times running.
+	-- It accelerates the climb rather than adding to the result, because a win already scores 1.0 and
+	-- there is nothing above it -- what a streak changes is how FAST the grid catches up. Losing is
+	-- unaffected and always falls at the base Learn, so a hot run tightens the field quickly and one
+	-- bad race never undoes more than it should.
+	StreakFrom = 2, -- wins in a row before the rating starts climbing faster
+	StreakLearn = 0.20, -- added to Learn per win past StreakFrom
+	LearnMax = 0.60, -- ceiling: even a long streak takes a few races to reach `ace`
 }
 
 function BotConfig.profileFor(modeId: string?): Profile

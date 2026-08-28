@@ -433,40 +433,6 @@ local function serverFlightImpact(
 	return pos, nil
 end
 
--- The bomb's own trace, off the `Kart_BombLog` workspace attribute. Every step of the SERVER half
--- prints, because "it explodes and nothing happens" is the client half working perfectly on its own:
--- the crate you watch is a local prediction (AbilityPredict.playSelf), so it flies and bangs whether
--- or not the server ever ran a cast. Nothing below is inferable from the seat.
-local function bombLog(): boolean
-	return workspace:GetAttribute("Kart_BombLog") == true or workspace:GetAttribute("Kart_LogVerbose") == true
-end
-
--- An empty opponent roster in a full race is the one failure the numbers above cannot explain: every
--- filter inside Karts.opponents (layer, body, cloak, immunity, allies) rejects silently and they all
--- read as "nobody there". So when the roster comes back empty, say what the scan actually saw and
--- which test each kart failed.
-local function logEmptyRoster(ownerId: number)
-	local selfKart = Karts.findByOwner(ownerId)
-	local lines = { string.format("[Bomb Throw] EMPTY ROSTER for %d — self layer=%q team=%s",
-		ownerId, Karts.layer(selfKart), tostring(Karts.getTeam(selfKart))) }
-	for _, m in MatchScene.eachKart() do
-		local oid = m:GetAttribute("OwnerUserId")
-		local why = if typeof(oid) ~= "number" then "no OwnerUserId"
-			elseif oid == ownerId then "the caster"
-			elseif not Karts.getBody(m) then "no Body part"
-			elseif Karts.isCloaked(m) then "cloaked"
-			elseif not Karts.sameLayer(m, selfKart) then "other layer"
-			elseif Karts.isImmune(m) then "immune"
-			elseif Karts.areAllies(selfKart, m) then "ally"
-			else "PASSES"
-		table.insert(lines, string.format("   %s owner=%s layer=%q team=%s -> %s",
-			m.Name, tostring(oid), Karts.layer(m), tostring(Karts.getTeam(m)), why))
-	end
-	if #lines == 1 then
-		table.insert(lines, "   (no karts in any scene at all — MatchScene.eachKart is empty)")
-	end
-	warn(table.concat(lines, "\n"))
-end
 
 -- Everyone inside the blast, bots included. `Karts.opponents` already drops the caster, their allies and
 -- anyone shielded, and a bot's negative owner id resolves through it exactly like a player's.
@@ -475,11 +441,9 @@ end
 -- it: the loop reads each kart's position a second time, from a roster built a frame after the contact
 -- that produced it, and a kart doing racing pace has moved since. The one thing a contact fuse must
 -- never do is fail to hurt the car it went off against.
-local function serverBlast(ownerId: number, at: Vector3, how: string, direct: Model?)
-	local hits, nearest, roster = 0, math.huge, 0
+local function serverBlast(ownerId: number, at: Vector3, direct: Model?)
 	local done: { [Model]: true } = {}
 	if direct and direct.Parent then
-		hits += 1
 		done[direct] = true
 		blastKart(direct, at)
 		local vid = direct:GetAttribute("OwnerUserId")
@@ -489,24 +453,10 @@ local function serverBlast(ownerId: number, at: Vector3, how: string, direct: Mo
 	end
 	for _, opp in Karts.opponents(ownerId) do
 		if not opp.body.Parent or done[opp.kart] then continue end
-		roster += 1
-		local d = (opp.pos - at).Magnitude
-		nearest = math.min(nearest, d)
-		if d <= CONFIG.ExplosionRadiusStuds then
-			hits += 1
+		if (opp.pos - at).Magnitude <= CONFIG.ExplosionRadiusStuds then
 			blastKart(opp.kart, at)
 			ActionFeed.report(ownerId, opp.ownerId, ABILITY_ID)
 		end
-	end
-	-- WHY NOTHING BLEW UP, said out loud. The numbers separate the ways this ends in silence, which look
-	-- identical from the driver's seat: an empty roster (opponents() dropped everyone -- allies,
-	-- shielded, another layer, a layer id that does not match the caster's), a full roster with nobody
-	-- near (the crate landed where no one was), and a hit that landed but moved nothing.
-	if bombLog() then
-		warn(string.format("[Bomb Throw] %s at (%.0f, %.0f, %.0f) — %d hit, %d others in roster, radius %d, nearest %.0f, direct=%s",
-			how, at.X, at.Y, at.Z, hits, roster, CONFIG.ExplosionRadiusStuds,
-			if nearest < math.huge then nearest else -1,
-			if direct then direct.Name else "none"))
 	end
 end
 
@@ -529,16 +479,10 @@ return Runtime.compile({
 	-- WHAT ACTUALLY HITS ANYONE. Runs once, on the server, where the bots are simulated -- the client
 	-- half below is the crate you see and nothing more.
 	OnServerActivated = function(ownerId: number)
-		if bombLog() then
-			warn(string.format("[Bomb Throw] server cast by %d", ownerId))
-		end
 		task.delay(SERVER_LAUNCH_DELAY, function()
 			local kart = Karts.findByOwner(ownerId)
 			local body = Karts.getBody(kart)
 			if not kart or not body then
-				if bombLog() then
-					warn(string.format("[Bomb Throw] no kart for %d at launch — cast dropped", ownerId))
-				end
 				return
 			end
 			local aimCF = Karts.getCFrame(kart) or body.CFrame
@@ -551,20 +495,10 @@ return Runtime.compile({
 			local velocity = (if locked then aimVelocity(origin, locked, ownSpeed) else nil)
 				or heading * (CONFIG.ThrowSpeedStudsSec + ownSpeed) + Vector3.new(0, CONFIG.ThrowUpStudsSec, 0)
 
-			if bombLog() then
-				local roster = #Karts.opponents(ownerId)
-				warn(string.format("[Bomb Throw] launch by %d — layer=%q opponents=%d speed=%.0f locked=%s",
-					ownerId, Karts.layer(kart), roster, ownSpeed,
-					if locked then locked.Name else "none"))
-				if roster == 0 then
-					logEmptyRoster(ownerId)
-				end
-			end
-
 			local at, hitKart = serverFlightImpact(ownerId, origin, velocity, locked, ownSpeed)
 			-- Contact fuse: it goes off where it stopped, centred on the kart it clipped if it clipped
 			-- one, and that kart is blasted by name (serverBlast's `direct`).
-			serverBlast(ownerId, Karts.getPos(hitKart) or at, if hitKart then "contact" else "landed", hitKart)
+			serverBlast(ownerId, Karts.getPos(hitKart) or at, hitKart)
 		end)
 	end,
 

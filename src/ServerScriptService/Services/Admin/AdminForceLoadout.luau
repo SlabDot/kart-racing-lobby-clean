@@ -49,13 +49,21 @@ local MAX_MINUTES = 120
 
 -- Replicated state for anything that wants to SHOW the running event. Named on workspace for the
 -- same reason VoltDropConfig.Event.Attr is: every client already has it, with no remote and no
--- join-time handshake. Nothing on the client reads these yet -- the panel's Force cards are fire-only
--- and /forcekart reports from the server -- but a HUD countdown needs no new plumbing to appear.
+-- join-time handshake. The lobby's corner badge (EventBadgeController) is the reader.
 AdminForceLoadout.WHAT_ATTR = "ForceLoadout"
 AdminForceLoadout.ENDS_ATTR = "ForceLoadoutEnds"
 AdminForceLoadout.BY_ATTR = "ForceLoadoutBy"
+-- WHAT_ATTR is `describe()` -- two ids joined by " + " -- which is a LABEL, not something to parse. The
+-- halves are published separately so a badge can pick the right icon without splitting a string.
+AdminForceLoadout.KART_ATTR = "ForceLoadoutKart"
+AdminForceLoadout.ABILITY_ATTR = "ForceLoadoutAbility"
+-- "Another surface is announcing this one." The Disco Party runs through this module, so without it the
+-- disco badge and the force badge would both be up, describing the same event in different words.
+AdminForceLoadout.QUIET_ATTR = "ForceLoadoutQuiet"
 local WHAT_ATTR, ENDS_ATTR, BY_ATTR =
 	AdminForceLoadout.WHAT_ATTR, AdminForceLoadout.ENDS_ATTR, AdminForceLoadout.BY_ATTR
+local KART_ATTR, ABILITY_ATTR, QUIET_ATTR =
+	AdminForceLoadout.KART_ATTR, AdminForceLoadout.ABILITY_ATTR, AdminForceLoadout.QUIET_ATTR
 
 export type Event = {
 	kart: string?,
@@ -280,6 +288,9 @@ local function setEvent(rec: Event?)
 	workspace:SetAttribute(WHAT_ATTR, if rec then describe(rec) else nil)
 	workspace:SetAttribute(ENDS_ATTR, if rec then rec.endsAt else nil)
 	workspace:SetAttribute(BY_ATTR, if rec then rec.by else nil)
+	workspace:SetAttribute(KART_ATTR, if rec then rec.kart else nil)
+	workspace:SetAttribute(ABILITY_ATTR, if rec then rec.ability else nil)
+	workspace:SetAttribute(QUIET_ATTR, if rec and rec.quiet then true else nil)
 
 	if not rec then
 		if previous then

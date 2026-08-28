@@ -10,7 +10,8 @@
 	Rewards travel, wording does not: the sentence is composed on the client (Shared/RewardNotice) so
 	one voice covers this and the Volts paths both.
 
-	Wired up by MonetizationService (which owns the remote); do not require directly.
+	The remote is created by MonetizationService. Anything else that hands a player something the
+	client cannot see coming reaches it through `Import("Notify")` -- the admin wheel gift does.
 ]]
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -27,6 +28,17 @@ function Notify.granted(player: Player, rewards: { CatalogKinds.Reward })
 		return -- a grant that gave nothing has nothing to celebrate; the caller pays it back instead
 	end
 	Network:FireClient(Notify.REMOTE, player, { rewards = rewards })
+end
+
+-- The same door for a grant nobody paid for: an admin handing wheels out. `by` is the giver's display
+-- name, and it is what turns the card from "you got a wheel" (which reads as a bug) into news. Same
+-- remote on purpose -- one channel for "the server just gave you something", one composer at the far
+-- end.
+function Notify.gifted(player: Player, rewards: { CatalogKinds.Reward }, by: string)
+	if #rewards == 0 or #by == 0 then
+		return
+	end
+	Network:FireClient(Notify.REMOTE, player, { rewards = rewards, by = by })
 end
 
 -- The duplicate-refund half of the same door: a developer product is consumable, so an item already

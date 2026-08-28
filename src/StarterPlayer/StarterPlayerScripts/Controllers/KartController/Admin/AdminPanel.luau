@@ -366,7 +366,7 @@ function AdminPanel.attach(): Handle
 	local forceHeader: GuiObject? = nil
 	local stockRow: Frame? = nil
 	local voltPlaceRow: Frame? = nil
-	local announceRow: Frame? = nil
+	local voltMinutesRow: Frame? = nil
 	local pollRow: Frame? = nil
 	local forceRow: Frame? = nil
 	local forcePickRow: Frame? = nil
@@ -409,7 +409,7 @@ function AdminPanel.attach(): Handle
 		-- Any entry can be nil: each is either authored (a design may not ship it) or a clone of one.
 		local onServer = serverTab()
 		local serverRows: { GuiObject? } = {
-			globalSection, announceRow, stockRow, voltPlaceRow, -- announce + stock + the global Volt event
+			globalSection, stockRow, voltPlaceRow, voltMinutesRow, -- announce + stock + the global Volt event
 			pollsSection, pollRow,
 			forceHeader, forcePickRow, forceRow, forceSection,
 			ffaHeader, ffaRow, ffaSection,
@@ -581,7 +581,7 @@ function AdminPanel.attach(): Handle
 	-- type, and a card per duration is a menu of guesses rather than an answer -- so both borrow the
 	-- authored Volts amount row, which already ships a box, a button and a heading.
 	ffaSection, ffaHeader = borrowSection("Ffa", "~ Free-for-all ~")
-	announceRow = borrowRow("AnnounceSeconds")
+	voltMinutesRow = borrowRow("VoltMinutes")
 	stockRow = borrowRow("StockTime")
 	voltPlaceRow = borrowRow("VoltPlace")
 	pollRow = borrowRow("PollScope")
@@ -617,7 +617,7 @@ function AdminPanel.attach(): Handle
 		AdminPageFootball.build(footballSection, ctx)
 	end
 	if globalSection then
-		AdminPageGlobal.build(globalSection, voltPlaceRow, stockRow, announceRow, ctx)
+		AdminPageGlobal.build(globalSection, voltPlaceRow, stockRow, voltMinutesRow, ctx)
 	end
 	if pollsSection then
 		AdminPagePolls.build(pollsSection, pollRow, ctx)

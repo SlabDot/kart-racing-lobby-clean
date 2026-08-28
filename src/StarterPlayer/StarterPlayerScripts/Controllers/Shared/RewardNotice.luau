@@ -89,6 +89,16 @@ local function rarityOf(reward: Reward): string?
 	return if CatalogKinds.Kinds[reward.kind] then CatalogKinds.look(reward).rarity else nil
 end
 
+-- Items sit outside CatalogKinds, so `rarityOf` has nothing to say about a wheel -- but a wheel HAS a
+-- tier (ItemConfig), and it is the tier the gift line wears.
+local function tierOf(reward: Reward): string?
+	if reward.kind == "Items" then
+		local item = ItemConfig.get(reward.id)
+		return if item then item.rarity else nil
+	end
+	return rarityOf(reward)
+end
+
 -- `reward.kart` is a kart ID ("Kart5"), which is what every per-kart grant carries. The player has
 -- never seen that string anywhere in the game, so it goes through the same describe the shop cards use.
 local function kartName(kartId: string): string
@@ -172,6 +182,30 @@ function RewardNotice.granted(rewards: { Reward }, opts: Opts?)
 	-- the "Bought: ..." it replaced spent a colon announcing the half that mattered.
 	Notice.ok(NoticeConfig.fill(NoticeConfig.Reward.Line, { verb = o.title or verb, what = what }),
 		{ icon = iconFor(hero), duration = o.duration })
+end
+
+-- SOMEONE HANDED IT TO YOU. Same grant, different news: nobody bought this and nothing was unlocked by
+-- playing, so the sentence names the giver and says where the thing went — a player who did not ask
+-- for it has no surface open to find it in. The item's own name wears its tier ramp (a Basic Skin
+-- Wheel is Rare, so it reads blue) while the rest of the line stays white: this is not a verdict, and
+-- the green a toast normally spends saying "it worked" would be answering a question nobody asked.
+--
+-- No dedupe: two admins handing out the same wheel are two gifts, and swallowing one is worse than
+-- showing both.
+function RewardNotice.gifted(by: string, rewards: { Reward }, opts: Opts?)
+	local hero = headline(rewards)
+	if not hero or #by == 0 then
+		return
+	end
+	local o = opts or {}
+	local name = nameOf(hero)
+	Notice.ok(NoticeConfig.fill(NoticeConfig.Reward.Gift,
+		{ by = by, count = hero.qty or 1, name = name }), {
+		icon = iconFor(hero),
+		duration = o.duration,
+		highlight = name,
+		highlightRarity = tierOf(hero),
+	})
 end
 
 -- Shorthand for the common single-reward call, so a caller with a (kind, id) in hand does not have to

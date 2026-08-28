@@ -43,24 +43,24 @@ local function eventPlace(typed: TextBox?): (string, string)
 	return picked.key, picked.label
 end
 
--- The art labels the Events row "~ Other ~" and the number box "Duration (s)", and neither is true:
--- that row IS the Volt event, and the box is read in MINUTES. An admin hunting for the global drop
--- scanned Messages / Stock / Other and concluded the panel had none, so the words are corrected here
--- rather than left for whoever next opens the design.
+-- The art labels the Events row "~ Other ~", which is not true: that row IS the Volt event. An admin
+-- hunting for the global drop scanned Messages / Stock / Other and concluded the panel had none, so
+-- the word is corrected here rather than left for whoever next opens the design.
 local ROW_HEADER = { from = "~ Other ~", to = "~ Volt event ~" }
-local DURATION_HINT = "Minutes (15)"
+-- The authored `Duration (s)` box, doing what it says at last: how long the announcement stays on
+-- screen, in SECONDS. It used to be read as the Volt event's MINUTES -- one number for two things, and
+-- the half that sat next to the message was the half that did nothing.
+local DURATION_HINT = "Seconds on screen (8)"
+local ANNOUNCE_DEFAULT_SECONDS = 8
+local ANNOUNCE_MAX_SECONDS = 120
 -- The Volt event needs a SECOND typed field. It used to borrow the authored `Stock` box, because this
 -- section has no layout -- 11 hand-placed children, so a clone parented HERE lands exactly on top of
 -- its source. A row parented into `Main` does not have that problem (Main is a list), which is what
 -- AdminPanel.borrowRow does and what the place uses now.
 local PLACE_HINT = "Place (all, lobby, desert, lobby+desert)"
--- How long the announcement stays on screen, in SECONDS. Its own borrowed row rather than the authored
--- `Duration` box beside the message: that one is the Volt event's MINUTES, and one number meaning two
--- units is how the message field ended up doing nothing at all for months.
-local SECONDS_HINT = "Seconds on screen (8)"
-local SECONDS_HEADING = "Message seconds"
-local ANNOUNCE_DEFAULT_SECONDS = 8
-local ANNOUNCE_MAX_SECONDS = 120
+-- The Volt event's own minutes, moved onto a borrowed row when `Duration` went back to the message.
+local VOLT_MINUTES_HINT = "Minutes (15)"
+local VOLT_MINUTES_HEADING = "Volt event minutes"
 local STOCK_HINT = "pick a car or ability"
 -- Written by AdminActions.stockOp onto Workspace; there is no remote for the pin, and a countdown
 -- driven from the server's own deadline cannot drift out of agreement with it.
@@ -98,7 +98,7 @@ local function matchId(typed: string, ids: { string }): string?
 	return nil
 end
 
-function AdminPageGlobal.build(section: Frame, placeRow: Frame?, stockRow: Frame?, secondsRow: Frame?, ctx: AdminKit.Ctx)
+function AdminPageGlobal.build(section: Frame, placeRow: Frame?, stockRow: Frame?, voltMinutesRow: Frame?, ctx: AdminKit.Ctx)
 	local messageBox = boxIn(section, "GlobalMessage")
 	local durationBox = boxIn(section, "Duration")
 	local imageBox = boxIn(section, "ImageID")
@@ -110,6 +110,21 @@ function AdminPageGlobal.build(section: Frame, placeRow: Frame?, stockRow: Frame
 	end
 	-- The design ships one number box for the event and no way to aim it; this borrowed row is the
 	-- second field. It used to be the authored Stock box, which is now doing its own job again.
+	-- The Volt event's minutes, on a row of its own now that the authored `Duration` box beside the
+	-- message is the message's own timer. One box, one meaning.
+	local voltMinutesBox: TextBox? = nil
+	if voltMinutesRow then
+		local holder = voltMinutesRow:FindFirstChild("TextBox")
+		voltMinutesBox = holder and holder:FindFirstChildWhichIsA("TextBox") :: TextBox?
+		local heading = AdminKit.title(voltMinutesRow)
+		if heading then
+			heading.Text = VOLT_MINUTES_HEADING
+		end
+		if voltMinutesBox then
+			voltMinutesBox.PlaceholderText = VOLT_MINUTES_HINT
+		end
+	end
+
 	local placeBox: TextBox? = nil
 	if placeRow then
 		local holder = placeRow:FindFirstChild("TextBox")
@@ -218,21 +233,8 @@ function AdminPageGlobal.build(section: Frame, placeRow: Frame?, stockRow: Frame
 		end))
 	end
 
-	local secondsBox: TextBox? = nil
-	if secondsRow then
-		local holder = secondsRow:FindFirstChild("TextBox")
-		secondsBox = holder and holder:FindFirstChildWhichIsA("TextBox") :: TextBox?
-		local heading = AdminKit.title(secondsRow)
-		if heading then
-			heading.Text = SECONDS_HEADING
-		end
-		if secondsBox then
-			secondsBox.PlaceholderText = SECONDS_HINT
-		end
-	end
-
 	local function announceSeconds(): number
-		local typed = tonumber(secondsBox and secondsBox.Text or "")
+		local typed = tonumber(durationBox and durationBox.Text or "")
 		if not typed or typed <= 0 then
 			return ANNOUNCE_DEFAULT_SECONDS
 		end
@@ -249,11 +251,10 @@ function AdminPageGlobal.build(section: Frame, placeRow: Frame?, stockRow: Frame
 				ctx.status("Type a message first", false)
 				return
 			end
-			-- Duration is the Volt event's minutes and ImageID has no handler yet; neither reaches an
-			-- announcement, so a number typed in them is called out rather than left looking like it
-			-- landed. How long the message stays up is the row below, in seconds.
-			local extras = if (durationBox and #durationBox.Text > 0) or (imageBox and #imageBox.Text > 0)
-				then " (Duration/ImageID are not the message timer — use Message seconds)"
+			-- ImageID still has no handler, so a typed id is called out rather than left looking like it
+			-- landed. Duration IS the message timer now, so it is no longer on this list.
+			local extras = if imageBox and #imageBox.Text > 0
+				then " (ImageID has no handler yet — ignored)"
 				else ""
 			local seconds = announceSeconds()
 			ctx.send({ action = "announce", text = messageBox.Text, seconds = seconds },
@@ -284,7 +285,7 @@ function AdminPageGlobal.build(section: Frame, placeRow: Frame?, stockRow: Frame
 		end
 
 		local function armMinutes(): number
-			local typed = tonumber(durationBox and durationBox.Text or "")
+			local typed = tonumber(voltMinutesBox and voltMinutesBox.Text or "")
 			if not typed or typed <= 0 then
 				return VoltDropConfig.Event.DefaultMinutes
 			end
@@ -308,8 +309,8 @@ function AdminPageGlobal.build(section: Frame, placeRow: Frame?, stockRow: Frame
 		paint()
 		ctx.bind(workspace:GetAttributeChangedSignal(VoltDropConfig.Event.Attr):Connect(paint))
 		ctx.bind(workspace:GetAttributeChangedSignal(VoltDropConfig.Event.EndsAttr):Connect(paint))
-		if durationBox then
-			ctx.bind(durationBox:GetPropertyChangedSignal("Text"):Connect(paint))
+		if voltMinutesBox then
+			ctx.bind(voltMinutesBox:GetPropertyChangedSignal("Text"):Connect(paint))
 		end
 		if placeBox then
 			ctx.bind(placeBox:GetPropertyChangedSignal("Text"):Connect(paint))

@@ -71,6 +71,7 @@ local Network = require(ReplicatedStorage.Scripts.Network)
 local KartService = require(ServerScriptService.Services.KartService.Main)
 local DataService = Import("DataService")
 local Broadcast = Import("Broadcast")
+local MatchLayer = require(ReplicatedStorage.Scripts.MatchLayer)
 
 -- Topic names shared by the publishers and the per-server handlers in Start.
 local ANNOUNCE_TOPIC = "AdminAnnounce"
@@ -561,37 +562,42 @@ end
 -- They drive the arena match actually running the caller's race: the one they are racing or
 -- spectating, or the single live one if they are in none. Each just raises a flag the match reads at
 -- its next poll (see Match's `dev` table).
--- Sweep EVERY player in this server into ONE free-for-all. `mapName` skips the map vote; `fill` tops
--- the grid up with bots. The door /ffa comes through too -- one implementation, so the panel card and
--- the command can't drift.
+-- Sweep the players standing in the LOBBY into ONE free-for-all. `mapName` skips the map vote; `fill`
+-- tops the grid up with bots. The door /ffa comes through too -- one implementation, so the panel card
+-- and the command can't drift.
 --
--- The gather is the whole job: Begin refuses anyone already in a match, so the live ones are aborted
--- first and we WAIT for the teardown. Racing it would spawn karts the dying match then despawns.
+-- A live match is never touched: its racers keep racing, and the gather is whoever is free -- lobby,
+-- queue, garage or the training area. The layer attributes are the test rather than `Zone`, which
+-- trails its inputs by a frame (docs/zones-and-transitions.md); spectators and anyone in the tutorial
+-- count as busy too.
 local FFA_MAX = 12
-local FFA_ABORT_WAIT = 6
+
+local function isFree(player: Player): boolean
+	-- InTutorial goes up BEFORE the first race spawns (TutorialService stamps it so the grid resolves
+	-- the forced starter kart), so a first-timer mid-launch carries no layer yet and would otherwise be
+	-- swept out of the one race that has to run.
+	if player:GetAttribute("InTutorial") == true then
+		return false
+	end
+	return MatchLayer.perceivedLayer(player) == ""
+end
 
 function AdminActions.ffaOp(mapName: string?, fill: number?): (string, boolean?)
 	local MatchManager = Import("MatchManager")
 
-	local live = MatchManager:All()
-	if #live > 0 then
-		for _, match in live do
-			match.dev.abort = true
-		end
-		local waited = 0
-		while #MatchManager:All() > 0 and waited < FFA_ABORT_WAIT do
-			task.wait(0.25)
-			waited += 0.25
-		end
-		if #MatchManager:All() > 0 then
-			return string.format("%d match(es) would not end — /endmatch, then try again",
-				#MatchManager:All()), false
+	local players: { Player } = {}
+	local busy = 0
+	for _, p in Players:GetPlayers() do
+		if isFree(p) then
+			table.insert(players, p)
+		else
+			busy += 1
 		end
 	end
-
-	local players = Players:GetPlayers()
 	if #players == 0 then
-		return "nobody here to gather", false
+		return if busy > 0
+			then string.format("nobody free — all %d player(s) are racing or in the tutorial", busy)
+			else "nobody here to gather", false
 	end
 	local wanted = if fill then math.clamp(math.floor(fill), 2, FFA_MAX) else 0
 	local bots = math.max(0, wanted - #players)
@@ -607,9 +613,10 @@ function AdminActions.ffaOp(mapName: string?, fill: number?): (string, boolean?)
 	if not id then
 		return "could not start (no map, at capacity, or nobody free)", false
 	end
-	return string.format("🏁 FFA: %d player(s)%s on %s", #players,
+	return string.format("🏁 FFA: %d player(s)%s on %s%s", #players,
 		if bots > 0 then string.format(" + %d bot(s)", bots) else "",
-		mapName or "the winning vote"), true
+		mapName or "the winning vote",
+		if busy > 0 then string.format(" (%d busy, left alone)", busy) else ""), true
 end
 
 function AdminActions.roundOp(player: Player, op: string, winnerId: number?): (string, boolean?)
@@ -620,8 +627,8 @@ function AdminActions.roundOp(player: Player, op: string, winnerId: number?): (s
 		match = if #live == 1 then live[1] else nil
 	end
 
-	-- Gathers the whole server, so it is the one round op that does NOT care which match the caller
-	-- is standing in — it is about to end all of them anyway.
+	-- Gathers the free players, so it is the one round op that does NOT care which match the caller
+	-- is standing in — it never touches a running one.
 	if op == "ffa" then
 		return AdminActions.ffaOp(nil, nil)
 	end
@@ -891,6 +898,10 @@ local STOCK_MAX_MINUTES = 720
 local STOCK_ATTR = "StockPin"
 local STOCK_ENDS_ATTR = "StockPinEnds"
 local STOCK_BY_ATTR = "StockPinBy"
+-- STOCK_ATTR holds the display NAME, which is what the panel row shows. The announcement needs the
+-- thing itself: an id to look a rarity up by, and which shelf it went on.
+local STOCK_ID_ATTR = "StockPinId"
+local STOCK_KIND_ATTR = "StockPinKind"
 
 -- The admin pin's own clock. The SERVICES hold no deadline: a pin is a lever, and whoever pulled it
 -- owns when it lets go -- exactly as AdminForceLoadout owns its event's clock rather than the modules
@@ -905,6 +916,8 @@ local function clearStock()
 	workspace:SetAttribute(STOCK_ATTR, nil)
 	workspace:SetAttribute(STOCK_ENDS_ATTR, nil)
 	workspace:SetAttribute(STOCK_BY_ATTR, nil)
+	workspace:SetAttribute(STOCK_ID_ATTR, nil)
+	workspace:SetAttribute(STOCK_KIND_ATTR, nil)
 end
 
 local function holdStock(kind: "kart" | "ability", id: string, name: string, minutes: number, by: string?)
@@ -920,6 +933,10 @@ local function holdStock(kind: "kart" | "ability", id: string, name: string, min
 	workspace:SetAttribute(STOCK_ATTR, name)
 	workspace:SetAttribute(STOCK_ENDS_ATTR, endsAt)
 	workspace:SetAttribute(STOCK_BY_ATTR, by)
+	-- LAST, and that is the whole handshake: the client announces off THIS one, so the name, the giver
+	-- and the deadline are all readable by the time it fires.
+	workspace:SetAttribute(STOCK_KIND_ATTR, kind)
+	workspace:SetAttribute(STOCK_ID_ATTR, id)
 
 	task.delay(math.max(1, endsAt - os.time()), function()
 		if stockGen == gen then
@@ -932,7 +949,7 @@ local function stockOp(admin: Player, payload: any): (string, boolean?)
 	if payload.op == "stop" or payload.clear == true then
 		local was = workspace:GetAttribute(STOCK_ATTR)
 		clearStock()
-		return if was then "🧺 shop back to the usual rotation" else "nothing was pinned; told anyway", true
+		return if was then "shop back to the usual rotation" else "nothing was pinned; told anyway", true
 	end
 
 	local word = if type(payload.id) == "string" then payload.id else ""
@@ -948,7 +965,7 @@ local function stockOp(admin: Player, payload: any): (string, boolean?)
 		local name = (cfg and cfg.Name) or id
 		if string.lower(id) == needle or string.lower(name) == needle then
 			holdStock("kart", id, name, minutes, admin.DisplayName)
-			return string.format("🧺 %s is in the shop for %dm", name, minutes), true
+			return string.format("%s is in the shop for %dm", name, minutes), true
 		end
 	end
 	for _, id in AbilityConfigs.allIds() do
@@ -959,7 +976,7 @@ local function stockOp(admin: Player, payload: any): (string, boolean?)
 				return string.format("%s is disabled; it cannot be sold", name), false
 			end
 			holdStock("ability", id, name, minutes, admin.DisplayName)
-			return string.format("🧺 %s is in the shop for %dm", name, minutes), true
+			return string.format("%s is in the shop for %dm", name, minutes), true
 		end
 	end
 	return string.format("no kart or ability called %q", word), false

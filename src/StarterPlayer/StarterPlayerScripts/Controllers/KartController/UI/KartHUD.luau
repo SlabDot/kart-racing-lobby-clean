@@ -552,6 +552,12 @@ function KartHUD.attach(state: any, stats: any): Handle
 	pcall(function() Network:FireServer("RoundPhaseSyncRequest") end)
 
 	local lastSpeed = 0
+	-- Last values actually WRITTEN. The speedo reads in whole studs and the bar is a width, so both hold
+	-- still for long stretches -- constant speed, stopped on the grid, parked in the pits -- while this
+	-- loop keeps running every frame. A Text write re-measures the label and a Size write invalidates
+	-- the layout, so the compare is cheaper than the write it skips.
+	local shownSpeed: number? = nil
+	local shownBarSize: UDim2? = nil
 	local conn = RunService.RenderStepped:Connect(function(dt: number)
 		if not bound then
 			return
@@ -560,7 +566,11 @@ function KartHUD.attach(state: any, stats: any): Handle
 		-- a subscription per attach would outlive every kart it was made for.
 		refresh()
 		local speed = math.abs(state.velocity or 0)
-		speedLabel.Text = tostring(math.floor(speed + 0.5))
+		local shownStuds = math.floor(speed + 0.5)
+		if shownStuds ~= shownSpeed then
+			shownSpeed = shownStuds
+			speedLabel.Text = tostring(shownStuds) -- tostring allocates too; only on a real change
+		end
 
 		-- BOOSTING? The sim's own flag, not "faster than usual": a kart dragged past its base speed
 		-- downhill has not been boosted, and colouring that blue would teach the wrong thing.
@@ -695,7 +705,11 @@ function KartHUD.attach(state: any, stats: any): Handle
 			-- Flat: no gradient to slide, so this path is back to a WIDTH fill in one solid colour, and
 			-- nitro pulses the whole thing between deep and hot on the breath clock rather than travelling.
 			local home = barHomeSize :: UDim2
-			;(barNode :: GuiObject).Size = UDim2.new(fill, home.X.Offset, home.Y.Scale, home.Y.Offset)
+			local wantSize = UDim2.new(fill, home.X.Offset, home.Y.Scale, home.Y.Offset)
+			if wantSize ~= shownBarSize then
+				shownBarSize = wantSize
+				;(barNode :: GuiObject).Size = wantSize
+			end
 			local boostHue = BOOST_DEEP:Lerp(BOOST_HOT, breath * 0.55)
 			;(barNode :: GuiObject).BackgroundColor3 = rampColor(fill):Lerp(boostHue, tint)
 		end

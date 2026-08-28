@@ -73,6 +73,16 @@ export type Deps = {
 -- relayed handler that yields must not hand admin to whoever happens to chat during the gap.
 local relayThreads: { [thread]: true } = {}
 
+-- Who TYPED a relayed command, for the handlers that put a name in front of a player. Keyed the same
+-- way and for the same reason: the `caller` a relayed handler is handed is whoever this server happened
+-- to have on it, so a global gift signed with `caller` credits a random bystander.
+local relayBy: { [thread]: string } = {}
+
+local function senderName(player: Player): string
+	local co = coroutine.running()
+	return (co and relayBy[co]) or player.DisplayName
+end
+
 local function isAdmin(player: Player): boolean
 	local co = coroutine.running()
 	if co and relayThreads[co] then
@@ -827,16 +837,23 @@ local function cmdMatchmaking(_deps: Deps, player: Player, args: { string })
 	end
 end
 
--- /ffa [map] [count] — sweep EVERY player in this server into ONE free-for-all with you.
+-- Words that mean "everyone" or "every server" to the dispatcher below. /ffa is the one command that
+-- takes neither, so it reads them only to skip them instead of hunting for a map by that name.
+local TARGET_WORDS: { [string]: true } = {
+	all = true, everyone = true, everybody = true, server = true, ["*"] = true, ["@a"] = true,
+	global = true, allservers = true, everyserver = true, crossserver = true,
+}
+
+-- /ffa [map] [count] [global] — sweep everyone STANDING IN THE LOBBY into ONE free-for-all with you.
 --
---   /ffa                  everyone here, map put to the usual vote
---   /ffa desert           everyone here, straight onto Desert (a named map skips the Voting phase)
+--   /ffa                  everyone free here, map put to the usual vote
+--   /ffa desert           …straight onto Desert (a named map skips the Voting phase)
 --   /ffa desert 12        …and bots fill the grid up to 12
 --   /ffa 12               fill to 12, still vote for the map
+--   /ffa global           every live server runs its own gather (see the relay at the bottom)
 --
 -- Every side is one player, which is what MatchManager already does with an empty `teams` — so this
--- is a gather, not a new match type. The gather is the hard part: Begin refuses anyone already in a
--- match, so the live ones are aborted first and we WAIT for their teardown rather than racing it.
+-- is a gather, not a new match type. Players already racing or spectating are left alone.
 local function cmdFFA(_deps: Deps, player: Player, args: { string })
 	local MapConfig = require(ReplicatedStorage.Config.MapConfig)
 
@@ -848,6 +865,9 @@ local function cmdFFA(_deps: Deps, player: Player, args: { string })
 		local asCount = tonumber(word)
 		if asCount then
 			fill = asCount
+		elseif TARGET_WORDS[string.lower(word)] then
+			-- An FFA has no target — it already means everyone free. The word is tolerated rather
+			-- than refused so a typed `/ffa all` still starts the race it obviously meant.
 		else
 			local needle = string.lower(word)
 			for _, name in MapConfig.GetAll() do
@@ -2734,6 +2754,9 @@ local WHEEL_IDS: { [string]: string } = {
 	gold = "crate_gold",
 }
 
+-- `all` is the everyone-word every other command takes, and it is handled a level up: the dispatcher
+-- replays this handler once per player with the word swapped for their Name. So `/wheels basic x5 all`
+-- is one confirmation and one line per player, with no fan-out logic of its own down here.
 local function cmdGiveWheel(_deps: Deps, player: Player, args: { string })
 	local count: number
 	count, args = wheelCount(args)
@@ -2748,6 +2771,11 @@ local function cmdGiveWheel(_deps: Deps, player: Player, args: { string })
 		return
 	end
 	local ok, why = Import("AdminGifts").give(target, "Items", crateId, count)
+	if ok then
+		-- Nothing else tells them. A gift lands in the profile with no surface open to see it in, so
+		-- without this the wheels are simply there the next time they happen to open the Backpack.
+		Import("Notify").gifted(target, { { kind = "Items", id = crateId, qty = count } }, senderName(player))
+	end
 	print(string.format("%s /givewheel %s x%d → %s: %s%s", tag(player), crateId, count, target.Name, why,
 		if ok then "" else " FAILED"))
 end
@@ -3344,7 +3372,8 @@ local HELP: { { title: string, lines: { string } } } = {
 	{ title = "GRANT", lines = {
 		"/give <volts|item|kart|ability|paint|kartskin|abilityskin|pass|all> <id> [qty] [player]",
 		"/take <same args>              hand it back: same kinds, same ids, in reverse",
-		"/givewheel [basic|exclusive] [xN] [player]   hand over Skin Wheels (/wheel only ANIMATES one)",
+		"/givewheel [basic|exclusive] [xN] [player|all]   hand over Skin Wheels; `all` gives to EVERYONE",
+		"                              also /wheels   ·   /wheel only ANIMATES one",
 		"/volts [amount] [player]        top up a wallet (negative spends)",
 		"/additem <itemId> [qty] [player]   ·   /removeitem <itemId> [qty] [player]",
 		"/listitems  /listkarts  /listabilities      what exists + what's owned",
@@ -3383,7 +3412,7 @@ local HELP: { { title: string, lines: { string } } } = {
 		"/skip  cut the current phase   ·   /endrace [player]  real result path now",
 		"/fastwin [player|none]  fast-forward to the win screen   ·   /endmatch  bin it, no payout",
 		"/matchmaking <format|matches bots [exclude]>  bot matches   ·   /matchclear",
-		"/ffa [map] [count]            sweep EVERYONE here into ONE free-for-all with you",
+		"/ffa [map] [count]            gather everyone in the LOBBY into ONE free-for-all with you",
 		"                              also /freeforall, /gather   ·   /speed is also /fast",
 		"                              names a map to skip the vote; a count fills the grid with bots",
 		"/tutorial [reset]                             run the first-race tutorial",
@@ -3823,6 +3852,9 @@ local EVERYONE_TOKENS: { [string]: true } = {
 -- These spend the word "all" on their own grammar (/lock all karts, /task complete all). They still
 -- broadcast on the unambiguous words.
 local ALL_IS_NOT_A_TARGET: { [string]: true } = {
+	-- /ffa takes a map and a bot count, no target at all: the relay appending "all" made every
+	-- `/ffa global` look for a map called "all" and start nothing anywhere.
+	ffa = true,
 	lock = true,
 	unlock = true,
 	grantall = true,
@@ -3982,7 +4014,10 @@ local function publishRelay(caller: Player, cmd: string, args: { string })
 	if not everyoneIndex(cmd, sent) and not ALL_IS_NOT_A_TARGET[cmd] then
 		table.insert(sent, "all")
 	end
-	Import("Broadcast").publish(RELAY_TOPIC, { cmd = cmd, args = sent, by = caller.Name, byId = caller.UserId })
+	-- `by` is the log's name and `byDisplay` the one a player is ever shown; the console wants the
+	-- unique one and a toast wants the one over their head.
+	Import("Broadcast").publish(RELAY_TOPIC,
+		{ cmd = cmd, args = sent, by = caller.Name, byDisplay = caller.DisplayName, byId = caller.UserId })
 	print(string.format("%s /%s sent to EVERY server%s", tag(caller), cmd,
 		if #sent > 0 then " — " .. table.concat(sent, " ") else ""))
 end
@@ -4073,11 +4108,19 @@ function AdminCommands.attach(deps: Deps)
 		end
 
 		local co = coroutine.running()
-		if co then relayThreads[co] = true end
+		if co then
+			relayThreads[co] = true
+			if type(msg.byDisplay) == "string" then
+				relayBy[co] = msg.byDisplay
+			end
+		end
 		consolePrint(string.format("[AdminCommands] relayed /%s %s (from %s)", cmd,
 			table.concat(args, " "), tostring(msg.by)))
 		local ok, err = pcall(runHere, deps, caller, cmd, handler, args, everyoneIndex(cmd, args))
-		if co then relayThreads[co] = nil end
+		if co then
+			relayThreads[co] = nil
+			relayBy[co] = nil
+		end
 		if not ok then
 			consoleWarn(string.format("[AdminCommands] relayed /%s errored: %s", cmd, tostring(err)))
 		end

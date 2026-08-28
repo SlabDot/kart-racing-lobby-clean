@@ -207,7 +207,11 @@ function MonetizationController:Init()
 				RewardNotice.duplicate(payload.refund.kind, payload.refund.id, payload.refund.volts or 0)
 			end
 			if type(payload.rewards) == "table" then
-				RewardNotice.granted(payload.rewards)
+				if type(payload.by) == "string" then
+					RewardNotice.gifted(payload.by, payload.rewards)
+				else
+					RewardNotice.granted(payload.rewards)
+				end
 			end
 		end)
 	end)

@@ -56,61 +56,69 @@ local function isEnabledEffect(d: Instance): boolean
 		or d:IsA("BillboardGui") or d:IsA("SurfaceGui") or d:IsA("Highlight")
 end
 
-local function setHidden(model: Instance, hidden: boolean)
+-- One instance, one decision. Split out of setHidden so a DescendantAdded can dress the ONE part that
+-- arrived: re-walking the whole model per added descendant made grafting a kart quadratic in its own
+-- part count, and a 12-kart grid grafts at exactly the moment the grid becomes visible.
+local function applyOne(d: Instance, hidden: boolean)
 	local mod = if hidden then 1 else 0
-	for _, d in model:GetDescendants() do
-		if d:IsA("BasePart") then
-			d.LocalTransparencyModifier = mod
-		elseif isEnabledEffect(d) then
-			local fx = d :: any
-			if hidden then
-				if effectStash[d] == nil then
-					effectStash[d] = fx.Enabled
-				end
-				fx.Enabled = false
-			elseif effectStash[d] ~= nil then
-				fx.Enabled = effectStash[d]
-				effectStash[d] = nil
+	if d:IsA("BasePart") then
+		d.LocalTransparencyModifier = mod
+	elseif isEnabledEffect(d) then
+		local fx = d :: any
+		if hidden then
+			if effectStash[d] == nil then
+				effectStash[d] = fx.Enabled
 			end
-		elseif d:IsA("Decal") then
-			-- Decal + Texture (Texture is a Decal subclass): own Transparency, untouched by
-			-- LocalTransparencyModifier. Stash + blank so a cross-layer livery doesn't show.
-			local dec = d :: Decal
-			if hidden then
-				if decalStash[d] == nil then
-					decalStash[d] = dec.Transparency
-				end
-				dec.Transparency = 1
-			elseif decalStash[d] ~= nil then
-				dec.Transparency = decalStash[d]
-				decalStash[d] = nil
-			end
-		elseif d:IsA("Sound") then
-			local snd = d :: Sound
-			if hidden then
-				if soundStash[d] == nil then
-					soundStash[d] = snd.Volume
-				end
-				snd.Volume = 0
-			elseif soundStash[d] ~= nil then
-				snd.Volume = soundStash[d]
-				soundStash[d] = nil
-			end
-		elseif d:IsA("Humanoid") then
-			-- The name over a character is drawn by the engine off DisplayDistanceType, not by any
-			-- instance the loop above can dim -- and it draws THROUGH the map. A lobby body hidden from
-			-- inside a race left its username hanging over the start grid.
-			local hum = d :: Humanoid
-			if hidden then
-				if nameStash[d] == nil then
-					nameStash[d] = hum.DisplayDistanceType
-				end
-				hum.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None
-			elseif nameStash[d] ~= nil then
-				hum.DisplayDistanceType = nameStash[d]
-				nameStash[d] = nil
-			end
+			fx.Enabled = false
+		elseif effectStash[d] ~= nil then
+			fx.Enabled = effectStash[d]
+			effectStash[d] = nil
 		end
+	elseif d:IsA("Decal") then
+		-- Decal + Texture (Texture is a Decal subclass): own Transparency, untouched by
+		-- LocalTransparencyModifier. Stash + blank so a cross-layer livery doesn't show.
+		local dec = d :: Decal
+		if hidden then
+			if decalStash[d] == nil then
+				decalStash[d] = dec.Transparency
+			end
+			dec.Transparency = 1
+		elseif decalStash[d] ~= nil then
+			dec.Transparency = decalStash[d]
+			decalStash[d] = nil
+		end
+	elseif d:IsA("Sound") then
+		local snd = d :: Sound
+		if hidden then
+			if soundStash[d] == nil then
+				soundStash[d] = snd.Volume
+			end
+			snd.Volume = 0
+		elseif soundStash[d] ~= nil then
+			snd.Volume = soundStash[d]
+			soundStash[d] = nil
+		end
+	elseif d:IsA("Humanoid") then
+		-- The name over a character is drawn by the engine off DisplayDistanceType, not by any
+		-- instance the branches above can dim -- and it draws THROUGH the map. A lobby body hidden from
+		-- inside a race left its username hanging over the start grid.
+		local hum = d :: Humanoid
+		if hidden then
+			if nameStash[d] == nil then
+				nameStash[d] = hum.DisplayDistanceType
+			end
+			hum.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None
+		elseif nameStash[d] ~= nil then
+			hum.DisplayDistanceType = nameStash[d]
+			nameStash[d] = nil
+		end
+	end
+end
+
+local function setHidden(model: Instance, hidden: boolean)
+	applyOne(model, hidden)
+	for _, d in model:GetDescendants() do
+		applyOne(d, hidden)
 	end
 end
 
@@ -126,14 +134,22 @@ local function perceives(layer: string): boolean
 	return MatchLayer.perceives(layer, viewLayer())
 end
 
-local function applyKart(kart: Instance)
+-- nil = leave this kart alone.
+local function kartHidden(kart: Instance): boolean?
 	local showcaseHidden = kart:GetAttribute(SHOWCASE_HIDDEN_ATTR) == true
 	-- Never touch the local player's own kart (KartController owns its view) — UNLESS the victory showcase
 	-- has flagged it hidden, in which case a losing local player's kart is dimmed out of the shot too.
 	if not showcaseHidden and kart:GetAttribute(OWNER_ATTR) == player.UserId then
-		return
+		return nil
 	end
-	setHidden(kart, showcaseHidden or not perceives(MatchLayer.kartLayer(kart)))
+	return showcaseHidden or not perceives(MatchLayer.kartLayer(kart))
+end
+
+local function applyKart(kart: Instance)
+	local hidden = kartHidden(kart)
+	if hidden ~= nil then
+		setHidden(kart, hidden)
+	end
 end
 
 -- A player who has been handed to a match is GONE from the lobby, whatever their body is still doing.
@@ -188,8 +204,13 @@ local function trackKart(kart: Instance)
 		return
 	end
 	local conns = {}
-	table.insert(conns, kart.DescendantAdded:Connect(function()
-		applyKart(kart)
+	-- One instance, not the whole kart: the graft parents the bodywork in child by child, so this fires
+	-- once per part of a kart that is mostly parts.
+	table.insert(conns, kart.DescendantAdded:Connect(function(d)
+		local hidden = kartHidden(kart)
+		if hidden ~= nil then
+			applyOne(d, hidden)
+		end
 	end))
 	table.insert(conns, kart:GetAttributeChangedSignal(MatchLayer.KART_ATTR):Connect(function()
 		applyKart(kart)
@@ -202,8 +223,21 @@ local function trackKart(kart: Instance)
 	refreshOwnerCharacter(kart)
 end
 
+-- nil = leave this rig alone, the same exemption applyKart gives our own kart and characterHidden
+-- gives our own body: under Kart_LocalRiders our DRIVER is one of these, FirstPersonBody hides it,
+-- and repainting it on a transition would pop the body into the lens mid-race.
+local function riderHidden(rig: Instance): boolean?
+	if rig:GetAttribute(OWNER_ATTR) == player.UserId then
+		return nil
+	end
+	return not perceives(MatchLayer.kartLayer(rig))
+end
+
 local function applyRider(rig: Instance)
-	setHidden(rig, not perceives(MatchLayer.kartLayer(rig)))
+	local hidden = riderHidden(rig)
+	if hidden ~= nil then
+		setHidden(rig, hidden)
+	end
 end
 
 local function trackRider(rig: Instance)
@@ -211,8 +245,11 @@ local function trackRider(rig: Instance)
 		return
 	end
 	riderConns[rig] = {
-		rig.DescendantAdded:Connect(function()
-			applyRider(rig)
+		rig.DescendantAdded:Connect(function(d)
+			local hidden = riderHidden(rig)
+			if hidden ~= nil then
+				applyOne(d, hidden)
+			end
 		end),
 		rig:GetAttributeChangedSignal(MatchLayer.KART_ATTR):Connect(function()
 			applyRider(rig)
@@ -247,9 +284,9 @@ local function bindCharacter(p: Player, character: Model)
 	-- Accessories and the face arrive over the frames after the character does, so a body hidden on
 	-- arrival grows a floating hat otherwise. Only re-walked while hidden — a visible character's new
 	-- parts already carry the modifier we would write.
-	bodyConns[p] = character.DescendantAdded:Connect(function()
+	bodyConns[p] = character.DescendantAdded:Connect(function(d)
 		if characterHidden(p) then
-			applyCharacter(p)
+			applyOne(d, true)
 		end
 	end)
 	applyCharacter(p)
@@ -295,6 +332,22 @@ local function applyAll()
 	end
 end
 
+-- The three subscriptions below all fire on one transition (ViewMatchId, MatchId and the Zone write
+-- land in the same frame), and applyAll walks every kart on every layer plus every body. It is
+-- idempotent and reads live state, so running it once at the end of the cycle is the same answer for a
+-- third of the work.
+local applyQueued = false
+local function queueApplyAll()
+	if applyQueued then
+		return
+	end
+	applyQueued = true
+	task.defer(function()
+		applyQueued = false
+		applyAll()
+	end)
+end
+
 function LayerVisibilityController:Init() end
 
 function LayerVisibilityController:Start()
@@ -319,7 +372,7 @@ function LayerVisibilityController:Start()
 	-- re-evaluates every kart and every body still standing in the lobby. Our own MatchId counts as a
 	-- view change too — it is what viewLayer() answers with while we race.
 	for _, attr in { MatchLayer.VIEW_ATTR, MatchLayer.KART_ATTR } do
-		player:GetAttributeChangedSignal(attr):Connect(applyAll)
+		player:GetAttributeChangedSignal(attr):Connect(queueApplyAll)
 	end
 
 	-- BELT AND BRACES, because the two signals above are the ONLY thing that ever lifts a hide, and a
@@ -330,9 +383,7 @@ function LayerVisibilityController:Start()
 	--
 	-- Zone is the one thing that always moves on a context switch, and applyAll is idempotent, so this
 	-- costs a loop over the karts and players per transition and closes every missed trigger at once.
-	PlayerState.observe(function()
-		applyAll()
-	end)
+	PlayerState.observe(queueApplyAll)
 end
 
 return LayerVisibilityController

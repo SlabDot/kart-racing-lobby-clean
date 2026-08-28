@@ -577,7 +577,10 @@ end
 -- Screens this PLACE has no use for (MatchmakingConfig.TutorialSkip.Screens on a tutorial server).
 -- Their controllers are skipped, but the art is authored in StarterGui and arrives anyway, so
 -- something has to hold them down: nothing may hand one back, ever.
-local retired: { [string]: boolean } = {}
+-- Never enabled, whatever Studio authored on them.
+local retired: { [string]: boolean } = {
+	Ranked = true, -- no ranked backend yet
+}
 
 -- A managed node is a whole ScreenGui or a Frame inside a container; the two spell "show" differently.
 local function setShown(node: Instance, on: boolean)
@@ -1073,6 +1076,26 @@ local function retireScreens(g: Instance)
 	end
 end
 
+-- Frames authored Visible whose owner only ever hides them on the way OUT, so they show from boot
+-- until the first time something opens and closes them.
+local HIDE_AT_BOOT: { [string]: { string } } = {
+	ModalBackgrounds = { "GreenBackground" },
+}
+
+local function hideAtBoot(g: Instance)
+	for screenName, frames in HIDE_AT_BOOT do
+		local s = findScreen(g, screenName)
+		if s then
+			for _, name in frames do
+				local f = s:FindFirstChild(name)
+				if f and f:IsA("GuiObject") then
+					(f :: GuiObject).Visible = false
+				end
+			end
+		end
+	end
+end
+
 -- AUDIT ---------------------------------------------------------------------
 
 -- Screens nothing authors: built at runtime by their own controller, so "no instance yet" is normal.
@@ -1178,7 +1201,10 @@ function UI.init()
 	local g = player:WaitForChild("PlayerGui")
 	pg = g
 	if workspace:GetAttribute("TutorialPlace") == true then
-		retired = MatchmakingConfig.tutorialSkipSet("Screens")
+		-- Union, not replace: the always-off entries above hold on a tutorial place too.
+		for name in MatchmakingConfig.tutorialSkipSet("Screens") do
+			retired[name] = true
+		end
 	end
 	-- Seed the roster BEFORE hoisting: hoist reparents folder-nested screens, which fires the handler
 	-- below, and a screen we hadn't recorded yet would read as a fresh copy.
@@ -1202,6 +1228,9 @@ function UI.init()
 			if retired[node.Name] then
 				(node :: ScreenGui).Enabled = false
 			end
+			if HIDE_AT_BOOT[node.Name] then
+				hideAtBoot(node.Parent :: Instance)
+			end
 			-- A screen landing straight under PlayerGui (rather than in a folder, where hoist does it)
 			-- would otherwise keep whatever Enabled Studio authored until the next context flip.
 			applyHuds()
@@ -1210,6 +1239,7 @@ function UI.init()
 	end)
 	enableContainers(g)
 	retireScreens(g)
+	hideAtBoot(g)
 	applyHuds()
 	refreshObservers()
 end

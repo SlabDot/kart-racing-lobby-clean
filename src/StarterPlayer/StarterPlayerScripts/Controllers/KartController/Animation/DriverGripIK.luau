@@ -23,6 +23,7 @@ local Shared = ReplicatedStorage:WaitForChild("Scripts")
 local Utilities = Shared:WaitForChild("Utilities")
 local ModuleUtils = require(Utilities:WaitForChild("ModuleUtils"))
 local SteeringMesh = require(script.Parent.SteeringMesh)
+local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 
 local DriverGripIK = {}
 
@@ -65,6 +66,15 @@ local POLE_OUT = 1.5
 -- further off a far bar. Live-tunable because that trade is a look judgement per kart.
 local MAX_EXTEND = 0.9
 local MAX_EXTEND_ATTR = "Kart_DriverGripMaxExtend"
+-- Cached at MODULE scope, not read in the bind: that bind runs per kart per frame, so on a full grid
+-- this was a dozen attribute lookups a frame to learn a number a developer sets by hand.
+local maxExtendPin = MAX_EXTEND
+local function readMaxExtendPin()
+	local v = workspace:GetAttribute(MAX_EXTEND_ATTR)
+	maxExtendPin = if typeof(v) == "number" then v else MAX_EXTEND
+end
+readMaxExtendPin()
+workspace:GetAttributeChangedSignal(MAX_EXTEND_ATTR):Connect(readMaxExtendPin)
 local MIN_FOLD = 0.5
 -- Eased, not cut off at the bound. A hard clamp is only C0: while a steer pose crossfades, the
 -- distance hovers on the limit and the goal ping-pongs between "on the bar" and "clamped" every
@@ -247,8 +257,7 @@ function DriverGripIK.attach(kartModel: Model): Handle
 	nextBindId += 1
 	trove:BindToRenderStep("KartDriverGrip_" .. nextBindId, GOAL_PRIORITY, function(dt: number)
 		if not alive or not enabled then return end
-		local maxExtend = workspace:GetAttribute(MAX_EXTEND_ATTR)
-		if typeof(maxExtend) ~= "number" then maxExtend = MAX_EXTEND end
+		local maxExtend = maxExtendPin
 		local alpha = 1 - math.exp(-math.min(dt, 0.1) / DEFICIT_TAU)
 		for _, s in solved do
 			if not (s.goal.Parent and s.grip.Parent and s.shoulder.Parent) then continue end
@@ -270,14 +279,29 @@ function DriverGripIK.attach(kartModel: Model): Handle
 	end)
 
 	local player = Players.LocalPlayer
-	trove:Add(player.CharacterAdded:Connect(bindCharacter))
-	trove:Add(player.CharacterRemoving:Connect(clearControls))
-	bindCharacter(player.Character)
+	-- Whichever body is actually in the seat: the real character, or the rig this client drew for it
+	-- under Kart_LocalRiders. Both carry the same joints the IK controls hang off.
+	local BotRider = Import("BotRiderController")
+	local function driverModel(): Model?
+		return BotRider.rigFor(kartModel) or player.Character
+	end
+	local function rebind()
+		bindCharacter(driverModel())
+	end
+	trove:Add(player.CharacterAdded:Connect(rebind))
+	trove:Add(player.CharacterRemoving:Connect(function()
+		if BotRider.rigFor(kartModel) then return end
+		clearControls()
+	end))
+	trove:Add(BotRider.rigChanged:Connect(function(kart: Model)
+		if kart == kartModel then rebind() end
+	end))
+	rebind()
 
 	trove:Add(workspace:GetAttributeChangedSignal(ENABLE_ATTR):Connect(function()
 		enabled = workspace:GetAttribute(ENABLE_ATTR) == true
 		if enabled then
-			bindCharacter(player.Character)
+			rebind()
 		else
 			clearControls()
 		end

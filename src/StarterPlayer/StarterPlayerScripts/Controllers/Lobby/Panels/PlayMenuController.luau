@@ -45,6 +45,11 @@ local MENU_ID = "PlayMenu"
 -- becomes real cross-server matchmaking the moment a match place is configured — with no UI change.
 local CHANNEL = "global"
 
+-- Ranked has no backend (no rating, no separate pool), so the tile is hidden outright rather than
+-- shown behind a COMING SOON scrim: a mode nobody can enter is a dead end in the one menu whose whole
+-- job is to start a match. Flip this when the backend lands and the authored tile comes straight back.
+local RANKED_ENABLED = false
+
 -- SFX. Open/close/deny reuse the same cues as every other lobby panel so the menu doesn't sound like
 -- a different game. The tile HOVER blip matters more here than elsewhere: the cards deliberately don't
 -- move, so without it a pointed-at tile answers in glow alone — quiet and high, a tick rather than a
@@ -664,16 +669,21 @@ function PlayMenuController:Start()
 		end)
 	end
 
-	-- Ranked has no backend yet (no rating, no separate pool), so the tile is authored with a
-	-- COMING SOON scrim and says so rather than dropping the player into a casual queue that looks ranked.
+	-- Hidden BEFORE wrapTile, never after: wrapTile reparents the tile into a holder frame that is
+	-- itself the grid's child, so hiding the button once wrapped leaves an empty cell in the row.
+	-- Untouched, the button is still the grid's own child and the layout closes the gap.
 	if rankedButton then
-		wrapTile(rankedButton)
-		UIAnim.bindButton(rankedButton, tileOpts(rankedButton))
-		bindHoverCue(rankedButton)
-		rankedButton.Activated:Connect(function()
-			UiSound.play(DENY_CUE, DENY_VOL, DENY_PITCH)
-			Notice.fail(NoticeConfig.Text.RankedSoon, { icon = IconConfig.TROPHY })
-		end)
+		if RANKED_ENABLED then
+			wrapTile(rankedButton)
+			UIAnim.bindButton(rankedButton, tileOpts(rankedButton))
+			bindHoverCue(rankedButton)
+			rankedButton.Activated:Connect(function()
+				UiSound.play(DENY_CUE, DENY_VOL, DENY_PITCH)
+				Notice.fail(NoticeConfig.Text.RankedSoon, { icon = IconConfig.TROPHY })
+			end)
+		else
+			rankedButton.Visible = false
+		end
 	end
 
 	-- bannerCancel is bound where it is resolved, in Init. It used to be bound a SECOND time here, so

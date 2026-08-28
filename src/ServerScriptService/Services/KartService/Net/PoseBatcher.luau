@@ -39,6 +39,7 @@ local PoseRelevance = require(script.Parent:WaitForChild("PoseRelevance"))
 --   every server frame) looked smooth and players did not. Drivers upload at the sim rate now.
 -- The bandwidth win is the PACKING (23B->12B) + bulk header, not the downsampling.
 local DEFAULT_HZ = 30
+local HZ_ATTR = "Kart_PoseHz"
 local U32_MAX = 4294967295
 
 export type Entry = {
@@ -143,9 +144,15 @@ function PoseBatcher.start()
 	if started then return end
 	started = true
 	local acc = 0
+	local interval = 1 / DEFAULT_HZ
+	local function readHz()
+		local hz = workspace:GetAttribute(HZ_ATTR)
+		interval = 1 / (if typeof(hz) == "number" and hz > 0 then hz else DEFAULT_HZ)
+	end
+	readHz()
+	workspace:GetAttributeChangedSignal(HZ_ATTR):Connect(readHz)
+
 	RunService.Heartbeat:Connect(function(dt)
-		local hz = workspace:GetAttribute("Kart_PoseHz")
-		local interval = 1 / (if typeof(hz) == "number" and hz > 0 then hz else DEFAULT_HZ)
 		acc += dt
 		if acc < interval then return end
 		-- Carry the remainder (phase-preserving cadence, not reset-to-0 which drifts by up to a frame),

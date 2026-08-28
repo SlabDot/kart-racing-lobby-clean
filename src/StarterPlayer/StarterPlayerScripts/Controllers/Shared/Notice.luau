@@ -31,6 +31,10 @@
 	mean: "Not enough Volts", "Nitro Wheel went to Bob", "That kart is out of stock". About forty
 	characters fit at full size; past that the label halves to make room for a second line.
 
+	`opts.highlight` is the ONE exception to the colour rule: a phrase inside the line wears an item's
+	tier ramp while the rest goes white. For news about a THING (an admin gift) rather than a verdict --
+	nothing worked or failed, so there is no green to write. See docs/notifications.md.
+
 	`opts.icon` is accepted and ignored — the label has no badge slot. Left in the type because ~50 call
 	sites pass one and would rather keep saying what their news is about than be swept.
 
@@ -156,6 +160,11 @@ export type ToastOpts = {
 	-- Everything unflagged is an ANSWER ("Can't cast", "On cooldown", "LAP 3!") and always shows —
 	-- a refusal with no reason is worse in a race than anywhere else.
 	ambient: boolean?,
+	-- A phrase inside `text` that wears an item's own rarity ramp while the rest of the line stays
+	-- WHITE. The toast is then news about a thing rather than a verdict, so it drops the green/red -- a
+	-- gift arriving is not something that "worked".
+	highlight: string?,
+	highlightRarity: string?,
 }
 
 -- THE VERDICT, in the only channel a text-only toast has. Written every time, so a re-imported label
@@ -166,6 +175,7 @@ export type ToastOpts = {
 -- flat channel by request -- 255,0,0 over 148,0,0 and 0,255,0 over 0,148,0 -- so neither carries a
 -- tint the other doesn't.
 local TEXT_COLOR = { good = Color3.fromRGB(0, 255, 0), bad = Color3.fromRGB(255, 0, 0) }
+local WHITE = Color3.new(1, 1, 1)
 
 -- The art's spelling first. Both are accepted so renaming it in Studio cannot silently kill every
 -- toast in the game -- there is no other symptom than nothing ever appearing.
@@ -332,6 +342,48 @@ end
 -- reword at the call site and there is nothing a player could do about it.
 local LINE_BUDGET = 42
 
+-- A UIGradient runs across the WHOLE label, so a gradient on one phrase of a sentence cannot be drawn
+-- by colouring the label. Two identical labels are stacked instead and each hides the other's half
+-- through RichText transparency: same string, same box, same font, so they wrap and scale identically
+-- and the visible glyphs land on top of each other whatever the line breaks turn out to be. Measuring
+-- the phrase and shaping a ColorSequence around it was the alternative, and it only holds for a line
+-- that never wraps -- which this one does, at 42 characters.
+local function escape(text: string): string
+	local out = string.gsub(text, "&", "&amp;")
+	out = string.gsub(out, "<", "&lt;")
+	return (string.gsub(out, ">", "&gt;"))
+end
+
+local function veil(text: string): string
+	return if #text > 0 then `<font transparency="1">{escape(text)}</font>` else ""
+end
+
+local function paintHighlight(card: TextLabel, text: string, phrase: string, rarity: string?)
+	local at = string.find(text, phrase, 1, true)
+	if not at then
+		card.Text = text
+		return
+	end
+	local head, tail = string.sub(text, 1, at - 1), string.sub(text, at + #phrase)
+	card.RichText = true
+	card.Text = escape(head) .. veil(phrase) .. escape(tail)
+	card.TextColor3 = WHITE
+
+	local over = card:Clone()
+	over.Name = "Highlight"
+	over.AnchorPoint = Vector2.zero
+	over.Position = UDim2.new()
+	over.Size = UDim2.fromScale(1, 1)
+	over.BackgroundTransparency = 1
+	over.Visible = true
+	over.Text = veil(head) .. escape(phrase) .. veil(tail)
+	over.Parent = card
+	-- Lazy: RarityPaint pulls in the ramp sheet and the scroll rail, and Notice is required on the boot
+	-- path by things that must render before any of that exists.
+	local RarityPaint = require(script.Parent:WaitForChild("RarityPaint")) :: any
+	RarityPaint.ramp(over, rarity or "Common", { ensure = true })
+end
+
 -- One toast. Returns nothing: a caller that needs to take it back wants a different widget.
 function Notice.toast(text: string, opts: ToastOpts?)
 	local o = opts or {}
@@ -376,8 +428,12 @@ function Notice.toast(text: string, opts: ToastOpts?)
 	if #text > LINE_BUDGET and RunService:IsStudio() then
 		warn(`[Notice] {#text} chars, over the {LINE_BUDGET} that fit one line — shorten it: "{text}"`)
 	end
-	card.Text = text
-	card.TextColor3 = if kind == "bad" then TEXT_COLOR.bad else TEXT_COLOR.good
+	if o.highlight and #o.highlight > 0 then
+		paintHighlight(card, text, o.highlight, o.highlightRarity)
+	else
+		card.Text = text
+		card.TextColor3 = if kind == "bad" then TEXT_COLOR.bad else TEXT_COLOR.good
+	end
 	card.Visible = true
 	card.Parent = holder
 	table.insert(liveToasts, card)

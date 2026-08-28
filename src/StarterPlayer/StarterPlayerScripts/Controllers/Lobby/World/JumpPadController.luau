@@ -37,7 +37,9 @@ local inside: BasePart? = nil -- the pad whose inner radius we are standing in; 
 
 -- Resolved once per pad rather than per poll, but re-checked: the lobby streams, and a stand that
 -- has been out and back is a NEW instance.
-local standOf: { [BasePart]: Instance } = {}
+-- WEAK KEYS: the comment above is the reason. A pad that streamed out is a destroyed instance, and a
+-- strong key here would pin it -- plus its stand -- for the session, once per stream cycle.
+local standOf: { [BasePart]: Instance } = setmetatable({}, { __mode = "k" }) :: any
 
 local function standFor(part: BasePart): Instance?
 	local cached = standOf[part]

@@ -28,7 +28,9 @@ local BOOM_CORE = Color3.fromRGB(255, 90, 30)
 local PEAK_STUDS = 34
 local FALLBACK_BOOM_ID = "rbxassetid://138081500"
 
-local seen: { [Instance]: number } = {}
+-- WEAK KEYS: barrels are destroyed and respawned, and tagged copies stream in and out. A strong key
+-- pins every dead barrel for the session.
+local seen: { [Instance]: number } = setmetatable({}, { __mode = "k" }) :: any
 
 local function barrelPos(inst: Instance): Vector3?
 	if inst:IsA("Model") then

@@ -1,7 +1,8 @@
 --!strict
 --@title: AdminPageFfa
 --[[@description:
-	The Free-for-all block: sweep everyone into ONE race with you, every side a single player.
+	The Free-for-all block: gather everyone standing in the lobby into ONE race with you, every side a
+	single player. A match already running is left alone — its racers are not swept in.
 
 	It was a single `FFA: Everyone` card that took neither of the two things AdminActions.ffaOp has
 	always accepted -- a MAP (which skips the vote) and a bot count to top the grid up with. So the

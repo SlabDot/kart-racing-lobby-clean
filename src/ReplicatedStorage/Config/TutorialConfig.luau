@@ -345,7 +345,7 @@ TutorialConfig.AbilityCooldowns = { Shield = 6 }
 TutorialConfig.Reactions = {
 	{ effect = "SpeedCap", ability = "Shield" }, -- Magnetizer
 	{ effect = "Slip", ability = "Shield" }, -- SlimeThrow, and its Tomato skin
-	{ effect = "Slow", ability = "Shield" }, -- FrostBlast (bots can roll it)
+	{ effect = "Slow", ability = "Shield" }, -- any Slow a bot lands
 } :: { { effect: string, ability: string } }
 
 -- How long a reactive pointer stays up, and the quiet between two of them.

@@ -55,6 +55,28 @@ function BotSkill.forField(players: { Player }): number?
 	return clamp(total / n)
 end
 
+-- How fast this race moves the rating. A run of wins climbs faster than the same wins spread out:
+-- three in a row means the grid has been beatable three times running, and waiting six races to react
+-- to that is six races of the player already knowing the answer. Only ever accelerates a RESULT ABOVE
+-- the current rating -- a streak must never make a loss cost more.
+--
+-- Read before Match writes this race's own WinStreak, so it is the streak the player arrived on.
+local function learnFor(player: Player, result: number): number
+	local skill = BotConfig.Skill
+	local current = BotSkill.of(player)
+	if result <= current then
+		return skill.Learn
+	end
+	local ok, streak = pcall(function()
+		return Import("DataService"):Get(player, "WinStreak")
+	end)
+	local n = if ok and type(streak) == "number" then streak else 0
+	if n < skill.StreakFrom then
+		return skill.Learn
+	end
+	return math.min(skill.LearnMax, skill.Learn + (n - skill.StreakFrom + 1) * skill.StreakLearn)
+end
+
 -- Blend one race in. `place` is the finishing position (1 = won), `fieldSize` everyone who was in it,
 -- bots included — beating three AI karts is the signal, and it is the only signal a solo player
 -- generates. A field of one says nothing, and neither does the tutorial: it is a race the player is
@@ -69,7 +91,7 @@ function BotSkill.record(player: Player, place: number?, fieldSize: number, mode
 	end
 	local result = math.clamp((fieldSize - pos) / (fieldSize - 1), 0, 1)
 	local current = BotSkill.of(player)
-	local next_ = clamp(current + (result - current) * BotConfig.Skill.Learn)
+	local next_ = clamp(current + (result - current) * learnFor(player, result))
 	Import("DataService"):Set(player, KEY, next_)
 end
 

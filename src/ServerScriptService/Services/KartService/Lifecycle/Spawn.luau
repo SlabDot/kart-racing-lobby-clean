@@ -32,6 +32,7 @@ local MatchLayer = require(Shared:WaitForChild("MatchLayer"))
 local KartRegistry = require(script.Parent.Parent:WaitForChild("Registry"))
 local Import = require(script:FindFirstAncestor("Services").Import)
 local PlayerReset = Import("PlayerReset")
+local PlayerRider = require(script.Parent:WaitForChild("PlayerRider"))
 
 -- The kart every fallback lands on. MUST be a real model in KartTemplates.Base, not a stat preset:
 -- this was "Default", which has a KartConfigs row but no template, so every fallback path ended in
@@ -503,6 +504,10 @@ function Lifecycle.new(ctx: Context)
 			if kartless then
 				ctx.DriverMount.unmount(kartless)
 			end
+			-- ALSO here, not just below: this branch is the teardown RACE (fall watchdog, death, admin
+			-- delete got there first). A stowed player who only ever reaches this return would be left
+			-- with no character at all, for the rest of the session.
+			PlayerRider.restore(player)
 			return
 		end
 		-- Clear ability state while the kart still exists: nothing else runs the Effects onClear
@@ -519,6 +524,8 @@ function Lifecycle.new(ctx: Context)
 		if character then
 			ctx.DriverMount.unmount(character)
 		end
+		-- Hands back a character we stowed for a drawn rider. No-op for everyone else.
+		PlayerRider.restore(player)
 		if inst.octreeNode then
 			inst.octreeNode:Destroy()
 			inst.octreeNode = nil
@@ -737,8 +744,18 @@ function Lifecycle.new(ctx: Context)
 		rebuildServerCastFilters(inst)
 		refreshAllServerCastFilters()
 
-		if inst.seatPart and inst.player.Character then
-			ctx.DriverMount.mount(inst.seatPart, inst.player.Character)
+		-- The rider is either DRAWN by every client (PlayerRider stamps the kart and no body is
+		-- welded in) or welded here as before. Never both: a stamped kart already has a rider on
+		-- screen, and a welded character would sit inside it.
+		if inst.seatPart then
+			if PlayerRider.seat(inst.kartModel, inst.kartId, inst.player) then
+				-- Order matters: the character has to be off the kart before it is parked, or the
+				-- weld drags a replicated body out to the park spot with it.
+				PlayerRider.stow(inst.player)
+				PlayerRider.park(inst.kartModel)
+			elseif inst.player.Character then
+				ctx.DriverMount.mount(inst.seatPart, inst.player.Character)
+			end
 		end
 	end
 	self.spawnKart = spawnKart

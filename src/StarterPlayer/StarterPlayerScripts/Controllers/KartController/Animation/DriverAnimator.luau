@@ -40,6 +40,7 @@ local DriverActionRegistry = require(Shared:WaitForChild("DriverActionRegistry")
 local DriverActionTrack = require(Shared:WaitForChild("DriverActionTrack"))
 local DriverActionConfig = require(ReplicatedStorage:WaitForChild("Config"):WaitForChild("DriverActionConfig"))
 local TurretAnimator = require(script.Parent.TurretAnimator)
+local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 
 local DriverAnimator = {}
 
@@ -439,11 +440,26 @@ function DriverAnimator.attach(
 	end
 
 	local player = Players.LocalPlayer
-	trove:Add(player.CharacterAdded:Connect(function(char)
-		if enabled then bindCharacter(char) end
+	-- The driver's body is either the real character (welded in by DriverMount) or a rig this client
+	-- drew itself (Kart_LocalRiders). Both are just a Model with an Animator to bindCharacter, so the
+	-- only thing that changes is WHICH one and when it appears.
+	local BotRider = Import("BotRiderController")
+	local function driverModel(): Model?
+		return BotRider.rigFor(kartModel) or player.Character
+	end
+	local function rebind()
+		if enabled then bindCharacter(driverModel()) end
+	end
+	trove:Add(player.CharacterAdded:Connect(rebind))
+	trove:Add(player.CharacterRemoving:Connect(function()
+		-- A drawn rider outlives the character; only drop the tracks if it was the body we were on.
+		if BotRider.rigFor(kartModel) then return end
+		unload()
 	end))
-	trove:Add(player.CharacterRemoving:Connect(function() unload() end))
-	if enabled then bindCharacter(player.Character) end
+	trove:Add(BotRider.rigChanged:Connect(function(kart: Model)
+		if kart == kartModel then rebind() end
+	end))
+	rebind()
 
 	-- Live on/off: flip workspace.Kart_DriverAnims and tracks start/stop immediately.
 	trove:Add(workspace:GetAttributeChangedSignal(ENABLE_ATTR):Connect(function()

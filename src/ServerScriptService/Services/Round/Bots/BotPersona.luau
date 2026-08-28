@@ -23,6 +23,7 @@ local AbilitySkinConfig = require(ReplicatedStorage.Config.AbilitySkinConfig)
 local KartSkinConfig = require(ReplicatedStorage.Config.KartSkinConfig)
 local KartConfigs = require(ReplicatedStorage.Scripts.Kart.Config.KartConfigs)
 local AbilityConfigs = require(ReplicatedStorage.Scripts.Abilities)
+local AbilityShopConfig = require(ReplicatedStorage.Config.AbilityShopConfig)
 
 local BotPersona = {}
 
@@ -188,9 +189,44 @@ local function castable(id: string, allowed: { string }?): boolean
 	return table.find(AbilityConfigs.playerIds(), id) ~= nil
 end
 
+-- An ability's power, borrowed from the rarity AbilityShopConfig already derives from its price.
+local function abilityLevel(id: string): number
+	return BotConfig.KitLevels[AbilityShopConfig.rarityOf(id)] or BotConfig.Kit.DefaultLevel
+end
+
+-- At or below the bot's own level: full weight, so an `ace` still gets variety rather than the same
+-- three every race. Above it the weight decays, so a `rookie` can draw a surprise but not the best
+-- thing on the roster.
+local function kitWeight(id: string, level: number?): number
+	if not level then
+		return 1
+	end
+	local over = (abilityLevel(id) - level) / math.max(BotConfig.Kit.Reach, 1e-3)
+	if over <= 0 then
+		return 1
+	end
+	return math.max(math.exp(-over * over), BotConfig.Kit.Floor)
+end
+
+local function pickWeighted(ids: { string }, level: number?): string
+	local total = 0
+	for _, id in ids do
+		total += kitWeight(id, level)
+	end
+	local roll = math.random() * total
+	for _, id in ids do
+		roll -= kitWeight(id, level)
+		if roll <= 0 then
+			return id
+		end
+	end
+	return ids[#ids]
+end
+
 -- One ability per role (BotConfig.KitRoles), so every bot can both keep up and do something to you.
 -- Order is the roles' order, which is also the order a spectator's ability row shows them in.
-function BotPersona.rollKit(allowed: { string }?): { string }
+-- `level` is the bot's own tier level: the better it drives, the better it is armed.
+function BotPersona.rollKit(allowed: { string }?, level: number?): { string }
 	local kit: { string } = {}
 	for _, role in BotConfig.KitRoles do
 		local candidates: { string } = {}
@@ -200,7 +236,7 @@ function BotPersona.rollKit(allowed: { string }?): { string }
 			end
 		end
 		if #candidates > 0 then
-			table.insert(kit, pick(candidates))
+			table.insert(kit, pickWeighted(candidates, level))
 		end
 	end
 	if #kit > 0 then
@@ -287,7 +323,9 @@ function BotPersona.roll(tierPool: { string }?, abilityPool: { string }?, skill:
 
 	local rigs = rigNames()
 	local outfit = if #BotConfig.Outfits > 0 then pick(BotConfig.Outfits) else nil
-	local kit = BotPersona.rollKit(abilityPool)
+	-- Tier first: it decides how well this bot drives AND how good its kit is allowed to be.
+	local tier = BotConfig.rollTier(tierPool, skill)
+	local kit = BotPersona.rollKit(abilityPool, tier.level)
 
 	return {
 		user = user,
@@ -312,7 +350,7 @@ function BotPersona.roll(tierPool: { string }?, abilityPool: { string }?, skill:
 		-- Slot 1, kept for everything that still asks a bot for "its" ability (the spectator row's
 		-- first card, logs). The rack is the real answer.
 		abilityId = kit[1],
-		tier = BotConfig.rollTier(tierPool, skill),
+		tier = tier,
 	}
 end
 
