@@ -258,10 +258,7 @@ end
 -- (MatchmakingConfig not pointed here) is NEVER a match server, even a reserved instance —
 -- otherwise a reserved copy of the lobby would run the round loop and drag players to a map.
 local function isReservedMatchServer(): boolean
-	if not MatchmakingConfig.IsMatchPlace() then
-		return false
-	end
-	return not RunService:IsStudio() and game.PrivateServerId ~= "" and game.PrivateServerOwnerId == 0
+	return MatchmakingConfig.IsMatchServer()
 end
 
 -- Whether THIS server runs the race loop: ONLY a live reserved match server (a party was teleported

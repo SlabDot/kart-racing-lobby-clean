@@ -365,6 +365,8 @@ function AdminPanel.attach(): Handle
 	local forceSection: Frame? = nil
 	local forceHeader: GuiObject? = nil
 	local stockRow: Frame? = nil
+	local stockPickRow: Frame? = nil
+	local wheelRows: { Frame? } = {}
 	local voltPlaceRow: Frame? = nil
 	local voltMinutesRow: Frame? = nil
 	local pollRow: Frame? = nil
@@ -409,7 +411,12 @@ function AdminPanel.attach(): Handle
 		-- Any entry can be nil: each is either authored (a design may not ship it) or a clone of one.
 		local onServer = serverTab()
 		local serverRows: { GuiObject? } = {
-			globalSection, stockRow, voltPlaceRow, voltMinutesRow, -- announce + stock + the global Volt event
+			-- The Volt event's two typed rows follow the section, whose last widget is the Events button
+			-- that reads them; the stock pair follows those. The section itself holds the announcement
+			-- and that Events card -- AdminPageGlobal.regroup lifts the stock half out of the middle of
+			-- it, which is what lets these four sit in two blocks instead of interleaving.
+			globalSection, voltPlaceRow, voltMinutesRow, stockPickRow, stockRow,
+			wheelRows[1], wheelRows[2],
 			pollsSection, pollRow,
 			forceHeader, forcePickRow, forceRow, forceSection,
 			ffaHeader, ffaRow, ffaSection,
@@ -583,6 +590,8 @@ function AdminPanel.attach(): Handle
 	ffaSection, ffaHeader = borrowSection("Ffa", "~ Free-for-all ~")
 	voltMinutesRow = borrowRow("VoltMinutes")
 	stockRow = borrowRow("StockTime")
+	stockPickRow = borrowRow("StockPick")
+	wheelRows = { borrowRow("WheelBasic"), borrowRow("WheelGold") }
 	voltPlaceRow = borrowRow("VoltPlace")
 	pollRow = borrowRow("PollScope")
 	forcePickRow = borrowRow("ForcePick")
@@ -617,7 +626,8 @@ function AdminPanel.attach(): Handle
 		AdminPageFootball.build(footballSection, ctx)
 	end
 	if globalSection then
-		AdminPageGlobal.build(globalSection, voltPlaceRow, stockRow, voltMinutesRow, ctx)
+		AdminPageGlobal.build(globalSection, voltPlaceRow, stockRow, voltMinutesRow, stockPickRow,
+			wheelRows, ctx)
 	end
 	if pollsSection then
 		AdminPagePolls.build(pollsSection, pollRow, ctx)

@@ -4,8 +4,10 @@
 	A player picks a mode (1v1/2v2/…) and a channel and the client fires MatchmakeRequest:
 
 		Lobby  — play right here, as a layer on the shared lobby map (no teleport).
-		Global — cross-server: a reserved server of MatchmakingConfig.MatchPlaceId, falling back to
-		         a Lobby start when none is configured (or in Studio) so it's testable.
+		Global — cross-server for real: the group stands in this server's queue AND in the shared one
+		         (GlobalQueue), so it can be matched with players in other lobby servers, and the match
+		         it forms runs on a reserved server nobody was already on. Falls back to a Lobby start
+		         when nothing travels (MatchesTravel off, or Studio) so it's testable.
 
 	The channel is the only difference between them here: both hand the formed party to MatchLaunch,
 	which owns the destination decision, the TeleportData and the reserve/teleport itself.
@@ -32,6 +34,7 @@
 		                         --   | "leader" (+name)               not yours to join/leave
 		                         --   | "member" (+name, why)          a member can't come along
 		                         --   | "party"  (+partySize,teamSize) too many of you for this mode
+		                         --   | "ranked" (+name, why)         that member hasn't unlocked ranked
 		                         -- botFillAt: server time the bot fill fires, so the client can run
 		                         --   the countdown off one number instead of a status per second.
 ]]
@@ -46,12 +49,14 @@ local RateLimit = require(Shared.RateLimit)
 local MatchLayer = require(Shared.MatchLayer)
 local Zones = require(Shared.Zones)
 local MatchModes = require(Config.MatchModes)
+local RankConfig = require(Config.RankConfig)
 local MatchmakingConfig = require(Config.MatchmakingConfig)
 local Log = require(game:GetService("ReplicatedStorage").Scripts.Log)
 local Import = require(script:FindFirstAncestor("Services").Import)
 local MatchService = Import("MatchService")
 local MatchLaunch = Import("MatchLaunch")
 local BotFill = require(script.Parent.BotFill)
+local GlobalQueue = require(script.Parent.GlobalQueue)
 local PartyService = Import("PartyService")
 local ZoneService = Import("ZoneService")
 local DataService = Import("DataService")
@@ -68,6 +73,13 @@ type Group = {
 	-- starting now must not drag a veteran's 30s wait forward with them, and vice versa.
 	fillAfter: number,
 	onboarding: boolean?,
+	-- This group's row in the CROSS-SERVER queue (GlobalQueue), when it is on the global channel and
+	-- a reserved destination is armed. nil on every other queue, and on all of them when the shared
+	-- queue is unreachable — the local queue below is the whole of matchmaking again in that case.
+	-- `dropped` is set the moment the group leaves this queue by any route, because publishing yields
+	-- and the group can be launched while its own row is still being written.
+	globalId: string?,
+	dropped: boolean?,
 }
 type Ticket = { channel: string, modeId: string }
 
@@ -97,6 +109,66 @@ local function playerCount(groups: { Group }): number
 	return n
 end
 
+-- THE SHARED QUEUE, in three calls. A group on the global channel stands in both queues at once: the
+-- local one, which can still form a match out of the people in this server without anyone travelling,
+-- and the cross-server one, which is the only way it ever meets a stranger. Whichever forms first
+-- takes the group out of the other.
+--
+-- Publishing yields, so the group can be launched, filled or cancelled before the row exists. `dropped`
+-- is the answer: whoever took the group sets it, and a row that finishes writing into a dropped group
+-- is released immediately rather than left for another server to match against a player who is already
+-- racing.
+-- Forward-declared: the handler is the tail of a launch and reads half this module, so it is defined
+-- at the bottom — but the publish that arms it happens up here.
+local onGlobalClaim: GlobalQueue.Claimed
+
+local function publishGlobal(g: Group, channel: string, modeId: string)
+	if channel ~= "global" or g.dropped then
+		return
+	end
+	-- A group that waits for nothing — an onboarding one, whose whole point is a match starting NOW —
+	-- is never published. Its bot fill would land while the write was still in flight, and the row it
+	-- left behind is a window for another server to build a match around players already racing.
+	if g.fillAfter == 0 then
+		return
+	end
+	task.spawn(function()
+		local id = GlobalQueue.publish(modeId, g.members, g.since, onGlobalClaim)
+		if not id then
+			return
+		end
+		if g.dropped then
+			GlobalQueue.release(id)
+		else
+			g.globalId = id
+		end
+	end)
+end
+
+-- Take the group off the shared queue on the way out of the local one. Fire-and-forget: every caller
+-- is mid-launch and none of them can do anything useful with the answer.
+local function dropGlobal(g: Group)
+	g.dropped = true
+	local id = g.globalId
+	g.globalId = nil
+	if id then
+		task.spawn(GlobalQueue.release, id)
+	end
+end
+
+-- The same, but waiting for the answer: false means the row was already CLAIMED and this group is in
+-- a cross-server match that is forming right now. Only the bot fill asks, because it is the one path
+-- that would otherwise start a second race for the same players.
+local function dropGlobalAndWait(g: Group): boolean
+	g.dropped = true
+	local id = g.globalId
+	g.globalId = nil
+	if not id then
+		return true
+	end
+	return GlobalQueue.release(id)
+end
+
 local function fireStatus(userId: number, payload: { [string]: any })
 	local p = Players:GetPlayerByUserId(userId)
 	if p then
@@ -123,7 +195,14 @@ end
 -- How long a group of these players waits before the queue gives up on humans. Negative = never.
 -- Onboarding wins when the WHOLE roster is inside its window: one member who has raced before is a
 -- player the newcomer can be matched with, which is better than anything this can hand them.
-local function fillDelayFor(roster: { number }): (number, boolean)
+-- `ranked` waits on its own number (RankConfig.BotFillSeconds) and skips the onboarding path
+-- outright: onboarding's whole point is a match that starts NOW against AI, which on the ladder is a
+-- bot grid paying real trophies to anyone with a fresh profile.
+local function fillDelayFor(roster: { number }, ranked: boolean?): (number, boolean)
+	if ranked then
+		local wait = RankConfig.BotFillSeconds
+		return (if wait > 0 then wait else -1), false
+	end
 	if MatchmakingConfig.OnboardingMatches > 0 then
 		local allNew = true
 		for _, uid in roster do
@@ -183,6 +262,7 @@ local function removeGroupOf(userId: number): ({ number }, Ticket?)
 	for i, g in q do
 		if table.find(g.members, userId) then
 			table.remove(q, i)
+			dropGlobal(g)
 			for _, uid in g.members do
 				ticket[uid] = nil
 			end
@@ -223,6 +303,28 @@ local function queueBlock(player: Player): string?
 		return "pad"
 	end
 	return nil
+end
+
+-- Ranked wants an account level (RankConfig.Unlock). Read off the profile, so it answers the same for
+-- a party member who never pressed anything as for whoever did.
+local function rankedLock(player: Player): string?
+	return RankConfig.lockReason(tonumber(DataService:Get(player, "Level")) or 1)
+end
+
+-- Whoever on this roster cannot play ranked and why, if anyone. The whole party is checked, not the
+-- presser: a group is one entry on the ladder.
+local function rankedBlocked(mode: MatchModes.Mode, roster: { number }): (Player?, string?)
+	if not RankConfig.isRanked(mode.id) then
+		return nil, nil
+	end
+	for _, uid in roster do
+		local p = Players:GetPlayerByUserId(uid)
+		local why = if p then rankedLock(p) else nil
+		if p and why then
+			return p, why
+		end
+	end
+	return nil, nil
 end
 
 local function canQueue(player: Player): boolean
@@ -274,6 +376,16 @@ local function startMatch(party: { number }, teams: { { number } }, mode: MatchM
 			DataService:Increment(p, "MatchmadeRaces", 1)
 		end
 	end
+	-- A ladder race sharing the lobby with everyone else is a result worth doubting, so it is said per
+	-- launch rather than once per server -- but only when nobody asked for it. RankedTravels off is a
+	-- decision, not config drift, and warning on every launch only teaches people to skim.
+	if RankConfig.isRanked(mode.id)
+		and MatchmakingConfig.RankedTravels
+		and MatchLaunch.destination(false, mode.id) == MatchLaunch.Lobby
+	then
+		Log.printf("[Matchmaking] RANKED %s is running IN-LOBBY: no ranked place is armed (or this is Studio)",
+			mode.id)
+	end
 	MatchLaunch.start({
 		players = playersFrom(party),
 		teams = teams,
@@ -284,8 +396,11 @@ local function startMatch(party: { number }, teams: { { number } }, mode: MatchM
 		-- menu match here is the player asking for it -- the "lobby" channel -- and the pads, which are
 		-- in-lobby by definition. MatchLaunch still falls back to an arena here when no match place is
 		-- armed or in Studio.
-		runHere = channel == "lobby"
-			or (onboarding == true and MatchmakingConfig.OnboardingRunsHere),
+		-- ...and a ranked match never stays, whichever channel it somehow arrived on. MatchLaunch still
+		-- falls back to an arena here when no match place is armed (or in Studio), which is the only way
+		-- ranked is testable without one -- see the warning below.
+		runHere = not RankConfig.isRanked(mode.id)
+			and (channel == "lobby" or (onboarding == true and MatchmakingConfig.OnboardingRunsHere)),
 		bots = if bots > 0 then bots else nil,
 		botTeamIds = botTeamIds,
 	}, function(ok, reason)
@@ -366,21 +481,27 @@ local function tryLaunch(channel: string, modeId: string)
 					table.insert(remainder, uid)
 				end
 			end
+			dropGlobal(last)
 			picked[#picked] = { members = kept, since = last.since, fillAfter = last.fillAfter, onboarding = last.onboarding }
 			if #remainder > 0 then
 				-- The remainder keeps the ORIGINAL join time: they have been waiting the whole time and
-				-- being split off a launching group is not a reason to restart their bot-fill clock.
-				table.insert(q, 1, {
+				-- being split off a launching group is not a reason to restart their bot-fill clock. It
+				-- is a new group though, so it needs a row of its own — the one it was split out of has
+				-- just been dropped.
+				local rest: Group = {
 					members = remainder,
 					since = last.since,
 					fillAfter = last.fillAfter,
 					onboarding = last.onboarding,
-				})
+				}
+				table.insert(q, 1, rest)
+				publishGlobal(rest, channel, modeId)
 			end
 		end
 
 		local party: { number } = {}
 		for _, g in picked do
+			dropGlobal(g)
 			for _, uid in g.members do
 				table.insert(party, uid)
 				ticket[uid] = nil
@@ -407,11 +528,29 @@ local function fillWithBots(channel: string, modeId: string)
 	end
 	-- Everything waiting, which is fewer than `needed` by definition: tryLaunch already fired if it
 	-- wasn't. Cleared from the queue table in place so a group added during the launch isn't dropped.
-	local picked: { Group } = {}
+	local waiting: { Group } = {}
 	for _, g in q do
-		table.insert(picked, g)
+		table.insert(waiting, g)
 	end
 	table.clear(q)
+
+	-- THE SHARED QUEUE WINS. Each group comes off it first, and one whose row another server has
+	-- already claimed is dropped from the fill entirely: it is in a cross-server match with real people
+	-- that is forming this instant, and handing it a grid of bots here would race the same players
+	-- twice. Its own claim arrives a tick later and launches it. Yields, which is why the queue was
+	-- emptied first — a group that joins during the wait is a fresh one, not one of these.
+	local picked: { Group } = {}
+	for _, g in waiting do
+		if dropGlobalAndWait(g) then
+			table.insert(picked, g)
+		else
+			Log.printf("[MatchmakingService] %s %s: a waiting group was claimed cross-server — leaving it"
+				.. " out of the bot fill", channel, modeId)
+		end
+	end
+	if #picked == 0 then
+		return
+	end
 
 	local party: { number } = {}
 	local onboarding = false
@@ -442,9 +581,12 @@ local function fillWithBots(channel: string, modeId: string)
 		end)
 		else {}
 	if #botTeamIds == 0 then
-		-- Nothing to fill (a full lobby that raced the ticker): let the normal path have it back.
+		-- Nothing to fill (a full lobby that raced the ticker): let the normal path have it back, shared
+		-- queue included — these groups are still waiting and must stay visible to the other servers.
 		for _, g in picked do
+			g.dropped = nil
 			table.insert(q, g)
+			publishGlobal(g, channel, modeId)
 		end
 		for _, uid in party do
 			ticket[uid] = { channel = channel, modeId = modeId }
@@ -493,7 +635,7 @@ end
 -- who is coming along, so nobody in the group is told they were displaced), then insert, ticket and
 -- evaluate. Shared by the join request and the rematch fallback below.
 local function enqueue(roster: { number }, seen: { [number]: boolean }, channel: string, mode: MatchModes.Mode)
-	local fillAfter, onboarding = fillDelayFor(roster)
+	local fillAfter, onboarding = fillDelayFor(roster, RankConfig.isRanked(mode.id))
 	-- An onboarding group is moved onto its own channel whichever tile was pressed, so it never shares
 	-- a queue (or a launch) with players who are waiting for humans. The status broadcast below carries
 	-- the channel back, so the client's banner follows it rather than sitting on the one it asked for.
@@ -516,12 +658,16 @@ local function enqueue(roster: { number }, seen: { [number]: boolean }, channel:
 	end
 
 	local q = queueFor(channel, mode.id)
-	table.insert(q, {
+	local group: Group = {
 		members = roster,
 		since = workspace:GetServerTimeNow(),
 		fillAfter = fillAfter,
 		onboarding = onboarding,
-	})
+	}
+	table.insert(q, group)
+	-- Onto the cross-server queue as well, where the global channel actually becomes global. A no-op on
+	-- the lobby channel and wherever no reserved destination is armed, so nothing below changes shape.
+	publishGlobal(group, channel, mode.id)
 	for _, uid in roster do
 		ticket[uid] = { channel = channel, modeId = mode.id }
 	end
@@ -575,7 +721,12 @@ function MatchmakingService.EnqueueGroup(players: { Player }, modeId: string, ch
 	if not mode then
 		return false -- not a queueable mode (a pad-only shape, say); the caller just drops it
 	end
-	local ch = if channel == "global" then "global" else "lobby"
+	if RankConfig.isRankedMode(mode.id) and not RankConfig.Enabled then
+		return false -- the ladder is dark; a rematch of it forms nothing
+	end
+	-- Ranked queues on the global key wherever it came from (a rematch, say), so one ladder mode is
+	-- never split across two queues.
+	local ch = if channel == "global" or RankConfig.isRanked(mode.id) then "global" else "lobby"
 	local roster: { number } = {}
 	local seen: { [number]: boolean } = {}
 	for _, p in players do
@@ -584,7 +735,7 @@ function MatchmakingService.EnqueueGroup(players: { Player }, modeId: string, ch
 			table.insert(roster, p.UserId)
 		end
 	end
-	if #roster == 0 then
+	if #roster == 0 or rankedBlocked(mode, roster) then
 		return false
 	end
 	enqueue(roster, seen, ch, mode)
@@ -623,9 +774,19 @@ local function onRequest(player: Player, payload: any)
 	end
 
 	local mode = type(payload.modeId) == "string" and MatchModes.byId(payload.modeId) or nil
-	local channel = if payload.channel == "global" then "global" else "lobby"
+	-- RANKED ALWAYS TRAVELS. Its channel is not the client's to pick: a ladder race shares a server
+	-- with nobody, so it reserves one of its own whatever the request said.
+	local channel = if payload.channel == "global" or (mode and RankConfig.isRanked(mode.id))
+		then "global"
+		else "lobby"
 	if not mode then
 		fireStatus(player.UserId, { inQueue = false, state = "error" })
+		return
+	end
+	-- A ranked mode while ranked is OFF is refused, not quietly run: isRanked answers no when the
+	-- feature is dark, so without this the race would form as an ordinary one that pays no trophies.
+	if RankConfig.isRankedMode(mode.id) and not RankConfig.Enabled then
+		fireStatus(player.UserId, { inQueue = false, modeId = mode.id, channel = channel, state = "error" })
 		return
 	end
 	if not canQueue(player) then
@@ -668,6 +829,19 @@ local function onRequest(player: Player, payload: any)
 	-- oversized one is dealt out by placeLoose, which puts the party on both sides of its own match.
 	-- The Play menu refuses these tiles too; this is the authority, since the roster can grow between
 	-- the press and the request.
+	local locked, lockWhy = rankedBlocked(mode, members)
+	if locked then
+		fireStatus(player.UserId, {
+			inQueue = false,
+			modeId = mode.id,
+			channel = channel,
+			state = "ranked",
+			why = lockWhy,
+			name = if locked == player then nil else locked.DisplayName,
+		})
+		return
+	end
+
 	local partySize = #members
 	if partySize > mode.teamSize then
 		fireStatus(player.UserId, {
@@ -697,6 +871,54 @@ local function onRequest(player: Player, payload: any)
 	end
 
 	enqueue(roster, seen, channel, mode)
+end
+
+-- A cross-server match has formed and this server holds some of its roster. GlobalQueue has already
+-- taken the row; what is left is local — drop the tickets, say it is starting, and teleport the
+-- members standing HERE into the code the claim names. Every other server does the same for its own
+-- share, and MatchHost holds the far side until the whole roster (claim.expectedUserIds) has landed.
+--
+-- No in-lobby fallback: MatchLaunch refuses one for a launch with an access code, because a second
+-- race here would be a fraction of a grid whose other half is already travelling.
+function onGlobalClaim(members, claim)
+	local mode = MatchModes.byId(claim.modeId)
+	if not mode then
+		return
+	end
+	local here: { Player } = {}
+	for _, uid in members do
+		if ticket[uid] then
+			removeGroupOf(uid)
+		end
+		local p = Players:GetPlayerByUserId(uid)
+		if p and p.Parent == Players then
+			table.insert(here, p)
+			DataService:Increment(p, "MatchmadeRaces", 1)
+		end
+	end
+	if #here == 0 then
+		return -- everyone in our share left between the claim and now; the rest of the grid still races
+	end
+	notifyStarting(members, mode, "global")
+	Log.printf("[MatchmakingService] global %s claimed: sending %d of %d player(s)",
+		claim.modeId, #here, #claim.expectedUserIds)
+	MatchLaunch.start({
+		players = here,
+		teams = claim.teams,
+		modeId = claim.modeId,
+		teamSize = claim.teamSize,
+		accessCode = claim.code,
+		expectedUserIds = claim.expectedUserIds,
+	}, function(ok, reason)
+		if ok then
+			return
+		end
+		warn(string.format("[MatchmakingService] global %s teleport failed for %d player(s): %s",
+			claim.modeId, #here, tostring(reason)))
+		for _, p in here do
+			fireStatus(p.UserId, { inQueue = false, modeId = claim.modeId, channel = "global", state = "error" })
+		end
+	end)
 end
 
 function MatchmakingService:Init()

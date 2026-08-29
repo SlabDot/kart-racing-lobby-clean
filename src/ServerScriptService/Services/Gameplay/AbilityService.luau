@@ -88,6 +88,30 @@ local animRelayLast: { [Player]: number } = {}
 -- KEYED, because there is more than one locker and they overlap: a football match running during a
 -- Force event had whichever registered last silently replace the other, so one of the two pinned
 -- slots became editable again. A slot is locked if ANY holder claims it.
+-- Abilities the ranked ban vote took out of the match this player is in, by userId. Set by Match for
+-- the length of one race; an empty table here is the normal state of the whole game.
+local bannedFor: { [number]: { [string]: boolean } } = {}
+
+-- `ids` nil clears. Repairs the rack on the spot: the ban lands between the vote and the picker, and a
+-- player who never opens the picker would otherwise race with what the last match left equipped.
+function AbilityService.setBans(player: Player, ids: { string }?)
+	if not ids or #ids == 0 then
+		bannedFor[player.UserId] = nil
+		return
+	end
+	local set: { [string]: boolean } = {}
+	for _, id in ids do
+		set[id] = true
+	end
+	bannedFor[player.UserId] = set
+	AbilityService.normalizeLoadout(player)
+end
+
+function AbilityService.isBanned(player: Player, abilityId: string): boolean
+	local set = bannedFor[player.UserId]
+	return set ~= nil and set[abilityId] == true
+end
+
 local slotLockHooks: { [string]: (Player) -> number? } = {}
 function AbilityService.setSlotLockHook(key: string, fn: ((Player) -> number?)?)
 	slotLockHooks[key] = fn
@@ -876,7 +900,7 @@ function AbilityService.normalizeLoadout(player: Player): { string }
 	local ownsIt: { [string]: boolean } = {}
 	local owned = DataService:Get(player, "OwnedAbilities")
 	for _, id in (if type(owned) == "table" then owned else {}) do
-		if castableId(id) then
+		if castableId(id) and not AbilityService.isBanned(player, id) then
 			ownsIt[id] = true
 			if not AbilityConfigs.isAdminOnly(id) and not table.find(pool, id) then
 				table.insert(pool, id)
@@ -884,7 +908,7 @@ function AbilityService.normalizeLoadout(player: Player): { string }
 		end
 	end
 	for _, id in STARTER_ABILITIES do
-		if castableId(id) and not table.find(pool, id) then
+		if castableId(id) and not AbilityService.isBanned(player, id) and not table.find(pool, id) then
 			ownsIt[id] = true
 			table.insert(pool, id) -- grantStarters means these are owned; belt and braces for a torn profile
 		end
@@ -1280,6 +1304,9 @@ function AbilityService:Start()
 			and not table.find(TutorialConfig.AllowedAbilities, abilityId) then
 			return shopReply(player, "equip", false, abilityId, "tutorial-locked")
 		end
+		if AbilityService.isBanned(player, abilityId) then
+			return shopReply(player, "equip", false, abilityId, "banned")
+		end
 		-- Preserve the player's current loadout WIDTH (admins can widen past 3);
 		-- clamp the requested slot into it and backfill any holes with slot 1's id.
 		local existing = DataService:Get(player, "EquippedAbilities")
@@ -1369,6 +1396,7 @@ function AbilityService:Start()
 		holds[player] = nil
 		cooldownScale[player] = nil
 		animRelayLast[player] = nil
+		bannedFor[player.UserId] = nil
 	end)
 end
 

@@ -46,6 +46,15 @@ MatchModes.List = {
 	{ id = "2v2v2", label = "2v2v2", teamSize = 2, teamCount = 3, duration = 210 },
 	{ id = "5v5", label = "5v5", teamSize = 5, teamCount = 2, duration = 240 },
 	{ id = "ffa", label = "Free For All", teamSize = 1, teamCount = 4 },
+
+
+
+	-- RANKED. Their own ids rather than a flag on the rows above, so a ranked queue is a queue of its
+	-- own (the queue key IS channel|modeId) and Match.payout's RankConfig.isRanked stays a lookup. The
+	-- ranked queue modal owns these tiles, not the Play menu -- see RankConfig.Queue.
+	{ id = "ranked1v1", label = "Ranked 1v1", teamSize = 1, teamCount = 2, duration = 120 },
+	{ id = "ranked2v2", label = "Ranked 2v2", teamSize = 2, teamCount = 2, duration = 150 },
+	{ id = "ranked3v3", label = "Ranked 3v3", teamSize = 3, teamCount = 2, duration = 180 },
 } :: { Mode }
 
 function MatchModes.byId(id: string): Mode?

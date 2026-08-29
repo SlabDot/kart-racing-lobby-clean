@@ -22,6 +22,7 @@ local AdminTimedRow = require(script.Parent.AdminTimedRow)
 local AdminVoltPlaces = require(script.Parent.AdminVoltPlaces)
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local VoltDropConfig = Import("Config/VoltDropConfig")
+local Msg = Import("Config/AdminMessages")
 
 local AdminPageGlobal = {}
 
@@ -47,6 +48,7 @@ end
 -- hunting for the global drop scanned Messages / Stock / Other and concluded the panel had none, so
 -- the word is corrected here rather than left for whoever next opens the design.
 local ROW_HEADER = { from = "~ Other ~", to = "~ Volt event ~" }
+local STOCK_HEADER = "~ Stock ~"
 -- The authored `Duration (s)` box, doing what it says at last: how long the announcement stays on
 -- screen, in SECONDS. It used to be read as the Volt event's MINUTES -- one number for two things, and
 -- the half that sat next to the message was the half that did nothing.
@@ -62,6 +64,15 @@ local PLACE_HINT = "Place (all, lobby, desert, lobby+desert)"
 local VOLT_MINUTES_HINT = "Minutes (15)"
 local VOLT_MINUTES_HEADING = "Volt event minutes"
 local STOCK_HINT = "pick a car or ability"
+-- Skin Wheels, handed to everybody at once. Two rows rather than one with a switch: the row's authored
+-- widgets are a heading, a box and a button, and a button that both chooses the wheel and gives it is
+-- the widget-that-does-two-things this page has been bitten by before.
+local WHEEL_ROWS = {
+	{ id = "crate_basic", heading = Msg.Wheels.Basic, name = "Basic Skin Wheel" },
+	{ id = "crate_gold", heading = Msg.Wheels.Exclusive, name = "Exclusive Skin Wheel" },
+}
+local WHEEL_MAX = 99
+local STOCK_PICK_HEADING = "What to sell"
 -- Written by AdminActions.stockOp onto Workspace; there is no remote for the pin, and a countdown
 -- driven from the server's own deadline cannot drift out of agreement with it.
 local STOCK_ATTR = "StockPin"
@@ -73,6 +84,95 @@ local STOCK_MAX_MINUTES = 720
 local function boxIn(parent: Instance?, name: string): TextBox?
 	local holder = parent and parent:FindFirstChild(name)
 	return if holder then holder:FindFirstChildWhichIsA("TextBox") else nil
+end
+
+-- The section is hand-placed art -- no layout -- and it interleaves two features: the stock box sits
+-- between the announcement and the Volt event card, while the REST of both features are borrowed rows
+-- below the whole section. No ordering of those rows can unpick that, so the stock half leaves the
+-- section for rows of its own and the Volt event block slides up into the gap it leaves. Measured off
+-- the two headers rather than written as numbers, so nudging the art in Studio moves this with it.
+local function regroup(section: Frame): boolean
+	local stockHead: TextLabel? = nil
+	local voltHead: TextLabel? = nil
+	for _, child in section:GetChildren() do
+		if child:IsA("TextLabel") then
+			if child.Text == STOCK_HEADER then
+				stockHead = child
+			elseif child.Text == ROW_HEADER.from or child.Text == ROW_HEADER.to then
+				voltHead = child
+			end
+		end
+	end
+	if not (stockHead and voltHead) then
+		return false
+	end
+	local top = (voltHead :: TextLabel).Position.Y.Scale
+	local lift = top - (stockHead :: TextLabel).Position.Y.Scale
+	if lift <= 0 then
+		return false -- already regrouped, or an art order this was not written for
+	end
+	-- Collected before anything moves: shifting as we walk would re-test widgets against a line that
+	-- has already passed them.
+	local block: { GuiObject } = {}
+	for _, child in section:GetChildren() do
+		if child:IsA("GuiObject") and child.Position.Y.Scale >= top then
+			table.insert(block, child)
+		end
+	end
+	for _, node in block do
+		local at = node.Position
+		node.Position = UDim2.new(at.X.Scale, at.X.Offset, at.Y.Scale - lift, at.Y.Offset)
+	end
+	for _, name in { "Stock", "Set" } do
+		local node = section:FindFirstChild(name)
+		if node and node:IsA("GuiObject") then
+			node.Visible = false
+		end
+	end
+	;(stockHead :: TextLabel).Visible = false
+	return true
+end
+
+-- One wheel row. `target` is written rather than left to the rail: this lever means EVERYONE by
+-- design, and the reach switch decides whether that is this server or all of them.
+local function buildWheelRow(row: Frame?, spec: { id: string, heading: string, name: string }, ctx: AdminKit.Ctx)
+	if not row then
+		return
+	end
+	local box = boxIn(row, "TextBox")
+	local heading = AdminKit.title(row)
+	local icon = heading and heading:FindFirstChild("AbilityIcon")
+	if icon and icon:IsA("GuiObject") then
+		icon.Visible = false
+	end
+	AdminKit.capText(heading, 24)
+	if heading then
+		heading.Text = spec.heading
+	end
+	if box then
+		box.Text = ""
+		box.PlaceholderText = Msg.Wheels.Count
+	end
+	local apply = row:FindFirstChild("Apply") :: GuiObject?
+	if not apply then
+		return
+	end
+	local label = AdminKit.title(apply)
+	if label then
+		label.Text = Msg.Wheels.Give
+	end
+	local btn = AdminKit.clicker(apply)
+	ctx.motion(btn)
+	ctx.bind(btn.Activated:Connect(function()
+		local typed = math.floor(tonumber(if box then box.Text else "") or 1)
+		local count = math.clamp(typed, 1, WHEEL_MAX)
+		-- Always a two-click confirm, local reach included: there is no taking a wheel back off a
+		-- server full of people once it has landed in their inventories.
+		ctx.send({
+			action = "gift", kind = "Items", id = spec.id, qty = count,
+			target = "all", scope = AdminScope.field(),
+		}, Msg.fill(Msg.Wheels.Confirm, { count = count, name = spec.name, reach = AdminScope.reach() }))
+	end))
 end
 
 local function relabel(section: Frame)
@@ -98,12 +198,14 @@ local function matchId(typed: string, ids: { string }): string?
 	return nil
 end
 
-function AdminPageGlobal.build(section: Frame, placeRow: Frame?, stockRow: Frame?, voltMinutesRow: Frame?, ctx: AdminKit.Ctx)
+function AdminPageGlobal.build(section: Frame, placeRow: Frame?, stockRow: Frame?, voltMinutesRow: Frame?,
+	stockPickRow: Frame?, wheelRows: { Frame? }, ctx: AdminKit.Ctx)
 	local messageBox = boxIn(section, "GlobalMessage")
 	local durationBox = boxIn(section, "Duration")
 	local imageBox = boxIn(section, "ImageID")
 	local send = section:FindFirstChild("Send") :: GuiObject?
 
+	regroup(section)
 	relabel(section)
 	if durationBox then
 		durationBox.PlaceholderText = DURATION_HINT
@@ -150,50 +252,60 @@ function AdminPageGlobal.build(section: Frame, placeRow: Frame?, stockRow: Frame
 		placeBox.PlaceholderText = PLACE_HINT
 	end
 
-	-- STOCK. Type a kart or an ability, press Set, and it is held in the shop until Clear. A different
-	-- lever from Force: this one puts it on SALE, so a player still chooses it and pays for it.
-	local stockBox = boxIn(section, "Stock")
-	local setBtn = section:FindFirstChild("Set") :: GuiObject?
+	-- STOCK. Pick a kart or an ability, set how long, press START, and it is held in the shop until the
+	-- clock runs out. A different lever from Force: this one puts it on SALE, so a player still chooses
+	-- it and pays for it.
+	--
+	-- On a borrowed row rather than the authored `Stock` box + `Set` button, which regroup() has hidden:
+	-- those two sat above the Volt event card while the duration row sits below it, so the one lever
+	-- read as two halves with somebody else's feature in between.
+	local stockBox: TextBox? = nil
+	if stockPickRow then
+		stockBox = boxIn(stockPickRow, "TextBox")
+		local heading = AdminKit.title(stockPickRow)
+		local icon = heading and heading:FindFirstChild("AbilityIcon")
+		if icon and icon:IsA("GuiObject") then
+			icon.Visible = false
+		end
+		AdminKit.capText(heading, 18)
+		if heading then
+			heading.Text = STOCK_PICK_HEADING
+		end
+	end
+	local function pick()
+		AdminScreenPicker.open({
+			kinds = { "Karts", "Abilities" },
+			onPick = function(_id, name)
+				if stockBox then
+					stockBox.Text = name
+				end
+				ctx.status(Msg.fill(Msg.Stock.Picked, { name = name }))
+			end,
+		})
+	end
 	if stockBox then
-		stockBox.Text = ""
-		stockBox.PlaceholderText = STOCK_HINT
+		local box = stockBox
+		box.Text = ""
+		box.PlaceholderText = STOCK_HINT
 		-- Typing assumes you know the name, which is the thing an admin opening a panel does not. The
 		-- box stays for when you do; clicking it opens the list instead of asking you to remember.
-		stockBox.ClearTextOnFocus = false
-		ctx.bind(stockBox.Focused:Connect(function()
+		box.ClearTextOnFocus = false
+		ctx.bind(box.Focused:Connect(function()
 			-- Released immediately: the picker is a whole screen, and a caret blinking behind it is a
 			-- keyboard that swallows every key the panel binds.
-			stockBox:ReleaseFocus()
-			AdminScreenPicker.open({
-				kinds = { "Karts", "Abilities" },
-				onPick = function(_id, name)
-					stockBox.Text = name
-					ctx.status(string.format("Selected %s — press Set", name))
-				end,
-			})
+			box:ReleaseFocus()
+			pick()
 		end))
 	end
-	-- `Set` opens the LIST. It used to arm the pin, which left the box as the only way to say what --
-	-- and the box assumes you know the name, which is what the picker exists to stop assuming. Arming
-	-- moved to the row below, where the duration is.
-	if setBtn then
-		local label = AdminKit.title(setBtn)
+	local pickBtn = stockPickRow and stockPickRow:FindFirstChild("Apply") :: GuiObject?
+	if pickBtn then
+		local label = AdminKit.title(pickBtn)
 		if label then
 			label.Text = "Choose"
 		end
-		local btn = AdminKit.clicker(setBtn)
+		local btn = AdminKit.clicker(pickBtn)
 		ctx.motion(btn)
-		ctx.bind(btn.Activated:Connect(function()
-			AdminScreenPicker.open({
-				kinds = { "Karts", "Abilities" },
-				onPick = function(_id, name)
-					if stockBox then
-						stockBox.Text = name
-					end
-					ctx.status(string.format("Selected %s — set how long, then START", name))
-				end,
-			})
-		end))
+		ctx.bind(btn.Activated:Connect(pick))
 	end
 
 	-- How long, and how long is left. Same row every timed thing on this tab uses, so a pinned item
@@ -211,16 +323,17 @@ function AdminPageGlobal.build(section: Frame, placeRow: Frame?, stockRow: Frame
 			stopLabel = "UNPIN",
 			idle = function()
 				local typed = if stockBox then (string.gsub(stockBox.Text, "^%s*(.-)%s*$", "%1")) else ""
-				return if #typed > 0 then "Sell " .. typed else "Choose what to sell"
+				return if #typed > 0 then Msg.fill(Msg.Stock.IdleWith, { name = typed }) else Msg.Stock.Idle
 			end,
 			start = function(minutes)
 				local typed = if stockBox then (string.gsub(stockBox.Text, "^%s*(.-)%s*$", "%1")) else ""
-				return { action = "stock", id = typed, minutes = minutes, scope = AdminScope.field() },
-					string.format("sell %s in the shop for %dm, %s", typed, minutes, AdminScope.reach())
+				local confirm = Msg.fill(Msg.Stock.Confirm,
+					{ name = typed, minutes = minutes, reach = AdminScope.reach() })
+				return { action = "stock", id = typed, minutes = minutes, scope = AdminScope.field() }, confirm
 			end,
 			stop = function()
-				return { action = "stock", op = "stop", scope = AdminScope.field() },
-					string.format("put the shop back to its usual rotation for %s", AdminScope.reach())
+				local confirm = Msg.fill(Msg.Stock.ConfirmStop, { reach = AdminScope.reach() })
+				return { action = "stock", op = "stop", scope = AdminScope.field() }, confirm
 			end,
 		})
 	end
@@ -231,6 +344,10 @@ function AdminPageGlobal.build(section: Frame, placeRow: Frame?, stockRow: Frame
 		ctx.bind(stockBox:GetPropertyChangedSignal("Text"):Connect(function()
 			handle.repaint()
 		end))
+	end
+
+	for i, spec in WHEEL_ROWS do
+		buildWheelRow(wheelRows[i], spec, ctx)
 	end
 
 	local function announceSeconds(): number
@@ -248,17 +365,15 @@ function AdminPageGlobal.build(section: Frame, placeRow: Frame?, stockRow: Frame
 		-- confirm would otherwise wipe it on the arming click and send an empty message on the next.
 		ctx.bind(btn.Activated:Connect(function()
 			if #messageBox.Text == 0 then
-				ctx.status("Type a message first", false)
+				ctx.status(Msg.Announce.Empty, false)
 				return
 			end
 			-- ImageID still has no handler, so a typed id is called out rather than left looking like it
 			-- landed. Duration IS the message timer now, so it is no longer on this list.
-			local extras = if imageBox and #imageBox.Text > 0
-				then " (ImageID has no handler yet — ignored)"
-				else ""
+			local extras = if imageBox and #imageBox.Text > 0 then Msg.Announce.NoImage else ""
 			local seconds = announceSeconds()
 			ctx.send({ action = "announce", text = messageBox.Text, seconds = seconds },
-				string.format("announce to everyone for %ds%s", seconds, extras))
+				Msg.fill(Msg.Announce.Confirm, { seconds = seconds, extras = extras }))
 		end))
 	else
 		warn("[AdminPageGlobal] Global section missing GlobalMessage / Send; announcing disabled")

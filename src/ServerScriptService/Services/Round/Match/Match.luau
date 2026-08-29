@@ -28,6 +28,7 @@ local TutorialConfig = require(Config.TutorialConfig)
 local Rewards = require(Config.Rewards)
 local VoltDropConfig = require(Config.VoltDropConfig)
 local Progression = require(Config.Progression)
+local RankConfig = require(Config.RankConfig)
 local Import = require(script:FindFirstAncestor("Services").Import)
 local MapService = Import("MapService")
 local GridCamera = Import("GridCamera")
@@ -39,6 +40,7 @@ local KartWager = Import("KartWager")
 local QuestService = Import("QuestService")
 local BadgeService = Import("BadgeService")
 local KartService = require(Services.KartService.Main)
+local PlayerRider = require(Services.KartService.Lifecycle.PlayerRider)
 local DataService = Import("DataService")
 local LobbySpawnService = Import("LobbySpawnService")
 local MatchLayer = require(Shared.MatchLayer)
@@ -55,6 +57,7 @@ local MatchLog = Import("MatchLog")
 local HubRemotes = Import("HubRemotes")
 local VoteSession = Import("VoteSession")
 local DuoMode = Import("DuoMode")
+local BanVote = Import("BanVote")
 local Analytics = Import("Analytics")
 local AnalyticsConfig = require(Config.AnalyticsConfig)
 local RematchService = Import("RematchService")
@@ -102,6 +105,11 @@ local STREAM_HOLD_AFTER_SPAWN = 5
 
 local Match = {}
 
+-- Matches this SERVER has paid out since it booted, ranked against everything else. Per-profile
+-- lifetime counts live on the profile (RankedMatches/NormalMatches); this is the live split, which is
+-- the one that answers "is anybody actually queueing ranked". Read by /matches.
+Match.Played = { ranked = 0, normal = 0 }
+
 -- The racers sharing the highest lap count at the buzzer, or nil when there's a clear leader (or
 -- overtime is off). Lap count, not the progress scalar: a metre of racing line is not a win.
 local function tiedLeaders(results: { any }): { number }?
@@ -129,6 +137,7 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 	local self = { id = id }
 	local fillBots = botCount or 0
 	self.players = players -- the party roster (read by MatchManager:GetActiveSnapshot for the board)
+	self.modeId = modeId -- what this match IS; RankGuard asks it whether admin commands may touch it
 	self.bots = fillBots
 	self.phase = nil :: string?
 	self.kartUnlockWatch = nil :: RBXScriptConnection?
@@ -161,7 +170,7 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 		-- HOW HARD THIS FIELD IS, decided here and never revisited: BotSkill is how these players have
 		-- been finishing lately, and every bot's tier is rolled around it. Difficulty is a grid chosen
 		-- before the lights rather than something the governor does to them mid-corner.
-		fieldSkill = BotSkill.forField(players)
+		fieldSkill = BotSkill.forField(players, modeId)
 		BotDriver.setSkill(id, fieldSkill)
 	end
 	local botTeamIndex: { number } = {}
@@ -405,6 +414,9 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 	-- The REMAINING time is replayed, not the original duration: a picker that opens with 15s left on a
 	-- phase which has 4s to run is a clock the player watches lie to them.
 	local lastPhase: { name: string, duration: number?, data: any?, at: number }? = nil
+	-- Forward-declared: the resync below re-deals a live ban vote, and the vote itself is only built
+	-- once the roster is known, far below here.
+	local ban = nil
 
 	local function phase(name: string, duration: number?, data: any?, includeWatchers: boolean?)
 		self.phase = name
@@ -491,6 +503,11 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 		end
 		local left = if last.duration then math.max(0, last.duration - (os.clock() - last.at)) else nil
 		Network:FireClient("RoundPhase", p, { phase = last.name, duration = left, data = last.data })
+		-- The phase alone cannot restore the ban screen: the client declines to open the picker while
+		-- data.ban is set, waiting on a packet that was already sent once and missed.
+		if ban and last.name == Enums.Phase.Selection then
+			ban.reopenFor(p)
+		end
 		MatchLog.trace(id, "resynced %s to %s (%ss left)", p.Name, last.name,
 			if left then string.format("%.0f", left) else "-")
 	end
@@ -552,7 +569,22 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 	-- pin them too — an invisible avatar that can still be walked around the lobby is worse than a
 	-- visible one. DriverMount unanchors on the way into the seat; teardown covers everyone it never
 	-- reached (a sat-out racer, an abandoned vote).
+	-- A claimed player is GONE from the lobby, and the body is the last thing to hear about it: it
+	-- stands on the queue pad through the vote, the selection and the arena load. Anchoring it was
+	-- always a workaround for it still being there -- so when the rider will be DRAWN at spawn
+	-- (PlayerRider), take it away here instead and there is nothing to anchor, nothing to hide from
+	-- everyone else in the lobby, and nothing to replicate. Restored by destroyKart on the way out, or
+	-- by the unpin step below for a match that ends before any kart exists.
+	--
+	-- canDraw, not enabled(): stowing someone whose avatar never published leaves them with no body to
+	-- weld and no rig to draw, which is a racer sitting in an invisible seat the watchdog then fights.
 	local function pinCharacter(p: Player, pinned: boolean)
+		if pinned and PlayerRider.canDraw(p) and PlayerRider.stow(p) then
+			return
+		end
+		if not pinned then
+			PlayerRider.restore(p)
+		end
 		local character = p.Character
 		local hrp = character and character:FindFirstChild("HumanoidRootPart")
 		if hrp and hrp:IsA("BasePart") then
@@ -726,6 +758,29 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 	end
 
 	local duo = if modeId == DuoConfig.ModeId then DuoMode.new(id, teams, promoteGunner) else nil
+
+	-- One ban per SIDE, ranked only. Built off teamRoster rather than `teams` so a side made only of
+	-- bots is a voter too: it is listed there with no user ids, which is what BanVote reads as the AI's.
+	-- workspace Kart_BanVote forces the vote into an ordinary match, which is the only way to walk it
+	-- in Studio: a ranked race needs a queue, and the ban is the half of it with a screen.
+	if RankConfig.Ban.Enabled
+		and (RankConfig.isRanked(modeId) or workspace:GetAttribute("Kart_BanVote") == true) then
+		local sides: { [number]: { number } } = {}
+		for ti in teamRoster do
+			sides[ti] = table.clone(teamRoster[ti])
+		end
+		ban = BanVote.new(id, sides)
+	end
+
+	-- Take the banned abilities off every member's rack. Runs before the grid spawns, so the loadout
+	-- stamped onto a kart is already the legal one.
+	local function applyBans(banned: { string })
+		local AbilityService = Import("AbilityService")
+		for _, p in members() do
+			AbilityService.setBans(p, banned)
+		end
+		BotDriver.setBans(id, banned)
+	end
 
 	local function spawnGrid()
 		local pads = mapHandle.getSpawnParts()
@@ -1103,6 +1158,8 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			winnerTeam = if isFFA then (results[1] and teamOf[results[1].userId]) else scoredWinnerTeam(results)
 		end
 		local rates = Rewards.forMode(modeId)
+		local ranked = RankConfig.isRanked(modeId)
+		Match.Played[if ranked then "ranked" else "normal"] += 1
 		-- A `second` payout only means anything with three or more sides. In a two-team mode second
 		-- place IS the loser, and paying it as a podium place would make losing a 5v5 worth more than
 		-- winning a 1v1.
@@ -1140,6 +1197,12 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 				-- Kept for the recover offer; either way this race decides it, so a stale one dies here.
 				DataService:Set(p, "LostStreak", tonumber(DataService:Get(p, "WinStreak")) or 0)
 				DataService:Set(p, "WinStreak", 0)
+			end
+			DataService:Increment(p, if ranked then "RankedMatches" else "NormalMatches", 1)
+			-- Trophies. Inert unless this mode is named in RankConfig.RankedModes; the result rides on
+			-- the entry so the win screen can draw the rank move off the same numbers that were written.
+			if ranked then
+				entry.rank = Import("RankService").settle(p, won, modeId)
 			end
 			-- Read off the profile, not MonetizationService:HasGamepass -- that falls back to a
 			-- UserOwnsGamePassAsync web call, and this runs per player inside the payout loop.
@@ -1417,6 +1480,14 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			if duo then
 				step("duo.stop", duo.stop) -- unweld every gunner before the karts and the arena go
 			end
+			if ban then
+				step("ban.clear", function()
+					local AbilityService = Import("AbilityService")
+					for _, p in players do
+						AbilityService.setBans(p, nil) -- the ban was this race's, not this session's
+					end
+				end)
+			end
 			for _, c in conns do
 				c:Disconnect()
 			end
@@ -1607,9 +1678,15 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 				setStreamFocus(gridFocus)
 				-- Duo runs its role pick at the HEAD of Selection (the grid can't be built before we know
 				-- who drives), so the phase clock covers both steps and the ability picker opens after.
-				local selectionTime = RoundConfig.SelectionTime + (if duo then DuoConfig.RoleTime else 0)
+				-- Ranked spends the head of Selection on the ban vote for the same reason duo spends it on
+				-- the seat pick: the picker below must open on a roster that is already decided.
+				local banTime = if ban then RankConfig.Ban.Time else 0
+				local selectionTime = RoundConfig.SelectionTime + (if duo then DuoConfig.RoleTime else 0) + banTime
 				phase(Enums.Phase.Selection, selectionTime,
-					{ mapName = winner, cameraCFrame = gridCamera, gridPos = gridPos, duo = duo ~= nil })
+					{ mapName = winner, cameraCFrame = gridCamera, gridPos = gridPos, duo = duo ~= nil, ban = ban ~= nil })
+				if ban then
+					applyBans(ban.run(banTime, RoundConfig.SelectionTime))
+				end
 				if duo then
 					duo.pickRoles(DuoConfig.RoleTime, RoundConfig.SelectionTime)
 				end

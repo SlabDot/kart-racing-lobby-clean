@@ -18,6 +18,8 @@ local ShopConfig = Import("Config/ShopConfig")
 local AbilityConfigs = Import("Scripts/Abilities")
 local AbilityCard = Import("AbilityCard")
 local AdminKit = require(script.Parent.AdminKit)
+local AdminScope = require(script.Parent.AdminScope)
+local Msg = Import("Config/AdminMessages")
 
 local AdminScreenGift = {}
 
@@ -155,12 +157,27 @@ function AdminScreenGift.build(screen: Frame, ctx: AdminKit.Ctx)
 			local kind, id = currentKind, entry.id
 			ctx.bind(btn.Activated:Connect(function()
 				local qty = if qtyBox then tonumber(qtyBox.Text) else nil
-				-- Taking costs the second click: it is the only thing on this screen that removes
-				-- something a player may have paid for, and the status line is the whole safety net.
-				local confirm = if taking then string.format("TAKE %s from %s?", entry.name, ctx.targetLabel()) else nil
-				ctx.send({ action = "gift", kind = kind, id = id, qty = qty, take = taking }, confirm)
-				if not taking then
-					ctx.status(string.format("%s → %s", entry.name, ctx.targetLabel()), true)
+				local global = AdminScope.isGlobal()
+				-- Two clicks for the two things that cannot be walked back: TAKE, which removes
+				-- something a player may have paid for, and anything global -- the relay aims at
+				-- EVERY player on EVERY server whatever the target rail has picked, so the rail is
+				-- not the warning here, this line is.
+				local confirm: string? = nil
+				if taking then
+					confirm = Msg.fill(Msg.Gift.ConfirmTake, {
+						name = entry.name,
+						who = if global then AdminScope.reach() else ctx.targetLabel(),
+					})
+				elseif global then
+					confirm = Msg.fill(Msg.Gift.Confirm,
+						{ name = entry.name, count = qty or 1, reach = AdminScope.reach() })
+				end
+				ctx.send({
+					action = "gift", kind = kind, id = id, qty = qty, take = taking,
+					scope = AdminScope.field(),
+				}, confirm)
+				if not (taking or global) then
+					ctx.status(Msg.fill(Msg.Gift.Sent, { name = entry.name, who = ctx.targetLabel() }), true)
 				end
 			end))
 		end
@@ -226,7 +243,7 @@ function AdminScreenGift.build(screen: Frame, ctx: AdminKit.Ctx)
 		ctx.bind(btn.Activated:Connect(function()
 			taking = not taking
 			paintMode()
-			ctx.status(if taking then "TAKE armed — clicking a card removes it" else "Giving", not taking)
+			ctx.status(if taking then Msg.Gift.TakeArmed else Msg.Gift.GiveArmed, not taking)
 		end))
 		paintMode()
 	end

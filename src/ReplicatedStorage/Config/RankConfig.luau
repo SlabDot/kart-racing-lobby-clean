@@ -1,0 +1,365 @@
+--!strict
+--@title: RankConfig
+--[[@description:
+	The ranked ladder: tiers and their thresholds, per-tier trophy gain/loss, the one-time reward each
+	tier pays, and the placement-match ladder a new or returning player is placed with.
+	Shared so a rank badge can be drawn from the same thresholds the server settles on; the ledger
+	itself lives in Round/Ranked/RankService, which is the only writer.
+]]
+
+local ShopConfig = require(script.Parent.ShopConfig)
+local ItemConfig = require(script.Parent.ItemConfig)
+local IconConfig = require(script.Parent.IconConfig)
+
+export type Tier = {
+	id: string,
+	label: string,
+	min: number, -- inclusive; the tier runs to the next row's `min` - 1
+	win: number,
+	lose: number,
+	-- Paid ONCE, the first time the player reaches this tier. nil where the catalogue has nothing to
+	-- express the promised reward with -- see `note`.
+	grant: ShopConfig.Grant?,
+	-- Which RankConfig.Badges cell this tier wears. The three Bronzes share one badge, as do the
+	-- Silvers and the Golds -- the numeral is the label's job, not the art's.
+	badge: string?,
+	-- A standalone image, for a tier that ever gets art of its own outside the sheet. Wins over `badge`.
+	icon: string?,
+	-- The designed reward, written out where `grant` cannot pay it yet. RankService warns on these at
+	-- boot rather than letting a tier quietly pay nothing.
+	note: string?,
+	-- A reward that is a DIFFERENT thing per player ("a random kart skin"), so it cannot be a list of
+	-- ids: the CatalogKinds kind RankService rolls one unowned entry of at pay time. `grant` is then
+	-- the fallback, paid only when there is nothing left to draw.
+	roll: string?,
+}
+
+local RankConfig = {}
+
+-- Bumped when the ladder resets. A profile stamped with an older season is soft-reset back into
+-- placements on its next ranked settle (see `Placement.SoftResetTiers`).
+RankConfig.Season = 1
+
+-- THE MASTER SWITCH. Off ships the ladder dark: the Play menu tile wears its authored COMING SOON
+-- badge and cannot be pressed, neither ranked screen registers a menu, the server refuses a ranked
+-- queue however it is asked, and nothing settles trophies. Everything below stays wired and inert, so
+-- turning ranked on is this one boolean rather than a re-integration.
+RankConfig.Enabled = true
+
+-- Which MatchModes ids settle trophies. Adding an id here is what makes a mode ranked -- nothing
+-- threads a flag through matchmaking, and a mode listed here queues on its own key by virtue of the
+-- id being its own.
+RankConfig.RankedModes = {
+	ranked1v1 = true,
+	ranked2v2 = true,
+	ranked3v3 = true,
+} :: { [string]: boolean }
+
+-- The tiles the ranked queue modal offers, in the order the art lays them out. `tile` is the authored
+-- button's label (and its name plus "Button"), which is the SHORT form -- the mode's own label carries
+-- the "Ranked" the panel already says at the top.
+RankConfig.Queue = {
+	{ id = "ranked1v1", tile = "1v1" },
+	{ id = "ranked2v2", tile = "2v2" },
+	{ id = "ranked3v3", tile = "3v3" },
+} :: { { id: string, tile: string } }
+
+-- THE BAN VOTE, run at the head of Selection. Each SIDE takes one ability out of the match before
+-- anyone picks a loadout: whoever on a team presses first spends that team's vote, and both sides are
+-- choosing at the same time. Ranked only -- a casual race is where you get to use what you bought.
+RankConfig.Ban = {
+	Enabled = true,
+	Time = 12, -- added to the Selection phase clock, ahead of the picker
+	OpenRemote = "BanVoteOpen", -- S->C: { duration, candidates, blocked }
+	PickRemote = "BanVotePick", -- C->S: abilityId
+	StateRemote = "BanVoteState", -- S->C: { banned, bans, selectionTime }
+	-- EXTRA cushion on top of a full rack, beyond the votes still to be spent. BanVote already reserves
+	-- one ability per side that has not banned yet, so 0 already means "nobody is left under three".
+	-- Raise it only to make the ban refuse cards that are merely close to stranding someone.
+	Headroom = 0,
+	-- A side with nobody home still bans, after a beat, so racing the AI ladder is the same ritual as
+	-- racing a person rather than a screen where only you are asked anything.
+	BotDelay = { 0.8, 2.6 },
+}
+
+-- What ranked asks for before it will queue you: an account level, and nothing else. A ladder whose
+-- bottom rung is a player's first race ranks nobody. Server-enforced in MatchmakingService; the queue
+-- modal reads the same profile field so it can say so before the press.
+RankConfig.Unlock = {
+	MinLevel = 5,
+}
+
+-- Why ranked is refused, or nil when it isn't. One answer for the modal, the toast and the server;
+-- `level` is the ACCOUNT level, not a kart's.
+function RankConfig.lockReason(level: number): string?
+	return if level < RankConfig.Unlock.MinLevel then "level" else nil
+end
+
+-- Art the ladder screen paints with. The trophy mark is the one the authored Requirements rows ship
+-- with -- named here so the progress bar, the ladder cards and the leaderboard rows cannot drift onto
+-- three different trophies.
+RankConfig.Art = {
+	Trophy = "rbxassetid://78521258478498",
+	TierIcon = "rbxassetid://97971030057231", -- the fallback badge, worn by a tier with no sheet cell
+	TierShine = "rbxassetid://70932171948090",
+
+	-- THE BADGE SHEET. One upload holding every rank badge, read with ImageRectOffset. Authored at
+	-- 2048x1536 with 512px cells; Roblox caps an upload at 1024 on the long edge, so what the engine is
+	-- served -- and what these numbers are in -- is 1024x768 with 256px cells. Measure any new cell
+	-- against the SERVED size, not the file on disk.
+	Sheet = "rbxassetid://108935294570926", -- reupload: same 4x3 layout, updated Bronze badge
+	SheetCell = 256,
+}
+
+-- Which cell of the sheet each badge sits in, by column and row (1-based, left to right, top to
+-- bottom). The sheet's bottom row is UI art (two spinner frames, a dash, a no-signal wedge), not
+-- ranks, so nothing here points at row 3.
+RankConfig.Badges = {
+	Bronze = { 1, 1 },
+	WorldClass = { 2, 1 },
+	Grandmaster = { 3, 1 },
+	Master = { 4, 1 },
+	Platinum = { 1, 2 },
+	Diamond = { 2, 2 },
+	Gold = { 3, 2 },
+	Silver = { 4, 2 },
+} :: { [string]: { number } }
+
+-- Ascending. A tier's win/lose are the trophies a finished ranked match moves once the player is out
+-- of placements: the ladder gets stingier and more punishing the higher it goes, so the top ranks
+-- cost real wins to hold rather than being a high-water mark nobody falls off.
+RankConfig.Tiers = {
+	{ id = "BronzeI", label = "Bronze I", min = 0, badge = "Bronze", win = 12, lose = 3,
+		grant = { items = { crate_basic = 1 } } },
+	{ id = "BronzeII", label = "Bronze II", min = 25, badge = "Bronze", win = 12, lose = 3,
+		grant = { volts = 200 } },
+	{ id = "BronzeIII", label = "Bronze III", min = 50, badge = "Bronze", win = 12, lose = 3,
+		grant = { items = { crate_basic = 3 } } },
+	{ id = "SilverI", label = "Silver I", min = 100, badge = "Silver", win = 11, lose = 3,
+		grant = { volts = 250 } },
+	{ id = "SilverII", label = "Silver II", min = 150, badge = "Silver", win = 11, lose = 3,
+		grant = { items = { crate_basic = 5 } } },
+	-- "x10 random sprays" IS ten basic wheels: that wheel's whole table is a random kart spray
+	-- (ItemConfig.crate_basic), so paying it as sprays directly would only skip the reveal.
+	{ id = "SilverIII", label = "Silver III", min = 200, badge = "Silver", win = 11, lose = 3,
+		grant = { items = { crate_basic = 10 } } },
+	{ id = "GoldI", label = "Gold I", min = 300, badge = "Gold", win = 10, lose = 4,
+		grant = { items = { crate_gold = 1 } } },
+	{ id = "GoldII", label = "Gold II", min = 500, badge = "Gold", win = 10, lose = 4,
+		grant = { volts = 500 } },
+	{ id = "GoldIII", label = "Gold III", min = 650, badge = "Gold", win = 10, lose = 4,
+		grant = { items = { crate_gold = 1 } } },
+	-- A kart skin the player does not own yet, drawn at pay time; the Volts are what a complete
+	-- collection is paid instead, since there is nothing left to draw.
+	{ id = "Platinum", label = "Platinum", min = 800, badge = "Platinum", win = 9, lose = 4,
+		roll = "ModelSkins", grant = { volts = 750 } },
+	{ id = "Diamond", label = "Diamond", min = 1000, badge = "Diamond", win = 8, lose = 5,
+		grant = { items = { crate_gold = 2 } } },
+	{ id = "Master", label = "Master", min = 1500, badge = "Master", win = 7, lose = 5,
+		grant = { items = { crate_gold = 3 } } },
+	{ id = "Grandmaster", label = "Grandmaster", min = 2500, badge = "Grandmaster", win = 6, lose = 6,
+		grant = { items = { crate_gold = 5 } } },
+	-- The HoverKart is a kart SKIN, not a kart: Kart1_HoverKart carries no price and no shelf, so the
+	-- ladder and the Basic Wheel's rarest pull are the only two doors onto it.
+	{ id = "WorldClass", label = "World Class", min = 5000, badge = "WorldClass", win = 5, lose = 7,
+		grant = { modelSkins = { "Kart1_HoverKart" } } },
+} :: { Tier }
+
+-- HOW LONG A RANKED QUEUE WAITS for humans before it races with AI in the empty seats. Its own
+-- number, longer than the casual queue's: a ranked match is worth waiting a little for, and a ladder
+-- that fills instantly is a ladder played against bots. 0 or less = wait for humans forever.
+RankConfig.BotFillSeconds = 60
+
+-- The AI a ranked field meets is drawn from the TIER, not from the adaptive rating the casual queue
+-- uses (Round/Bots/BotSkill): trophies are already a statement about how well this player races, and
+-- a Bronze grid that has quietly learned to drive like Grandmaster's would make the ladder lie.
+-- Walked evenly across the tiers, so Bronze I meets the easiest field the tier roll can build and
+-- World Class the hardest. Same 0..1 units as BotConfig.Skill, and clamped to its Min/Max.
+RankConfig.BotSkill = {
+	Floor = 0.10,
+	Ceiling = 1.00,
+	-- How far a field may wander from the player's own tier, in TIERS, rolled once per match. Every
+	-- ranked grid landing on exactly your rating makes the races interchangeable; a few tiers of give
+	-- means some are a fight and some are a lap of honour. Bounded on purpose: at three, a Bronze I
+	-- player's hardest possible field is Silver I -- never World Class.
+	Drift = 3,
+}
+
+-- One tier's worth of the 0..1 field rating.
+local function tierStep(): number
+	local band = RankConfig.BotSkill
+	return (band.Ceiling - band.Floor) / math.max(1, #RankConfig.Tiers - 1)
+end
+
+-- The field rating for a player holding `trophies`, before any drift.
+function RankConfig.botSkillFor(trophies: number): number
+	local _, index = RankConfig.tierAt(trophies)
+	return RankConfig.BotSkill.Floor + tierStep() * (index - 1)
+end
+
+-- Wander one grid off its rating. TRIANGULAR rather than flat: summing two rolls peaks the
+-- distribution at no drift, so most matches sit on the player's own tier and a full two-tier swing is
+-- the rare one. Roll it ONCE per match, not per player -- averaging a drift per racer cancels it out
+-- and every field lands back on the rating it started from.
+function RankConfig.driftSkill(skill: number, rng: Random?): number
+	local band = RankConfig.BotSkill
+	local r = rng or Random.new()
+	local drift = (r:NextNumber() + r:NextNumber() - 1) * band.Drift * tierStep()
+	return math.clamp(skill + drift, band.Floor, band.Ceiling)
+end
+
+RankConfig.Placement = {
+	Matches = 10,
+
+	-- A won placement match pays the tier's own `win` plus one trophy for every win already in a row,
+	-- to a ceiling. BUILT, not handed over: the run is worth what the player has strung together, and a
+	-- loss drops the streak to nothing, so the estimate still falls faster than it climbs.
+	StreakBonus = 1,
+	MaxStreakBonus = 8,
+
+	-- How far BELOW last season's finish a returning player restarts placements. Two tiers: a
+	-- Platinum finisher places from Gold II, which is fast to climb out of and still has to be climbed.
+	SoftResetTiers = 2,
+
+	-- A lost placement match costs the tier's normal `lose`. The placement bonus is a gain multiplier,
+	-- not a shield -- without this a player could sit at 0 trophies through ten losses and place
+	-- exactly where a player who won nothing would.
+	LoseTrophies = true,
+}
+
+-- Tier holding `trophies`, plus its 1-based index. Never nil: the first row starts at 0 and the last
+-- has no ceiling.
+function RankConfig.tierAt(trophies: number): (Tier, number)
+	local tiers = RankConfig.Tiers
+	local best, bestIndex = tiers[1], 1
+	for i, tier in tiers do
+		if trophies >= tier.min then
+			best, bestIndex = tier, i
+		end
+	end
+	return best, bestIndex
+end
+
+-- Paint `label` with this tier's badge. The ONE writer of the three properties a sheet cell needs:
+-- set the image and forget the rect and a card wears whichever badge the last one left behind, which
+-- is the bug this exists to make impossible. A tier with standalone `icon` art clears the rect back.
+function RankConfig.dressBadge(label: ImageLabel, tier: Tier)
+	local cell = if tier.badge then RankConfig.Badges[tier.badge] else nil
+	if tier.icon or not cell then
+		label.Image = tier.icon or RankConfig.Art.TierIcon
+		label.ImageRectOffset = Vector2.zero
+		label.ImageRectSize = Vector2.zero
+		return
+	end
+	local size = RankConfig.Art.SheetCell
+	label.Image = RankConfig.Art.Sheet
+	label.ImageRectOffset = Vector2.new((cell[1] - 1) * size, (cell[2] - 1) * size)
+	label.ImageRectSize = Vector2.new(size, size)
+end
+
+function RankConfig.tierById(id: string): (Tier?, number?)
+	for i, tier in RankConfig.Tiers do
+		if tier.id == id then
+			return tier, i
+		end
+	end
+	return nil, nil
+end
+
+-- Trophies a won placement match pays: the tier's own gain plus the wins already strung together, so
+-- a placement run never pays less than racing normally would.
+function RankConfig.placementGain(streak: number, tier: Tier): number
+	local placement = RankConfig.Placement
+	local bonus = math.clamp(math.floor(streak), 0, placement.MaxStreakBonus) * placement.StreakBonus
+	return tier.win + bonus
+end
+
+-- Where a returning player's placements start, in trophies: the bottom of the tier `SoftResetTiers`
+-- below where they finished.
+function RankConfig.softResetTrophies(lastSeasonTrophies: number): number
+	local _, index = RankConfig.tierAt(lastSeasonTrophies)
+	local target = RankConfig.Tiers[math.max(1, index - RankConfig.Placement.SoftResetTiers)]
+	return target.min
+end
+
+-- THE SEASON LEADERBOARD (Round/Ranked/RankBoardService). One OrderedDataStore per season, so a new
+-- season starts empty rather than needing anything cleared.
+RankConfig.Board = {
+	TopN = 100, -- GetSortedAsync's page ceiling, and what the authored screen advertises
+	RefreshSeconds = 90,
+	PushSeconds = 120,
+	MinTrophies = 1, -- below this a player is unranked rather than bottom of the board
+
+	-- The authored row draws an account LEVEL beside the trophies, and an OrderedDataStore holds ONE
+	-- number per key. Reading a hundred profiles to fill that pill is far past any server's read
+	-- budget, so the level rides INSIDE the sorted value: `trophies * LevelScale + level`. Sorting is
+	-- unchanged (trophies still dominate) and the level becomes the tie-break, which is a better one
+	-- than the arbitrary order equal trophies would otherwise take. Level is clamped, because a value
+	-- at or past the scale would carry into the trophy digits and invent a rank.
+	LevelScale = 1000,
+}
+
+function RankConfig.boardStore(): string
+	return `RankedBoard_S{RankConfig.Season}`
+end
+
+function RankConfig.packBoardValue(trophies: number, level: number): number
+	local scale = RankConfig.Board.LevelScale
+	return math.max(0, math.floor(trophies)) * scale + math.clamp(math.floor(level), 0, scale - 1)
+end
+
+function RankConfig.unpackBoardValue(value: number): (number, number)
+	local scale = RankConfig.Board.LevelScale
+	return math.floor(value / scale), value % scale
+end
+
+export type RewardTile = { image: string, amount: number, label: string }
+
+-- What a `roll` tier promises, in the words the ladder card shows. Keyed by CatalogKinds kind.
+RankConfig.RollLabels = {
+	ModelSkins = "Random Kart Skin",
+} :: { [string]: string }
+
+-- A tier's reward as the tiles the ladder screen draws: one per thing the grant hands over. Empty for
+-- a tier whose reward the catalogue cannot express yet (`note`), which is what makes those cards read
+-- as "nothing here" rather than as a wheel nobody will receive.
+function RankConfig.rewardTiles(tier: Tier): { RewardTile }
+	local out: { RewardTile } = {}
+	if tier.roll then
+		return { { image = IconConfig.KART, amount = 1, label = RankConfig.RollLabels[tier.roll] or tier.roll } }
+	end
+	local grant = tier.grant
+	if not grant then
+		return out
+	end
+	if grant.volts and grant.volts > 0 then
+		table.insert(out, { image = IconConfig.VOLTS, amount = grant.volts, label = "Volts" })
+	end
+	local items: { [string]: number } = grant.items or {}
+	for itemId, qty in items do
+		local item = ItemConfig.get(itemId)
+		local tile: RewardTile = {
+			image = (if item then item.image else nil) or "",
+			amount = qty,
+			label = if item then item.name else itemId,
+		}
+		table.insert(out, tile)
+	end
+	return out
+end
+
+-- Is this one of the ladder's modes, whether or not ranked is switched on? The queue asks this to
+-- refuse a ranked mode while the feature is dark -- `isRanked` would answer no and let it through as
+-- an ordinary race that pays no trophies.
+function RankConfig.isRankedMode(modeId: string?): boolean
+	return modeId ~= nil and RankConfig.RankedModes[modeId] == true
+end
+
+-- Does this mode settle trophies right now? Everything that behaves differently for ranked -- the
+-- reserved server, the tier-drawn bot grid, admin immunity, the settle itself -- hangs off this, so
+-- `Enabled = false` takes the whole ladder out in one place.
+function RankConfig.isRanked(modeId: string?): boolean
+	return RankConfig.Enabled and RankConfig.isRankedMode(modeId)
+end
+
+return RankConfig

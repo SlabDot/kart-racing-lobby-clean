@@ -616,6 +616,13 @@ function PartyController:Init()
 		addRoster(rail)
 	end
 
+	-- The ranked picker authors the same rail, for the same reason the picker's is its own widget.
+	local ranked = UI.wait("RankedHolder", 10)
+	local rankedRail = ranked and ranked:FindFirstChild("PartyRail", true)
+	if rankedRail then
+		addRoster(rankedRail)
+	end
+
 	paint()
 end
 

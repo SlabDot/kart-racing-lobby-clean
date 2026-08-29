@@ -100,6 +100,12 @@ Rewards.Modes = {
 	["4v4"] = { win = 10, lose = 4, overtime = 6 },
 	["2v2v2"] = { win = 10, second = 7, lose = 3, overtime = 5 },
 	["5v5"] = { win = 10, lose = 3, overtime = 5 },
+
+	-- Ranked pays the same Volts as its unranked twin: the trophies are the reward, and paying more
+	-- here would make ranked the grind rather than the ladder.
+	["ranked1v1"] = { win = 5, lose = 2, overtime = 3 },
+	["ranked2v2"] = { win = 7, lose = 3, overtime = 4 },
+	["ranked3v3"] = { win = 9, lose = 4, overtime = 5 },
 } :: { [string]: { [string]: number } }
 
 -- The numbers for `modeId`, falling back to the flat ones above for a match with no mode (a dev match,

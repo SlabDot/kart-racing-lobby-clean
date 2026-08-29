@@ -236,6 +236,7 @@ AnalyticsConfig.Transaction = table.freeze({
 	AbilityPurchase = "AbilityPurchase",
 	AdminGrant = "AdminGrant",
 	GuideTopUp = "GuideTopUp",
+	RankReward = "RankReward",
 })
 
 -- Volts moved by staff or by the lobby guide's safety net. Real ledger flow, but nothing the player
@@ -272,6 +273,7 @@ AnalyticsConfig.RewardSource = table.freeze({
 	Innate = "innate", -- a dev's own personal kart, re-granted on every profile load
 	Code = "code", -- redeemed with /code
 	Social = "social", -- the lobby TV's group reward
+	Rank = "rank", -- a ranked tier reached for the first time
 })
 
 -- Which SOURCE the non-currency half of a grant is, given the transaction its Volts half was logged
@@ -284,6 +286,7 @@ AnalyticsConfig.SourceOfTransaction = table.freeze({
 	[AnalyticsConfig.Transaction.CodeReward] = AnalyticsConfig.RewardSource.Code,
 	[AnalyticsConfig.Transaction.SocialReward] = AnalyticsConfig.RewardSource.Social,
 	[AnalyticsConfig.Transaction.AdminGrant] = AnalyticsConfig.RewardSource.Admin,
+	[AnalyticsConfig.Transaction.RankReward] = AnalyticsConfig.RewardSource.Rank,
 })
 
 AnalyticsConfig.LevelScope = table.freeze({

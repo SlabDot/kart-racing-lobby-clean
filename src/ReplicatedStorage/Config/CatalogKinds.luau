@@ -187,11 +187,14 @@ CatalogKinds.ProductIds = {
 	["ModelSkins:Kart2_Voltquad"] = 3612562265, -- Voldquad
 	["ModelSkins:Kart4_ApexGT"] = 3612562312, -- Apex GT
 	["ModelSkins:Kart6_Hypercar"] = 3612562386, -- Hypercar
+	["ModelSkins:Kart4_BananaDenis"] = 3710180952, -- denis
 
 	["Abilities:Magnetizer"] = 3612563236, -- Magnetizer
 	["Abilities:MiniMode"] = 3612563274, -- Mini Mode
 	["Abilities:SlimeThrow"] = 3612563322, -- Slime Throw
-	["Abilities:TNTDrop"] = 3612563373, -- TNT Drop
+	-- TNTDrop is a free starter now and Jump took its place in the priced roster; the dashboard
+	-- product was renamed with them, so this id moved rather than being duplicated.
+	["Abilities:Jump"] = 3612563373, -- Jump
 	["Abilities:BEWARE"] = 3612563415, -- BEWARE!
 	["Abilities:BalloonBoost"] = 3612563454, -- Balloon Boost
 	["Abilities:DiscoFever"] = 3612563496, -- Dance Party

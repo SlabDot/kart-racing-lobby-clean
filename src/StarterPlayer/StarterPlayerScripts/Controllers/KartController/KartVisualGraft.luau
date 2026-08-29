@@ -17,6 +17,9 @@ local MatchLayer = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChil
 local KartSkinConfig = require(ReplicatedStorage:WaitForChild("Config"):WaitForChild("KartSkinConfig"))
 local KartShopConfig = require(ReplicatedStorage:WaitForChild("Config"):WaitForChild("KartShopConfig"))
 
+local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
+local Conns = Import("Conns")
+
 local KartVisualGraft = {}
 
 -- Registered server-side (KartService/Physics/Groups): non-collidable with everything, out of every
@@ -91,7 +94,7 @@ local function bindSabotage(kart: Model, movedParts: { BasePart })
 			end
 		end
 	end
-	kart:GetAttributeChangedSignal(SABOTAGE_ATTR):Connect(apply)
+	Conns.instance(kart, kart:GetAttributeChangedSignal(SABOTAGE_ATTR):Connect(apply))
 	if kart:GetAttribute(SABOTAGE_ATTR) == true then
 		apply()
 	end
@@ -288,7 +291,7 @@ local function graft(kart: Model): boolean
 			KartShopConfig.applySkin(kart, paintSkin)
 		end
 	end
-	kart:GetAttributeChangedSignal("PaintSkin"):Connect(paint)
+	Conns.instance(kart, kart:GetAttributeChangedSignal("PaintSkin"):Connect(paint))
 	paint()
 	return true
 end
@@ -304,7 +307,10 @@ function KartVisualGraft.ensure(kart: Model)
 		return
 	end
 	deferred[kart] = nil
-	if graft(kart) then
+	debug.profilebegin("KartGraft")
+	local built = graft(kart)
+	debug.profileend()
+	if built then
 		local w = watching[kart]
 		if w then
 			w:Disconnect()
@@ -313,20 +319,50 @@ function KartVisualGraft.ensure(kart: Model)
 		return
 	end
 	if not watching[kart] then
-		watching[kart] = kart.ChildAdded:Connect(function()
+		watching[kart] = Conns.instance(kart, kart.ChildAdded:Connect(function()
 			task.defer(KartVisualGraft.ensure, kart)
-		end)
+		end))
 	end
 end
 
 -- Entering a match or switching the spectated layer makes new karts perceivable; build their
 -- bodywork then, and never sooner.
+--
+-- One kart per frame, not all of them: a graft reparents ~70 parts and rewrites a CFrame on each, and
+-- a whole grid becoming perceivable at once put a full field's worth of that in the frame the
+-- transition landed on -- the spectate hitch. Nothing here is needed before the next pose packet, so
+-- spreading it costs a few frames of a kart standing bare and buys back the spike.
+local pending: { Model } = {}
+local pumping = false
+
+local function pump()
+	if pumping then
+		return
+	end
+	pumping = true
+	task.spawn(function()
+		while true do
+			local kart = table.remove(pending)
+			if not kart then
+				break
+			end
+			if kart.Parent then
+				KartVisualGraft.ensure(kart)
+			end
+			task.wait()
+		end
+		pumping = false
+	end)
+end
+
 local function rescanDeferred()
+	-- Snapshot: ensure() writes `deferred` (both ways), and the pump yields between karts.
 	for kart in deferred do
-		if kart.Parent then
-			task.defer(KartVisualGraft.ensure, kart)
+		if kart.Parent and not table.find(pending, kart) then
+			table.insert(pending, kart)
 		end
 	end
+	pump()
 end
 for _, attrName in { MatchLayer.VIEW_ATTR, MatchLayer.KART_ATTR } do
 	localPlayer:GetAttributeChangedSignal(attrName):Connect(rescanDeferred)

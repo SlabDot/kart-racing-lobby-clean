@@ -86,8 +86,11 @@ end
 function AfkService:Init() end
 
 function AfkService:Start()
-	-- Studio has no teleports, and match servers hand their own players back to the lobby.
-	if RunService:IsStudio() or MatchmakingConfig.IsMatchPlace() then
+	-- Studio has no teleports, and match servers hand their own players back to the lobby. Asked of the
+	-- SERVER, not the place: with MatchPlaceId set to this place's own id (the recommended setting)
+	-- IsMatchPlace is true in the hub as well, which would take AFK recycling off the only server that
+	-- has anyone standing around long enough to need it.
+	if RunService:IsStudio() or MatchmakingConfig.IsMatchServer() then
 		return
 	end
 

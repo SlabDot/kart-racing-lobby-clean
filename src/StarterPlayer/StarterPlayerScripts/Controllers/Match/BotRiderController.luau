@@ -307,7 +307,10 @@ local function startBuild(kart: Model, session: Session)
 	session.building = true
 	task.spawn(function()
 		while session.alive and not session.rig and perceives(MatchLayer.kartLayer(kart)) do
-			if buildRider(kart, session) then
+			debug.profilebegin("BotRider build")
+			local built = buildRider(kart, session)
+			debug.profileend()
+			if built then
 				break
 			end
 			task.wait(SETTLE_WAIT)
@@ -338,13 +341,42 @@ local function watch(inst: Instance)
 	startBuild(kart, session)
 end
 
--- Entering a match or switching the spectated layer makes a parked kart's rider ours to draw.
+-- Entering a match or switching the spectated layer makes a parked kart's rider ours to draw. One
+-- build started per frame: a rig is an R15 clone plus a LoadAnimation, and a whole field becoming
+-- perceivable at once (spectate) started every one of them in the frame the transition landed on.
+-- Snapshotted because the loop yields and `sessions` grows on a kart arriving.
+local rescanning = false
+local rescanAgain = false
+
 local function rescan()
-	for kart, session in sessions do
-		if kart.Parent then
-			startBuild(kart, session)
-		end
+	if rescanning then
+		-- The layer moved while a pass was still walking; the karts it already visited answered for
+		-- the old one. Re-walk rather than drop it.
+		rescanAgain = true
+		return
 	end
+	rescanning = true
+	task.spawn(function()
+		repeat
+			rescanAgain = false
+			local queued: { Model } = {}
+			for kart in sessions do
+				if kart.Parent then
+					table.insert(queued, kart)
+				end
+			end
+			for _, kart in queued do
+				local session = sessions[kart]
+				-- Re-read per kart: startBuild asks perceives() again, so a layer that moved on while
+				-- this loop was yielding simply parks the rest.
+				if session and kart.Parent then
+					startBuild(kart, session)
+				end
+				task.wait()
+			end
+		until not rescanAgain
+		rescanning = false
+	end)
 end
 
 function BotRiderController:Init() end

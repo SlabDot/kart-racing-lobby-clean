@@ -107,7 +107,6 @@ return {
 
 		-- queue, match and duel
 		PadFull = "This pad is full, try another!",
-		RankedSoon = "Ranked is coming soon!",
 		DuelFailed = "1v1 couldn't start!",
 		MatchStartFailed = "Couldn't start the match!",
 
@@ -121,6 +120,7 @@ return {
 
 	Say = {
 		Unlocked = "{name} unlocked!",
+		RankedLevel = "Reach level {level} to play Ranked!",
 		CantBuyItem = "Can't buy {name}!",
 		AlreadyOwn = "You already own {name}!",
 		AlreadyYours = "{name} is already yours!",
@@ -182,5 +182,7 @@ return {
 		-- spelled out here and nowhere else: a player handed something they did not ask for has no
 		-- surface open to find it in.
 		Gift = "{by} gave you x{count} {name}! Check your Backpack",
+		-- A kart or an ability is ONE thing, owned or not. "x1 ATV" counts something that has no count.
+		GiftOne = "{by} gave you {name}!",
 	},
 }

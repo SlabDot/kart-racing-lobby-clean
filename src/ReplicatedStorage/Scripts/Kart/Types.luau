@@ -52,9 +52,20 @@ export type KartState = {
 	driftExitTicks: number,
 	boostTimer: number,
 	boostMagnitude: number,
+	-- Boost onset envelope. Effective boost is boostMagnitude * boostRamp; boostAttack is
+	-- the seconds to climb to 1 and only the drift release arms it, so every other boost
+	-- lands whole. Integrator drops the ramp the moment boostMagnitude stops matching
+	-- boostRampMag -- that means a nitro overrode the drift's boost and must not be eased.
+	boostRamp: number,
+	boostAttack: number,
+	boostRampMag: number,
 	coins: number,
 	surfaceName: string?,
 	lastBoostSurface: Instance?,
+	-- May this kart claim a boost pad? Pads are ranked-only and arenas are SHARED, so a casual kart
+	-- drives over the very instances a ranked one does; this is what keeps it from being paid for them.
+	-- Mirrored from the server-set BoostPads kart attribute (BoostPadConfig.KART_ATTR).
+	boostPads: boolean?,
 	wallHitFlag: boolean,
 	-- Ticks remaining in the post-rebound cooldown: while > 0 a wall contact slides
 	-- instead of rebounding, so a sustained/angled push can't oscillate. Counts down in

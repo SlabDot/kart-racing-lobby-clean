@@ -3,26 +3,59 @@
 --[[@description:
 	Where a formed party's match runs, and when a queue stops waiting for humans.
 
-	TWO DESTINATIONS, one switch:
-	  • MatchPlaceId = 0 (default) — every match runs IN-LOBBY on a MatchManager arena slot. No
-	    teleport, instant start, all matches share this server's CPU. This is what ships.
-	  • MatchPlaceId ~= 0 — MatchLaunch reserves a server of that place and teleports the party to
-	    it with the whole plan in TeleportData (teams, mode, and the AI fill). MatchHost picks that
-	    up on the far side and runs the same MatchManager match there. One match per server.
+	TWO DESTINATIONS, one switch — MatchesTravel:
+	  • ON (the default) — MatchLaunch reserves a server and teleports the party to it with the whole
+	    plan in TeleportData (teams, mode, and the AI fill). MatchHost picks that up on the far side
+	    and runs the same MatchManager match there. One match per server. Which place it reserves is
+	    MatchTargetPlaceId(): THIS one unless MatchPlaceId names another.
+	  • OFF — every match runs IN-LOBBY on a MatchManager arena slot. No teleport, instant start, all
+	    matches share this server's CPU.
 
-	SET MatchPlaceId TO **THIS PLACE'S OWN ID** unless you have a real reason not to. A reserved
-	instance of the same place is already a match server (PrivateServerId set, no owner), it has the
-	same lobby geometry the post-race return spawns players into, and the trip home is a teleport
-	back to a public server of the same place — no second place to keep in sync. A separate match
-	place needs LobbyPlaceId set below and its own copy of the lobby build.
+	A reserved instance of this place is already a match server (PrivateServerId set, no owner), it has
+	the same lobby geometry the post-race return spawns players into, and the trip home is a teleport
+	back to a public server of the same place — no second place to keep in sync. That is why nothing
+	here needs a place id pasted into it. A SEPARATE match place needs MatchPlaceId, LobbyPlaceId and
+	its own copy of the lobby build.
 
-	Studio can never reserve a server, so a Studio session always runs matches in-lobby whatever this
-	says. Test the reserved flow on a published place.
+	Travelling is also what makes the CROSS-SERVER queue work at all (GlobalQueue): two people in
+	different lobby servers can only meet somewhere neither of them is, so with this off matchmaking
+	is back to the people standing in your own server, filled out with bots.
+
+	READ IT THROUGH MatchTargetPlaceId(), never off MatchPlaceId: the id alone says which place, never
+	whether. Studio can never reserve a server, so a Studio session always runs matches in-lobby
+	whatever this says. Test the reserved flow on a published place.
 ]]
 
 local MatchmakingConfig = {
-	-- 0 = in-lobby arenas (see above). Set to this place's id to arm reserved match servers.
+	-- MATCHES TRAVEL, and it is ON. This is the switch the header's "set MatchPlaceId to this place's
+	-- own id" advice was really asking for, without anyone having to paste an id: with MatchPlaceId
+	-- left at 0 a match reserves an instance of THIS place, which is already a match server (same
+	-- build, same lobby geometry to return into, nothing to keep in sync).
+	--
+	-- It is also what makes the CROSS-SERVER queue (GlobalQueue) do anything: two people in different
+	-- lobby servers can only meet on a server neither of them is on, so a queue with nowhere to send a
+	-- formed match stays local and fills with bots instead. Turn this off and matchmaking goes back to
+	-- "the people standing in your own server".
+	--
+	-- Studio can never reserve a server, so a Studio session still runs every match in-lobby.
+	MatchesTravel = true,
+
+	-- WHICH place that is. 0 = this one, which is the recommendation; an id sends matches to a separate
+	-- match place, which then needs LobbyPlaceId set and its own copy of the lobby build. Read through
+	-- MatchTargetPlaceId() below, never directly — on its own this value cannot tell you whether
+	-- anything travels.
 	MatchPlaceId = 0,
+
+	-- RANKED TRAVELS, and it is OFF. Nothing teleports while this is false -- ranked races on an arena
+	-- in this server like everything else, which is where the whole game is being played for now.
+	-- Flip it to true to arm the reserved-server flow below; nothing else has to change.
+	RankedTravels = false,
+
+	-- Which place ranked reserves once RankedTravels is on. By default one of THIS place: same build,
+	-- same lobby geometry to return into, no second place to keep in sync. Independent of MatchPlaceId
+	-- above, so casual can stay in-lobby while ranked travels. 0 = this place; an id sends it elsewhere.
+	-- Studio cannot reserve anything either way, so a Studio ranked match always runs in-lobby.
+	RankedPlaceId = 0,
 
 	-- Where a match server sends players when it is done. 0 = back to MatchPlaceId's own place,
 	-- which is right for the recommended same-place setup. Set it only when the match place is a
@@ -232,11 +265,56 @@ function MatchmakingConfig.IsMatchPlace(): boolean
 	return MatchmakingConfig.TutorialPlaceId ~= 0 and id == MatchmakingConfig.TutorialPlaceId
 end
 
+-- Can a RESERVED instance of this place host a match? Wider than IsMatchPlace, and deliberately kept
+-- apart from it: ranked reserves a server of this place while MatchPlaceId is still 0, so the reserved
+-- instance must run the round loop -- but the PUBLIC servers of the same place are still the lobby.
+-- IsMatchPlace answers "this whole place is match servers", which is what AfkService and the in-lobby
+-- match HUD read; answering it yes here would take the AFK handling off the hub.
+function MatchmakingConfig.HostsReservedMatches(): boolean
+	return MatchmakingConfig.IsMatchPlace()
+		or MatchmakingConfig.MatchTargetPlaceId() == game.PlaceId
+		or MatchmakingConfig.RankedTargetPlaceId() == game.PlaceId
+end
+
+-- IS THIS SERVER HOSTING ONE MATCH? The question almost everything actually means when it reaches
+-- for IsMatchPlace, and the two are NOT the same once MatchPlaceId is this place's own id — which is
+-- the recommended setting, and which makes IsMatchPlace true on the public lobby servers too. A
+-- reserved instance is the one with a PrivateServerId and no owner; everything else is the hub.
+--
+-- Shared rather than server-only because the client has to ask it as well: both PrivateServerId and
+-- PrivateServerOwnerId replicate.
+function MatchmakingConfig.IsMatchServer(): boolean
+	if not MatchmakingConfig.HostsReservedMatches() then
+		return false
+	end
+	if game:GetService("RunService"):IsStudio() then
+		-- Studio can never be reserved, so it is the hub — unless it is pretending, which is the only
+		-- way to walk through what a party arrives into on a match server (/matchserver, mirroring
+		-- Kart_ForceMatchServer's tutorial twin). Workspace because the CLIENT has to read the same
+		-- answer and `PrivateServerId` is empty there.
+		return workspace:GetAttribute("Kart_ForceMatchServer") == true
+	end
+	return game.PrivateServerId ~= "" and game.PrivateServerOwnerId == 0
+end
+
 -- TUTORIAL ONLY. True on the dedicated tutorial place. Ordinary matchmaking must refuse to run here:
 -- the whole point of a separate place is that a first race is never sharing a server with people who
 -- already know how to play.
 function MatchmakingConfig.IsTutorialPlace(): boolean
 	return MatchmakingConfig.TutorialPlaceId ~= 0 and game.PlaceId == MatchmakingConfig.TutorialPlaceId
+end
+
+-- Where an ordinary match's reserved server is taken from. 0 = nowhere: run it on an arena in this
+-- server. Mirrors RankedTargetPlaceId, and every caller must go through one of the two rather than
+-- reading MatchPlaceId: the id alone says WHICH place, never WHETHER.
+function MatchmakingConfig.MatchTargetPlaceId(): number
+	if not MatchmakingConfig.MatchesTravel then
+		return 0
+	end
+	if MatchmakingConfig.MatchPlaceId ~= 0 then
+		return MatchmakingConfig.MatchPlaceId
+	end
+	return game.PlaceId
 end
 
 -- Where a tutorial's reserved server is taken from. Falls back to the ordinary match place (and then
@@ -245,7 +323,7 @@ function MatchmakingConfig.TutorialTargetPlaceId(): number
 	if MatchmakingConfig.TutorialPlaceId ~= 0 then
 		return MatchmakingConfig.TutorialPlaceId
 	end
-	return MatchmakingConfig.MatchPlaceId
+	return MatchmakingConfig.MatchTargetPlaceId()
 end
 
 -- Name set for one part of TutorialSkip, for the boot scripts and UI.init to test against.
@@ -278,6 +356,17 @@ function MatchmakingConfig.PadBotMatchRunsHere(modeId: string?): boolean
 		end
 	end
 	return false
+end
+
+-- Where a ranked match's reserved server is taken from. 0 = nowhere: run it in this server.
+function MatchmakingConfig.RankedTargetPlaceId(): number
+	if not MatchmakingConfig.RankedTravels then
+		return 0 -- 0 is what every caller already reads as "run it here"
+	end
+	if MatchmakingConfig.RankedPlaceId ~= 0 then
+		return MatchmakingConfig.RankedPlaceId
+	end
+	return game.PlaceId
 end
 
 -- The place a finished match server returns players to.

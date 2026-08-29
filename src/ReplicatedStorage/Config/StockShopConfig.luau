@@ -58,21 +58,29 @@ StockShopConfig.Pool = {
 	Only = nil :: { string }?,
 
 	-- Ids that take the front slots of EVERY shelf; the remaining slots are rolled as usual. The
-	-- tutorial sends a new player to buy MiniMode, so it can never be a cycle away.
-	Pinned = { "MiniMode" } :: { string },
+	-- tutorial sends a new player to buy MiniMode, so it can never be a cycle away; Magnetizer is
+	-- held the same way rather than weighted, because "often" still leaves cycles without it.
+	Pinned = { "MiniMode", "Magnetizer" } :: { string },
 }
 
--- Relative weights, not percentages: Rare at 15 against Mythic at 1 means a Rare is fifteen times
+-- Relative weights, not percentages: Rare at 15 against Mythic at 0.5 means a Rare is thirty times
 -- likelier to take a slot.
 StockShopConfig.Weights = {
 	Common = 20,
 	Rare = 15,
-	Epic = 8,
-	Legendary = 3,
-	Mythic = 1,
+	Epic = 4,
+	Legendary = 1.5,
+	Mythic = 0.5,
 } :: { [string]: number }
 
-StockShopConfig.WeightOverrides = {} :: { [string]: number }
+-- Per id, replacing its tier weight. SlimeThrow is deliberately far above its own tier; the three
+-- top-end casts sit below theirs, so the shelf's ceiling stays a rare sight.
+StockShopConfig.WeightOverrides = {
+	SlimeThrow = 45,
+	Rocket = 0.6,
+	UFO = 0.5,
+	BlackHole = 0.25,
+} :: { [string]: number }
 
 -- ═════════════════════════════════════════════════════════════════════════════
 -- Logic below. Editing above is enough for everyday changes.

@@ -26,6 +26,7 @@ local GunnerConfig = require(ReplicatedStorage.Config.GunnerConfig)
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local CameraKit = Import("CameraKit")
 local InputMode = Import("InputMode")
+local Conns = Import("Conns")
 
 local GunnerAim = {}
 
@@ -393,7 +394,21 @@ local function refreshPosing()
 	end
 end
 
+local watched: { [Player]: true } = {}
+
+local function forgetRider(p: Player)
+	watched[p] = nil
+	remoteAim[p.UserId] = nil
+	aimIn[p.UserId] = nil
+	riders[p] = nil
+	refreshPosing()
+end
+
 local function watchRider(p: Player)
+	if watched[p] then
+		return
+	end
+	watched[p] = true
 	local function read()
 		local id = p:GetAttribute(GunnerConfig.RiderAttr)
 		riders[p] = if typeof(id) == "number" then id else nil
@@ -405,7 +420,7 @@ local function watchRider(p: Player)
 		end
 		refreshPosing()
 	end
-	p:GetAttributeChangedSignal(GunnerConfig.RiderAttr):Connect(read)
+	Conns.player(p, p:GetAttributeChangedSignal(GunnerConfig.RiderAttr):Connect(read))
 	read()
 end
 
@@ -421,12 +436,7 @@ function GunnerAim.startPosing()
 		watchRider(p)
 	end
 	Players.PlayerAdded:Connect(watchRider)
-	Players.PlayerRemoving:Connect(function(p)
-		remoteAim[p.UserId] = nil
-		aimIn[p.UserId] = nil
-		riders[p] = nil
-		refreshPosing()
-	end)
+	Players.PlayerRemoving:Connect(forgetRider)
 end
 
 return GunnerAim

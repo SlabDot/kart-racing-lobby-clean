@@ -570,6 +570,10 @@ local function initializeModule(loadedModule, module: ModuleScript)
 		end
 	end
 	local thread: thread = task.spawn(function()
+		-- NOT reset afterwards, unlike the require above: a new thread inherits the category of the one
+		-- that made it, so leaving it set is what bills this module's connections, loops and closures to
+		-- its own name for the rest of the session. docs/instance-census.md reads the result.
+		debug.setmemorycategory(`Module::{module.Name}`)
 		local success, err = xpcall(function()
 			loadedModule:Init()
 		end, function(err)
@@ -681,6 +685,7 @@ local function startModule(loadedModule, module: ModuleScript)
 		end
 	end
 	local thread: thread = task.spawn(function()
+		debug.setmemorycategory(`Module::{module.Name}`)
 		local success, err = xpcall(function()
 			loadedModule:Start()
 		end, function(err)

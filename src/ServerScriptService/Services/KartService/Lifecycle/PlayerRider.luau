@@ -6,9 +6,8 @@
 	published ONCE into ReplicatedStorage.BotRigs and the kart carries only the Rider* contract, so a
 	foreign match costs a name rather than a rig.
 
-	Behind `Kart_LocalRiders` (workspace attribute), OFF by default: with it off nothing here runs and
-	DriverMount welds the real character in as before. Turning it on stops the weld; unloading the
-	character itself is a separate step and is NOT done here.
+	Behind `Kart_LocalRiders` (workspace attribute), ON unless set false: with it off nothing here runs
+	and DriverMount welds the real character in as before.
 
 	Pure helper: no Init/Start. ]]
 
@@ -39,7 +38,7 @@ local stowed: { [Player]: true } = {}
 local warming: { [number]: boolean } = {}
 
 function PlayerRider.enabled(): boolean
-	return workspace:GetAttribute(ENABLED_ATTR) == true
+	return workspace:GetAttribute(ENABLED_ATTR) ~= false
 end
 
 -- The Wingman route, same as BotIdentity.buildRig: CreateHumanoidModelFromDescription is the only
@@ -88,6 +87,14 @@ function PlayerRider.warm(player: Player)
 		-- PlayerRider.seat falls through to the real character, which is the pre-flag behaviour.
 		warming[userId] = nil
 	end)
+end
+
+--- Will this player's rider be DRAWN when their kart spawns? Asked before the kart exists, by callers
+--- deciding whether the real body is still needed (Match claims its members a whole vote + selection
+--- before the grid). Answering wrong in the optimistic direction strands a racer with no body AND no
+--- seat weld, so this is the published avatar, not just the flag.
+function PlayerRider.canDraw(player: Player): boolean
+	return PlayerRider.enabled() and player.UserId > 0 and DummyRider.isPublished(player.UserId)
 end
 
 -- Stamp the kart so every client seats this player itself. False = not ours to draw (flag off, or the

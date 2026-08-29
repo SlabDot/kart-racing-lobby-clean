@@ -199,8 +199,13 @@ function RewardNotice.gifted(by: string, rewards: { Reward }, opts: Opts?)
 	end
 	local o = opts or {}
 	local name = nameOf(hero)
-	Notice.ok(NoticeConfig.fill(NoticeConfig.Reward.Gift,
-		{ by = by, count = hero.qty or 1, name = name }), {
+	-- Only a stackable ITEM carries a count. A kart or an ability is one thing you either own or do
+	-- not, and "x1 ATV" counts something that has no count. Volts already read as a number in the name.
+	local counted = hero.kind == "Items"
+	local line = if counted
+		then NoticeConfig.fill(NoticeConfig.Reward.Gift, { by = by, count = hero.qty or 1, name = name })
+		else NoticeConfig.fill(NoticeConfig.Reward.GiftOne, { by = by, name = name })
+	Notice.ok(line, {
 		icon = iconFor(hero),
 		duration = o.duration,
 		highlight = name,

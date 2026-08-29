@@ -8,6 +8,16 @@
 	overwritten by the server's real Transparency — plus toggling other-layer nametags. The local
 	player's OWN kart is left alone (KartController manages its view). Collision/abilities/VFX scoping live elsewhere; this is purely "what you
 	see". See MatchLayer.
+
+	DEMOTED, and worth knowing before you debug through it: scoping is now done upstream by not
+	sending and not building. A player kart is parked out of every streaming region and its driver's
+	body is destroyed (PlayerRider), a bot kart's skeleton was already parked, bodywork is never
+	grafted for a layer we don't perceive (KartVisualGraft) and neither is a rider rig
+	(BotRiderController). What is left here is the victory-shot dimmer (`ShowcaseHidden`, which is
+	same-layer and has no upstream equivalent), the fallback path when a rider cannot be drawn (the
+	avatar never published — that player still wears a real replicated body), and a failsafe for
+	anything foreign that reaches us anyway. `Kart_StreamDebug`'s FOREIGN count is the test: at 0, every
+	layer branch below is dead weight held for the fallback.
 ]]
 
 local CollectionService = game:GetService("CollectionService")
@@ -17,6 +27,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local MatchLayer = require(ReplicatedStorage.Scripts.MatchLayer)
 local MatchScene = require(ReplicatedStorage.Scripts.MatchScene)
 local PlayerState = require(script:FindFirstAncestor("Controllers").Shared.PlayerState)
+local Conns = require(script:FindFirstAncestor("Controllers").Shared.Conns)
 
 local LayerVisibilityController = {}
 
@@ -50,20 +61,24 @@ local nameStash: { [Instance]: Enum.HumanoidDisplayDistanceType } = (setmetatabl
 -- a nameplate / a highlight outline. `Enabled`-driven ones (toggle Enabled); Decal/Texture carry
 -- their own Transparency (handled separately), and the Humanoid nameplate is not an instance at all
 -- (see the Humanoid branch in setHidden).
-local function isEnabledEffect(d: Instance): boolean
-	return d:IsA("ParticleEmitter") or d:IsA("Trail") or d:IsA("Beam")
-		or d:IsA("Smoke") or d:IsA("Fire") or d:IsA("Sparkles") or d:IsA("Light")
-		or d:IsA("BillboardGui") or d:IsA("SurfaceGui") or d:IsA("Highlight")
-end
+-- Keyed by ClassName rather than an IsA ladder: applyOne runs on every descendant of every kart and
+-- body on a transition, and each IsA rung is its own bridge call. None of these have subclasses.
+local ENABLED_EFFECT: { [string]: true } = {
+	ParticleEmitter = true, Trail = true, Beam = true, Smoke = true, Fire = true, Sparkles = true,
+	PointLight = true, SpotLight = true, SurfaceLight = true,
+	BillboardGui = true, SurfaceGui = true, Highlight = true,
+}
 
 -- One instance, one decision. Split out of setHidden so a DescendantAdded can dress the ONE part that
 -- arrived: re-walking the whole model per added descendant made grafting a kart quadratic in its own
 -- part count, and a 12-kart grid grafts at exactly the moment the grid becomes visible.
 local function applyOne(d: Instance, hidden: boolean)
-	local mod = if hidden then 1 else 0
 	if d:IsA("BasePart") then
-		d.LocalTransparencyModifier = mod
-	elseif isEnabledEffect(d) then
+		d.LocalTransparencyModifier = if hidden then 1 else 0
+		return
+	end
+	local class = d.ClassName
+	if ENABLED_EFFECT[class] then
 		local fx = d :: any
 		if hidden then
 			if effectStash[d] == nil then
@@ -74,7 +89,7 @@ local function applyOne(d: Instance, hidden: boolean)
 			fx.Enabled = effectStash[d]
 			effectStash[d] = nil
 		end
-	elseif d:IsA("Decal") then
+	elseif class == "Decal" or class == "Texture" then
 		-- Decal + Texture (Texture is a Decal subclass): own Transparency, untouched by
 		-- LocalTransparencyModifier. Stash + blank so a cross-layer livery doesn't show.
 		local dec = d :: Decal
@@ -87,7 +102,7 @@ local function applyOne(d: Instance, hidden: boolean)
 			dec.Transparency = decalStash[d]
 			decalStash[d] = nil
 		end
-	elseif d:IsA("Sound") then
+	elseif class == "Sound" then
 		local snd = d :: Sound
 		if hidden then
 			if soundStash[d] == nil then
@@ -98,7 +113,7 @@ local function applyOne(d: Instance, hidden: boolean)
 			snd.Volume = soundStash[d]
 			soundStash[d] = nil
 		end
-	elseif d:IsA("Humanoid") then
+	elseif class == "Humanoid" then
 		-- The name over a character is drawn by the engine off DisplayDistanceType, not by any
 		-- instance the branches above can dim -- and it draws THROUGH the map. A lobby body hidden from
 		-- inside a race left its username hanging over the start grid.
@@ -115,11 +130,25 @@ local function applyOne(d: Instance, hidden: boolean)
 	end
 end
 
+-- What each model was last painted, so a transition that doesn't change a kart's answer costs the
+-- attribute reads and nothing else. Every transition re-asks about EVERY kart, body and rig, and the
+-- walk below is a bridge call per descendant. Weak keys, and a collected entry only costs one
+-- redundant walk -- applyOne is idempotent. Parts that arrive later are dressed by DescendantAdded.
+local painted: { [Instance]: boolean } = (setmetatable({}, { __mode = "k" }) :: any)
+
 local function setHidden(model: Instance, hidden: boolean)
+	if painted[model] == hidden then
+		return
+	end
+	painted[model] = hidden
+	-- Inside the early-out, so the profiler shows walks that actually happened rather than the count of
+	-- times we were asked. A transition that repaints nothing should draw nothing here at all.
+	debug.profilebegin("LayerVis setHidden")
 	applyOne(model, hidden)
 	for _, d in model:GetDescendants() do
 		applyOne(d, hidden)
 	end
+	debug.profileend()
 end
 
 -- Racing wins over spectating, the order MatchStreaming resolves in too: our own match is the layer
@@ -156,6 +185,9 @@ end
 -- It stands on the queue pad for the whole vote + arena load before the grid mounts it (and for the
 -- reserve + teleport round-trip on a match server), which reads to everyone else as a launch that
 -- didn't happen.
+--
+-- Match now stows the body at claim instead (Match.pinCharacter), so the branches below only fire for
+-- a player whose rider cannot be drawn: no published avatar, or the flag off.
 --
 -- Same-match members still see each other — that is the driver sitting in the kart once the grid is
 -- up. Our OWN body is exempt: it keeps standing in the lobby while we spectate, and CameraKit owns
@@ -244,17 +276,22 @@ local function trackRider(rig: Instance)
 	if riderConns[rig] then
 		return
 	end
+	-- Via Conns as well as the tag signal: a rig the server removes reaches this client as
+	-- Parent = nil with its tag intact, so GetInstanceRemovedSignal never fires for it.
 	riderConns[rig] = {
-		rig.DescendantAdded:Connect(function(d)
+		Conns.instance(rig, rig.DescendantAdded:Connect(function(d)
 			local hidden = riderHidden(rig)
 			if hidden ~= nil then
 				applyOne(d, hidden)
 			end
-		end),
-		rig:GetAttributeChangedSignal(MatchLayer.KART_ATTR):Connect(function()
+		end)),
+		Conns.instance(rig, rig:GetAttributeChangedSignal(MatchLayer.KART_ATTR):Connect(function()
 			applyRider(rig)
-		end),
+		end)),
 	}
+	Conns.onRelease(rig, function()
+		riderConns[rig] = nil
+	end)
 	applyRider(rig)
 end
 
@@ -321,6 +358,7 @@ local function untrackPlayer(p: Player)
 end
 
 local function applyAll()
+	debug.profilebegin("LayerVis applyAll")
 	for _, kart in MatchScene.eachKart() do
 		applyKart(kart)
 	end
@@ -330,6 +368,7 @@ local function applyAll()
 	for rig in riderConns do
 		applyRider(rig)
 	end
+	debug.profileend()
 end
 
 -- The three subscriptions below all fire on one transition (ViewMatchId, MatchId and the Zone write

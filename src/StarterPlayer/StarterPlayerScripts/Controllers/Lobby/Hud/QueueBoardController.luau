@@ -8,9 +8,9 @@
 	The board authors ONE CARD PER SHAPE -- `Card_1v1`, `Card_2v2`, `Card_2v2v2`, ... -- and a station
 	takes the card matching its own. Anything with no card authored for it is grown out of the fallback
 	instead, so a shape added to the world is never a station with nowhere to show.
-	The authored geometry is the design: nothing here writes a card's Size or the board's Position. Code
-	owns two measurements — the avatar footprint, which the art draws differently per team size, and the
-	share of the row each team box takes once a station has more than the two the card authors. ]]
+	The authored geometry is the design: on a card drawn for the station's own shape nothing here writes
+	a Size at all. The tile and team-box measurements below are for the FALLBACK card only, which is a
+	1v1 grown into a shape nobody drew. ]]
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -21,6 +21,7 @@ local UI = require(Shared:WaitForChild("UI"))
 local UIAnim = require(Shared:WaitForChild("UIAnim"))
 local UiSound = require(Shared:WaitForChild("UiSound"))
 local ShadowText = require(Shared:WaitForChild("ShadowText"))
+local InputMode = require(Shared:WaitForChild("InputMode"))
 local Network = require(ReplicatedStorage.Scripts.Network)
 
 local QueueBoardController = {}
@@ -42,12 +43,26 @@ local GLOW_MULT, GLOW_PERIOD = 1.035, 0.8
 
 -- The authored row, as fractions of the CARD's width: the span the teams share (gaps included), the gap
 -- itself, one VS between a pair, and the height of a team box.
+-- Roblox's own touch jump button sits in the bottom-right corner, which is where the board stacks, so
+-- on a phone the board starts above it. Measured off the live button where the PlayerModule has built
+-- one; the numbers below are that module's own, for the frames before it exists.
+-- Both branches of the PlayerModule's own updateSize: a short screen gets a 70 px button 90 px off the
+-- bottom, anything taller a 120 px one 1.75 button heights up.
+local JUMP_TOP, JUMP_TOP_SMALL = 120 * 1.75, 70 + 20
+local JUMP_SIZE, JUMP_SIZE_SMALL = 120, 70
+local JUMP_SMALL_VIEW = 500
+-- Clearing the button OUTRIGHT put the board a third of the way up a phone. The bottom card comes back
+-- down over the button's top half instead, which is its dead ring rather than the part a thumb lands on.
+local JUMP_SINK = 0.5
+local JUMP_GAP = 12
+
 local ROW_SPAN = 0.92
 local GAP = 0.02
 local VS_W = 0.2387
 local BOX_H = 0.2427
 
 local board: Frame
+local basePosition: UDim2 -- where the art parks the board; the mobile lift is measured off it
 -- "2v2" -> the authored card for that shape. The key is the SHAPE, not the station: two pads run 1v1
 -- and the art is about what the row looks like, not about which corner of the lobby it is in.
 local templates: { [string]: Frame } = {}
@@ -66,6 +81,9 @@ type Entry = {
 	spoken: number?, -- last second announced, so 3-2-1 chirps once per number rather than per snapshot
 	sawIdle: boolean, -- this card has been seen NOT counting; until then its countdown is silent
 	glow: (() -> ())?,
+	-- Cloned from a card the art draws for this exact shape, so its tiles and team boxes are already
+	-- the right size and nothing here may write over them.
+	authored: boolean,
 }
 local cards: { [string]: Entry } = {}
 
@@ -77,7 +95,8 @@ local function tileGrid(teamSize: number): (number, number)
 end
 
 -- One avatar footprint for the whole card, as a fraction of a team box's HEIGHT: tall enough to fill
--- the box, narrow enough that every box and separator still sits inside the row.
+-- the box, narrow enough that every box and separator still sits inside the row. Only ever applied to a
+-- fallback card -- a shape the art draws is left at the size it was drawn.
 -- Height is deliberately the unit. Every box is AutomaticSize.X, so its width is whatever its tiles add
 -- up to — a tile measured against its own box's width is a feedback loop, and it resolved differently
 -- on cards with identical authored numbers.
@@ -86,6 +105,31 @@ local function tileScale(sides: number, teamSize: number): number
 	local vs = VS_W * 2 / sides
 	local box = (ROW_SPAN - (vs + GAP * 2) * (sides - 1)) / sides
 	return math.min(1 / rows, box / (perRow * BOX_H))
+end
+
+local function jumpClearance(): number
+	local view = workspace.CurrentCamera.ViewportSize
+	local gui = player:FindFirstChild("PlayerGui")
+	local touch = gui and gui:FindFirstChild("TouchGui")
+	local frame = touch and touch:FindFirstChild("TouchControlFrame")
+	local button = frame and frame:FindFirstChild("JumpButton")
+	if button and button:IsA("GuiObject") and button.Visible and button.AbsoluteSize.Y > 0 then
+		local top = math.max(0, view.Y - button.AbsolutePosition.Y)
+		return math.max(0, top - button.AbsoluteSize.Y * JUMP_SINK) + JUMP_GAP
+	end
+	if not (InputMode.isTouch() or InputMode.isTouchDevice()) then
+		return 0
+	end
+	local small = view.Y <= JUMP_SMALL_VIEW
+	local top = if small then JUMP_TOP_SMALL else JUMP_TOP
+	local size = if small then JUMP_SIZE_SMALL else JUMP_SIZE
+	return top - size * JUMP_SINK + JUMP_GAP
+end
+
+local function place()
+	if board then
+		board.Position = basePosition - UDim2.fromOffset(0, jumpClearance())
+	end
 end
 
 local function rowOf(card: Frame): Frame?
@@ -141,11 +185,14 @@ local function tilesOf(holder: Frame, n: number): { Frame }
 end
 
 -- The tile is the QueueCard's PlayerHolder: an occupied slot wears the headshot, a free one falls back to
--- the authored Empty dots rather than vanishing.
-local function fillTile(tile: Frame, uid: number?, scale: number)
+-- the authored Empty dots rather than vanishing. `scale` is nil on a card the art drew for this shape:
+-- the designer already sized those tiles, and measuring them again only overrode the drawing.
+local function fillTile(tile: Frame, uid: number?, scale: number?)
 	local occupied = uid ~= nil and uid ~= 0
-	tile.SizeConstraint = Enum.SizeConstraint.RelativeYY
-	tile.Size = UDim2.fromScale(scale, scale)
+	if scale then
+		tile.SizeConstraint = Enum.SizeConstraint.RelativeYY
+		tile.Size = UDim2.fromScale(scale, scale)
+	end
 	tile.Visible = true
 
 	local avatar = tile:FindFirstChild("Avatar")
@@ -201,16 +248,21 @@ local function setSideCount(entry: Entry, n: number, teamSize: number)
 	end
 
 	-- A box's width is only ever its authored MINIMUM (AutomaticSize.X), and that minimum is also what
-	-- makes the tiles inside it wrap. So it is written as exactly one row of them.
+	-- makes the tiles inside it wrap. So it is written as exactly one row of them -- but only on a
+	-- fallback card: where the art drew this shape it already drew the wrap it wanted.
 	local perRow = tileGrid(teamSize)
 	local box = perRow * tileScale(n, teamSize) * BOX_H
 	for i, side in entry.sides do
 		side.LayoutOrder = (i - 1) * 2
-		side.Size = UDim2.fromScale(box, side.Size.Y.Scale)
+		if not entry.authored then
+			side.Size = UDim2.fromScale(box, side.Size.Y.Scale)
+		end
 	end
 	for i, sep in entry.seps do
 		sep.LayoutOrder = (i - 1) * 2 + 1
-		sep.Size = UDim2.fromScale(VS_W * 2 / n, sep.Size.Y.Scale)
+		if not entry.authored then
+			sep.Size = UDim2.fromScale(VS_W * 2 / n, sep.Size.Y.Scale)
+		end
 	end
 end
 
@@ -226,7 +278,8 @@ local function modeKey(teamCount: number, teamSize: number): string
 end
 
 local function makeCard(stationName: string, mode: string): Entry
-	local card = (templates[mode] or cardTemplate):Clone()
+	local authored = templates[mode]
+	local card = (authored or cardTemplate):Clone()
 	card.Name = "Station_" .. stationName
 	card.Visible = true
 	-- Only where the art draws one. The caption is the whole reason a shape gets its own card, and a
@@ -262,7 +315,15 @@ local function makeCard(stationName: string, mode: string): Entry
 	for _ in sides do
 		table.insert(drawn, {})
 	end
-	return { frame = card, sides = sides, seps = seps, drawn = drawn, spoken = nil, sawIdle = false }
+	return {
+		frame = card,
+		sides = sides,
+		seps = seps,
+		drawn = drawn,
+		spoken = nil,
+		sawIdle = false,
+		authored = authored ~= nil,
+	}
 end
 
 local function stopGlow(entry: Entry)
@@ -285,7 +346,7 @@ local function dropCard(entry: Entry)
 	end)
 end
 
-local function paintSide(entry: Entry, index: number, members: { number }, teamSize: number, size: number, silent: boolean)
+local function paintSide(entry: Entry, index: number, members: { number }, teamSize: number, size: number?, silent: boolean)
 	local holder = entry.sides[index]
 	if not holder then
 		return
@@ -311,7 +372,7 @@ local function paint(entry: Entry, info: any, silent: boolean): (boolean, number
 	local card = entry.frame
 	local teamSize = math.max(tonumber(info.teamSize) or 1, 1)
 	local teamCount = math.max(tonumber(info.teamCount) or 1, 1)
-	local size = tileScale(teamCount, teamSize)
+	local size = if entry.authored then nil else tileScale(teamCount, teamSize)
 	local pads = info.pads or {}
 
 	setSideCount(entry, teamCount, teamSize)
@@ -367,6 +428,7 @@ local function onSnapshot(snap: any)
 		return
 	end
 	local mine = myStation(snap)
+	place()
 
 	local wanted: { { name: string, info: any } } = {}
 	for name, info in snap do
@@ -431,6 +493,7 @@ function QueueBoardController:Init()
 		return
 	end
 	board = found :: Frame
+	basePosition = board.Position
 
 	-- One card per authored shape, plus the one everything else is grown out of. 1v1 is the fallback
 	-- by name rather than by position: it is the smallest row, so growing it is only ever adding.
@@ -496,6 +559,10 @@ function QueueBoardController:Start()
 	if not board then
 		return
 	end
+	-- The jump button arrives with the character, well after this runs, and goes away again on a device
+	-- that stops being touched, so the lift is re-measured rather than decided once.
+	InputMode.bind(place)
+	workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"):Connect(place)
 	-- QueueSnapshot is created lazily by LobbyQueueService, which only runs on the hub; on a reserved
 	-- match server it never appears. Bounded AND off the Start thread: the loader runs every Start in
 	-- one chain, so waiting here for a remote that is never coming charged the whole boot 10 seconds on

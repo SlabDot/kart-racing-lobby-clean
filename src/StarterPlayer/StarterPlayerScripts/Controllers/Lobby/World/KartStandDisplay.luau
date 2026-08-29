@@ -22,6 +22,7 @@ local RunService = game:GetService("RunService")
 local Controllers = script:FindFirstAncestor("Controllers")
 local Loop = require(Controllers.Shared.Loop)
 local PlayerState = require(Controllers.Shared.PlayerState)
+local Conns = require(Controllers.Shared.Conns)
 
 local KartStandKarts = require(script.Parent.KartStandKarts)
 local KartStandSigns = require(script.Parent.KartStandSigns)
@@ -45,13 +46,18 @@ local function attach(stand: Instance)
 		return
 	end
 	bound[stand] = true
+	-- Every one of these closes over the stand, which is what defeats `bound`'s weak keys: the room is
+	-- replaced on each re-entry and a live connection roots the old stand for the session.
 	for _, attr in PAINT_ATTRS do
-		stand:GetAttributeChangedSignal(attr):Connect(function()
+		Conns.instance(stand, stand:GetAttributeChangedSignal(attr):Connect(function()
 			repaint(stand)
-		end)
+		end))
 	end
-	stand:GetAttributeChangedSignal("KartId"):Connect(function()
+	Conns.instance(stand, stand:GetAttributeChangedSignal("KartId"):Connect(function()
 		KartStandKarts.rebuild(stand)
+	end))
+	Conns.onRelease(stand, function()
+		bound[stand] = nil
 	end)
 	KartStandKarts.watch(stand)
 	repaint(stand)

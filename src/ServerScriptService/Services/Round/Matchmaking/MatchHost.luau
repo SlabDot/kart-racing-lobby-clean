@@ -25,8 +25,11 @@
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local TeleportService = game:GetService("TeleportService")
+local RunService = game:GetService("RunService")
 
 local MatchmakingConfig = require(ReplicatedStorage.Config.MatchmakingConfig)
+local MatchModes = require(ReplicatedStorage.Config.MatchModes)
+local BotFill = require(script.Parent.BotFill)
 local TutorialConfig = require(ReplicatedStorage.Config.TutorialConfig)
 local Log = require(ReplicatedStorage.Scripts.Log)
 local Import = require(script:FindFirstAncestor("Services").Import)
@@ -109,6 +112,12 @@ function MatchHost.sendHome(players: { Player }, data: { [string]: any }?)
 			-- and without it the last thing a first race does is drop the player onto an emptying match
 			-- server for a few seconds before the screen changes under them.
 			Import("MatchLaunch").markPending(alive, true)
+			if RunService:IsStudio() then
+				-- Studio cannot teleport anywhere. Under Kart_ForceMatchServer this path IS reached, and
+				-- three failed attempts per player would bury the thing being tested in warnings.
+				Log.printf("[MatchHost] (Studio) would send %d player(s) home to place %d", #alive, homePlaceId())
+				return
+			end
 			local ok, err = pcall(function()
 				TeleportService:TeleportAsync(homePlaceId(), alive, opts)
 			end)
@@ -153,7 +162,11 @@ local function runHostedMatch()
 	-- ballot that then called itself off. The far side had the whole plan the entire time; this just
 	-- never looked at it again.
 	local plan = MatchService:GetTeleportPlan()
-	local deadline = os.clock() + MatchmakingConfig.ArrivalTimeout
+	-- STUDIO PRETENCE (Kart_ForceMatchServer / `/matchserver`). MatchHost only starts in Studio when
+	-- that flag is set, so this IS the flag: nobody was teleported here, no plan is coming, and there is
+	-- nothing to hold the grid for.
+	local pretend = RunService:IsStudio()
+	local deadline = os.clock() + (if pretend then 0 else MatchmakingConfig.ArrivalTimeout)
 	local party, complete = arrivals(plan.roster)
 	while not complete and os.clock() < deadline do
 		task.wait(POLL)
@@ -166,7 +179,7 @@ local function runHostedMatch()
 		warn("[MatchHost] no player from the expected roster arrived — this server has nothing to run")
 		return
 	end
-	if not complete then
+	if not complete and not pretend then
 		warn(string.format("[MatchHost] starting with %d of %d expected — the rest never arrived",
 			#party, plan.roster and #plan.roster or #party))
 	end
@@ -181,6 +194,37 @@ local function runHostedMatch()
 	-- fall back on and must keep racing exactly the shape that was queued, short-handed or not.
 	local bots, botTeamIds = plan.bots, plan.botTeamIds
 	local mapName, mapBallot = plan.mapName, plan.mapBallot
+	local teams, modeId, teamSize = plan.teams, plan.modeId, plan.teamSize
+
+	-- The plan the lobby WOULD have sent, built here because there is no lobby: without it this asks
+	-- MatchManager for a match with no mode and gets refused, which tests nothing. Everything after this
+	-- point — Begin, the idle window, the trip home — is the real hosted path, which is the point of the
+	-- flag. Mode comes off Workspace.Kart_ForceMatchMode; the empty seats are dressed by the same bot
+	-- fill a short-handed queue uses.
+	if pretend and not modeId then
+		local wanted = workspace:GetAttribute("Kart_ForceMatchMode")
+		local mode = MatchModes.byId(if type(wanted) == "string" then wanted else "2v2")
+		if not mode then
+			warn(string.format("[MatchHost] Kart_ForceMatchMode %q is not a mode — nothing to host", tostring(wanted)))
+			return
+		end
+		modeId = mode.id
+		teams = { {} }
+		for _, p in party do
+			table.insert(teams[1], p.UserId)
+		end
+		local shape = BotFill.shape({ #party }, mode.teamCount, mode.teamSize)
+		teamSize = if shape then shape.teamSize else mode.teamSize
+		botTeamIds = if shape
+			then BotFill.teamIds(shape, function(i)
+				return if teams[i] then #teams[i] else 0
+			end)
+			else {}
+		bots = #(botTeamIds :: { string })
+		Log.printf("[MatchHost] (Studio) pretending to be a match server: hosting %s with %d human(s)"
+			.. " + %d bot(s). Set Workspace.Kart_ForceMatchMode to change the mode.",
+			modeId, #party, bots)
+	end
 	if plan.tutorial then
 		if (bots or 0) == 0 and #TutorialConfig.BotTeamIds > 0 then
 			bots, botTeamIds = #TutorialConfig.BotTeamIds, TutorialConfig.BotTeamIds
@@ -192,7 +236,7 @@ local function runHostedMatch()
 			warn("[MatchHost] tutorial arrived with no map — pinning TutorialConfig.MapName so a first"
 				.. " race doesn't open on a vote screen")
 		end
-	elseif (bots or 0) == 0 and #party < 2 then
+	elseif (bots or 0) == 0 and #party < 2 and not pretend then
 		-- Nothing to rebuild from, so all this can do is name it: a solo grid with no fill races nobody
 		-- and is called off a moment later, which reads as the match being broken rather than as the
 		-- party having arrived with an empty plan.
@@ -200,14 +244,14 @@ local function runHostedMatch()
 	end
 
 	Log.printf("[MatchHost] hosting: mode=%s party=%d teams=%d bots=%s map=%s ballot=%d tutorial=%s",
-		tostring(plan.modeId), #party, #(plan.teams or {}), tostring(bots), tostring(mapName),
+		tostring(modeId), #party, #(teams or {}), tostring(bots), tostring(mapName),
 		#(mapBallot or {}), tostring(plan.tutorial))
 
 	local id = MatchManager:Begin({
 		players = party,
-		teams = plan.teams,
-		modeId = plan.modeId,
-		teamSize = plan.teamSize,
+		teams = teams,
+		modeId = modeId,
+		teamSize = teamSize,
 		bots = bots,
 		botTeamIds = botTeamIds,
 		-- Carried through, or the pinned map is dropped on arrival and the hosted match builds its own
@@ -284,6 +328,17 @@ function MatchHost:Start()
 	end)
 	Players.PlayerRemoving:Connect(function(player)
 		returning[player.UserId] = nil
+	end)
+
+	-- TELEPORTASYNC RETURNING CLEANLY IS NOT AN ARRIVAL. A trip that fails after the call comes back
+	-- here, asynchronously, instead of as an error — and `returning` is already stamped by then, so the
+	-- idle sweep skips that player for ever and they are left on a finished match server with nothing
+	-- to do and nothing that will ever move them. Un-stamping is what lets the next sweep try again.
+	TeleportService.TeleportInitFailed:Connect(function(player: Player, result, message)
+		returning[player.UserId] = nil
+		Import("MatchLaunch").markPending({ player }, false)
+		warn(string.format("[MatchHost] return teleport failed for %s (%s): %s — the idle sweep retries",
+			player.Name, tostring(result), tostring(message)))
 	end)
 
 	task.spawn(function()

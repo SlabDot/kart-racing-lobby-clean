@@ -53,6 +53,7 @@ local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local ServerScriptService = game:GetService("ServerScriptService")
 local Debris = game:GetService("Debris")
+local HttpService = game:GetService("HttpService")
 local RunService = game:GetService("RunService")
 local TweenService = game:GetService("TweenService")
 
@@ -61,6 +62,9 @@ local Import = require(script:FindFirstAncestor("Services").Import)
 local AbilityService = Import("AbilityService")
 local AbilityConfigs = require(ReplicatedStorage.Scripts.Abilities)
 local KartConfigs = require(ReplicatedStorage.Scripts.Kart.Config.KartConfigs)
+local StockShopConfig = require(ReplicatedStorage.Config.StockShopConfig)
+local KartStockConfig = require(ReplicatedStorage.Config.KartStockConfig)
+local Msg = require(ReplicatedStorage.Config.AdminMessages)
 local Effects = require(ReplicatedStorage.Scripts.Abilities.Util.Effects)
 local Karts = require(ReplicatedStorage.Scripts.Abilities.Util.Karts)
 local KartEffects = require(ReplicatedStorage.Scripts.Abilities.Util.KartEffects)
@@ -437,17 +441,27 @@ end
 
 -- ── dispatch ──────────────────────────────────────────────────────────────
 
+-- Every action the panel can fire resolves its targets here, which is what makes this the one place
+-- ranked immunity has to hold: a player inside a ranked race is dropped from the list before any
+-- action sees it, whether the admin pointed at them or at "all" (Round/Ranked/RankGuard).
 local function resolveTargets(target: any): { number }
+	local ids: { number } = {}
 	if target == "all" then
-		local ids: { number } = {}
 		for _, p in Players:GetPlayers() do
 			table.insert(ids, p.UserId)
 		end
-		return ids
 	elseif type(target) == "number" then
-		return { target }
+		table.insert(ids, target)
+	else
+		return ids
 	end
-	return {}
+	local RankGuard = Import("RankGuard")
+	local allowed, spared = RankGuard.splitIds(ids)
+	local line = RankGuard.line(spared)
+	if line then
+		warn(string.format("[AdminActions] %s", line))
+	end
+	return allowed
 end
 
 -- The tail of dispatch handles these by looping the resolved targets; anything else reaching
@@ -631,6 +645,13 @@ function AdminActions.roundOp(player: Player, op: string, winnerId: number?): (s
 	-- is standing in — it never touches a running one.
 	if op == "ffa" then
 		return AdminActions.ffaOp(nil, nil)
+	end
+
+	-- RANKED IS IMMUNE. Caught here rather than at the command, because this is where the match is
+	-- actually chosen: with one race running, an admin standing in the LOBBY still resolves onto it,
+	-- and a skipped phase or a handed-out win is a settled ladder result nobody earned.
+	if Import("RankGuard").matchRanked(match) then
+		return string.format("%s is a RANKED match — admin commands don't touch the ladder", match.id), false
 	end
 
 	if op == "endmatch" then
@@ -865,19 +886,20 @@ local livePoll: Poll? = nil
 local function forceOp(admin: Player, payload: any): (string, boolean?)
 	if payload.mode == "stop" then
 		local was = AdminForceLoadout.stop(payload.here == true)
-		return if was then "🛑 everyone back on their own kart" else "nothing was being forced", true
+		return if was then Msg.Force.Stopped else Msg.Force.NotRunning, true
 	end
 	local kart = if type(payload.kartId) == "string" and #payload.kartId > 0 then payload.kartId else nil
 	local ability = if type(payload.abilityId) == "string" and #payload.abilityId > 0 then payload.abilityId else nil
 	local rec, why = AdminForceLoadout.start(kart, ability, tonumber(payload.minutes), admin.DisplayName,
 		payload.here == true)
 	if not rec then
-		return why or "could not arm it", false
+		return why or Msg.Force.Failed, false
 	end
-	local what = AdminForceLoadout.describe(rec)
-	return string.format("🏁 everyone on %s for %dm%s", what,
-		math.max(1, math.floor((rec.endsAt - os.time()) / 60 + 0.5)),
-		if payload.here == true then " (this server)" else " on EVERY server"), true
+	return Msg.fill(Msg.Force.Armed, {
+		what = AdminForceLoadout.describe(rec),
+		minutes = math.max(1, math.floor((rec.endsAt - os.time()) / 60 + 0.5)),
+		reach = if payload.here == true then Msg.Reach.Here else Msg.Reach.Everywhere,
+	}), true
 end
 
 -- The Chaos page's Disco cards. Server-wide by nature (DiscoPartyService fans it out itself), so the
@@ -902,60 +924,144 @@ local STOCK_BY_ATTR = "StockPinBy"
 -- thing itself: an id to look a rarity up by, and which shelf it went on.
 local STOCK_ID_ATTR = "StockPinId"
 local STOCK_KIND_ATTR = "StockPinKind"
+-- Every live pin as JSON, for the corner badges: an attribute holds one value, and the badge needs one
+-- entry per pin with its own deadline.
+local STOCK_LIST_ATTR = "StockPinList"
 
--- The admin pin's own clock. The SERVICES hold no deadline: a pin is a lever, and whoever pulled it
--- owns when it lets go -- exactly as AdminForceLoadout owns its event's clock rather than the modules
--- it drives. `gen` is what makes re-arming safe: an expiry from a replaced pin must not clear the new
--- one, and comparing a generation is cheaper than cancelling a thread that may already be dead.
-local stockGen = 0
+-- SEVERAL at once, one entry per pinned thing. Both shelf services already take a keyed pin, so the
+-- only thing that was single here was this table: a second `/stock` used to replace the first.
+type Pin = { kind: "kart" | "ability", id: string, name: string, endsAt: number }
+local pins: { [string]: Pin } = {}
+
+-- The service key is per ITEM, never the bare "admin": two pins sharing one key is the second silently
+-- evicting the first, which is the bug the keyed API exists to prevent.
+local function pinKey(kind: string, id: string): string
+	return `{PIN_KEY}:{kind}:{id}`
+end
+
+local function stockService(kind: string)
+	return if kind == "kart" then Import("KartStockService") else Import("StockShopService")
+end
+
+-- A shelf can only show `Slots` cards, and pinned ids take them first: past that the pin is real but
+-- invisible, which reads as the command failing. Refused with the number instead.
+local function stockSlots(kind: string): number
+	return if kind == "kart" then KartStockConfig.Slots else StockShopConfig.Slots
+end
+
+local function pinCount(kind: string): number
+	local n = 0
+	for _, pin in pins do
+		if pin.kind == kind then
+			n += 1
+		end
+	end
+	return n
+end
+
+-- The panel's timed row reads one name and one deadline, so the name is every pin joined and the
+-- deadline is the SOONEST -- "what lets go next", which is what a countdown means. The id/kind/by
+-- attributes are the ANNOUNCEMENT's, written only when something is added (see publishNew).
+local function publishShelf()
+	local names: { string } = {}
+	local soonest: number? = nil
+	for _, pin in pins do
+		table.insert(names, pin.name)
+		if not soonest or pin.endsAt < soonest then
+			soonest = pin.endsAt
+		end
+	end
+	table.sort(names)
+	workspace:SetAttribute(STOCK_ATTR, if #names > 0 then table.concat(names, ", ") else nil)
+	workspace:SetAttribute(STOCK_ENDS_ATTR, soonest)
+
+	local list: { { k: string, i: string, e: number } } = {}
+	for _, pin in pins do
+		table.insert(list, { k = pin.kind, i = pin.id, e = pin.endsAt })
+	end
+	-- Soonest first, so the badges that are about to go are the ones on screen.
+	table.sort(list, function(a, b)
+		return a.e < b.e
+	end)
+	workspace:SetAttribute(STOCK_LIST_ATTR, if #list > 0 then HttpService:JSONEncode(list) else nil)
+	if #names == 0 then
+		workspace:SetAttribute(STOCK_BY_ATTR, nil)
+		workspace:SetAttribute(STOCK_ID_ATTR, nil)
+		workspace:SetAttribute(STOCK_KIND_ATTR, nil)
+	end
+end
+
+local function dropPin(key: string)
+	local pin = pins[key]
+	if not pin then
+		return
+	end
+	pins[key] = nil
+	stockService(pin.kind).setPin(key, nil)
+	publishShelf()
+end
 
 local function clearStock()
-	stockGen += 1
-	Import("KartStockService").setPin(PIN_KEY, nil)
-	Import("StockShopService").setPin(PIN_KEY, nil)
-	workspace:SetAttribute(STOCK_ATTR, nil)
-	workspace:SetAttribute(STOCK_ENDS_ATTR, nil)
-	workspace:SetAttribute(STOCK_BY_ATTR, nil)
-	workspace:SetAttribute(STOCK_ID_ATTR, nil)
-	workspace:SetAttribute(STOCK_KIND_ATTR, nil)
+	for key in table.clone(pins) do
+		dropPin(key)
+	end
 end
 
 local function holdStock(kind: "kart" | "ability", id: string, name: string, minutes: number, by: string?)
-	clearStock() -- one pin at a time; a second replaces the first rather than stacking on the shelf
-	local gen = stockGen
-	local endsAt = os.time() + math.floor(minutes * 60)
-
-	if kind == "kart" then
-		Import("KartStockService").setPin(PIN_KEY, id)
-	else
-		Import("StockShopService").setPin(PIN_KEY, id)
-	end
-	workspace:SetAttribute(STOCK_ATTR, name)
-	workspace:SetAttribute(STOCK_ENDS_ATTR, endsAt)
+	local key = pinKey(kind, id)
+	local pin: Pin = { kind = kind, id = id, name = name, endsAt = os.time() + math.floor(minutes * 60) }
+	pins[key] = pin
+	stockService(kind).setPin(key, id)
+	publishShelf()
 	workspace:SetAttribute(STOCK_BY_ATTR, by)
 	-- LAST, and that is the whole handshake: the client announces off THIS one, so the name, the giver
-	-- and the deadline are all readable by the time it fires.
+	-- and the deadline are all readable by the time it fires. Never rewritten when a pin EXPIRES --
+	-- re-publishing a surviving pin's id there would announce it a second time.
 	workspace:SetAttribute(STOCK_KIND_ATTR, kind)
 	workspace:SetAttribute(STOCK_ID_ATTR, id)
 
-	task.delay(math.max(1, endsAt - os.time()), function()
-		if stockGen == gen then
-			clearStock()
+	task.delay(math.max(1, pin.endsAt - os.time()), function()
+		-- Identity, not a generation counter: each pin owns its own expiry, so re-arming one cannot
+		-- cancel another's.
+		if pins[key] == pin then
+			dropPin(key)
 		end
 	end)
 end
 
+-- BOTH sides go through this, not just the typed word. Stripping only the input compared "supercar"
+-- against "super car" and missed every display name of more than one word -- which is most karts.
+local function nameKey(text: string): string
+	return string.lower((string.gsub(text, "%s", "")))
+end
+
+-- Re-arming something already pinned costs no slot: it is the same card with a new deadline.
+local function roomFor(kind: string, id: string): (boolean, string)
+	if pins[pinKey(kind, id)] then
+		return true, ""
+	end
+	local slots = stockSlots(kind)
+	if pinCount(kind) >= slots then
+		return false, Msg.fill(Msg.Stock.ShelfFull, { kind = kind, slots = slots })
+	end
+	return true, ""
+end
+
 local function stockOp(admin: Player, payload: any): (string, boolean?)
+	-- Same rule as `gift`: on a relay `admin` is Players:GetPlayers()[1] on THIS server, not the person
+	-- who clicked, so the announcement named a bystander on every server but the one it was sent from.
+	-- The admin's name rides in the payload; use it wherever it is there.
+	local by = if type(payload.by) == "string" then payload.by else admin.DisplayName
 	if payload.op == "stop" or payload.clear == true then
 		local was = workspace:GetAttribute(STOCK_ATTR)
 		clearStock()
-		return if was then "shop back to the usual rotation" else "nothing was pinned; told anyway", true
+		return if was then Msg.Stock.Cleared else Msg.Stock.NothingPinned, true
 	end
 
 	local word = if type(payload.id) == "string" then payload.id else ""
-	local needle = string.lower((string.gsub(word, "%s", "")))
+	local needle = nameKey(word)
 	if #needle == 0 then
-		return "pick a kart or ability first", false
+		return Msg.Stock.NeedsItem, false
 	end
 	local minutes = math.clamp(math.floor(tonumber(payload.minutes) or STOCK_DEFAULT_MINUTES),
 		1, STOCK_MAX_MINUTES)
@@ -963,23 +1069,31 @@ local function stockOp(admin: Player, payload: any): (string, boolean?)
 	for _, id in KartConfigs.allKartIds() do
 		local cfg = KartConfigs.descriptorOf(id)
 		local name = (cfg and cfg.Name) or id
-		if string.lower(id) == needle or string.lower(name) == needle then
-			holdStock("kart", id, name, minutes, admin.DisplayName)
-			return string.format("%s is in the shop for %dm", name, minutes), true
+		if nameKey(id) == needle or nameKey(name) == needle then
+			local room, full = roomFor("kart", id)
+			if not room then
+				return full, false
+			end
+			holdStock("kart", id, name, minutes, by)
+			return "", true
 		end
 	end
 	for _, id in AbilityConfigs.allIds() do
 		local cfg = AbilityConfigs.get(id)
 		local name = (cfg and cfg.Name) or id
-		if string.lower(id) == needle or string.lower(name) == needle then
+		if nameKey(id) == needle or nameKey(name) == needle then
 			if AbilityConfigs.isDisabled(id) then
-				return string.format("%s is disabled; it cannot be sold", name), false
+				return Msg.fill(Msg.Stock.Disabled, { name = name }), false
 			end
-			holdStock("ability", id, name, minutes, admin.DisplayName)
-			return string.format("%s is in the shop for %dm", name, minutes), true
+			local room, full = roomFor("ability", id)
+			if not room then
+				return full, false
+			end
+			holdStock("ability", id, name, minutes, by)
+			return "", true
 		end
 	end
-	return string.format("no kart or ability called %q", word), false
+	return Msg.fill(Msg.Stock.Unknown, { word = word }), false
 end
 
 local function discoOp(admin: Player, payload: any): (string, boolean?)
@@ -988,16 +1102,17 @@ local function discoOp(admin: Player, payload: any): (string, boolean?)
 
 	if payload.op == "stop" then
 		local was = Disco.stop(here)
-		return if was then "🪩 disco party over" else "no party was running", true
+		return if was then Msg.Disco.Stopped else Msg.Disco.NotRunning, true
 	end
 
 	local rec, why = Disco.start(tonumber(payload.minutes), admin.DisplayName, here)
 	if not rec then
-		return why or "could not start it", false
+		return why or Msg.Disco.Failed, false
 	end
-	local minutes = math.max(1, math.floor((rec.endsAt - os.time()) / 60 + 0.5))
-	return string.format("🪩 DISCO PARTY for %dm%s", minutes,
-		if here then " (this server)" else " on EVERY server"), true
+	return Msg.fill(Msg.Disco.Started, {
+		minutes = math.max(1, math.floor((rec.endsAt - os.time()) / 60 + 0.5)),
+		reach = if here then Msg.Reach.Here else Msg.Reach.Everywhere,
+	}), true
 end
 
 -- The back-seat rider, both directions: "mount" puts the target on the ADMIN's kart, "ride" puts the
@@ -1248,6 +1363,11 @@ local RELAYABLE: { [string]: boolean } = {
 	-- does NOT survive a restart -- unlike the disco, there is no record behind it, because this is a
 	-- lever an admin holds rather than an event with a deadline.
 	stock = true,
+	-- Handing something over is the same everywhere, and the relay rewrites `target` to "all" -- so a
+	-- global gift is EVERY player on EVERY server, which is exactly what the reach switch says. `by`
+	-- rides along, so the recipient's toast names the admin who clicked rather than whichever player
+	-- the receiving server happened to hand the dispatcher.
+	gift = true,
 }
 
 local function dispatch(player: Player, payload: any): (string, boolean?)
@@ -1272,14 +1392,12 @@ local function dispatch(player: Player, payload: any): (string, boolean?)
 		sent.target = "all"
 		sent.by = player.DisplayName
 		local reached = Broadcast.publish(PANEL_TOPIC, sent)
-		return if reached
-			then string.format("%s on EVERY server", action)
-			else string.format("%s HERE only — cross-server send failed", action), true
+		return Msg.fill(if reached then Msg.Relay.Sent else Msg.Relay.HereOnly, { action = action }), true
 	end
 
 	if action == "announce" then
 		local text = payload.text
-		if type(text) ~= "string" or #text == 0 then return "empty message", false end
+		if type(text) ~= "string" or #text == 0 then return Msg.Announce.Empty, false end
 		text = string.sub(text, 1, ANNOUNCE_MAX_CHARS)
 		-- How long the row holds, in SECONDS, chosen by whoever sent it. Clamped rather than trusted:
 		-- this reaches every client on every server, and a typed 99999 is a banner nobody can dismiss.
@@ -1294,7 +1412,7 @@ local function dispatch(player: Player, payload: any): (string, boolean?)
 			userId = player.UserId,
 			seconds = seconds,
 		})
-		return if reached then "📢 announced to everyone" else "📢 announced HERE only — cross-server send failed", true
+		return if reached then Msg.Announce.Sent else Msg.Announce.SentHereOnly, true
 	elseif action == "lighting" then
 		-- Server-wide, so it ignores target/intensity entirely.
 		local ok, summary = AdminActions.setLobbyLighting(tostring(payload.mode))
@@ -1326,7 +1444,10 @@ local function dispatch(player: Player, payload: any): (string, boolean?)
 		end
 		return "unknown spectate op", false
 	elseif action == "gift" then
-		return AdminGifts.request(payload, resolveTargets(payload.target))
+		-- On a relay `payload.by` is the admin who typed it on some other server; locally it is whoever
+		-- is holding this panel. Either way the recipient's toast names a person.
+		local by = if type(payload.by) == "string" then payload.by else player.DisplayName
+		return AdminGifts.request(payload, resolveTargets(payload.target), by)
 	elseif action == "football" then
 		return footballOp(payload)
 	elseif action == "round" then
@@ -1856,7 +1977,13 @@ function AdminActions:Start()
 			-- landed defaults to true (nil) for actions that don't report it;
 			-- a branch returning false (e.g. an ability that hit no target)
 			-- renders the admin's status line red instead of green.
-			result:FireClient(player, tostring(summary), landed ~= false)
+			--
+			-- An EMPTY summary is an action that already said its piece: the stock pin announces itself
+			-- to the whole server, the admin included, and a green line under that white one is the same
+			-- news twice in two voices.
+			if #tostring(summary) > 0 then
+				result:FireClient(player, tostring(summary), landed ~= false)
+			end
 		else
 			warn(string.format("[AdminActions] dispatch errored: %s", tostring(summary)))
 			result:FireClient(player, "errored, see server log", false)

@@ -26,7 +26,9 @@ function TopSpeed.live(state: any, stats: any): number
 	if base <= 0 then
 		return 0
 	end
-	local boost = if (state and (state.boostTimer or 0) > 0) then (state.boostMagnitude or 0) else 0
+	local boost = if (state and (state.boostTimer or 0) > 0)
+		then (state.boostMagnitude or 0) * (tonumber(state.boostRamp) or 1)
+		else 0
 	local drift = 0
 	if state and state.drift then
 		local flat = (type(stats) == "table" and tonumber(stats.DriftTopSpeedBonus)) or 0

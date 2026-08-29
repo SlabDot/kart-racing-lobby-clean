@@ -216,6 +216,12 @@ local function applyTo(player: Player): (boolean, string?)
 	if not live then
 		return false, "no-event"
 	end
+	-- A forced loadout is the sharpest of the admin toys and this one outlives the press: it lands on
+	-- joiners for the length of the window. A ranked racer is skipped rather than queued -- and skipped
+	-- for good, since the window is checked again the next time they are handled.
+	if Import("RankGuard").protects(player) then
+		return false, "ranked"
+	end
 	local kartOk, why = true, nil :: string?
 	if live.kart then
 		kartOk, why = AdminVehicleSwap.giveVehicle(player, live.kart, live.by)
@@ -262,13 +268,17 @@ end
 -- "Tank + Rocket", or just the half that is set. Public because every caller that prints the event
 -- wants it, and `{ rec.kart, rec.ability }` with a nil in it is a table with a hole -- table.concat
 -- over that returns "" as readily as the right answer.
+-- NAMES, never ids. This string is read by an admin in a toast and by every player through the event
+-- badge, and "Kart2 + NitroBoost" tells neither of them what they are about to be driving.
 local function describe(rec: Event): string
 	local parts: { string } = {}
 	if rec.kart then
-		table.insert(parts, rec.kart)
+		local kart = KartConfigs.descriptorOf(rec.kart)
+		table.insert(parts, (kart and kart.Name) or rec.kart)
 	end
 	if rec.ability then
-		table.insert(parts, rec.ability)
+		local ability = AbilityConfigs.get(rec.ability)
+		table.insert(parts, (ability and ability.Name) or rec.ability)
 	end
 	return table.concat(parts, " + ")
 end

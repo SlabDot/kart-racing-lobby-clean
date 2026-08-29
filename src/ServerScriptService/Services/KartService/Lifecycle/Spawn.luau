@@ -25,6 +25,7 @@ local KartConfigs = require(Kart:WaitForChild("Config"):WaitForChild("KartConfig
 local KartShopConfig = require(ReplicatedStorage:WaitForChild("Config"):WaitForChild("KartShopConfig"))
 local KartSkinConfig = require(ReplicatedStorage:WaitForChild("Config"):WaitForChild("KartSkinConfig"))
 local TutorialConfig = require(ReplicatedStorage:WaitForChild("Config"):WaitForChild("TutorialConfig"))
+local BoostPadConfig = require(ReplicatedStorage:WaitForChild("Config"):WaitForChild("BoostPadConfig"))
 local KartValidator = require(Kart:WaitForChild("Util"):WaitForChild("KartValidator"))
 local Types = require(Kart:WaitForChild("Types"))
 local MatchScene = require(Shared:WaitForChild("MatchScene"))
@@ -727,6 +728,12 @@ function Lifecycle.new(ctx: Context)
 			local matchId = player:GetAttribute("MatchId")
 			resolvedMatchId = if typeof(matchId) == "string" then matchId else ""
 			inst.kartModel:SetAttribute("MatchId", resolvedMatchId)
+			-- Boost pads are ranked-only, and the arena this kart is about to race in is shared with
+			-- whatever else voted for the map. The pads themselves cannot be the gate, so the kart is.
+			inst.kartModel:SetAttribute(
+				BoostPadConfig.KART_ATTR,
+				BoostPadConfig.activeForLayer(resolvedMatchId) or nil
+			)
 			-- Cache on the inst so the pose broadcast (Net/Inbound) never re-reads the attribute on
 			-- the hot path. MatchId is set once here and never mutated in place, so it can't go stale
 			-- (a match change respawns the kart -> a fresh inst).
@@ -831,6 +838,12 @@ function Lifecycle.new(ctx: Context)
 			end
 		end
 		local botMatchId = inst.kartModel:GetAttribute("MatchId")
+		-- A bot is simmed HERE, on the server, so it reads the gate off its own state rather than
+		-- mirroring the attribute back the way a driver client does.
+		inst.state.boostPads = BoostPadConfig.activeForLayer(
+			if typeof(botMatchId) == "string" then botMatchId else nil
+		)
+		inst.kartModel:SetAttribute(BoostPadConfig.KART_ATTR, inst.state.boostPads or nil)
 		-- PARK THE SKELETON. A thin match bot is Lua state + a pose broadcast; its one server part
 		-- exists for cast filters and the octree, not for placement. Left on the arena it sits inside
 		-- every co-located match's streamed region, and streaming ships SPACE -- so the only foreign

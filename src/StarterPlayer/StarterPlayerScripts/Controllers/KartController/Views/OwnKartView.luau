@@ -20,6 +20,7 @@ local Tick = require(Kart:WaitForChild("Sim"):WaitForChild("Tick"))
 local Wallcast = require(Kart:WaitForChild("Sim"):WaitForChild("Wall"):WaitForChild("Wallcast"))
 local KartConfigs = require(Kart:WaitForChild("Config"):WaitForChild("KartConfigs"))
 local KartSkinConfig = require(ReplicatedStorage:WaitForChild("Config"):WaitForChild("KartSkinConfig"))
+local BoostPadConfig = require(ReplicatedStorage:WaitForChild("Config"):WaitForChild("BoostPadConfig"))
 local Types = require(Kart:WaitForChild("Types"))
 local MathUtil = require(Kart:WaitForChild("Util"):WaitForChild("MathUtil"))
 local SuspensionPhysics = require(Kart:WaitForChild("Sim"):WaitForChild("SuspensionPhysics"))
@@ -459,6 +460,15 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 	mirrorNumberAttr("CatchupBonus", function(n)
 		state.catchupBonus = n
 	end)
+	-- Ranked-only boost pads. Server-set, because the arena is shared with casual matches driving the
+	-- same pads and a client must not be the one deciding it gets paid for them.
+	do
+		local function readPads()
+			state.boostPads = kartModel:GetAttribute(BoostPadConfig.KART_ATTR) == true
+		end
+		viewTrove:Connect(kartModel:GetAttributeChangedSignal(BoostPadConfig.KART_ATTR), readPads)
+		readPads()
+	end
 	mirrorNumberAttr("CatchupAccel", function(n)
 		state.catchupAccel = n
 	end)
@@ -661,6 +671,7 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 	faceHandle = KartFace.attach(kartModel, state)
 	local abilityHandle = AbilityClient.attach(state)
 	KartCamera.start(kartModel, state, stats)
+	viewTrove:Add(function() Wallcast.clearCurrentKart(overlapProbe) end)
 	viewTrove:Add(function() wheelHandle.detach() end)
 	viewTrove:Add(function() driverAnimHandle.detach() end)
 	viewTrove:Add(function() gripIkHandle.detach() end)

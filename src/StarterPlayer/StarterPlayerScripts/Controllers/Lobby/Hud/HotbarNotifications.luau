@@ -56,6 +56,9 @@ local STOCK_ID_ATTR = "StockPinId"
 local STOCK_KIND_ATTR = "StockPinKind"
 local STOCK_BY_ATTR = "StockPinBy"
 local STOCK_KINDS: { [string]: string } = { kart = "Karts", ability = "Abilities" }
+-- Twice the default toast. This one is NEWS -- a name the player is meant to read, remember and go
+-- buy -- rather than an answer to something they just pressed, and three seconds is barely a glance.
+local STOCK_NOTICE_SECONDS = 6
 
 local RESTOCK_MERGE_WINDOW = 0.4
 local MERGED_RESTOCK = { text = NoticeConfig.Say.ShelvesRestocked, icon = IconConfig.SHOP }
@@ -105,6 +108,7 @@ local function announceStockPin()
 	local look = CatalogKinds.look({ kind = STOCK_KINDS[kind :: string], id = id })
 	Notice.ok(NoticeConfig.fill(NoticeConfig.Say.Stocked, { by = by, name = look.name, kind = kind }), {
 		ambient = true,
+		duration = STOCK_NOTICE_SECONDS,
 		highlight = look.name,
 		highlightRarity = look.rarity,
 	})

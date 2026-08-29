@@ -6,6 +6,11 @@
 	which decides between a reserved match server and running it here. This module owns
 	occupancy and the countdown; it does not know how a match starts.
 
+	A station that does NOT fill spends its wait, then gets one more window (PAD_GLOBAL_GRACE) on the
+	cross-server queue before its empty seats become bots — an opponent standing on a pad in another
+	server beats an AI one. A station that fills is untouched by that: it launches here, on an arena,
+	with the people who walked up to it.
+
 	A short-handed station can also be started by hand: ONE press of Start on the queue card runs the
 	same countdown early. It needs two occupied pads —
 	uneven shapes (3v1, 1v2) are startable, an empty other side is not — and it stays closed
@@ -34,6 +39,8 @@ local QueueDisplay = Import("QueueDisplay")
 local MatchLaunch = Import("MatchLaunch")
 local MatchmakingService = Import("MatchmakingService")
 local BotFill = require(script.Parent.BotFill)
+local GlobalQueue = require(script.Parent.GlobalQueue)
+local MatchModes = require(ReplicatedStorage.Config.MatchModes)
 local ZoneService = Import("ZoneService")
 local Analytics = Import("Analytics")
 
@@ -58,6 +65,11 @@ local COUNTDOWN_SECONDS = 3
 local WAIT_FALLBACK = 45
 -- Cap on how long a launched station stays latched waiting for its party to leave (see launch).
 local LAUNCH_RELEASE_TIMEOUT = 30
+-- One more window on the CROSS-SERVER queue after a station's own wait runs out, before its empty
+-- seats become bots. Short on purpose: it is spent by someone who has already stood on a pad for
+-- PadWaitSeconds, and a real opponent from another server is worth a few more seconds but not another
+-- full wait.
+local PAD_GLOBAL_GRACE = 15
 
 local LobbyQueueService = {}
 
@@ -70,6 +82,10 @@ type Runtime = {
 	waitUntil: number?, -- short-handed: launch with whoever is standing here when this runs out
 	launching: boolean,
 	party: { number },
+	-- The cross-server window (see padSeekStep). `sought` is spent-once per wait, so a station falls
+	-- through to bots on the second expiry rather than looking forever.
+	sought: boolean?,
+	seekId: string?,
 }
 local runtime: { [string]: Runtime } = {}
 local lastBroadcast: string? = nil
@@ -459,6 +475,17 @@ end
 
 -- Every member is out of this server's queue for good: gone, or carrying the MatchId an in-lobby
 -- match stamps on them.
+-- Stop offering this station's party to the other servers (see padSeekStep). Idempotent, and every
+-- route out of the window goes through it: a launch here, a full house, an emptied station.
+local function releasePadSeek(r: Runtime)
+	local id = r.seekId
+	r.seekId = nil
+	r.sought = false
+	if id then
+		task.spawn(GlobalQueue.release, id)
+	end
+end
+
 local function partyGone(r: Runtime): boolean
 	for _, uid in r.party do
 		local p = Players:GetPlayerByUserId(uid)
@@ -478,6 +505,7 @@ local function launch(station: QueueLayout.Station)
 		return
 	end
 	r.launching = true
+	releasePadSeek(r) -- launching here: stop offering this party to the other servers
 	-- Spent the moment it fires. Nothing below clears these while the party is still standing here, and
 	-- a deadline in the past renders as a countdown pinned at 0 on both the card and the pad panels.
 	r.deadline, r.waitUntil = nil, nil
@@ -584,6 +612,123 @@ local function launch(station: QueueLayout.Station)
 	end
 end
 
+-- THE PAD'S LAST RESORT BEFORE BOTS. A station whose wait ran out short-handed used to dress its empty
+-- seats with AI there and then. A real opponent standing on a pad in ANOTHER server beats that, and by
+-- this point the people-stood-next-to-you the pads exist for have not turned up — so the timer buys one
+-- window on the cross-server queue (GlobalQueue) first.
+--
+-- A station that FILLS is untouched by all of this: it launches here, on an arena, with the people who
+-- walked up to it. Nothing is latched while the window is open either — anyone stepping on can still
+-- fill the station, and that launch wins.
+
+-- Whoever the claim named who is STILL standing on this station's pads. Someone who stepped off during
+-- the window is out: walking off a pad is the whole way to leave a queue, and a match forming somewhere
+-- else a second later cannot undo it.
+local function onPadClaim(station: QueueLayout.Station, members: { number }, claim: { [string]: any })
+	local r = rt(station.name)
+	r.seekId, r.sought = nil, false
+	if r.launching then
+		return
+	end
+
+	local players: { Player } = {}
+	table.clear(r.party)
+	for _, uid in members do
+		local p = Players:GetPlayerByUserId(uid)
+		if p and p.Parent == Players and not committed[uid] and stationOf(uid) == station.name then
+			table.insert(players, p)
+			committed[uid] = true
+			table.insert(r.party, uid)
+		end
+	end
+	if #players == 0 then
+		return -- everyone here walked off; the rest of the grid still races
+	end
+
+	r.launching = true
+	r.deadline, r.waitUntil = nil, nil
+	local function release()
+		uncommit(r)
+		r.launching = false
+		r.deadline, r.waitUntil = nil, nil
+	end
+
+	-- pcall for the same reason launch() does it: `committed` is already stamped, so a throw would
+	-- leave this party unable to queue anything for the rest of the server's life.
+	local started, err = pcall(MatchLaunch.start, {
+		players = players,
+		teams = claim.teams,
+		modeId = station.mode,
+		teamSize = claim.teamSize,
+		accessCode = claim.code,
+		expectedUserIds = claim.expectedUserIds,
+	}, function(ok, reason)
+		if not ok then
+			warn(string.format("[LobbyQueueService] station %q lost its cross-server launch (%d player(s)): %s"
+				.. " — the wait restarts", station.name, #players, tostring(reason)))
+			release()
+			return
+		end
+		task.spawn(function()
+			local deadline = os.clock() + LAUNCH_RELEASE_TIMEOUT
+			repeat
+				task.wait(1)
+			until partyGone(r) or os.clock() > deadline
+			release()
+		end)
+	end)
+	if not started then
+		warn(string.format("[LobbyQueueService] station %q threw on a cross-server claim: %s", station.name, tostring(err)))
+		release()
+	end
+end
+
+-- True when the station should keep waiting rather than launch: the window has just been opened and
+-- the countdown pushed out to match it. False means look no further — launch with whoever is here.
+local function padSeekStep(station: QueueLayout.Station, r: Runtime): boolean
+	if r.sought then
+		releasePadSeek(r) -- the window is spent
+		return false
+	end
+	local mode = MatchModes.byId(station.mode)
+	if not mode or not GlobalQueue.available(station.mode) then
+		return false
+	end
+	local roster: { number } = {}
+	for _, p in stationPlayers(station) do
+		if not committed[p.UserId] then
+			table.insert(roster, p.UserId)
+		end
+	end
+	-- A station holding a whole grid on its own has nothing to look for, and one holding nobody is not
+	-- waiting for anything.
+	if #roster == 0 or #roster >= MatchModes.needed(mode) then
+		return false
+	end
+
+	r.sought = true
+	-- The existing countdown IS the window, pushed out: the card and the pad panels keep rendering a
+	-- timer instead of sitting pinned at 0 with no explanation.
+	r.waitUntil = os.clock() + PAD_GLOBAL_GRACE
+	local since = workspace:GetServerTimeNow()
+	task.spawn(function()
+		local id = GlobalQueue.publish(station.mode, roster, since, function(members, claim)
+			onPadClaim(station, members, claim)
+		end)
+		if not id then
+			return
+		end
+		-- The window can close (a full house launched, everyone walked off) while that write is in
+		-- flight, and a row nobody is watching is a match built around players who have gone.
+		if r.sought then
+			r.seekId = id
+		else
+			GlobalQueue.release(id)
+		end
+	end)
+	return true
+end
+
 -- Seconds until this station launches, and whether that's the full-house countdown rather than the
 -- wait timer. Both are "time until the match starts" to a player, but only the first one earns the
 -- starting cue and the "Starting…" wording.
@@ -686,6 +831,7 @@ local function tick()
 			-- Latched: the last party is still on its way out (see launch).
 		elseif full or early then
 			r.waitUntil = nil
+			releasePadSeek(r) -- the pads filled after all; this launch is the one that happens
 			if not r.deadline then
 				r.deadline = os.clock() + COUNTDOWN_SECONDS
 				-- BOTH ways in, not just a full house. The step means "the queue committed to starting",
@@ -708,10 +854,13 @@ local function tick()
 				if not r.waitUntil then
 					r.waitUntil = os.clock() + waitSecondsFor(station)
 				elseif os.clock() >= r.waitUntil then
-					launch(station)
+					if not padSeekStep(station, r) then
+						launch(station)
+					end
 				end
 			else
 				r.waitUntil = nil
+				releasePadSeek(r)
 			end
 		end
 	end

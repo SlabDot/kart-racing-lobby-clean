@@ -199,6 +199,9 @@ local profileByLayer: { [string]: BotConfig.Profile } = {}
 -- The 0..1 rating (BotSkill) the tiers on this layer are drawn around. nil = roll them flat, which is
 -- what a bot-only sim and a pinned roster get.
 local skillByLayer: { [string]: number? } = {}
+-- Abilities the ranked ban vote took out of this layer's race. Applied when a bot is built rather
+-- than when it is rolled: its persona may have been reserved a whole map vote before the ban existed.
+local bansByLayer: { [string]: { string }? } = {}
 -- Personas rolled BEFORE the grid exists, in spawn order — see BotDriver.reserveGrid. addBot takes
 -- from here first, so the names that voted on the map are the names that turn up to race it.
 local reservedByLayer: { [string]: { BotPersona.Persona } } = {}
@@ -478,8 +481,9 @@ local function addBot(layer: string, cf: CFrame, locked: boolean, teamId: string
 	-- turn into three casts in six seconds followed by a quiet minute.
 	local rackReady = os.clock() + BotConfig.CastGrace + castOffset
 	local rack: { { id: string, targeted: boolean, range: number, readyAt: number } } = {}
+	local banned = bansByLayer[layer] or {}
 	for _, id in (persona and persona.abilities or {}) do
-		local entryCfg = AbilityConfigs.get(id)
+		local entryCfg = if table.find(banned, id) then nil else AbilityConfigs.get(id)
 		if entryCfg then
 			table.insert(rack, {
 				id = id,
@@ -1397,6 +1401,12 @@ function BotDriver.setSkill(layer: string, skill: number?)
 	skillByLayer[layer] = skill
 end
 
+-- The abilities this layer's bots may not carry. A bot whose whole rack is banned simply races
+-- without one, which is the same thing that happens to it in a mode with no abilities at all.
+function BotDriver.setBans(layer: string, ids: { string }?)
+	bansByLayer[layer] = ids
+end
+
 -- Roll this layer's field EARLY and hold it, returning one row per bot for whoever wants to show the
 -- grid before it exists. That caller is the map vote (VoteSession): a bot that is going to race gets
 -- to vote, and it can only do that if it already has the name and face it will wear. addBot takes
@@ -1768,6 +1778,9 @@ function BotDriver.clearLayer(layer: string)
 		end
 	end
 	bots = kept
+	-- The sim step points Wallcast at whichever bot kart it stepped last; that reference outlives the
+	-- kart it names. The next stepped bot re-claims it.
+	Wallcast.clearCurrentKart()
 	waypointsByLayer[layer] = nil
 	nodePathByLayer[layer] = nil
 	fallYByLayer[layer] = nil
@@ -1776,6 +1789,7 @@ function BotDriver.clearLayer(layer: string)
 	withheldByLayer[layer] = nil
 	profileByLayer[layer] = nil
 	skillByLayer[layer] = nil
+	bansByLayer[layer] = nil
 	-- Personas reserved for a grid that never spawned (a match called off during the vote) hold an
 	-- account out of the identity pool until they are handed back.
 	for _, persona in reservedByLayer[layer] or {} do
@@ -1814,6 +1828,7 @@ function BotDriver.clearAll()
 		KartService:DestroyBotKart(b.inst)
 	end
 	bots = {}
+	Wallcast.clearCurrentKart()
 	table.clear(waypointsByLayer)
 	table.clear(nodePathByLayer)
 	table.clear(fallYByLayer)
@@ -1822,6 +1837,7 @@ function BotDriver.clearAll()
 	table.clear(withheldByLayer)
 	table.clear(profileByLayer)
 	table.clear(skillByLayer)
+	table.clear(bansByLayer)
 	for _, queued in reservedByLayer do
 		for _, persona in queued do
 			BotPersona.release(persona)

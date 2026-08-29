@@ -20,6 +20,7 @@ local Config = ReplicatedStorage.Config
 local NoticeConfig = require(Config.NoticeConfig)
 local Network = require(Shared.Network)
 local MatchModes = require(Config.MatchModes)
+local RankConfig = require(Config.RankConfig)
 local IconConfig = require(Config.IconConfig)
 local Controllers = script:FindFirstAncestor("Controllers")
 local SharedFolder = Controllers:WaitForChild("Shared")
@@ -31,6 +32,8 @@ local Notice = require(SharedFolder:WaitForChild("Notice"))
 local UiSound = require(SharedFolder:WaitForChild("UiSound"))
 local Transitions = require(SharedFolder:WaitForChild("Transitions"))
 local HudScale = require(SharedFolder:WaitForChild("HudScale"))
+local ShadowText = require(SharedFolder:WaitForChild("ShadowText"))
+local DataController = require(Controllers:WaitForChild("DataController"))
 local PartyController = require(script.Parent:WaitForChild("PartyController"))
 
 local PlayMenuController = {}
@@ -45,10 +48,11 @@ local MENU_ID = "PlayMenu"
 -- becomes real cross-server matchmaking the moment a match place is configured — with no UI change.
 local CHANNEL = "global"
 
--- Ranked has no backend (no rating, no separate pool), so the tile is hidden outright rather than
--- shown behind a COMING SOON scrim: a mode nobody can enter is a dead end in the one menu whose whole
--- job is to start a match. Flip this when the backend lands and the authored tile comes straight back.
-local RANKED_ENABLED = false
+-- The tile opens the ranked QUEUE modal (RankedQueueController): its own mode tiles, its own party
+-- rail and the rank strip, with the ladder screen one press further in -- but only while ranked is
+-- switched on (RankConfig.Enabled). Dark, the tile keeps its place in the row wearing the authored
+-- COMING SOON badge and answers nothing: a tile that opens a screen saying "soon" is a worse version
+-- of a tile that says it itself.
 
 -- SFX. Open/close/deny reuse the same cues as every other lobby panel so the menu doesn't sound like
 -- a different game. The tile HOVER blip matters more here than elsewhere: the cards deliberately don't
@@ -387,6 +391,19 @@ local function onStatus(payload: any)
 			local who = if typeof(payload.name) == "string" then payload.name else "A party member"
 			Notice.fail(NoticeConfig.fill(NoticeConfig.Say.PlayerBusy, { who = who, why = PartyController.busyLine(payload.why) }), { icon = IconConfig.FLAG })
 		end
+	elseif payload.state == "ranked" then
+		-- Ranked wants the tutorial's full four-ability loadout, and the server is the authority on who
+		-- has it: the picker checks the same flag, but a party member's is not ours to read.
+		searchActive = false
+		hideBanner()
+		UiSound.play(DENY_CUE, DENY_VOL, DENY_PITCH)
+		local who = if typeof(payload.name) == "string" then payload.name else nil
+		Notice.fail(
+			if who
+				then NoticeConfig.fill(NoticeConfig.Say.PlayerBusy, { who = who, why = "not ranked yet" })
+				else NoticeConfig.fill(NoticeConfig.Say.RankedLevel, { level = RankConfig.Unlock.MinLevel }),
+			{ icon = IconConfig.LOCK }
+		)
 	elseif payload.state == "error" then
 		searchActive = false
 		UiSound.play(DENY_CUE, DENY_VOL, DENY_PITCH)
@@ -488,6 +505,39 @@ local function tileOpts(btn: GuiButton)
 	return opts
 end
 
+-- THE RANKED TILE HAS TWO AUTHORED LOOKS: `Overlay` (the ordinary card) and `Locked` (a padlock, the
+-- same title, and a line under it saying what is owed). Which one is up answers two different
+-- questions with one piece of art -- ranked switched off entirely, and ranked on but this player not
+-- yet level enough for it -- so the tile never has to be explained twice.
+--
+-- The line itself is authored "Unlocked at Level 50"; it is written here instead, off
+-- RankConfig.Unlock.MinLevel, or the art and the gate drift the first time that number moves.
+local function dressRankedTile()
+	local btn = rankedButton
+	if not btn then
+		return
+	end
+	local overlay = btn:FindFirstChild("Overlay")
+	local locked = btn:FindFirstChild("Locked")
+	local level = tonumber(DataController:Get("Level")) or 1
+	local shut = not RankConfig.Enabled or level < RankConfig.Unlock.MinLevel
+	if overlay and overlay:IsA("GuiObject") then
+		overlay.Visible = not shut
+	end
+	if not (locked and locked:IsA("GuiObject")) then
+		return
+	end
+	locked.Visible = shut
+	-- The DIRECT child, not the one nested inside GamemodeText[Shadow] -- that pair is the tile's title
+	-- and stays "Ranked" in both states.
+	local why = locked:FindFirstChild("GamemodeText[Text]")
+	if why and why:IsA("TextLabel") then
+		ShadowText.set(why, if RankConfig.Enabled
+			then `Unlocked at Level {RankConfig.Unlock.MinLevel}`
+			else "COMING SOON")
+	end
+end
+
 -- The AUTHORED GRID decides which modes the menu offers, not MatchModes: the list is a superset the
 -- server also forms teams from, and a mode with no tile is simply config-only. A missing tile is
 -- therefore not a fault and is never warned about.
@@ -496,6 +546,11 @@ local function bindModeTiles(grid: Instance)
 		-- Hidden modes are launched by something other than a press (the tutorial's `beginners`), so they
 		-- stay unbound even if the art ever ships a tile named after one.
 		if mode.hidden then
+			continue
+		end
+		-- Ranked has its own picker (RankedQueueController) and its own tiles; a ranked mode reaching a
+		-- tile here would queue the ladder off the unranked grid.
+		if RankConfig.isRanked(mode.id) then
 			continue
 		end
 		local btn = grid:FindFirstChild(tileNameFor(mode.id), true)
@@ -673,16 +728,29 @@ function PlayMenuController:Start()
 	-- itself the grid's child, so hiding the button once wrapped leaves an empty cell in the row.
 	-- Untouched, the button is still the grid's own child and the layout closes the gap.
 	if rankedButton then
-		if RANKED_ENABLED then
+		dressRankedTile()
+		if RankConfig.Enabled then
 			wrapTile(rankedButton)
 			UIAnim.bindButton(rankedButton, tileOpts(rankedButton))
 			bindHoverCue(rankedButton)
+			-- A level lock changes how the tile LOOKS, not whether it opens: the ladder, its prizes and
+			-- the season board are worth reading before you can queue, and the panel itself says what is
+			-- still owed.
 			rankedButton.Activated:Connect(function()
-				UiSound.play(DENY_CUE, DENY_VOL, DENY_PITCH)
-				Notice.fail(NoticeConfig.Text.RankedSoon, { icon = IconConfig.TROPHY })
+				require(script.Parent.RankedQueueController).Open()
+			end)
+			-- The profile usually lands after this runs, so the first honest paint is the ready one; the
+			-- lock then lifts on a level-up, which this tile is often on screen for. BOTH inside OnReady:
+			-- OnChange hard-errors without the replica, and Start can beat the profile down the wire --
+			-- which took the whole controller down with it the day ranked was switched on.
+			DataController:OnReady(function()
+				dressRankedTile()
+				DataController:OnChange("Level", dressRankedTile)
 			end)
 		else
-			rankedButton.Visible = false
+			-- Still drawn, still in the row, simply dead: no motion binding, no hover blip, no Activated.
+			-- Interactable rather than Active, so the card keeps rendering exactly as authored.
+			rankedButton.Interactable = false
 		end
 	end
 

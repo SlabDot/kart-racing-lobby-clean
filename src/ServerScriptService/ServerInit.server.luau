@@ -34,11 +34,14 @@ Log.print(`[ServerInit] build {BUILD} | place={game.PlaceId} reserved={game.Priv
 -- auto-placed into a match; matches are tested in-lobby via /matchmaking, and the reserved-server flow
 -- only runs on a published live place (Studio can't ReserveServer).
 local reservedMatch = not RunService:IsStudio() and game.PrivateServerId ~= "" and game.PrivateServerOwnerId == 0
-local isMatchServer = MatchmakingConfig.IsMatchPlace() and reservedMatch
+-- One question, one answer: IsMatchServer is the same test, plus the Studio Kart_ForceMatchServer
+-- pretence. Asking it here is what makes that flag reach the MatchOnly gate — without it the flag
+-- would flip every reader EXCEPT the one that decides which services exist.
+local isMatchServer = MatchmakingConfig.IsMatchServer()
 -- A reserved server we DIDN'T recognise as the match place is a PlaceId misconfiguration: a party was
 -- teleported here, every MatchOnly service is about to be skipped, and the round loop will never
 -- start. Without this the players just arrive in an empty world and nothing is logged on either end.
-if reservedMatch and not MatchmakingConfig.IsMatchPlace() then
+if reservedMatch and not isMatchServer then
 	warn(string.format("[ServerInit] reserved server on place %d, but MatchmakingConfig.MatchPlaceId is %s — the round loop will NOT run here. Point MatchPlaceId at this place.",
 		game.PlaceId, tostring(MatchmakingConfig.MatchPlaceId)))
 end

@@ -342,6 +342,8 @@ end
 -- reword at the call site and there is nothing a player could do about it.
 local LINE_BUDGET = 42
 
+local HIGHLIGHT_RAMP_ROTATION = 90
+
 -- A UIGradient runs across the WHOLE label, so a gradient on one phrase of a sentence cannot be drawn
 -- by colouring the label. Two identical labels are stacked instead and each hides the other's half
 -- through RichText transparency: same string, same box, same font, so they wrap and scale identically
@@ -377,11 +379,23 @@ local function paintHighlight(card: TextLabel, text: string, phrase: string, rar
 	over.BackgroundTransparency = 1
 	over.Visible = true
 	over.Text = veil(head) .. escape(phrase) .. veil(tail)
+	-- A UIStroke is NOT covered by RichText's font transparency: it outlines the veiled glyphs too. So
+	-- the clone's stroke drew the head and tail a second time and the whole line read bold and muddy.
+	-- The card underneath keeps its own, which is what still outlines the phrase.
+	for _, stroke in over:GetChildren() do
+		if stroke:IsA("UIStroke") then
+			stroke:Destroy()
+		end
+	end
 	over.Parent = card
 	-- Lazy: RarityPaint pulls in the ramp sheet and the scroll rail, and Notice is required on the boot
 	-- path by things that must render before any of that exists.
 	local RarityPaint = require(script.Parent:WaitForChild("RarityPaint")) :: any
-	RarityPaint.ramp(over, rarity or "Common", { ensure = true })
+	-- VERTICAL, unlike the ramp everywhere else. The gradient spans the whole LABEL, which here is the
+	-- whole sentence, so a horizontal one hands the phrase whatever slice of the ramp it happens to sit
+	-- over -- "Black Hole" came out half red and half white. Down the glyphs, every letter of the phrase
+	-- gets the entire ramp no matter where in the line it lands or how the line wraps.
+	RarityPaint.ramp(over, rarity or "Common", { ensure = true, rotation = HIGHLIGHT_RAMP_ROTATION })
 end
 
 -- One toast. Returns nothing: a caller that needs to take it back wants a different widget.
@@ -593,15 +607,20 @@ function Notice.global(text: string, opts: GlobalOpts?)
 	if note and note:IsA("TextLabel") then
 		note.Text = text
 	end
+	-- Username is a SIBLING of the avatar chip in the authored row, not a child of it: looked up on the
+	-- chip it was always nil, so every announcement went out under the placeholder name.
+	local sender = o.name
+	local named = sender ~= nil and #sender > 0
+	local userName = card:FindFirstChild("Username")
+	if userName and userName:IsA("TextLabel") then
+		userName.Visible = named
+		userName.Text = if named then `{sender}:` else ""
+	end
 	local chip = card:FindFirstChild("Player1")
 	if chip and chip:IsA("GuiObject") then
 		-- No sender (a system announcement) means no chip: the row's horizontal list re-centres the
 		-- message on its own, so there is no hole where a face would have been.
 		chip.Visible = o.userId ~= nil
-		local userName = chip:FindFirstChild("Username")
-		if userName and userName:IsA("TextLabel") then
-			userName.Text = o.name or ""
-		end
 		local image = chip:FindFirstChild("PlayerImage")
 		if image and image:IsA("ImageLabel") and o.userId then
 			-- rbxthumb, not the headshot-thumbnail URL the art was authored with: that one is the legacy

@@ -25,6 +25,7 @@ local Network = require(Shared:WaitForChild("Network"))
 local Enums = require(Shared:WaitForChild("Enums"))
 local RarityConfig = require(Config:WaitForChild("RarityConfig"))
 local DuoConfig = require(Config:WaitForChild("DuoConfig"))
+local RankConfig = require(Config:WaitForChild("RankConfig"))
 local AbilityShopConfig = require(Config:WaitForChild("AbilityShopConfig"))
 local AbilityConfigs = require(Shared:WaitForChild("Abilities"))
 local AbilitySlotConfig = require(Shared:WaitForChild("Abilities"):WaitForChild("Util"):WaitForChild("AbilitySlotConfig"))
@@ -65,7 +66,17 @@ local TUTORIAL_LOCKIN_HOLD = 0.2
 local ADVANCE_BEAT = 0.07
 local LOCKIN_DIM = 0.22 -- and the shorter one before the grid greys out, so the pick's punch finishes
 local VOTE_HANDOFF_WAIT = 3 -- ceiling on waiting for the map vote to clear before we draw over it
+-- Below this a replayed ban is a screen that closes as it opens, so the picker just takes the time.
+local BAN_REPLAY_FLOOR = 1.5
 local lockedIn = false -- the whole loadout is set; stops the lock-in celebration repeating
+-- THE BAN VOTE (ranked only), run on this same screen at the head of Selection: no tabs, the whole
+-- ability roster, one press. `banned` outlives it -- the picker below must not offer what was taken.
+local banMode = false
+local banSpent = false
+local banned: { string } = {}
+-- The vote is broadcast ONCE, and on a teleported match server it lands while the join screen is
+-- still up. Held here instead of dropped, then replayed with the clock it has left.
+local heldBan: { payload: any, at: number }? = nil
 local slotAbilities: { string } = {} -- local mirror of EquippedAbilities
 local close: () -> () -- onPick dismisses the screen itself on lock-in
 
@@ -135,7 +146,7 @@ local function renderSlot(slotIndex: number)
 	local items = {}
 	for _, id in owned() do
 		local cfg = if type(id) == "string" then AbilityConfigs.get(id) else nil
-		if not cfg or cfg.Disabled then continue end
+		if not cfg or cfg.Disabled or table.find(banned, id) then continue end
 		local takenElsewhere = false
 		for j = 1, slotCount() do
 			if j ~= slotIndex and slotAbilities[j] == id then
@@ -355,6 +366,39 @@ local function present()
 	InputGather.uiLocked = true
 end
 
+-- One card per ability in the match's roster, blocked ones dimmed. Every ability, not just the
+-- player's: the ban worth spending is usually on something the opponent brought.
+local function renderBan(candidates: { string }, blocked: { [string]: boolean })
+	local items = {}
+	for _, id in candidates do
+		local cfg = AbilityConfigs.get(id)
+		if not cfg or cfg.Disabled then continue end
+		table.insert(items, {
+			id = id,
+			name = AbilityIcon.name(id) or cfg.Name or id,
+			image = abilityImage(id),
+			disabled = blocked[id] == true,
+		})
+	end
+	table.sort(items, byRarity)
+	GridSelector.setItems(items)
+end
+
+-- `theirs` is a ban already spent by a teammate: the screen settles the same way, but there is
+-- nothing to tell the server.
+local function showBan(id: string, theirs: boolean?)
+	if banSpent then
+		return
+	end
+	banSpent = true
+	if not theirs then
+		fireEquip(RankConfig.Ban.PickRemote, id)
+	end
+	GridSelector.setSelected(id)
+	GridSelector.setLocked(true)
+	GridSelector.setTitle(if theirs then "TEAM BANNED IT" else "BANNED!")
+end
+
 local function open(duration: number?)
 	Log.print(("[SelProbe] open() bound=%s isOpen=%s voteActive=%s dur=%s")
 		:format(tostring(GridSelector.isBound()), tostring(isOpen), tostring(UI.contextActive("vote")), tostring(duration)))
@@ -392,6 +436,9 @@ end
 
 function close()
 	isOpen = false
+	banMode = false
+	banSpent = false
+	banned = {}
 	lockedIn = false
 	endsAt = nil
 	slotAbilities = {}
@@ -404,6 +451,69 @@ function close()
 	InputGather.uiLocked = false
 end
 
+-- The ban screen. Opened by the server's own packet rather than by the phase: the vote is the head of
+-- Selection, and the picker must not draw over it.
+local function onBanOpen(payload: any)
+	if type(payload) ~= "table" then
+		return
+	end
+	if BootGate.isActive() then
+		heldBan = { payload = payload, at = os.clock() }
+		return
+	end
+	local duration = tonumber(payload.duration) or 0
+	-- A re-deal (someone else banned a card out from under us) carries no clock: the one already
+	-- running is the same window, and restarting it here would add seconds nobody has.
+	if banMode then
+		if duration > 0 then
+			endsAt = os.clock() + duration
+		end
+		renderBan(payload.candidates or {}, payload.blocked or {})
+		-- AFTER the re-render, never before: setItems would overwrite the selection showBan just drew.
+		if type(payload.taken) == "string" then
+			showBan(payload.taken, true)
+		end
+		return
+	end
+	isOpen, banMode, banSpent = true, true, false
+	banned = {}
+	endsAt = if duration > 0 then os.clock() + duration else nil
+	UI.setContext("selection", true, "Selection")
+	GridSelector.open({
+		title = "BAN AN ABILITY",
+		tabs = {},
+		onSelect = function(id: string)
+			showBan(id)
+		end,
+	})
+	renderBan(payload.candidates or {}, payload.blocked or {})
+	pushTimer()
+	GamepadNav.claimPointer()
+	InputGather.uiLocked = true
+	if type(payload.taken) == "string" then
+		showBan(payload.taken, true) -- a teammate got there first
+	end
+end
+
+-- The vote closed. Straight into the loadout picker on the same screen -- closing and reopening it
+-- would sink the widget away and bring it back for no reason the player can see.
+local function onBanState(payload: any)
+	if type(payload) ~= "table" then
+		return
+	end
+	heldBan = nil -- the window is over; a held packet must not draw the ban over the picker
+	banned = if type(payload.banned) == "table" then payload.banned else {}
+	if not banMode then
+		return
+	end
+	banMode = false
+	lockedIn = false
+	activeSlot = 1
+	slotAbilities = {}
+	endsAt = os.clock() + (tonumber(payload.selectionTime) or 0)
+	present()
+end
+
 local function onRoundPhase(payload: any)
 	if type(payload) ~= "table" then return end
 	Log.print(("[SelProbe] RoundPhase=%s boot=%s duo=%s"):format(tostring(payload.phase), tostring(BootGate.isActive()),
@@ -413,7 +523,8 @@ local function onRoundPhase(payload: any)
 	if payload.phase == Enums.Phase.Selection then
 		-- A duo match spends the head of Selection on the seat pick, and the gunner never picks
 		-- abilities at all — so the picker opens on the role packet (below), not on the phase.
-		if type(payload.data) == "table" and payload.data.duo then
+		-- Ranked spends it on the ban vote, which opens on its own packet for the same reason.
+		if type(payload.data) == "table" and (payload.data.duo or payload.data.ban) then
 			return
 		end
 		open(payload.duration)
@@ -455,9 +566,20 @@ function SelectionController:Start()
 
 	Network.onClient("RoundPhase", onRoundPhase)
 	Network.onClient(DuoConfig.StateRemote, onDuoRole)
+	Network.onClient(RankConfig.Ban.OpenRemote, onBanOpen)
+	Network.onClient(RankConfig.Ban.StateRemote, onBanState)
 	pcall(function() Network:FireServer("RoundPhaseSyncRequest") end)
 
 	BootGate.onRelease(function()
+		local held = heldBan
+		heldBan = nil
+		if held and not banMode then
+			local left = (tonumber(held.payload.duration) or 0) - (os.clock() - held.at)
+			if left > BAN_REPLAY_FLOOR then
+				held.payload.duration = left
+				onBanOpen(held.payload)
+			end
+		end
 		pcall(function() Network:FireServer("RoundPhaseSyncRequest") end)
 	end)
 

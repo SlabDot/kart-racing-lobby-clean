@@ -93,24 +93,30 @@ return {
 	-- yaw direction on the wrong key press).
 	DriftSteerOutwardMul = 0.3,
 	-- Drift turbo timings at full inward drift; charge rate = 100/s so a threshold IS
-	-- its time in seconds * 100 (tier1 ~0.8s, tier2 ~1.8s, tier3 ~3s). Charge is
+	-- its time in seconds * 100 (tier1 ~0.55s, tier2 ~2s, tier3 ~4.2s). Charge is
 	-- steer-weighted, so outward steer takes longer. Tier 1 has to land inside a
 	-- SHORT corner or the habit never forms -- a payoff most corners can't reach
-	-- teaches players not to bother.
+	-- teaches players not to bother. The gaps WIDEN on purpose: the first is a
+	-- reflex, the second a committed corner, and the third a sweeper you have to
+	-- plan for, so the top tier stays something you go hunting rather than collect.
 	DriftChargeRate = 100,
 	DriftChargeOutwardScale = 0.4,
-	DriftTier1Charge = 80,
-	DriftTier2Charge = 180,
-	DriftTier3Charge = 300,
+	DriftTier1Charge = 55,
+	DriftTier2Charge = 200,
+	DriftTier3Charge = 420,
 	-- Release boosts stack additively with BaseTopSpeed via the boost max-rule. Magnitude
 	-- stays below NitroBoost (mag 30) -- the tier reward is in how LONG it runs, since the
 	-- boost accel curve means every extra second is ground actually gained.
-	DriftReleaseBoost1Magnitude = 8,
-	DriftReleaseBoost1Duration = 1.1,
-	DriftReleaseBoost2Magnitude = 15,
-	DriftReleaseBoost2Duration = 1.6,
-	DriftReleaseBoost3Magnitude = 24,
-	DriftReleaseBoost3Duration = 2.2,
+	DriftReleaseBoost1Magnitude = 10,
+	DriftReleaseBoost1Duration = 1.2,
+	DriftReleaseBoost2Magnitude = 18,
+	DriftReleaseBoost2Duration = 1.9,
+	DriftReleaseBoost3Magnitude = 28,
+	DriftReleaseBoost3Duration = 2.8,
+	-- The release EASES in over this window instead of snapping the cap up: at tier 3 the
+	-- instant +28 is a yank that fights the exit line. Only the drift release ramps; nitro
+	-- and panels stay a kick.
+	DriftReleaseBoostAttack = 0.45,
 
 	-- Throttle curve while a boost is live, replacing ACCEL_LAUNCH_MULT/ACCEL_TOP_MULT.
 	-- ~2.8x the normal launch shove so nitro from a standstill is a kick, and it stays

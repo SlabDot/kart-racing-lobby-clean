@@ -164,6 +164,8 @@ export type PerKart = {
 	DriftReleaseBoost2Duration: number,
 	DriftReleaseBoost3Magnitude: number,
 	DriftReleaseBoost3Duration: number,
+	-- Seconds the release boost takes to reach full magnitude. 0 = instant.
+	DriftReleaseBoostAttack: number,
 	-- Throttle curve used INSTEAD of ACCEL_LAUNCH_MULT/ACCEL_TOP_MULT while a boost is
 	-- live (nitro, panel, drift release), so a boost accelerates as well as raising the cap.
 	BoostAccelLaunchMult: number,

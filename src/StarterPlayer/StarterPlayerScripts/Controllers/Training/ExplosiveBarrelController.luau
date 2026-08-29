@@ -15,6 +15,7 @@ local Util = ReplicatedStorage.Scripts.Abilities.Util
 local Assets = require(Util.Assets)
 local VFX = require(Util.VFX)
 local MatchScene = require(ReplicatedStorage.Scripts.MatchScene)
+local Conns = require(script:FindFirstAncestor("Controllers").Shared.Conns)
 
 local ExplosiveBarrelController = {}
 
@@ -99,7 +100,7 @@ local function watch(inst: Instance)
 			boom(pos)
 		end
 	end
-	inst:GetAttributeChangedSignal("DetonatedAt"):Connect(check)
+	Conns.instance(inst, inst:GetAttributeChangedSignal("DetonatedAt"):Connect(check))
 	check() -- a barrel that detonated before this ran in
 end
 

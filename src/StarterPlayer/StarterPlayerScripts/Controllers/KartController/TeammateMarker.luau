@@ -21,6 +21,7 @@ local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local DisplayName = Import("Scripts/DisplayName")
 local Zones = Import("Scripts/Zones")
 local PlayerState = Import("PlayerState")
+local Conns = Import("Conns")
 
 local TeammateMarker = {}
 
@@ -200,7 +201,7 @@ end
 local function watchLocalTeamChanges()
 	local function hookKart(kart: Model)
 		if kart:GetAttribute("OwnerUserId") ~= localPlayer.UserId then return end
-		kart:GetAttributeChangedSignal("TeamId"):Connect(rescanAll)
+		Conns.instance(kart, kart:GetAttributeChangedSignal("TeamId"):Connect(rescanAll))
 		rescanAll() -- local team may already be set before we hooked
 	end
 	teamObserveStop = MatchScene.observeKarts(hookKart, function() end)

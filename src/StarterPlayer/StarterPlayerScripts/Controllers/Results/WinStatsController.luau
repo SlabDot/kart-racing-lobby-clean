@@ -45,7 +45,7 @@ local LOSE_COLOR = Color3.fromRGB(249, 0, 39)
 local WIN_TEXT = "YOU WON!"
 local LOSE_TEXT = "YOU LOST :("
 
-type StatRow = { row: Frame, key: string, value: TextLabel }
+type StatRow = { row: Frame, key: string, value: TextLabel, title: TextLabel? }
 
 local root: Instance? -- StarterGui.WinPanel
 local panels: Frame? -- the card's section, the thing we show and hide
@@ -107,8 +107,19 @@ local function voltsEarned(entry: any): number
 		+ (tonumber(entry.kartVolts) or 0)
 end
 
+-- The ladder move a ranked settle rode in on (RankService.Result), or nil after any other race.
+local function rankMove(entry: any): number?
+	return if type(entry.rank) == "table" then tonumber(entry.rank.delta) else nil
+end
+
 local function statValue(key: string, entry: any): string?
 	if key == "PLACE" then
+		-- Ranked answers this row with TROPHIES instead. Where you came is the casual story; after a
+		-- ladder race the only number anyone reads is what it cost or paid.
+		local move = rankMove(entry)
+		if move then
+			return `{if move < 0 then "-" else "+"}{Money.comma(math.abs(move))}`
+		end
 		return `#{tonumber(entry.position) or 0}`
 	elseif key == "TIME" then
 		return if type(entry.raceTime) == "number" then formatTime(entry.raceTime) else "DNF"
@@ -150,16 +161,19 @@ local function resolveRows(container: Instance?): { StatRow }
 		-- text: the header is the one that NAMES a stat, which is also the half we never write.
 		local named = row:FindFirstChild("Results") or row:FindFirstChild("Value")
 		local value: TextLabel? = if named and named:IsA("TextLabel") then named else nil
+		-- The header comes back too: it is the one label on the card whose WORD can change, since a
+		-- ranked race renames PLACE to TROPHIES. Captured at resolve time, before anything is stamped.
+		local title: TextLabel? = nil
 		for _, label in labels do
 			local text = string.upper((string.gsub(label.Text, "%s", "")))
 			if STAT_KEYS[text] and (key == nil or key == text) then
-				key = text
+				key, title = text, label
 			elseif not value then
 				value = label
 			end
 		end
 		if key and value then
-			table.insert(out, { row = row, key = key, value = value })
+			table.insert(out, { row = row, key = key, value = value, title = title })
 		end
 	end
 	return out
@@ -236,7 +250,13 @@ local function fillCard(entry: any)
 		head.Image = ("rbxthumb://type=AvatarHeadShot&id=%d&w=150&h=150"):format(userId)
 	end
 
+	local ranked = rankMove(entry) ~= nil
 	for _, stat in statRows do
+		-- Rewritten on every fill, both ways: this screen outlives the race that raised it, so a header
+		-- left saying TROPHIES would head the finishing place of the next casual one.
+		if stat.key == "PLACE" and stat.title then
+			stat.title.Text = if ranked then "TROPHIES" else "PLACE"
+		end
 		local value = statValue(stat.key, entry)
 		if value then
 			stat.value.Text = value

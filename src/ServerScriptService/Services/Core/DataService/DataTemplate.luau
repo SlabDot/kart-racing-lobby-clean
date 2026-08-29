@@ -44,6 +44,12 @@ return {
 	-- about the queue: the first couple of times someone presses Play, nobody should be made to wait.
 	MatchmadeRaces = 0,
 
+	-- Matches FINISHED, split by ladder: a ranked race is one whose mode is named in
+	-- RankConfig.RankedModes, every other race is Normal. Counted at payout (Round/Match/Match), so a
+	-- match somebody left before the buzzer is not one they played. `/matchcount` reads both.
+	RankedMatches = 0,
+	NormalMatches = 0,
+
 	-- ADAPTIVE DIFFICULTY, 0..1 (Round/Bots/BotSkill). How well this player races, moved a little by
 	-- where they finish each race; the AI grid built for their next one is drawn around it. An
 	-- estimate, never a rank -- it is not shown anywhere and nothing else reads it.
@@ -88,6 +94,25 @@ return {
 	-- rung on PriceConfig.StreakRecover.
 	LostStreak = 0,
 	StreakRecoveries = 0,
+
+	-- The ranked ladder (Config.RankConfig; Round/Ranked/RankService is the only writer). Trophies is
+	-- the live rating and Peak the season's high-water mark. Placements counts COMPLETED placement
+	-- matches and Streak the wins in a row inside that run, which is what a placement win is paid on
+	-- top of its tier -- kept apart because a loss zeroes Streak and still counts a Placement. Season
+	-- is the ladder generation this record belongs to; an older one is soft-reset on the next settle,
+	-- which is what LastTrophies is read for. ClaimedTiers is tierId -> true and does NOT reset with the season: a tier reward is
+	-- paid once per account, or Grandmaster hands out five wheels every season.
+	Ranked = {
+		Trophies = 0,
+		Peak = 0,
+		Placements = 0,
+		Streak = 0,
+		Season = 0,
+		LastTrophies = 0,
+		Wins = 0,
+		Losses = 0,
+		ClaimedTiers = {} :: { [string]: boolean },
+	},
 
 	-- Lifetime play counts keyed by id, bumped once per race (RoundService). Drive the
 	-- "Most Played" kart + abilities on the player profile card.

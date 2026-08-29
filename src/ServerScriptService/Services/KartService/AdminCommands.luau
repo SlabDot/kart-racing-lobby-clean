@@ -33,6 +33,7 @@ local KartConfigs = require(ReplicatedStorage.Scripts.Kart.Config.KartConfigs)
 local AbilityConfigs = require(ReplicatedStorage.Scripts.Abilities)
 local ItemConfig = require(ReplicatedStorage.Config.ItemConfig)
 local CatalogKinds = require(ReplicatedStorage.Config.CatalogKinds)
+local MatchModes = require(ReplicatedStorage.Config.MatchModes)
 local CrateConfig = require(ReplicatedStorage.Config.CrateConfig)
 local RarityConfig = require(ReplicatedStorage.Config.RarityConfig)
 local AbilitySkinConfig = require(ReplicatedStorage.Config.AbilitySkinConfig)
@@ -67,29 +68,14 @@ export type Deps = {
 	},
 }
 
--- Threads running a command relayed from another server (see RELAY_TOPIC). The rank check ran on the
--- server the admin typed on, and only our own servers can publish to our topics -- but there is no
--- admin PLAYER here for the handlers that check again. Scoped to the THREAD, never a bare flag: a
--- relayed handler that yields must not hand admin to whoever happens to chat during the gap.
-local relayThreads: { [thread]: true } = {}
-
--- Who TYPED a relayed command, for the handlers that put a name in front of a player. Keyed the same
--- way and for the same reason: the `caller` a relayed handler is handed is whoever this server happened
--- to have on it, so a global gift signed with `caller` credits a random bystander.
-local relayBy: { [thread]: string } = {}
-
-local function senderName(player: Player): string
-	local co = coroutine.running()
-	return (co and relayBy[co]) or player.DisplayName
-end
-
-local function isAdmin(player: Player): boolean
-	local co = coroutine.running()
-	if co and relayThreads[co] then
-		return true
-	end
-	return AdminAuth.isAdmin(player)
-end
+-- The console plumbing every command answers through, shared with the other command modules.
+-- print/warn are the mirrored pair, NOT the globals: each line reaches the caller's screen as well
+-- as the log. Bound as locals so the call sites read the way they always have.
+local Reply = require(script.Parent.AdminReply)
+local AdminTestWin = require(script.Parent.AdminTestWin)
+local print, warn = Reply.print, Reply.warn
+local tag, isAdmin, senderName = Reply.tag, Reply.isAdmin, Reply.senderName
+local tokenize, resolveTarget = Reply.tokenize, Reply.resolveTarget
 
 -- Same reason as Match's RaceOvertime: the client connects to this at boot, long before any
 -- /banner is typed, and a remote that doesn't exist yet parks the listener on a WaitForChild.
@@ -99,82 +85,6 @@ Network.getRemoteEvent("PreloadAudit")
 Network.getRemoteEvent("AdminNotice")
 Network.getRemoteEvent("WheelReveal")
 Network.getRemoteEvent("ZoneCover")
-
-local function tag(player: Player): string
-	return string.format("[AdminCommands][%s]", player.Name)
-end
-
--- Every command answers by print/warn, and the server console is invisible to an admin standing
--- in a live server — so a command that refused looked identical to one that worked. Shadowing the
--- two globals here mirrors each line to the caller's screen (AdminNotice → Notice.flash) without
--- touching forty call sites, and the console copy stays byte-identical.
--- Sessions are keyed by the coroutine the Chatted handler runs on, so a handler that yields can't
--- have its output land on another admin's screen; a task.delay callback has no session and just
--- prints.
-type Reply = { lines: { string }, bad: boolean }
-local consolePrint, consoleWarn = print, warn
-local replies: { [thread]: Reply } = {}
-local REPLY_MAX_LINES = 10
-
-local function emit(bad: boolean, ...)
-	local parts = table.pack(...)
-	local words: { string } = {}
-	for idx = 1, parts.n do
-		words[idx] = tostring(parts[idx])
-	end
-	local line = table.concat(words, " ")
-	if bad then consoleWarn(line) else consolePrint(line) end
-
-	local co = coroutine.running()
-	local reply = if co then replies[co] else nil
-	if not reply then return end
-	reply.bad = reply.bad or bad
-	if #reply.lines < REPLY_MAX_LINES then
-		-- The "[AdminCommands][Name]" console prefix is noise on a screen the caller owns.
-		table.insert(reply.lines, (string.gsub(line, "^%[AdminCommands%]%[[^%]]*%]%s*", "")))
-	elseif #reply.lines == REPLY_MAX_LINES then
-		table.insert(reply.lines, "… more in the server console")
-	end
-end
-
-local function print(...) emit(false, ...) end
-local function warn(...) emit(true, ...) end
-
-local function tokenize(message: string): { string }
-	local tokens: { string } = {}
-	for token in string.gmatch(message, "%S+") do
-		table.insert(tokens, token)
-	end
-	return tokens
-end
-
--- Resolve an optional trailing "who" arg to a player, defaulting to the caller. Matches
--- case-insensitively against BOTH Name and DisplayName, and an exact hit always beats a prefix --
--- with prefix-only matching over Name, "/give volts 1000 bob" could land on "bobby" while a real
--- "Bob" was standing right there, and a DisplayName (the only name an admin can actually SEE
--- above someone's head) never matched at all.
-local function resolveTarget(caller: Player, who: string?): Player?
-	if not who or who == "" then
-		return caller
-	end
-	local needle = string.lower(who)
-	if needle == "me" or needle == "self" then
-		return caller
-	end
-	local prefix: Player? = nil
-	for _, p in Players:GetPlayers() do
-		local name, display = string.lower(p.Name), string.lower(p.DisplayName)
-		if name == needle or display == needle then
-			return p
-		end
-		if not prefix
-			and (string.sub(name, 1, #needle) == needle or string.sub(display, 1, #needle) == needle)
-		then
-			prefix = p
-		end
-	end
-	return prefix
-end
 
 -- Set while one command is being replayed for every player in the server (see EVERYONE_TOKENS).
 -- The dispatcher has already made the caller type it twice, so a handler with its own arm-then-run
@@ -466,6 +376,15 @@ local function cmdTutorial(_deps: Deps, player: Player, args: { string })
 		-- one, for replaying the beats without sitting through the race.
 		Import("LobbyGuideService").reset(player)
 		print(string.format("%s /tutorial reset — the next join will offer the race and the beats", tag(player)))
+		return
+	end
+	if args[1] == "done" then
+		-- Marks it WITHOUT racing it: the ranked gate and the lobby beats both read these two flags, and
+		-- sitting through the first race to test something behind them is the wrong tax.
+		local DataService = Import("DataService")
+		DataService:Set(player, { "Tutorial", "Done" }, true)
+		DataService:Set(player, { "Tutorial", "Completed" }, true)
+		print(string.format("%s /tutorial done — marked complete without racing it", tag(player)))
 		return
 	end
 	if TutorialService.launch(player) then
@@ -804,6 +723,45 @@ local function cmdTutorialPlace(_deps: Deps, player: Player, args: { string })
 		else "back to an ordinary lobby join"))
 end
 
+-- Pretend this Studio session is a RESERVED MATCH SERVER, for checking what a party arrives into on
+-- the far side of a teleport: the MatchOnly services load, Workspace.RaceServer is set so the client
+-- switches to its match-server branch, MatchHost hosts the race, and the idle window and the trip home
+-- run exactly as they do live.
+--
+-- TWO THINGS IT CANNOT FAKE. Studio cannot teleport, so the trip in and the trip home are logged
+-- rather than taken (the lobby-side loading screen has no way to appear here at all); and the flag is
+-- read at SERVER BOOT by the MatchOnly gate, so setting it mid-session does nothing until you Stop and
+-- Play again. Because Play-mode changes are discarded on Stop, the way to actually arm it is to set the
+-- attribute on Workspace in EDIT mode — this command says so rather than pretending otherwise.
+local FORCE_MATCH_ATTR = "Kart_ForceMatchServer"
+
+local function cmdMatchServer(_deps: Deps, player: Player, args: { string })
+	local arg = string.lower(args[1] or "")
+	if arg == "status" then
+		print(string.format("%s /matchserver — forced=%s mode=%s RaceServer=%s (really reserved=%s)",
+			tag(player), tostring(workspace:GetAttribute(FORCE_MATCH_ATTR)),
+			tostring(workspace:GetAttribute("Kart_ForceMatchMode") or "2v2"),
+			tostring(workspace:GetAttribute("RaceServer")), tostring(game.PrivateServerId ~= "")))
+		return
+	end
+	-- A mode argument is the grid it hosts: /matchserver on 3v3.
+	local wanted = args[2] or (if arg ~= "on" and arg ~= "off" and arg ~= "" then args[1] else nil)
+	if wanted and MatchModes.byId(wanted) then
+		workspace:SetAttribute("Kart_ForceMatchMode", wanted)
+	elseif wanted then
+		print(string.format("%s /matchserver — %q is not a mode; keeping %s", tag(player), wanted,
+			tostring(workspace:GetAttribute("Kart_ForceMatchMode") or "2v2")))
+	end
+	local on = if arg == "" then workspace:GetAttribute(FORCE_MATCH_ATTR) ~= true
+		else (arg == "on" or arg == "true" or arg == "1" or arg == "yes" or MatchModes.byId(arg) ~= nil)
+	workspace:SetAttribute(FORCE_MATCH_ATTR, if on then true else nil)
+	workspace:SetAttribute("RaceServer", if on then true else nil)
+	print(string.format("%s /matchserver %s — %s", tag(player), if on then "on" else "off",
+		if on then "Stop and Play again to boot as a match server. In Studio the attribute is discarded"
+			.. " on Stop, so set Kart_ForceMatchServer on Workspace in EDIT mode to make it stick"
+		else "back to an ordinary lobby boot"))
+end
+
 -- Match isolation sim (see Services/Round/MatchDebug). Two forms:
 --   /matchmaking <format>            — start ONE real match of that format, bots filling the teams:
 --                                      1v1 / 2v2 / 3v3 / 5v5 / 1v1v1 / ffa / ffa8 …
@@ -923,8 +881,14 @@ end
 local function cmdLeak(_deps: Deps, player: Player, args: { string })
 	local LeakProbe = Import("LeakProbe")
 	print(string.format("%s /leak", tag(player)))
-	if (args[1] or ""):lower() == "mark" then
+	local op = (args[1] or ""):lower()
+	if op == "mark" then
 		LeakProbe.mark()
+	elseif op == "now" or op == "census" or op == "count" then
+		LeakProbe.census()
+	elseif #op > 0 and op ~= "report" then
+		-- Anything else is a PATH: /leak Workspace/Arenas walks that branch child by child.
+		LeakProbe.drill(table.concat(args, " "))
 	else
 		LeakProbe.report()
 	end
@@ -1267,8 +1231,7 @@ local function cmdMothership(_deps: Deps, player: Player, _args: { string })
 	end
 end
 
-local GOLD_RANK = RarityConfig.rank("Legendary")
-local GOLD_TRIES = 40
+local GOLD = { Rank = RarityConfig.rank("Legendary"), Tries = 40 }
 
 -- One drop from a crate's own table, as the { kind, id, qty } triple the reveal draws.
 local function wheelRoll(crateId: string)
@@ -1299,10 +1262,15 @@ local WHEEL_MAX = 10 -- more than the client lays out cleanly, and past a point 
 local function wheelCount(args: { string }): (number, { string })
 	local rest = {}
 	local count = 1
+	-- Tracked as "have we taken one yet", NOT as `count == 1`: those read the same until somebody types
+	-- the count they meant. `x1` left the token in `rest`, where the next reader took it for the
+	-- player's name and the command answered "no player matching \"x1\"" instead of handing over a wheel.
+	local took = false
 	for _, word in args do
 		local n = tonumber(string.match(word, "^x(%d+)$") or (string.match(word, "^%d+$") and word))
-		if n and count == 1 and n > 1 then
-			count = math.min(n, WHEEL_MAX)
+		if n and n >= 1 and not took then
+			count = math.clamp(n, 1, WHEEL_MAX)
+			took = true
 		else
 			table.insert(rest, word)
 		end
@@ -1335,13 +1303,12 @@ end
 -- /cover [seconds] [player] — play the zone-transition cover without going anywhere. The animation is
 -- normally only reachable by actually travelling between the lobby, training and an arena, which is a
 -- slow way to look at a 0.6s wipe. Default hold is long enough to watch the loading loop run.
-local COVER_DEFAULT = 3
-local COVER_MAX = 30
+local COVER = { Default = 3, Max = 30 }
 local function cmdCover(_deps: Deps, player: Player, args: { string })
 	local seconds = tonumber(args[1])
 	-- The count is optional, so a first word that isn't a number is the target ("/cover bob").
 	local who = if seconds then args[2] else args[1]
-	seconds = math.clamp(seconds or COVER_DEFAULT, 0.1, COVER_MAX)
+	seconds = math.clamp(seconds or COVER.Default, 0.1, COVER.Max)
 
 	local target = resolveTarget(player, who)
 	if not target then
@@ -1398,9 +1365,9 @@ local function cmdWheel(_deps: Deps, player: Player, args: { string })
 		-- Rerolled rather than given a second reveal path: the shell is picked from the TIER, so
 		-- "make it gold" really means "roll me a good one".
 		reroll = function()
-			for _ = 1, GOLD_TRIES do
+			for _ = 1, GOLD.Tries do
 				local rolled = wheelRoll(anyCrate())
-				if rolled and RarityConfig.rank(CatalogKinds.look(rolled).rarity) >= GOLD_RANK then
+				if rolled and RarityConfig.rank(CatalogKinds.look(rolled).rarity) >= GOLD.Rank then
 					return rolled
 				end
 			end
@@ -1450,14 +1417,13 @@ end
 -- /rollsim [crateId] [n] — roll a crate's real table n times and print what came out. Grants nothing
 -- and shows nobody a wheel; the same CrateConfig.roll the payout uses, so the tally IS the odds.
 -- Ten opens cannot measure a 0.04% row, and this is what to reach for instead of guessing from them.
-local SIM_DEFAULT = 10000
-local SIM_MAX = 200000
+local SIM = { Default = 10000, Max = 200000 }
 local function cmdRollSim(_deps: Deps, player: Player, args: { string })
-	local crateId, n = DEFAULT_CRATE, SIM_DEFAULT
+	local crateId, n = DEFAULT_CRATE, SIM.Default
 	for _, word in args do
 		local asked = tonumber(string.match(word, "^x?(%d+)$"))
 		if asked then
-			n = math.clamp(asked, 1, SIM_MAX)
+			n = math.clamp(asked, 1, SIM.Max)
 		elseif CrateConfig.isCrate(word) then
 			crateId = word
 		end
@@ -1620,11 +1586,13 @@ end
 --   cam    take the camera + freeze kart views without staging a map (the bare cinematic path)
 --   off    clear it: sweeps any staged map and sends an Intermission phase to the caller
 -- The default is neither — UI only, no camera, no map, which is what makes it runnable in the lobby.
-local TESTWIN_DURATION = 20 -- banner hold; longer than the real ShowcaseTime so it can be iterated on
-local TESTWIN_LEAD = 0.35 -- banner before cards, mirroring Match's showcase -> Scoreboard gap
-local TESTWIN_BANNER_LEAD = 2.9 -- VICTORY slam before the showcase; Match's RESULT_BANNER_LEAD
-local TESTWIN_LINGER = 3 -- extra seconds the staged map outlives the cinematic before it is swept
-local TESTWIN_OFFSET = Vector3.new(0, 2000, 0) -- staged well clear of any live arena
+local TESTWIN = {
+	Duration = 20, -- banner hold; longer than the real ShowcaseTime so it can be iterated on
+	Lead = 0.35, -- banner before cards, mirroring Match's showcase -> Scoreboard gap
+	BannerLead = 2.9, -- VICTORY slam before the showcase; Match's RESULT_BANNER_LEAD
+	Linger = 3, -- extra seconds the staged map outlives the cinematic before it is swept
+	Offset = Vector3.new(0, 2000, 0), -- staged well clear of any live arena
+}
 
 -- A staged world showcase from `/testwin karts`: a real map instance with placeholder karts posed on
 -- its podium. Module-scoped so `/testwin off`, or the next /testwin, tears the previous one down --
@@ -1664,7 +1632,7 @@ end
 local function stageTestWinPodium(mapName: string, results: { any }, player: Player): any?
 	-- Lifted clear of its baked coords so this can't land on top of a match already running the same
 	-- map. The whole clone translates together, so the Showcase markers stay consistent with it.
-	local handle = Import("MapService"):LoadInstance(mapName, TESTWIN_OFFSET)
+	local handle = Import("MapService"):LoadInstance(mapName, TESTWIN.Offset)
 	if not handle then
 		return nil
 	end
@@ -1703,7 +1671,7 @@ local function stageTestWinPodium(mapName: string, results: { any }, player: Pla
 		kart.Parent = folder
 	end
 
-	local showcase = Import("PodiumShowcase").build(results, folder, handle.gameLogic(), TESTWIN_DURATION)
+	local showcase = Import("PodiumShowcase").build(results, folder, handle.gameLogic(), TESTWIN.Duration)
 	if not showcase then
 		handle.destroy()
 		return nil
@@ -1747,7 +1715,7 @@ local function stageTestWinPodium(mapName: string, results: { any }, player: Pla
 			handle.destroy()
 		end,
 	}
-	task.delay(TESTWIN_DURATION + TESTWIN_LINGER, function()
+	task.delay(TESTWIN.Duration + TESTWIN.Linger, function()
 		if testWinStage and testWinStage.gen == myGen then
 			clearTestWinStage()
 		end
@@ -1860,7 +1828,7 @@ local function cmdTestWin(_deps: Deps, player: Player, args: { string })
 			teamId = if isTeam then 1 else results[1].teamId,
 			teams = teams,
 			isTeam = isTeam,
-			duration = TESTWIN_DURATION,
+			duration = TESTWIN.Duration,
 			uiOnly = not flags.cam,
 		}
 	end
@@ -1869,9 +1837,9 @@ local function cmdTestWin(_deps: Deps, player: Player, args: { string })
 	-- to lead with it too — otherwise the one part of the end screen this command can't check is the
 	-- first thing the player sees.
 	Network:FireClient("ShowBanner", player, { kind = if results[1].userId == player.UserId then "Victory" else "Defeat" })
-	task.delay(TESTWIN_BANNER_LEAD, function()
+	task.delay(TESTWIN.BannerLead, function()
 		Network:FireClient("WinnerShowcase", player, payload)
-		task.delay(TESTWIN_LEAD, function()
+		task.delay(TESTWIN.Lead, function()
 			Network:FireClient("Scoreboard", player, results)
 		end)
 	end)
@@ -2258,10 +2226,7 @@ end
 -- whatever their value — the one index that lists everyone who ever joined. The fingerprint is
 -- owning EVERY player-facing ability: the dev top-up granted the whole roster at once, and no
 -- legitimate profile buys 100% of it. Staff profiles are skipped (AdminAuth.isAdminUserId).
-local SCAN_STORE = "PurgeScan_v1"
-local SCAN_KEY = "state"
-local scanRunning = false
-local scanStop = false
+local SCAN = { Store = "PurgeScan_v1", Key = "state", running = false, stop = false }
 
 -- What the whole paid catalogue costs, at minimum, in Volts — abilities + karts only, deliberately a
 -- LOWER bound (paints and skins would only raise it, and a lower bound can only under-accuse).
@@ -2357,7 +2322,7 @@ end
 
 local function scanState(): any
 	local ok, state = pcall(function()
-		return game:GetService("DataStoreService"):GetDataStore(SCAN_STORE):GetAsync(SCAN_KEY)
+		return game:GetService("DataStoreService"):GetDataStore(SCAN.Store):GetAsync(SCAN.Key)
 	end)
 	return if ok and type(state) == "table" then state else { done = {}, flagged = {}, count = 0 }
 end
@@ -2368,13 +2333,13 @@ local function cmdPurgeScan(deps: Deps, player: Player, args: { string })
 		local state = scanState()
 		print(string.format("%s /purgescan: %d judged, %d flagged%s", tag(player),
 			tonumber(state.count) or 0, #state.flagged,
-			if scanRunning then " — RUNNING on this server" else " — idle on this server"))
+			if SCAN.running then " — RUNNING on this server" else " — idle on this server"))
 		for _, row in state.flagged do
 			print("  " .. row)
 		end
 		-- LeakGuard's on-join sightings, kept on the same store under their own key.
 		local okS, suspects = pcall(function()
-			return game:GetService("DataStoreService"):GetDataStore(SCAN_STORE):GetAsync("suspects")
+			return game:GetService("DataStoreService"):GetDataStore(SCAN.Store):GetAsync("suspects")
 		end)
 		if okS and type(suspects) == "table" and next(suspects) then
 			print("  — join-time suspects (review with /rollback or /purge):")
@@ -2384,19 +2349,19 @@ local function cmdPurgeScan(deps: Deps, player: Player, args: { string })
 		end
 		return
 	elseif sub == "stop" then
-		scanStop = true
+		SCAN.stop = true
 		print(string.format("%s /purgescan stopping after the current profile (progress is saved)", tag(player)))
 		return
 	elseif sub ~= "start" then
 		warn(string.format("%s /purgescan [start|status|stop]", tag(player)))
 		return
 	end
-	if scanRunning then
+	if SCAN.running then
 		print(string.format("%s /purgescan already running here — /purgescan status", tag(player)))
 		return
 	end
-	scanRunning = true
-	scanStop = false
+	SCAN.running = true
+	SCAN.stop = false
 	print(string.format("%s /purgescan started — /purgescan status for progress, stop to pause", tag(player)))
 
 	task.spawn(function()
@@ -2425,21 +2390,21 @@ local function cmdPurgeScan(deps: Deps, player: Player, args: { string })
 		end)
 		if not okEnum then
 			warn(`[purgescan] enumeration failed ({enumErr}) — run /purgescan again to retry`)
-			scanRunning = false
+			SCAN.running = false
 			return
 		end
 		print(`[purgescan] {#ids} profiles left to judge`)
 
-		local store = DSS:GetDataStore(SCAN_STORE)
+		local store = DSS:GetDataStore(SCAN.Store)
 		local function checkpoint()
 			pcall(function()
-				store:SetAsync(SCAN_KEY, state)
+				store:SetAsync(SCAN.Key, state)
 			end)
 		end
 
 		local sinceSave = 0
 		for _, uid in ids do
-			if scanStop then break end
+			if SCAN.stop then break end
 			while DSS:GetRequestBudgetForRequestType(Enum.DataStoreRequestType.GetAsync) < 5 do
 				task.wait(2)
 			end
@@ -2507,8 +2472,8 @@ local function cmdPurgeScan(deps: Deps, player: Player, args: { string })
 		end
 		checkpoint()
 		print(string.format("[purgescan] %s — %d judged total, %d flagged (see /purgescan status)",
-			if scanStop then "paused" else "finished this pass", state.count, #state.flagged))
-		scanRunning = false
+			if SCAN.stop then "paused" else "finished this pass", state.count, #state.flagged))
+		SCAN.running = false
 	end)
 end
 
@@ -3023,6 +2988,64 @@ local PLATE_FIELDS: { [string]: { key: string, min: number, label: string } } = 
 	lvl = { key = "Level", min = 1, label = "level" },
 }
 
+-- /rank [win|loss|set <n>|reset] [player] — drive the ranked ladder by hand: walk the tiers, spend
+-- the placement ladder and watch the tier rewards pay without queueing ten races for it.
+--
+-- `win`/`loss` go through RankService.settle with a mode forced ranked, which is the SAME path a real
+-- match takes — an admin-set trophy count skips placements and rewards, and would prove nothing.
+local RANK_TEST_MODE = "1v1"
+
+local function cmdRank(deps: Deps, player: Player, args: { string })
+	local RankConfig = require(ReplicatedStorage.Config.RankConfig)
+	local RankService = Import("RankService")
+	local verb = string.lower(args[1] or "")
+	local target = resolveTarget(player, if verb == "set" then args[3] else args[2])
+	if not target then
+		warn(string.format("%s /rank no player matching %q", tag(player), tostring(args[2])))
+		return
+	end
+	if not deps.DataService:GetProfile(target) then
+		warn(string.format("%s /rank %s's profile isn't loaded yet", tag(player), target.Name))
+		return
+	end
+
+	if verb == "win" or verb == "loss" or verb == "lose" then
+		-- Forced for the length of the settle only: the flag is what makes the mode ranked, and
+		-- restoring it is what keeps a real race on this server from paying trophies afterwards.
+		-- `Enabled` rides with it, or this command would silently do nothing while the ladder is dark --
+		-- which is exactly when it is most useful, since it is the only way to walk the tiers.
+		local was = RankConfig.RankedModes[RANK_TEST_MODE]
+		local wasEnabled = RankConfig.Enabled
+		RankConfig.RankedModes[RANK_TEST_MODE] = true
+		RankConfig.Enabled = true
+		local result = RankService.settle(target, verb == "win", RANK_TEST_MODE)
+		RankConfig.RankedModes[RANK_TEST_MODE] = was
+		RankConfig.Enabled = wasEnabled
+		if result then
+			print(string.format("%s /rank %s %s: %d -> %d (%+d) %s%s%s", tag(player), target.Name, verb,
+				result.before, result.after, result.delta, result.tier.label,
+				if result.placement then string.format(" [placement, %d left]", result.placementsLeft) else "",
+				if #result.rewarded > 0 then " · paid " .. table.concat(result.rewarded, ", ") else ""))
+		end
+	elseif verb == "set" then
+		local n = math.max(0, math.floor(tonumber(args[2]) or 0))
+		deps.DataService:Set(target, { "Ranked", "Trophies" }, n)
+		deps.DataService:Set(target, { "Ranked", "Season" }, RankConfig.Season)
+		print(string.format("%s /rank set %s to %d trophies (%s)", tag(player), target.Name, n,
+			(RankConfig.tierAt(n)).label))
+	elseif verb == "reset" then
+		-- Season 0 is the "not of this season" stamp; the next settle soft-resets off it for real.
+		deps.DataService:Set(target, { "Ranked", "Season" }, 0)
+		deps.DataService:Set(target, { "Ranked", "ClaimedTiers" }, {})
+		print(string.format("%s /rank reset %s — next settle re-places them", tag(player), target.Name))
+	else
+		local snap = RankService.snapshot(target)
+		print(string.format("%s /rank %s: %d trophies, %s (peak %d) · %dW/%dL · %d placement(s) left",
+			tag(player), target.Name, snap.trophies, snap.tier.label, snap.peak,
+			snap.wins, snap.losses, snap.placementsLeft))
+	end
+end
+
 local function cmdPlate(deps: Deps, player: Player, args: { string })
 	local field = PLATE_FIELDS[string.lower(args[1] or "")]
 	if not field then
@@ -3415,8 +3438,11 @@ local HELP: { { title: string, lines: { string } } } = {
 		"/ffa [map] [count]            gather everyone in the LOBBY into ONE free-for-all with you",
 		"                              also /freeforall, /gather   ·   /speed is also /fast",
 		"                              names a map to skip the vote; a count fills the grid with bots",
-		"/tutorial [reset]                             run the first-race tutorial",
+		"RANKED IS IMMUNE: a player in a ranked match is skipped by every toy, loadout force and round",
+		"                  control — an everyone-word names who it spared (Round/Ranked/RankGuard)",
+		"/tutorial [reset|done]                        run the first-race tutorial (done = mark it, no race)",
 		"/tutorialplace [on|off|status]                join AS a teleported first-timer (rejoin to see it)",
+		"/matchserver [on|off|status] [mode]           boot Studio AS a reserved match server (Stop+Play)",
 		"/lobbyguide [reset|status|off]                the post-race arrows: merchant, then the queue pads",
 		"/onboarding                                   where every player in this server sits on the walkthrough",
 		"/spectate [tutorial|<mode>|all|list]          watch a live match; the filter pins V + Switch to one mode",
@@ -3426,7 +3452,7 @@ local HELP: { { title: string, lines: { string } } } = {
 		"/botperf [reset]                              ms/frame the AI costs this server",
 		"/preloadaudit                                 failed fetches + hidden/unfetched, in YOUR F9 console",
 		"/matchstatus  /matchcheck  /matchsplit  /matchverbose [on|off]",
-		"/leak [mark]                   what has grown on this server since the baseline",
+		"/leak [mark|now|<path>]        growth since the baseline · `now` counts what is here · a path drills in",
 		"/duo [2|3|4]  driver + gunner pairs race (2v2 … 2v2v2v2)   ·   /duo status",
 	} },
 	{ title = "SHOW", lines = {
@@ -3444,6 +3470,10 @@ local HELP: { { title: string, lines: { string } } } = {
 		"/tag <player> <role>   ·   /untag <player>   ·   /tags",
 		"/hidetag [player]   ·   /showtag [player]     keep the rank, drop the plate",
 		"/plate <streak|level> [n] [player]   what the overhead plate shows (streak 0 = level badge back)",
+		"/rank [win|loss|set <n>|reset] [player]   drive the ranked ladder by hand",
+		"/level <n|+n|-n> [player]   the account level (ranked wants 5)   ·   /xp <n> [player]",
+		"/unlockranked [player]      put a profile on the ranked level floor, to test the queue",
+		"/matchcount [player]        ranked vs normal: this server since boot, and one profile's lifetime",
 		"/profile [player|userId] [key|json]   dump a profile: summary on screen, all of it in the console",
 		"                               reads someone NOT in this server too — name or userId, read-only",
 	} },
@@ -3685,8 +3715,21 @@ handlers = {
 	unhidetag = hideCmd(false),
 	tags = cmdTags,
 	roles = cmdTags,
+	rank = cmdRank,
+	trophies = cmdRank,
 	plate = cmdPlate,
 	nameplate = cmdPlate,
+	-- Their own module, forwarded rather than named here: this file's main chunk is at Luau's
+	-- 200-local ceiling, and a `local function` per command is what pushed it over -- the failure is
+	-- a require-time "Out of local registers", which takes LeakGuard and the server boot with it.
+	level = function(...) return require(script.Parent.AdminProgressCommands).level(...) end,
+	lvl = function(...) return require(script.Parent.AdminProgressCommands).level(...) end,
+	xp = function(...) return require(script.Parent.AdminProgressCommands).xp(...) end,
+	unlockranked = function(...) return require(script.Parent.AdminProgressCommands).unlockranked(...) end,
+	rankedunlock = function(...) return require(script.Parent.AdminProgressCommands).unlockranked(...) end,
+	matchcount = function(...) return require(script.Parent.AdminProgressCommands).matchcount(...) end,
+	matchcounts = function(...) return require(script.Parent.AdminProgressCommands).matchcount(...) end,
+	rankedcount = function(...) return require(script.Parent.AdminProgressCommands).matchcount(...) end,
 	football = cmdFootball,
 	volts = cmdVolts,
 	coins = cmdVolts,
@@ -3743,8 +3786,8 @@ handlers = {
 	preloadaudit = cmdPreloadAudit,
 	assetaudit = cmdPreloadAudit,
 	overtime = cmdOvertime,
-	testwin = cmdTestWin,
-	winscreen = cmdTestWin,
+	testwin = AdminTestWin.run,
+	winscreen = AdminTestWin.run,
 	day = lightingCmd("day"),
 	night = lightingCmd("night"),
 	lighting = lightingCmd(nil),
@@ -3783,6 +3826,7 @@ handlers = {
 	void = cmdVoid,
 	voidtest = cmdVoid,
 	tutorialplace = cmdTutorialPlace,
+	matchserver = cmdMatchServer,
 	tutorialhub = cmdTutorialPlace,
 	raceserver = cmdTutorialPlace,
 	matchmaking = cmdMatchmaking,
@@ -3904,12 +3948,19 @@ local function runForEveryone(deps: Deps, caller: Player, cmd: string, handler: 
 	local thread = coroutine.running()
 	-- N handlers' worth of output would bury the caller's screen under the 10-line cap; the console
 	-- still gets every line, the screen gets the count.
-	local reply = if thread then replies[thread] else nil
-	if thread then replies[thread] = nil end
+	local reply = Reply.detach(thread)
 
 	broadcasting = true
-	local done, failed = 0, 0
+	-- An everyone-word does not refuse over one ranked racer: it applies to everyone it may and names
+	-- who it left out (Round/Ranked/RankGuard).
+	local RankGuard = Import("RankGuard")
+	local immune = RankGuard.Commands[cmd] == true
+	local done, failed, spared = 0, 0, {}
 	for _, target in Players:GetPlayers() do
+		if immune and RankGuard.protects(target) then
+			table.insert(spared, target.Name)
+			continue
+		end
 		local copy = table.clone(args)
 		copy[at] = target.Name
 		local ok, err = pcall(handler, deps, caller, copy)
@@ -3917,14 +3968,18 @@ local function runForEveryone(deps: Deps, caller: Player, cmd: string, handler: 
 			done += 1
 		else
 			failed += 1
-			consoleWarn(string.format("%s /%s errored on %s: %s", tag(caller), cmd, target.Name, tostring(err)))
+			Reply.consoleWarn(string.format("%s /%s errored on %s: %s", tag(caller), cmd, target.Name, tostring(err)))
 		end
 	end
 	broadcasting = false
 
-	if thread and reply then replies[thread] = reply end
+	Reply.attach(thread, reply)
 	print(string.format("%s /%s applied to EVERYONE — %d player(s)%s", tag(caller), cmd, done,
 		if failed > 0 then string.format(", %d failed (see console)", failed) else ""))
+	local line = RankGuard.line(spared)
+	if line then
+		warn(string.format("%s %s", tag(caller), line))
+	end
 end
 
 -- Run a command the way this server would have run it if it had been typed here: fanned out over
@@ -3933,6 +3988,13 @@ end
 local function runHere(deps: Deps, caller: Player, cmd: string, handler: Handler, args: { string }, everyoneAt: number?)
 	if everyoneAt then
 		runForEveryone(deps, caller, cmd, handler, args, everyoneAt)
+		return
+	end
+	-- RANKED IS IMMUNE. Checked here rather than in each handler: this is the one place every command
+	-- passes through with both its name and its arguments still intact.
+	local blocked = Import("RankGuard").blocksCommand(caller, cmd, args)
+	if blocked then
+		warn(string.format("%s /%s refused — %s", tag(caller), cmd, blocked))
 		return
 	end
 	local ok, err = pcall(handler, deps, caller, args)
@@ -4035,8 +4097,7 @@ local function handleMessage(deps: Deps, player: Player, message: string)
 	for i = 2, #tokens do table.insert(args, tokens[i]) end
 
 	local thread = coroutine.running()
-	local reply: Reply = { lines = {}, bad = false }
-	if thread then replies[thread] = reply end
+	local reply = Reply.open(thread)
 
 	local handler = handlers[cmd]
 	local admin = isAdmin(player)
@@ -4064,7 +4125,7 @@ local function handleMessage(deps: Deps, player: Player, message: string)
 		runHere(deps, player, cmd, handler, args, everyoneAt)
 	end
 
-	if thread then replies[thread] = nil end
+	Reply.close(thread)
 	if #reply.lines > 0 then
 		Network:FireClient("AdminNotice", player, table.concat(reply.lines, "\n"), reply.bad)
 	end
@@ -4108,21 +4169,13 @@ function AdminCommands.attach(deps: Deps)
 		end
 
 		local co = coroutine.running()
-		if co then
-			relayThreads[co] = true
-			if type(msg.byDisplay) == "string" then
-				relayBy[co] = msg.byDisplay
-			end
-		end
-		consolePrint(string.format("[AdminCommands] relayed /%s %s (from %s)", cmd,
+		Reply.markRelay(co, msg.byDisplay)
+		Reply.consolePrint(string.format("[AdminCommands] relayed /%s %s (from %s)", cmd,
 			table.concat(args, " "), tostring(msg.by)))
 		local ok, err = pcall(runHere, deps, caller, cmd, handler, args, everyoneIndex(cmd, args))
-		if co then
-			relayThreads[co] = nil
-			relayBy[co] = nil
-		end
+		Reply.clearRelay(co)
 		if not ok then
-			consoleWarn(string.format("[AdminCommands] relayed /%s errored: %s", cmd, tostring(err)))
+			Reply.consoleWarn(string.format("[AdminCommands] relayed /%s errored: %s", cmd, tostring(err)))
 		end
 	end)
 

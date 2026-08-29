@@ -1,0 +1,217 @@
+--!strict
+--@title: RankService
+--[[@description:
+	The ranked ladder's only writer. `settle` moves a player's trophies for one finished ranked match,
+	runs placement matches while they last, soft-resets a profile left over from an older season, and
+	pays each tier's reward the first time it is reached. Numbers all live in Config/RankConfig.
+
+	Inert until RankConfig.RankedModes names a mode: `settle` answers nil for anything else, so the
+	call in Match.payout costs a table lookup while ranked is off.
+]]
+
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local Log = require(ReplicatedStorage.Scripts.Log)
+local Network = require(ReplicatedStorage.Scripts.Network)
+local RankConfig = require(ReplicatedStorage.Config.RankConfig)
+local CatalogKinds = require(ReplicatedStorage.Config.CatalogKinds)
+local ShopConfig = require(ReplicatedStorage.Config.ShopConfig)
+local KartSkinConfig = require(ReplicatedStorage.Config.KartSkinConfig)
+local AnalyticsConfig = require(ReplicatedStorage.Config.AnalyticsConfig)
+local Import = require(script:FindFirstAncestor("Services").Import)
+
+local RankService = {}
+
+export type Result = {
+	before: number,
+	after: number,
+	delta: number,
+	tier: RankConfig.Tier,
+	promoted: boolean,
+	demoted: boolean,
+	placement: boolean, -- this match was one of the placement matches
+	placementsLeft: number,
+	rewarded: { string }, -- tier ids whose reward paid out on this settle
+}
+
+local function read(player: Player, key: string, fallback: number): number
+	local DataService = Import("DataService")
+	return tonumber(DataService:Get(player, { "Ranked", key })) or fallback
+end
+
+local function write(player: Player, key: string, value: any)
+	Import("DataService"):Set(player, { "Ranked", key }, value)
+end
+
+-- Carries a profile into the live season: last season's finish is parked, the trophies are dropped
+-- `SoftResetTiers` down, and placements re-open. A brand-new profile lands here too (stored season 0),
+-- where the soft reset is a no-op from 0 and all it does is stamp the season.
+local function ensureSeason(player: Player)
+	if read(player, "Season", 0) == RankConfig.Season then
+		return
+	end
+	local finished = read(player, "Trophies", 0)
+	write(player, "LastTrophies", finished)
+	write(player, "Trophies", RankConfig.softResetTrophies(finished))
+	write(player, "Peak", 0)
+	write(player, "Placements", 0)
+	write(player, "Streak", 0)
+	write(player, "Wins", 0)
+	write(player, "Losses", 0)
+	write(player, "Season", RankConfig.Season)
+	Log.printf("[Rank] %s placed into season %d from %d trophies", player.Name, RankConfig.Season, finished)
+end
+
+-- Ids of `kind` this player could still be given. A personal skin is somebody's property and a
+-- Gamepass one would undercut the pass, so neither is ever drawn -- the same two exclusions the
+-- Basic Wheel's tail makes.
+local function drawable(player: Player, kind: string): { string }
+	local Catalog = Import("Catalog")
+	local out: { string } = {}
+	for _, id in CatalogKinds.Kinds[kind].ids() do
+		local skin = if kind == "ModelSkins" then (KartSkinConfig.findSkin(id)) else nil
+		if skin and (KartSkinConfig.isPersonal(skin) or skin.Source == "Gamepass") then
+			continue
+		end
+		if not Catalog.owns(player, kind, id) then
+			table.insert(out, id)
+		end
+	end
+	return out
+end
+
+-- What this tier actually hands THIS player. A `roll` tier promises a different thing to everyone, so
+-- the grant is built here; owning the whole pool falls back to the tier's own `grant`, which is why a
+-- rolled tier still carries one.
+local function grantFor(player: Player, tier: RankConfig.Tier): ShopConfig.Grant?
+	if not tier.roll then
+		return tier.grant
+	end
+	local pool = drawable(player, tier.roll)
+	if #pool == 0 then
+		return tier.grant
+	end
+	local field = CatalogKinds.Kinds[tier.roll].grantField
+	return { [field] = { pool[math.random(#pool)] } } :: any
+end
+
+-- Every tier at or below `trophies` that has never paid. Walked from the bottom rather than paying
+-- only the tier just entered: a placement run can cross four tiers in one settle, and a player who
+-- jumped Bronze I to Silver II is still owed the three rewards underneath.
+local function payTiers(player: Player, trophies: number): { string }
+	local DataService = Import("DataService")
+	local Grants = Import("Grants")
+	local Notify = Import("Notify")
+	local _, top = RankConfig.tierAt(trophies)
+	local paid: { string } = {}
+	for i = 1, top do
+		local tier = RankConfig.Tiers[i]
+		if DataService:Get(player, { "Ranked", "ClaimedTiers", tier.id }) == true then
+			continue
+		end
+		-- Marked BEFORE the grant, which yields on the inventory write: a second settle landing inside
+		-- that window would pass the check above and pay twice.
+		DataService:Set(player, { "Ranked", "ClaimedTiers", tier.id }, true)
+		table.insert(paid, tier.id)
+		local grant = grantFor(player, tier)
+		if not grant then
+			continue
+		end
+		local report = Grants.apply(player, grant, "rank:" .. tier.id, AnalyticsConfig.Transaction.RankReward)
+		Notify.granted(player, Grants.rewardsOf(report))
+	end
+	return paid
+end
+
+-- One finished ranked match. nil for anything that is not ranked, or a player with no profile loaded.
+function RankService.settle(player: Player, won: boolean, modeId: string?): Result?
+	if not RankConfig.isRanked(modeId) then
+		return nil
+	end
+	local DataService = Import("DataService")
+	if not DataService:GetProfile(player) then
+		return nil
+	end
+	ensureSeason(player)
+
+	local before = read(player, "Trophies", 0)
+	local tier, tierIndex = RankConfig.tierAt(before)
+	local placements = read(player, "Placements", 0)
+	local placing = placements < RankConfig.Placement.Matches
+
+	local delta
+	if placing then
+		-- Read BEFORE it is bumped: the first win of a run pays the tier's plain gain, and the bonus is
+		-- what the wins already behind it are worth.
+		local streak = read(player, "Streak", 0)
+		if won then
+			delta = RankConfig.placementGain(streak, tier)
+			streak += 1
+		else
+			delta = if RankConfig.Placement.LoseTrophies then -tier.lose else 0
+			streak = 0
+		end
+		write(player, "Streak", streak)
+		write(player, "Placements", placements + 1)
+	else
+		delta = if won then tier.win else -tier.lose
+	end
+
+	local after = math.max(0, before + delta)
+	write(player, "Trophies", after)
+	DataService:Increment(player, { "Ranked", if won then "Wins" else "Losses" }, 1)
+	if after > read(player, "Peak", 0) then
+		write(player, "Peak", after)
+	end
+
+	local newTier, newIndex = RankConfig.tierAt(after)
+	local result: Result = {
+		before = before,
+		after = after,
+		delta = after - before,
+		tier = newTier,
+		promoted = newIndex > tierIndex,
+		demoted = newIndex < tierIndex,
+		placement = placing,
+		placementsLeft = math.max(0, RankConfig.Placement.Matches - read(player, "Placements", 0)),
+		rewarded = payTiers(player, after),
+	}
+	Log.printf("[Rank] %s %s: %d -> %d (%+d) %s%s", player.Name, if won then "win" else "loss",
+		before, after, result.delta, newTier.label,
+		if placing then string.format(" [placement, %d left]", result.placementsLeft) else "")
+	return result
+end
+
+-- Read-only snapshot for any surface that wants to draw the player's rank.
+function RankService.snapshot(player: Player)
+	local trophies = read(player, "Trophies", 0)
+	local tier = RankConfig.tierAt(trophies)
+	return {
+		trophies = trophies,
+		peak = read(player, "Peak", 0),
+		tier = tier,
+		placementsLeft = math.max(0, RankConfig.Placement.Matches - read(player, "Placements", 0)),
+		wins = read(player, "Wins", 0),
+		losses = read(player, "Losses", 0),
+	}
+end
+
+function RankService:Init()
+	if not RankConfig.Enabled then
+		return -- a dark ladder is a quiet one: nothing can reach a tier, so nothing owes a reward
+	end
+	-- Built here rather than at the first vote: the client fires the pick back the instant the ban
+	-- screen opens, and a remote created in the same breath has not replicated to it yet.
+	for _, name in { RankConfig.Ban.OpenRemote, RankConfig.Ban.PickRemote, RankConfig.Ban.StateRemote } do
+		Network.getRemoteEvent(name)
+	end
+	for _, tier in RankConfig.Tiers do
+		if tier.note and not tier.grant and not tier.roll then
+			warn(`[Rank] {tier.label} pays nothing: {tier.note}`)
+		end
+	end
+end
+
+function RankService:Start() end
+
+return RankService

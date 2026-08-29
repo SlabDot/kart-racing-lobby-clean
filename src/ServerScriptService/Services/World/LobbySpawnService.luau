@@ -702,7 +702,15 @@ function LobbySpawnService:Start()
 		if conn then
 			conn:Disconnect()
 		end
+		-- EVERY player-keyed table here, not just the connection one. A table with a Player as its KEY
+		-- pins that Player, its Character and its 10k-instance PlayerGui for the life of the server, and
+		-- nothing about a leaver clears the other two: `inFlight` survives a player who quits mid-landing
+		-- (its thread is waiting on a WaitForChild that will never return), `rescuing` survives one who
+		-- quits while stranded. Found in Studio's unparented-instance view, which listed retained Player
+		-- objects and named this file's line 340 closure as the path holding them.
 		aliveConns[player] = nil
+		inFlight[player] = nil
+		rescuing[player] = nil
 	end)
 	for _, p in Players:GetPlayers() do
 		bind(p)

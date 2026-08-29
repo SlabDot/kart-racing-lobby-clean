@@ -19,6 +19,7 @@
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local BotConfig = require(ReplicatedStorage.Config.BotConfig)
+local RankConfig = require(ReplicatedStorage.Config.RankConfig)
 local TutorialConfig = require(ReplicatedStorage.Config.TutorialConfig)
 local Import = require(script:FindFirstAncestor("Services").Import)
 
@@ -40,19 +41,35 @@ function BotSkill.of(player: Player): number
 	return clamp(value)
 end
 
+-- What one player's grid should be built around. RANKED reads the ladder instead of this rating: the
+-- trophies already say how well they race, and a Bronze player whose casual rating has quietly climbed
+-- would otherwise meet a Grandmaster's field for Bronze trophies.
+local function ratingOf(player: Player, ranked: boolean): number
+	if not ranked then
+		return BotSkill.of(player)
+	end
+	local ok, trophies = pcall(function()
+		return Import("DataService"):Get(player, { "Ranked", "Trophies" })
+	end)
+	return clamp(RankConfig.botSkillFor(if ok and type(trophies) == "number" then trophies else 0))
+end
+
 -- The rating a grid should be built for. Averaged rather than taken off the best of them: in a 2v2
 -- the field has to be raceable for both sides, and pinning it to the strongest player buries the
 -- other one. nil when there is no human to build for (a bot-only sim), which rolls tiers flat.
-function BotSkill.forField(players: { Player }): number?
+function BotSkill.forField(players: { Player }, modeId: string?): number?
+	local ranked = RankConfig.isRanked(modeId)
 	local total, n = 0, 0
 	for _, p in players do
-		total += BotSkill.of(p)
+		total += ratingOf(p, ranked)
 		n += 1
 	end
 	if n == 0 then
 		return nil
 	end
-	return clamp(total / n)
+	-- The drift is the LAST thing that happens, once, on the averaged rating: rolled inside ratingOf it
+	-- would be averaged away again by any field with more than one human in it.
+	return clamp(if ranked then RankConfig.driftSkill(total / n) else total / n)
 end
 
 -- How fast this race moves the rating. A run of wins climbs faster than the same wins spread out:
