@@ -417,8 +417,12 @@ function DistanceFade:RemoveFace(targetPart: BasePart, normal: Enum.NormalId?)
 	info.SurfacePart:Destroy()
 	info.SurfaceGui:Destroy()
 	self.TargetParts[targetPart][normal] = nil
+	if self.FaceSettings[targetPart] ~= nil then
+		self.FaceSettings[targetPart][normal] = nil
+	end
 	if next(self.TargetParts[targetPart]) == nil then -- dictionary is empty
 		self.TargetParts[targetPart] = nil
+		self.FaceSettings[targetPart] = nil
 		-- destroy workspace/gui folders if empty
 		if self.WorkspaceFolder ~= nil and #self.WorkspaceFolder:GetChildren() == 0 then
 			self.WorkspaceFolder:Destroy()
@@ -449,6 +453,7 @@ function DistanceFade:Clear()
 		self.GuiFolder = nil
 	end
 	table.clear(self.TargetParts)
+	table.clear(self.FaceSettings)
 end
 
 

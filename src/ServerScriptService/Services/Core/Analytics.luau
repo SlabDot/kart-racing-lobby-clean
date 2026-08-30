@@ -11,6 +11,7 @@
 		Analytics.onboarding(player, stepName, fields?)      -- self-gating, one-time per profile
 		Analytics.economy(player, flow, currency, amount, endingBalance, transaction, sku?, fields?)
 		Analytics.reward(player, kind, id, source)           -- a grant with no currency in it
+		Analytics.resource(player, kind, id, delta, source)  -- ...and the holdings it moved
 		Analytics.levelUp(player, scope, level, id?)         -- account or per-kart
 		Analytics.custom(player, eventName, value?, fields?)
 		Analytics.markTeleport(player)                      -- a departure that is a teleport, not a quit
@@ -33,6 +34,7 @@ local Network = require(Shared.Network)
 local RateLimit = require(Shared.RateLimit)
 local Zones = require(Shared.Zones)
 local AnalyticsConfig = require(Config.AnalyticsConfig)
+local CatalogKinds = require(Config.CatalogKinds)
 local Log = require(ReplicatedStorage.Scripts.Log)
 local Import = require(script:FindFirstAncestor("Services").Import)
 local PlayerConns = require(script:FindFirstAncestor("Services").Core.PlayerConns)
@@ -289,8 +291,46 @@ end
 
 -- A grant that moves no currency: crate drops, admin grants, and the item half of a purchase (the
 -- Volts half is already an economy event). Kind and source come from AnalyticsConfig's closed sets.
+--
+-- Also reports the HOLDINGS it moved, because this is the one call every grant path already makes.
+-- Hooking it here rather than at each call site is deliberate: the grant functions are spread over
+-- three services and the doc's own warning is that a new path forgets things -- a path that forgets
+-- this one would go on selling an item that never appears in the economy.
+--
+-- EVERY CALLER MUST FIRE THIS AFTER THE OWNERSHIP WRITE, since the balance is read back off the
+-- profile. The three Volts buy paths in KartShopService used to log before theirs and were moved.
 function Analytics.reward(player: Player, kind: string, id: string, source: string)
 	Analytics.custom(player, "Reward", 1, { kind, id, source })
+	Analytics.resource(player, kind, id, 1, source)
+end
+
+-- The same grant as HOLDINGS. `reward` above counts the event; this reports the stock it moved, so
+-- the Economy dashboard's average-balance chart answers "how many karts does a player own, payers
+-- vs non-payers" and its sources-and-sinks table ranks the individual ids against each other.
+--
+-- The resource is the KIND's, not the item's -- Roblox charts five currencies-or-resources, so a
+-- kart and its skins report as one and an ability and its skins as another (CatalogKinds.Resource).
+-- The item id rides as the SKU, which is where the per-item breakdown actually lives.
+--
+-- `source` doubles as the transaction type: it is already the closed "where did this come from"
+-- vocabulary (RewardSource), and a custom transaction name is charted the same as a built-in one.
+-- A negative delta is a revoke, which must log a Sink or every later balance reads high.
+function Analytics.resource(player: Player, kind: string, id: string, delta: number, source: string)
+	local resource = CatalogKinds.Resource[kind]
+	if not resource or delta == 0 then
+		return
+	end
+	local DataService = Import("DataService")
+	if not (DataService and DataService:GetProfile(player)) then
+		return
+	end
+	local held = 0
+	for _, field in CatalogKinds.resourceFields(resource) do
+		local owned = DataService:Get(player, field)
+		held += if type(owned) == "table" then #owned else 0
+	end
+	local flow = if delta > 0 then AnalyticsConfig.Flow.Source else AnalyticsConfig.Flow.Sink
+	Analytics.economy(player, flow, resource, delta, held, source, id)
 end
 
 -- Logged on every level gained, not only the ones that pay Volts -- the payout is configurable and

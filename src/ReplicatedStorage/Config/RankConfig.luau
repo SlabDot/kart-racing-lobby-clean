@@ -70,9 +70,14 @@ RankConfig.Queue = {
 RankConfig.Ban = {
 	Enabled = true,
 	Time = 12, -- added to the Selection phase clock, ahead of the picker
-	OpenRemote = "BanVoteOpen", -- S->C: { duration, candidates, blocked }
+	OpenRemote = "BanVoteOpen", -- S->C: { duration, candidates, blocked, banned, taken }
 	PickRemote = "BanVotePick", -- C->S: abilityId
 	StateRemote = "BanVoteState", -- S->C: { banned, bans, selectionTime }
+	-- The beat between the last vote landing and the loadout picker taking the screen. The bans are
+	-- stamped and READ in it: dropping straight into the picker meant the only thing that ever said
+	-- what the other side took was an ability quietly missing from the grid.
+	-- Spent out of the Selection clock, which is already running by then, so it is not free time.
+	RevealSeconds = 1.6,
 	-- EXTRA cushion on top of a full rack, beyond the votes still to be spent. BanVote already reserves
 	-- one ability per side that has not banned yet, so 0 already means "nobody is left under three".
 	-- Raise it only to make the ban refuse cards that are merely close to stranding someone.
@@ -109,11 +114,29 @@ RankConfig.Art = {
 	-- against the SERVED size, not the file on disk.
 	Sheet = "rbxassetid://108935294570926", -- reupload: same 4x3 layout, updated Bronze badge
 	SheetCell = 256,
+
+	-- The searching loop, on the sheet's UI-art row: plain and shiny, same drawing. Cells, not ids --
+	-- they are on the badge sheet and there is no separate upload to name.
+	Loop = { 1, 3 },
+	ShinyLoop = { 3, 3 },
 }
 
+-- ROBLOX BADGES, one per rank, awarded the first time a player reaches the tier (RankService). These
+-- are BADGE ids, not image ids: they are handed out with BadgeService and live on the player's own
+-- Roblox profile. The badge drawn on a rank card is Art.Sheet's cell and has nothing to do with these.
+RankConfig.RankBadges = {
+	Bronze = 2378597425854958,
+	Silver = 2361220114528875,
+	Gold = 3974848157418898,
+	Platinum = 3795652864467962,
+	Diamond = 2670890277236934,
+	Master = 2332717356700013,
+	Grandmaster = 1042211864068858,
+	WorldClass = 2832087531129899,
+} :: { [string]: number }
+
 -- Which cell of the sheet each badge sits in, by column and row (1-based, left to right, top to
--- bottom). The sheet's bottom row is UI art (two spinner frames, a dash, a no-signal wedge), not
--- ranks, so nothing here points at row 3.
+-- bottom). Row 3 is UI art rather than ranks, so no badge points at it -- see Art.Loop below.
 RankConfig.Badges = {
 	Bronze = { 1, 1 },
 	WorldClass = { 2, 1 },
@@ -240,21 +263,32 @@ function RankConfig.tierAt(trophies: number): (Tier, number)
 	return best, bestIndex
 end
 
--- Paint `label` with this tier's badge. The ONE writer of the three properties a sheet cell needs:
--- set the image and forget the rect and a card wears whichever badge the last one left behind, which
--- is the bug this exists to make impossible. A tier with standalone `icon` art clears the rect back.
-function RankConfig.dressBadge(label: ImageLabel, tier: Tier)
-	local cell = if tier.badge then RankConfig.Badges[tier.badge] else nil
-	if tier.icon or not cell then
-		label.Image = tier.icon or RankConfig.Art.TierIcon
-		label.ImageRectOffset = Vector2.zero
-		label.ImageRectSize = Vector2.zero
-		return
-	end
+-- Point `label` at one cell of the sheet. The ONE writer of the three properties a cell needs: set
+-- the image and forget the rect and a label wears whichever cell the last one left behind, which is
+-- the bug this exists to make impossible.
+local function dressCell(label: ImageLabel, cell: { number })
 	local size = RankConfig.Art.SheetCell
 	label.Image = RankConfig.Art.Sheet
 	label.ImageRectOffset = Vector2.new((cell[1] - 1) * size, (cell[2] - 1) * size)
 	label.ImageRectSize = Vector2.new(size, size)
+end
+
+-- The searching loop (the overhead plate spins it while its wearer is queued).
+function RankConfig.dressLoop(label: ImageLabel, shiny: boolean?)
+	dressCell(label, if shiny then RankConfig.Art.ShinyLoop else RankConfig.Art.Loop)
+end
+
+-- Paint `label` with this tier's badge: its cell of the sheet, or standalone `icon` art for a tier
+-- the sheet has no cell for.
+function RankConfig.dressBadge(label: ImageLabel, tier: Tier)
+	local cell = if tier.badge then RankConfig.Badges[tier.badge] else nil
+	if cell then
+		dressCell(label, cell)
+		return
+	end
+	label.Image = tier.icon or RankConfig.Art.TierIcon
+	label.ImageRectOffset = Vector2.zero
+	label.ImageRectSize = Vector2.zero
 end
 
 function RankConfig.tierById(id: string): (Tier?, number?)
@@ -313,7 +347,43 @@ function RankConfig.unpackBoardValue(value: number): (number, number)
 	return math.floor(value / scale), value % scale
 end
 
-export type RewardTile = { image: string, amount: number, label: string }
+export type RewardTile = {
+	image: string,
+	amount: number,
+	label: string,
+	-- A CATALOGUE prize (a kart, a kart skin, an ability): its art lives in the kart and ability trees,
+	-- which nothing on the boot path may pull in from here, so `image` is empty and the ladder screen
+	-- resolves it through PrizeModel off these two.
+	kind: string?,
+	id: string?,
+	-- The tier the slot is painted in. Nil is not "Common": it means the prize has no tier to wear
+	-- (Volts, a roll that is a different skin every time), and those keep the authored blue.
+	rarity: string?,
+	exclusive: boolean?,
+}
+
+-- Grant field -> CatalogKinds kind. Spelled out rather than read off CatalogKinds: that module requires
+-- every kart and ability config, and RankConfig is asked whether a mode is ranked from the boot path.
+local CATALOG_FIELDS: { { field: string, kind: string } } = {
+	{ field = "karts", kind = "Karts" },
+	{ field = "abilities", kind = "Abilities" },
+	{ field = "paints", kind = "Paints" },
+	{ field = "modelSkins", kind = "ModelSkins" },
+	{ field = "abilitySkins", kind = "AbilitySkins" },
+}
+
+-- Prizes the ladder draws as EXCLUSIVE, wearing `ExclusiveHolder` instead of the authored blue: the
+-- Robux wheel and the Volt one share their art, and only the holder tells them apart.
+RankConfig.ExclusiveItems = { crate_gold = true } :: { [string]: boolean }
+
+-- Lifted from the Robux buy button in the authored StockShop (Shared.ModalUI.StockShop, Buy2Button),
+-- so a prize that would otherwise cost Robux wears the same purple wherever it is shown. It replaces
+-- the tier ramp on ALL THREE of a slot's layers -- fill, rim and halo -- not just the fill.
+RankConfig.ExclusiveHolder = ColorSequence.new({
+	ColorSequenceKeypoint.new(0, Color3.new(0.9764706, 0.34117648, 1)),
+	ColorSequenceKeypoint.new(0.65, Color3.new(0.54509807, 0.17254902, 1)),
+	ColorSequenceKeypoint.new(1, Color3.new(0.24705882, 0.039215688, 0.6117647)),
+})
 
 -- What a `roll` tier promises, in the words the ladder card shows. Keyed by CatalogKinds kind.
 RankConfig.RollLabels = {
@@ -342,8 +412,17 @@ function RankConfig.rewardTiles(tier: Tier): { RewardTile }
 			image = (if item then item.image else nil) or "",
 			amount = qty,
 			label = if item then item.name else itemId,
+			id = itemId,
+			rarity = if item then item.rarity else nil,
+			exclusive = RankConfig.ExclusiveItems[itemId],
 		}
 		table.insert(out, tile)
+	end
+	for _, spec in CATALOG_FIELDS do
+		local ids: { string } = (grant :: any)[spec.field] or {}
+		for _, id in ids do
+			table.insert(out, { image = "", amount = 1, label = id, kind = spec.kind, id = id })
+		end
 	end
 	return out
 end

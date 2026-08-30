@@ -148,7 +148,11 @@ type Wheel = {
 -- instead of leaving the middle pair frozen. Axle order is fixed here, not read off the model,
 -- so the suspension stagger is deterministic whatever order GetChildren returns.
 local JOINT_PREFIX = "Motor6D_Wheel"
-local AXLE_ORDER = { F = 1, M = 2, R = 3 }
+-- B is REAR under another name, and it is what several karts are authored with (Motor6D_WheelBL/BR).
+-- It used to fall through to the warning, which meant those karts drove on frozen rear wheels and no
+-- rear suspension at all -- both key off this parse.
+local AXLE_ORDER = { F = 1, M = 2, R = 3, B = 3 }
+local AXLE_ALIAS = { B = "R" }
 
 local function clampTurn(a: number): number
 	return a - math.floor(a / FULL_TURN) * FULL_TURN
@@ -206,12 +210,13 @@ function WheelAnimator.attach(
 		if not child:IsA("Motor6D") or string.sub(child.Name, 1, #JOINT_PREFIX) ~= JOINT_PREFIX then
 			continue
 		end
-		local axleKey, side = string.match(string.sub(child.Name, #JOINT_PREFIX + 1), "^([FMR])([LR])$")
+		local axleKey, side = string.match(string.sub(child.Name, #JOINT_PREFIX + 1), "^([FMRB])([LR])$")
 		local axleRank = if axleKey then AXLE_ORDER[axleKey] else nil
 		if not axleRank then
-			warn(string.format("[WheelAnimator] %s is not Motor6D_Wheel<F|M|R><L|R>; that wheel stays still", child.Name))
+			warn(string.format("[WheelAnimator] %s is not Motor6D_Wheel<F|M|R|B><L|R>; that wheel stays still", child.Name))
 			continue
 		end
+		axleKey = AXLE_ALIAS[axleKey] or axleKey -- one axle, however the artist spelled it
 		-- The wheel is whichever end of the joint isn't Body. Guessing the name ("Wheel"..axle..side)
 		-- only held while every kart was a single shell with four parts called WheelFL..WheelRR; the
 		-- multi-panel karts name theirs per-panel (Kart5: LeftFrontOuterWheel), and a miss here costs

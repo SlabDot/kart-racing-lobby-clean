@@ -132,8 +132,12 @@ function BanVote.new(matchId: string, sides: { [number]: { number } })
 		return if deadline then math.max(0, deadline - os.clock()) else 0
 	end
 
+	-- `blocked` is one flat set and it holds two different refusals: an ability already BANNED, and one
+	-- that would strand somebody's rack. They look identical to a client, and only the first is worth
+	-- stamping the deny sign over -- so the bans travel separately rather than being inferred.
 	local function open(side: Side, duration: number)
 		local blocked = blockedFor(side)
+		local gone = bannedIds()
 		for _, uid in side.userIds do
 			local p = playerOf(uid)
 			if p then
@@ -141,6 +145,7 @@ function BanVote.new(matchId: string, sides: { [number]: { number } })
 					duration = duration,
 					candidates = pool,
 					blocked = blocked,
+					banned = gone,
 					taken = side.banned,
 				})
 			end
@@ -264,6 +269,7 @@ function BanVote.new(matchId: string, sides: { [number]: { number } })
 			duration = left,
 			candidates = pool,
 			blocked = blockedFor(side),
+			banned = bannedIds(),
 			taken = side.banned,
 		})
 	end

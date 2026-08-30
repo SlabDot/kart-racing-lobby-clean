@@ -509,6 +509,7 @@ function KartHUD.attach(state: any, stats: any): Handle
 		elseif attempt then
 			verdictColor = DRIFT_FAIL
 		else
+			verdictUntil = 0 -- a tap says nothing, and must not leave the LAST drift's colour up
 			return
 		end
 		verdictUntil = os.clock() + VERDICT_TIME

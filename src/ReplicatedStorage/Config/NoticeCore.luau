@@ -121,6 +121,12 @@ return {
 	Say = {
 		Unlocked = "{name} unlocked!",
 		RankedLevel = "Reach level {level} to play Ranked!",
+		-- The stock shelf reset while the ability it lent was still slotted. Names what stopped
+		-- working, because the card gives no reason on its own once it greys out.
+		StockExpired = "{ability} left the shop!",
+		-- The shelf took a loan back and the rack was repaired from what the player really has, so
+		-- this is news about a THING rather than a refusal: it is highlighted, not red.
+		StockSwapped = "{lost} left the shop, now using {gained}!",
 		CantBuyItem = "Can't buy {name}!",
 		AlreadyOwn = "You already own {name}!",
 		AlreadyYours = "{name} is already yours!",

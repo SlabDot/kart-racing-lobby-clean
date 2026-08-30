@@ -57,7 +57,7 @@ local counter = 0
 local SLOT_SPACING = 20000
 local SLOT_HALF_SPAN = 4 -- columns run -4..4 * spacing, so x stays inside +/-80000
 local SLOT_ROWS_Z = { 50000, 70000, 90000, -50000, -70000, -90000 }
-local VOTE_CANDIDATES = 4 -- ballot size (matches the authored 2x2 vote grid)
+local VOTE_CANDIDATES = 5 -- ballot size (matches the authored vote grid; Random is added by VoteSession)
 local usedSlots: { [number]: boolean } = {}
 
 local slotPositions: { Vector3 } = {}
@@ -385,6 +385,9 @@ function MatchManager:Begin(party: { players: { Player }, teams: { { number } }?
 	-- Debug isolation runs (MatchDebug.startSplit) are one player per match on purpose; everything
 	-- else has to have someone to race, or Match calls itself off.
 	match.soloOk = party.solo == true
+	-- An admin sweeping the lobby into a race nobody asked for must not cost them a streak they earned
+	-- in matches they chose. Losing is still recorded everywhere else; only the reset is skipped.
+	match.keepStreak = party.keepStreak == true
 	active[id] = match
 	activeCount += 1
 	-- NO REMATCH FOR THE TUTORIAL. "Play that again" is the wrong offer at the end of a first race:
@@ -483,6 +486,7 @@ function MatchManager:Start()
 		local match = self:MatchOf(player)
 		if match and match.releasePlayer and match.releasePlayer(player) then
 			RematchService.drop(player)
+			Import("MatchHost").leave(player) -- no-op unless this is the reserved server hosting the match
 		end
 	end)
 end

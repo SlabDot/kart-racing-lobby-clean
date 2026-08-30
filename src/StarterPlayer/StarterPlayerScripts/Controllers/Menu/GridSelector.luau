@@ -16,7 +16,12 @@
 		                           Main/Glow        -> the ability card (see below); Glow doubles as the
 		                                               ACTIVE-tab tell, so it is driven, not authored on
 		BottomBiggerBox          the grid ScrollingFrame; its authored `Ability` children are the tile
-		                         TEMPLATE — one is kept as the prototype at bind, the rest cleared
+		                         TEMPLATE — the richest one is kept as the prototype at bind, the rest
+		                         cleared. Its `Shuffle` child is the Random tile: kept, never dealt,
+		                         shown only for a caller that passes onShuffle
+		Ability Main.Preview     the LOAN badge + its `Completed` clock; shown only on an item the stock
+		                         shelf is lending (item.loanUntil), hidden on an owned one
+		Stock                    the line explaining those clocks; shown only while one is up
 		Ability card             tabs and tiles share one shape, the in-race bar's card:
 		                           Main             -> fill gradient + its rim UIStroke's gradient
 		                           Main.AbilityIcon -> art
@@ -33,12 +38,17 @@
 		bind(): boolean                  resolve + cache the authored UI (call in :Init)
 		isBound(): boolean
 		slotCount(): number              how many tab holders the design ships
-		open(config)                     config = { title, tabs: {string}?, onTab, onSelect, onClose? }
-		setItems(items)                  items = { { id, name, image?, disabled? } }; diffed against what
-		                                 is already up, so switching tabs re-dresses the grid in place
-		                                 rather than destroying and re-dealing it
+		open(config)                     config = { title, tabs: {string}?, onTab, onSelect, onClose?,
+		                                 onShuffle? -- shows the Random tile and fires on a press }
+		setItems(items)                  items = { { id, name, image?, disabled?, loanUntil?, banned? } };
+		                                 loanUntil is a server-clock stamp and gives the tile its loan
+		                                 clock, `banned` stamps the deny sign over it. Diffed against
+		                                 what is already up, so switching tabs re-dresses the grid in
+		                                 place rather than destroying and re-dealing it
 		clearItems()                     drop every tile (a new roster, not a tab switch)
 		setSelected(id?)                 halo one tile (nil clears)
+		setBanned(id)                    stamp the deny sign on one dealt tile, without re-dealing the
+		                                 grid -- the ban screen answers a press and each echo with it
 		setActiveTab(index)
 		setTabContent(index, abilityId?) the ability in that slot -- art + tier (nil clears)
 		setTitle(text) / setTimer(text, urgent?)
@@ -62,6 +72,9 @@ local AbilityIcon = require(Shared:WaitForChild("AbilityIcon"))
 local highlightStop: (() -> ())? = nil
 local highlightedId: string? = nil
 local AbilityCard = require(Shared:WaitForChild("AbilityCard"))
+local Loop = require(Shared:WaitForChild("Loop"))
+local StockAccess = require(Shared:WaitForChild("StockAccess"))
+local IconConfig = require(game:GetService("ReplicatedStorage").Config.IconConfig)
 
 local GridSelector = {}
 
@@ -114,12 +127,38 @@ local authoredCell: UDim2? = nil -- the design's scale cell, re-resolved to px o
 local authoredPadding: UDim2? = nil
 local tileProto: GuiObject? = nil
 local closeButton: GuiButton? = nil
+-- The authored "Random" tile. It lives in the grid but is never dealt from the roster: it stays put
+-- while tiles come and go, so it is pulled aside at bind rather than cloned.
+local SHUFFLE_NAME = "Shuffle"
+local shuffleTile: Instance? = nil
+local onShuffleCb: (() -> ())? = nil
+-- Both are defined further down (bindShuffle needs clickTargetFor, paintLoan needs the Tile type's
+-- neighbours) while bind() sits above them.
+local bindShuffle: () -> ()
+local paintLoan: (e: any) -> ()
+local paintBanned: (e: any) -> ()
+-- "Abilities with timers are yours for a limited time" — the authored line under the grid, shown only
+-- while at least one tile is actually wearing a clock.
+local stockBanner: GuiObject? = nil
 
 local tabs: { Tab } = {}
 local activeTab = 0
 -- Each tile owns its shine stop, which MUST run before that tile is destroyed: the loop is only paused
 -- by an invisible host, never ended by one.
-type Tile = { tile: GuiObject, glow: GuiObject?, unbind: () -> (), stop: () -> (), dimmed: boolean }
+type Tile = {
+	tile: GuiObject,
+	glow: GuiObject?,
+	unbind: () -> (),
+	stop: () -> (),
+	dimmed: boolean,
+	-- The loan look: an ability the stock shelf is lending wears a clock counting the shelf down.
+	clock: TextLabel?,
+	mark: GuiObject?,
+	loanUntil: number?,
+	-- The deny sign. Held rather than looked up per repaint: the ban screen re-renders on every vote.
+	deny: ImageLabel?,
+	banned: boolean,
+}
 local tiles: { [string]: Tile } = {}
 local selectedId: string? = nil
 -- The caller has everything it asked for; the grid is a receipt now, not a menu (see setLocked).
@@ -208,6 +247,7 @@ local function bindGrid(root: GuiObject)
 		warn("[GridSelector] KartSelector.BottomBiggerBox is not a ScrollingFrame; tiles disabled")
 		return
 	end
+	shuffleTile = grid:FindFirstChild(SHUFFLE_NAME)
 	gridLayout = grid:FindFirstChildWhichIsA("UIGridLayout")
 	if gridLayout then
 		authoredCell = gridLayout.CellSize
@@ -216,9 +256,15 @@ local function bindGrid(root: GuiObject)
 		grid:GetPropertyChangedSignal("AbsoluteSize"):Connect(syncCells)
 		syncCells()
 	end
+	-- The design ships the tile in both its states (docs: two-state authored art) -- one plain, one
+	-- wearing the loan clock (Main.Preview + Main.Completed). The RICH one is the prototype; a plain
+	-- tile is that one with the clock hidden, and cloning the plain one would leave nothing to show it.
 	for _, c in grid:GetChildren() do
-		if not c:IsA("GuiObject") then continue end
-		if not tileProto then
+		if not c:IsA("GuiObject") or c == shuffleTile then continue end
+		if not tileProto or (c:FindFirstChild("Preview", true) and not tileProto:FindFirstChild("Preview", true)) then
+			if tileProto then
+				tileProto:Destroy()
+			end
 			tileProto = c:Clone()
 		end
 		c:Destroy()
@@ -240,10 +286,31 @@ function GridSelector.bind(): boolean
 	end
 	gui.Visible = false -- start hidden at runtime even if left visible in Studio for editing
 
-	header = frame:FindFirstChild("Completed", true)
+	-- Scoped to Title: `Completed` is no longer unique in this design — the Stock banner and every loan
+	-- clock use the name too, and a recursive search from the root can land on one of those.
+	local titleBox = frame:FindFirstChild("Title")
+	header = ((titleBox or frame) :: Instance):FindFirstChild("Completed", true)
 	timerLabel = frame:FindFirstChild("SelectorTimer", true)
 	bindTabs(frame)
+	local stock = frame:FindFirstChild("Stock")
+	stockBanner = if stock and stock:IsA("GuiObject") then stock else nil
+	if stockBanner then
+		stockBanner.Visible = false
+	end
 	bindGrid(frame)
+	bindShuffle()
+
+	-- One shared ticker for every loan clock, parked while the picker is off screen. Per-tile loops
+	-- would be one timer per card for a number that only ever changes once a second, together.
+	Loop.every(1, function()
+		for _, e in tiles do
+			if e.loanUntil then
+				paintLoan(e)
+			end
+		end
+	end, { active = function()
+		return frame ~= nil and frame.Visible
+	end })
 
 	closeButton = gui:FindFirstChild("CloseButton", true)
 	if closeButton then
@@ -270,6 +337,16 @@ end
 
 function GridSelector.isBound(): boolean
 	return bound
+end
+
+-- A fresh copy of the authored LOAN badge (the clock the picker draws on a stock-shelf ability), for
+-- any other surface that has to say the same thing -- the race HUD wears one on a loaned card.
+-- Served from here because this module owns the tile prototype: the authored samples are cleared out
+-- of the grid at bind, so by then this is the only copy left in the game.
+function GridSelector.loanBadge(): GuiObject?
+	local proto = tileProto
+	local mark = if proto then proto:FindFirstChild("Preview", true) else nil
+	return if mark and mark:IsA("GuiObject") then mark:Clone() else nil
 end
 
 function GridSelector.slotCount(): number
@@ -316,6 +393,61 @@ local function paintIcon(icon: ImageLabel, abilityId: string?, image: string?)
 	;(mark :: TextLabel).TextColor3 = glyphColor or Color3.new(1, 1, 1)
 end
 
+-- mm:ss, the shape the authored sample label ships ("05:00"). Hours never happen: the shelf cycle is
+-- minutes long, so a wider clock would only ever read "00:".
+local function clockText(seconds: number): string
+	local left = math.max(0, math.floor(seconds))
+	return string.format("%02d:%02d", left // 60, left % 60)
+end
+
+-- A LOANED tile wears the clock; an owned one is the same art with it hidden (two-state authored art).
+-- Called on build and again every second by the ticker, so it must stay cheap and idempotent.
+function paintLoan(e: Tile)
+	local on = e.loanUntil ~= nil
+	if e.mark then
+		e.mark.Visible = on
+	end
+	if e.clock then
+		e.clock.Visible = on
+		if on then
+			e.clock.Text = clockText((e.loanUntil :: number) - StockAccess.now())
+		end
+	end
+end
+
+-- THE DENY SIGN, over the whole card. Code-placed, unlike every other mark this widget drives: the
+-- authored tile ships no ban slot, and a design that grows one can take it over by naming a child
+-- `Deny` -- that is what is looked for first. Stamped rather than merely dimmed because a dim tile
+-- already means "spoken for, pick another", and "gone from this race" is a different sentence.
+local DENY_ORDER = 50
+
+local function denyMark(tile: GuiObject): ImageLabel?
+	local authored = tile:FindFirstChild("Deny", true)
+	if authored and authored:IsA("ImageLabel") then
+		UIAnim.noFade(authored)
+		return authored
+	end
+	local mark = Instance.new("ImageLabel")
+	mark.Name = "Deny"
+	mark.BackgroundTransparency = 1
+	mark.Image = IconConfig.DENY
+	mark.ScaleType = Enum.ScaleType.Fit
+	mark.AnchorPoint = Vector2.new(0.5, 0.5)
+	mark.Position = UDim2.fromScale(0.5, 0.5)
+	mark.Size = UDim2.fromScale(1.02, 1.02)
+	mark.ZIndex = DENY_ORDER
+	mark.Visible = false
+	mark.Parent = tile
+	UIAnim.noFade(mark) -- the stamp is the message; the dim underneath it is not
+	return mark
+end
+
+function paintBanned(e: Tile)
+	if e.deny then
+		e.deny.Visible = e.banned
+	end
+end
+
 local function decorateTile(tile: GuiObject, item, index: number): () -> ()
 	local label = tile:FindFirstChild("Ability", true)
 	if label and label:IsA("TextLabel") then
@@ -346,6 +478,28 @@ local function clickTargetFor(tile: GuiObject): GuiButton
 	return hit
 end
 
+-- The Random tile. Never dealt and never diffed: it is authored in the grid and stays there, shown
+-- only for a caller that passes onShuffle, so the training switcher and the match picker can differ.
+-- It sorts to the FRONT (LayoutOrder 0 against the roster's 1..n) rather than trailing a list whose
+-- length changes with what the player owns.
+function bindShuffle()
+	local tile = shuffleTile
+	if not (tile and tile:IsA("GuiObject")) then
+		return
+	end
+	tile.Visible = false
+	tile.LayoutOrder = 0
+	local button = clickTargetFor(tile)
+	UIAnim.bindButton(button, { target = tile })
+	button.Activated:Connect(function()
+		if locked or not onShuffleCb then
+			return
+		end
+		UiSound.play(UiSound.ABILITY, PICK_VOL, PICK_PITCH)
+		onShuffleCb()
+	end)
+end
+
 -- A disabled tile stays in the grid, dimmed and unclickable, rather than being pulled out of it: the
 -- caller's roster is the same list on every tab, so removing entries would reflow every remaining tile
 -- on each pick — the "the whole screen refreshes" that this widget must not do.
@@ -367,6 +521,11 @@ end
 function GridSelector.setLocked(on: boolean)
 	if locked == on then return end
 	locked = on
+	-- The Random tile is not in `tiles` (it is authored, never dealt), so it has to be dimmed by hand
+	-- or it would sit there bright and clickable-looking beside a grid that has greyed out.
+	if shuffleTile and shuffleTile:IsA("GuiObject") and shuffleTile.Visible then
+		UIAnim.fadeTree(shuffleTile, if on then DIM_ALPHA else 0, DIM_TIME)
+	end
 	for _, e in tiles do
 		UIAnim.fadeTree(e.tile, if on or e.dimmed then DIM_ALPHA else 0, DIM_TIME)
 		if on then
@@ -385,6 +544,9 @@ local function buildTile(item, index: number): Tile
 	tile.Name = "Tile_" .. tostring(item.id)
 	local id = item.id
 	local button = clickTargetFor(tile)
+	-- The clock label lives INSIDE the Preview badge, so hiding the badge takes the whole loan mark with
+	-- it; both are held anyway, since the design has been re-nested before.
+	local mark = tile:FindFirstChild("Preview", true)
 	local e: Tile = {
 		tile = tile,
 		glow = tile:FindFirstChild("Glow", true),
@@ -392,7 +554,14 @@ local function buildTile(item, index: number): Tile
 		unbind = UIAnim.bindButton(button, { target = tile }),
 		stop = decorateTile(tile, item, index),
 		dimmed = false,
+		mark = mark,
+		clock = (if mark then mark:FindFirstChild("Completed", true) else nil) :: TextLabel?,
+		loanUntil = item.loanUntil,
+		deny = denyMark(tile),
+		banned = item.banned == true,
 	}
+	paintLoan(e)
+	paintBanned(e)
 	if e.glow then e.glow.Visible = false end
 	button.Activated:Connect(function()
 		if locked then
@@ -450,6 +619,7 @@ function GridSelector.setItems(items)
 	local incoming: { [string]: boolean } = {}
 	local fresh: { GuiObject } = {}
 
+	local anyLoan = false
 	for i, item in items do
 		incoming[item.id] = true
 		local e = tiles[item.id]
@@ -457,9 +627,20 @@ function GridSelector.setItems(items)
 			e = buildTile(item, i)
 			tiles[item.id] = e
 			table.insert(fresh, e.tile)
+		else
+			-- A tile that survives a tab switch keeps its instance, so the loan has to be re-asserted
+			-- rather than assumed: a shelf reset between two tabs is exactly when it changes.
+			e.loanUntil = item.loanUntil
+			paintLoan(e)
+			e.banned = item.banned == true
+			paintBanned(e)
 		end
+		anyLoan = anyLoan or item.loanUntil ~= nil
 		e.tile.LayoutOrder = i
 		setTileDimmed(e, item.disabled == true)
+	end
+	if stockBanner then
+		stockBanner.Visible = anyLoan -- the line explains the clocks; with none up it explains nothing
 	end
 
 	for id, e in tiles do
@@ -520,6 +701,19 @@ end
 -- ability's tier, and writing a colour over it would trade "what is in this slot" for "which slot am I
 -- editing". Glow answers the second question without touching the first -- the same halo a selected
 -- tile lights, and the same one the HUD card lights when an ability is ready.
+-- Stamp one tile that is ALREADY dealt. setItems is the other way in, and it rebuilds the roster --
+-- which the ban screen must not do on a press: the grid the player is looking at is the grid they
+-- picked from, and re-dealing it under the answer is the "whole screen refreshes" this widget avoids.
+function GridSelector.setBanned(id: string)
+	local e = tiles[id]
+	if not e or e.banned then
+		return
+	end
+	e.banned = true
+	paintBanned(e)
+	UIAnim.punch(e.tile, 0.94) -- the sign lands ON the card rather than fading in beside it
+end
+
 function GridSelector.setActiveTab(index: number)
 	activeTab = index
 	for i, t in tabs do
@@ -593,6 +787,13 @@ function GridSelector.open(config)
 	if not bound then return end
 	config = config or {}
 	onSelectCb, onTabCb, onCloseCb = config.onSelect, config.onTab, config.onClose
+	onShuffleCb = config.onShuffle
+	if shuffleTile and shuffleTile:IsA("GuiObject") then
+		shuffleTile.Visible = onShuffleCb ~= nil
+	end
+	if stockBanner then
+		stockBanner.Visible = false -- the first setItems decides; a stale line must not survive the open
+	end
 	locked = false -- a lock belongs to the loadout that raised it, never to the next caller
 	GridSelector.clearItems() -- a new caller deals its own grid; only tab switches reuse tiles
 	if closeButton then
@@ -627,8 +828,14 @@ end
 
 function GridSelector.close()
 	GridSelector.highlight(nil) -- never leak an attention pulse into the next thing this widget shows
-	onSelectCb, onTabCb, onCloseCb = nil, nil, nil
+	onSelectCb, onTabCb, onCloseCb, onShuffleCb = nil, nil, nil, nil
 	activeTab = 0
+	if shuffleTile and shuffleTile:IsA("GuiObject") then
+		shuffleTile.Visible = false
+	end
+	if stockBanner then
+		stockBanner.Visible = false
+	end
 	if closeButton then
 		closeButton.Visible = false
 	end

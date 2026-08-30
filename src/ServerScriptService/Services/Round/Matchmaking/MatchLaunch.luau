@@ -10,7 +10,6 @@
 ]]
 
 local Players = game:GetService("Players")
-local RunService = game:GetService("RunService")
 local TeleportService = game:GetService("TeleportService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
@@ -20,6 +19,7 @@ local RankConfig = require(ReplicatedStorage.Config.RankConfig)
 local Network = require(ReplicatedStorage.Scripts.Network)
 local Log = require(ReplicatedStorage.Scripts.Log)
 local Import = require(script:FindFirstAncestor("Services").Import)
+local TeleportGuard = require(script:FindFirstAncestor("Services").Core.TeleportGuard)
 local MatchManager = Import("MatchManager")
 local Analytics = Import("Analytics")
 
@@ -140,7 +140,7 @@ function MatchLaunch.destination(runHere: boolean?, modeId: string?): string
 	-- A tutorial goes to the TUTORIAL place when one is configured; everything else to the match
 	-- place. Read per request rather than once, because the two destinations are different places.
 	local placeId = MatchLaunch.targetPlaceFor(modeId)
-	if placeId ~= nil and placeId ~= 0 and not RunService:IsStudio() then
+	if placeId ~= nil and placeId ~= 0 and not MatchmakingConfig.IsStudioSession() then
 		return MatchLaunch.Teleport
 	end
 	-- Once per server, not per launch: with MatchPlaceId unset this branch is EVERY match, and
@@ -149,7 +149,7 @@ function MatchLaunch.destination(runHere: boolean?, modeId: string?): string
 		loggedLobbyFallback = true
 		Log.print(string.format(
 			"[MatchLaunch] matches run IN-LOBBY (no teleport): %s. Set MatchmakingConfig.MatchPlaceId to teleport to a reserved server.",
-			if RunService:IsStudio() then "Studio can't reserve servers" else "MatchmakingConfig.MatchPlaceId is 0/unset"
+			if MatchmakingConfig.IsStudioSession() then "Studio can't reserve servers" else "MatchmakingConfig.MatchPlaceId is 0/unset"
 		))
 	end
 	return MatchLaunch.Lobby
@@ -309,14 +309,16 @@ local function beginHere(req: Request): string?
 	return id
 end
 
--- Reserve a server, retrying. Returns the access code, or nil when every attempt failed.
-local function reserve(placeId: number, req: Request): string?
+-- Reserve a server, retrying. Returns the access code and the reserved instance's PrivateServerId,
+-- or nil when every attempt failed. The second value is what lets MatchHost prove the server it landed
+-- on is the one we made: `owner == 0` only says SOMEBODY reserved it, and a Team Test says that too.
+local function reserve(placeId: number, req: Request): (string?, string?)
 	for attempt = 1, ATTEMPTS do
-		local ok, code = pcall(function()
+		local ok, code, serverId = pcall(function()
 			return TeleportService:ReserveServer(placeId)
 		end)
 		if ok and type(code) == "string" then
-			return code
+			return code, if type(serverId) == "string" then serverId else nil
 		end
 		warn(string.format("[MatchLaunch] ReserveServer(%d) attempt %d/%d failed for %d player(s): %s",
 			placeId, attempt, ATTEMPTS, #req.players, tostring(code)))
@@ -325,7 +327,7 @@ local function reserve(placeId: number, req: Request): string?
 			task.wait(RETRY_GAP)
 		end
 	end
-	return nil
+	return nil, nil
 end
 
 -- Every attempt at the trip is spent. THE BACKUP: run the match right here instead. A party that
@@ -432,11 +434,17 @@ function MatchLaunch.start(req: Request, done: ((ok: boolean, reason: string?) -
 		setPending(req.players, true)
 		tell(req.players, { state = "launching", modeId = req.modeId, tutorial = req.tutorial })
 
-		local code = req.accessCode or reserve(placeId, req)
+		local code, serverId = req.accessCode, nil
+		if not code then
+			code, serverId = reserve(placeId, req)
+		end
 		if not code then
 			failed(req, placeId, "reserve-failed", done)
 			return
 		end
+		data.serverId = serverId
+		Log.printf("[MatchLaunch] reserved place %d: accessCode=%s privateServerId=%s",
+			placeId, if code then "<set>" else "<none>", serverId or "<none, old ReserveServer?>")
 		local opts = Instance.new("TeleportOptions")
 		opts.ReservedServerAccessCode = code
 		opts:SetTeleportData(data)
@@ -462,9 +470,7 @@ function MatchLaunch.start(req: Request, done: ((ok: boolean, reason: string?) -
 			for _, p in party do
 				Analytics.markTeleport(p)
 			end
-			local sent, err = pcall(function()
-				TeleportService:TeleportAsync(placeId, party, opts)
-			end)
+			local sent, err = TeleportGuard.send(placeId, party, opts, "MatchLaunch (party -> reserved match server)")
 			if sent then
 				finish(done, true, nil)
 				return
@@ -474,6 +480,9 @@ function MatchLaunch.start(req: Request, done: ((ok: boolean, reason: string?) -
 			end
 			warn(string.format("[MatchLaunch] TeleportAsync(%d) attempt %d/%d failed for %d player(s): %s",
 				placeId, attempt, ATTEMPTS, #party, tostring(err)))
+			if TeleportGuard.blocked() then
+				break
+			end
 			if attempt < ATTEMPTS then
 				tell(party, { state = "retrying", modeId = req.modeId, tutorial = req.tutorial, attempt = attempt + 1, of = ATTEMPTS })
 				task.wait(RETRY_GAP)

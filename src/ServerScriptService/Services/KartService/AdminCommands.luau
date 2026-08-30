@@ -81,6 +81,8 @@ local tokenize, resolveTarget = Reply.tokenize, Reply.resolveTarget
 -- /banner is typed, and a remote that doesn't exist yet parks the listener on a WaitForChild.
 Network.getRemoteEvent("ShowBanner")
 Network.getRemoteEvent("NavArrowPreview")
+Network.getRemoteEvent("RequestPromptPreview")
+Network.getRemoteEvent("VoltHudPreview")
 Network.getRemoteEvent("PreloadAudit")
 Network.getRemoteEvent("AdminNotice")
 Network.getRemoteEvent("WheelReveal")
@@ -1132,6 +1134,32 @@ local function cmdNavArrow(_deps: Deps, player: Player, args: { string })
 	end
 	Network:FireClient("NavArrowPreview", player, { reason = wanted })
 	print(string.format("%s /navarrow %s held; off to clear", tag(player), wanted))
+end
+
+-- /volthud [amount|off] — hold the Volts wallet's payout window open on YOUR screen, wherever you are
+-- standing: the lobby wallet, the garage's own pill, or the transient one a race raises for a couple of
+-- seconds. That window is the whole problem with looking at this — it is 2.6s long and only opens when
+-- Volts actually land. An amount also throws that many bolts at it. Nothing is paid.
+local function cmdVoltHud(_deps: Deps, player: Player, args: { string })
+	local raw = string.lower(args[1] or "")
+	if raw == "off" or raw == "clear" or raw == "none" then
+		Network:FireClient("VoltHudPreview", player, { on = false })
+		print(string.format("%s /volthud off", tag(player)))
+		return
+	end
+	local amount = math.clamp(math.floor(tonumber(raw) or 40), 0, 9999)
+	Network:FireClient("VoltHudPreview", player, { on = true, amount = amount })
+	print(string.format("%s /volthud held (+%d bolts); off to release", tag(player), amount))
+end
+
+-- /testinvite [party|1v1] — put the shared Accept/Decline popup on YOUR screen, with your own name on
+-- it. Both real ones need a second player to send one, which is not something you can arrange while
+-- looking at the animation. Answering it prints and nothing else: no party, no duel, no server state.
+local function cmdTestInvite(_deps: Deps, player: Player, args: { string })
+	local raw = string.lower(args[1] or "")
+	local kind = if raw == "party" or raw == "invite" then "party" else "duel"
+	Network:FireClient("RequestPromptPreview", player, { kind = kind, from = senderName(player) })
+	print(string.format("%s /testinvite %s — answering it does nothing", tag(player), kind))
 end
 
 -- /overtime [off] — put YOUR OWN client in sudden death without racing one: the OVERTIME banner
@@ -2558,8 +2586,10 @@ local function eventLine(rec: any): string
 		return "no global drop running"
 	end
 	local left = math.max(0, rec.endsAt - os.time())
-	return string.format("global drop: %s, %d each, %d-%d Volts, %dm%02ds left%s",
-		rec.place, rec.count, rec.min, rec.max, left // 60, left % 60,
+	local kind = if rec.rush then "global volt day" else "global drop"
+	local where = if rec.place then rec.place else "no place (finale only)"
+	return string.format("%s: %s, %d each, %d-%d Volts, %dm%02ds left%s",
+		kind, where, rec.count, rec.min, rec.max, left // 60, left % 60,
 		if rec.by then " (by " .. rec.by .. ")" else "")
 end
 
@@ -2672,22 +2702,69 @@ local function cmdVoltTest(_deps: Deps, player: Player, args: { string })
 		tag(player), placed))
 end
 
--- /voltrush [on|off|auto] — the "volt day" switch: every race starts with the track scattered.
--- `auto` clears the override and hands it back to the calendar in VoltDropConfig.
+-- /voltrush [on|off|auto] [place] [duration] — volt day: the finale is busier and pays double. Armed
+-- on EVERY server by default, for an hour unless a duration says otherwise; a place ("training",
+-- "desert", "lobby+maps") is also kept stocked with bolts for the whole run. `local` in front of the
+-- mode keeps it to this server, `auto` hands the day back to the calendar.
 local function cmdVoltRush(_deps: Deps, player: Player, args: { string })
 	local VoltDropConfig = require(ReplicatedStorage.Config.VoltDropConfig)
-	local wanted = string.lower(args[1] or "")
-	if wanted == "auto" or wanted == "reset" then
-		workspace:SetAttribute(VoltDropConfig.Rush.Attr, nil)
-	elseif wanted ~= "" and wanted ~= "status" then
-		workspace:SetAttribute(VoltDropConfig.Rush.Attr, wanted ~= "off" and wanted ~= "0" and wanted ~= "false")
+	local VoltDrops = Import("VoltDropService")
+
+	local function report()
+		local override = workspace:GetAttribute(VoltDropConfig.Rush.Attr)
+		print(string.format("%s /voltrush: %s (%s) · %s",
+			tag(player),
+			if VoltDropConfig.rushActive() then "ON" else "off",
+			if type(override) == "boolean" then "forced" else "by calendar",
+			eventLine(VoltDrops.eventStatus())))
 	end
-	local override = workspace:GetAttribute(VoltDropConfig.Rush.Attr)
-	print(string.format("%s /voltrush: %s (%s) — %d per race, %d-%d Volts each",
-		tag(player),
-		if VoltDropConfig.rushActive() then "ON" else "off",
-		if type(override) == "boolean" then "forced" else "by calendar",
-		VoltDropConfig.Rush.Count, VoltDropConfig.Rush.MinVolts, VoltDropConfig.Rush.MaxVolts))
+
+	local words = table.clone(args)
+	local first = string.lower(words[1] or "")
+	local isLocal = first == "local" or first == "server" or first == "here"
+	if isLocal then
+		table.remove(words, 1)
+		first = string.lower(words[1] or "")
+	end
+
+	if first == "" or first == "status" then
+		report()
+		print(string.format("%s places: %s", tag(player), table.concat(VoltDropConfig.placeNames(), " ")))
+		return
+	end
+
+	local on = first ~= "off" and first ~= "0" and first ~= "false"
+	local auto = first == "auto" or first == "reset"
+
+	if isLocal then
+		workspace:SetAttribute(VoltDropConfig.Rush.Attr, if auto then nil else on)
+		report()
+		return
+	end
+
+	if auto or not on then
+		workspace:SetAttribute(VoltDropConfig.Rush.Attr, nil)
+		-- A plain /voltevent drop is somebody else's event: turning the day off must not call it off.
+		local live = VoltDrops.eventStatus()
+		local was = if live and live.rush then VoltDrops.stopEvent() else false
+		print(string.format("%s /voltrush %s — called off everywhere%s", tag(player), first,
+			if was then ", leftovers swept" else "; no global volt day was running"))
+		return
+	end
+
+	-- "on" is optional: /voltrush training 30m reads the same as /voltrush on training 30m.
+	local rest = if first == "on" or first == "1" or first == "true" then 2 else 1
+	local placeWord = words[rest]
+	local place = if placeWord and not parseDuration(placeWord) then placeWord else nil
+	local seconds = parseDuration(if place then words[rest + 1] else placeWord)
+
+	local rec, why = VoltDrops.startRush(place, if seconds then seconds / 60 else nil, nil, nil, nil, player.DisplayName)
+	if not rec then
+		warn(string.format("%s /voltrush: %s   ·   places: %s", tag(player), why or "failed",
+			table.concat(VoltDropConfig.placeNames(), " ")))
+		return
+	end
+	print(string.format("%s /voltrush armed on EVERY server — %s", tag(player), eventLine(rec)))
 end
 
 -- /give <kind> <id> [qty] [player] — the one grant command; every kind routes through AdminGifts, so
@@ -3415,7 +3492,9 @@ local HELP: { { title: string, lines: { string } } } = {
 		"/voltevent <place> [10m] [count] [min] [max]   EVERY server, restocked until time is up",
 		"/voltevent stop|status         call the global drop off / report it",
 		"/volttest [count]              hang some in front of your face to watch the pickup anim",
-		"/voltrush [on|off|auto]        volt day: every race starts scattered",
+		"/voltrush [on|off] [place] [60m]   volt day on EVERY server: richer finale, and that place"
+			.. " kept stocked",
+		"/voltrush local on|off|auto    this server only   ·   /voltrush auto  back to the calendar",
 		"/disco [minutes] [here]        DISCO PARTY: ball out of the lobby hole, everyone gets Dance",
 		"                               Party and it stays on the shelf. EVERY server unless you say here",
 		"/disco stop|status             call it off / report it",
@@ -3459,6 +3538,8 @@ local HELP: { { title: string, lines: { string } } } = {
 		"/testwin [n] [lose] [team] [cam] [karts [map]] [off]   fake the win screen on your client",
 		"/banner <overtime|victory|defeat|lap1|off>   ·   /overtime [off]",
 		"/navarrow <wrongway|offroad|stopped|stalled|off>   hold a lost-driver state: banner, panel, road arrows",
+		"/testinvite [party|1v1]   the Accept/Decline popup on your screen (answering it does nothing)",
+		"/volthud [amount|off]   hold the Volts wallet open where you are standing (pays nothing)",
 		"/day  /night  /lighting <day|night|auto>     server-wide lobby lighting",
 		"/mothership   ·   /football [1|2|off|start|gather|team|shuffle|reset|stop|status]",
 		"/wheel [crateId|Kind:id|gold] [xN] [player]   throw prize wheels on their screen (shows, grants nothing)",
@@ -3783,6 +3864,11 @@ handlers = {
 	banner = cmdBanner,
 	navarrow = cmdNavArrow,
 	navarrows = cmdNavArrow,
+	testinvite = cmdTestInvite,
+	invitepreview = cmdTestInvite,
+	volthud = cmdVoltHud,
+	voltpill = cmdVoltHud,
+	wallet = cmdVoltHud,
 	preloadaudit = cmdPreloadAudit,
 	assetaudit = cmdPreloadAudit,
 	overtime = cmdOvertime,
@@ -4056,6 +4142,8 @@ local NEVER_GLOBAL: { [string]: true } = {
 	purgescan = true, rollback = true, purge = true, strip = true,
 	wipe = true, resetdata = true,
 	navarrow = true, navarrows = true, banner = true,
+	testinvite = true, invitepreview = true,
+	volthud = true, voltpill = true, wallet = true,
 	rollsim = true, simroll = true, odds = true, onboarding = true, funnel = true,
 }
 

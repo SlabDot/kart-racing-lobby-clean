@@ -46,13 +46,16 @@ VoltDropConfig.ArmTime = 1.2 -- uncollectable for this long after landing, so th
 VoltDropConfig.PreviewDistance = 18
 VoltDropConfig.PreviewArc = math.rad(60)
 
--- Rush ("volt day"): every race starts with the track scattered. The workspace attribute is the
--- live switch (/voltrush writes it); the calendar turns it on by itself on the named days.
+-- Rush ("volt day"): the finale is busier and pays double (see Finale.Rush*). The workspace attribute
+-- is the live switch, written either by /voltrush on this server or by a GLOBAL rush -- which is the
+-- ordinary event record with `rush` set, so it reaches every server and can name a place to keep
+-- stocked for its whole run. The calendar turns the day on by itself on the named dates.
 VoltDropConfig.Rush = table.freeze({
 	Attr = "VoltRush",
-	Count = 20,
+	Count = 20, -- when a global rush names a place, kept alive there per server
 	MinVolts = 1,
 	MaxVolts = 1,
+	DefaultMinutes = 60,
 	Weekdays = {} :: { number }, -- 1 = Sunday … 7 = Saturday, UTC
 	Dates = {} :: { string }, -- "MM-DD", UTC
 })

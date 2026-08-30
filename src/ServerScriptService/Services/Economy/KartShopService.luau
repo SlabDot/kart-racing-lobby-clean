@@ -368,6 +368,7 @@ function KartShopService.RevokeSkin(player: Player, skinId: string): boolean
 		return false
 	end
 	DataService:Set(player, "OwnedKartSkins", kept)
+	Analytics.resource(player, AnalyticsConfig.RewardKind.KartSkin, skinId, -1, AnalyticsConfig.RewardSource.Admin)
 	unwear(player, "EquippedKartSkins", skinId)
 	refreshLiveKart(player)
 	return true
@@ -400,6 +401,7 @@ function KartShopService.RevokeKart(player: Player, kartId: string): boolean
 		return false
 	end
 	DataService:Set(player, "OwnedKarts", kept)
+	Analytics.resource(player, AnalyticsConfig.RewardKind.Kart, kartId, -1, AnalyticsConfig.RewardSource.Admin)
 	if DataService:Get(player, "EquippedKart") == kartId then
 		local fallback = DEFAULT_EQUIPPED
 		for _, id in kept do
@@ -437,12 +439,12 @@ local function buyKart(player: Player, kartId: string)
 		return reply(player, "buyKart", false, kartId, "not-on-shelf")
 	end
 	DataService:Increment(player, "Coins", -price)
-	logPurchase(player, AnalyticsConfig.RewardKind.Kart, kartId, price, AnalyticsConfig.Transaction.KartPurchase)
 	DataService:Update(player, "OwnedKarts", function(list)
 		list = if type(list) == "table" then table.clone(list) else {}
 		table.insert(list, kartId)
 		return list
 	end)
+	logPurchase(player, AnalyticsConfig.RewardKind.Kart, kartId, price, AnalyticsConfig.Transaction.KartPurchase)
 	-- Those writes can yield, and a player who leaves inside that window never receives the kart.
 	if not DataService:GetProfile(player) then
 		return
@@ -505,12 +507,12 @@ local function buySkin(player: Player, kartId: string, skinId: string)
 		return reply(player, "buySkin", false, skinId, "not-enough")
 	end
 	DataService:Increment(player, "Coins", -price)
-	logPurchase(player, AnalyticsConfig.RewardKind.KartSkin, skinId, price, AnalyticsConfig.Transaction.SkinPurchase)
 	DataService:Update(player, "OwnedKartSkins", function(list)
 		list = if type(list) == "table" then table.clone(list) else {}
 		table.insert(list, `{kartId}:{skinId}`)
 		return list
 	end)
+	logPurchase(player, AnalyticsConfig.RewardKind.KartSkin, skinId, price, AnalyticsConfig.Transaction.SkinPurchase)
 	Import("ChatAnnounce").bought(player, "Paints", skinId)
 	reply(player, "buySkin", true, skinId)
 end
@@ -597,6 +599,7 @@ function KartShopService.RevokeModelSkin(player: Player, skinId: string): boolea
 		return false
 	end
 	DataService:Set(player, "OwnedKartModelSkins", kept)
+	Analytics.resource(player, AnalyticsConfig.RewardKind.KartModelSkin, skinId, -1, AnalyticsConfig.RewardSource.Admin)
 	unwear(player, "EquippedKartModelSkins", skinId)
 	refreshLiveKart(player)
 	return true
@@ -631,12 +634,12 @@ local function buyModelSkin(player: Player, kartId: string, skinId: string)
 		return reply(player, "buyModelSkin", false, skinId, "not-enough")
 	end
 	DataService:Increment(player, "Coins", -price)
-	logPurchase(player, AnalyticsConfig.RewardKind.KartModelSkin, skinId, price, AnalyticsConfig.Transaction.SkinPurchase)
 	DataService:Update(player, "OwnedKartModelSkins", function(list)
 		list = if type(list) == "table" then table.clone(list) else {}
 		table.insert(list, skinId)
 		return list
 	end)
+	logPurchase(player, AnalyticsConfig.RewardKind.KartModelSkin, skinId, price, AnalyticsConfig.Transaction.SkinPurchase)
 	Import("ChatAnnounce").bought(player, "ModelSkins", skinId)
 	reply(player, "buyModelSkin", true, skinId)
 end

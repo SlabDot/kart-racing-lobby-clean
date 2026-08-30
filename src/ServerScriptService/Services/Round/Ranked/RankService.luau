@@ -9,6 +9,7 @@
 	call in Match.payout costs a table lookup while ranked is off.
 ]]
 
+local BadgeService = game:GetService("BadgeService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Log = require(ReplicatedStorage.Scripts.Log)
@@ -43,6 +44,17 @@ local function write(player: Player, key: string, value: any)
 	Import("DataService"):Set(player, { "Ranked", key }, value)
 end
 
+-- Trophies as an Economy resource: gains are a Source, losses and the season reset are a Sink, and
+-- the balance is what the player now holds. `at` is the tier, so every chart splits by band.
+local function trophyFlow(player: Player, delta: number, transaction: string, at: string)
+	if delta == 0 then
+		return
+	end
+	local Analytics = Import("Analytics")
+	Analytics.economy(player, if delta > 0 then AnalyticsConfig.Flow.Source else AnalyticsConfig.Flow.Sink,
+		AnalyticsConfig.CURRENCY_RANK, delta, read(player, "Trophies", 0), transaction, at)
+end
+
 -- Carries a profile into the live season: last season's finish is parked, the trophies are dropped
 -- `SoftResetTiers` down, and placements re-open. A brand-new profile lands here too (stored season 0),
 -- where the soft reset is a no-op from 0 and all it does is stamp the season.
@@ -53,6 +65,10 @@ local function ensureSeason(player: Player)
 	local finished = read(player, "Trophies", 0)
 	write(player, "LastTrophies", finished)
 	write(player, "Trophies", RankConfig.softResetTrophies(finished))
+	-- The soft reset is the ladder's one big Sink. Without it a season rollover reads as every ranked
+	-- player quietly losing trophies to nothing.
+	trophyFlow(player, RankConfig.softResetTrophies(finished) - finished,
+		AnalyticsConfig.Transaction.SeasonReset, `Season{RankConfig.Season}`)
 	write(player, "Peak", 0)
 	write(player, "Placements", 0)
 	write(player, "Streak", 0)
@@ -95,6 +111,26 @@ local function grantFor(player: Player, tier: RankConfig.Tier): ShopConfig.Grant
 	return { [field] = { pool[math.random(#pool)] } } :: any
 end
 
+-- The Roblox badge for a tier, off the caller's thread: AwardBadge is a web call and the payout loop
+-- it runs inside is not waiting on it. Several tiers share one badge (Bronze I-III are all Bronze),
+-- so the ownership check is what keeps this from re-awarding on every rung.
+local function awardRankBadge(player: Player, tier: RankConfig.Tier)
+	local badgeId = if tier.badge then RankConfig.RankBadges[tier.badge] else nil
+	if not badgeId then
+		return
+	end
+	task.spawn(function()
+		local ok, err = pcall(function()
+			if not BadgeService:UserHasBadgeAsync(player.UserId, badgeId) then
+				BadgeService:AwardBadge(player.UserId, badgeId)
+			end
+		end)
+		if not ok then
+			Log.printf("[Rank] %s badge for %s failed: %s", tier.badge, player.Name, tostring(err))
+		end
+	end)
+end
+
 -- Every tier at or below `trophies` that has never paid. Walked from the bottom rather than paying
 -- only the tier just entered: a placement run can cross four tiers in one settle, and a player who
 -- jumped Bronze I to Silver II is still owed the three rewards underneath.
@@ -113,12 +149,28 @@ local function payTiers(player: Player, trophies: number): { string }
 		-- that window would pass the check above and pay twice.
 		DataService:Set(player, { "Ranked", "ClaimedTiers", tier.id }, true)
 		table.insert(paid, tier.id)
+		awardRankBadge(player, tier)
 		local grant = grantFor(player, tier)
 		if not grant then
 			continue
 		end
-		local report = Grants.apply(player, grant, "rank:" .. tier.id, AnalyticsConfig.Transaction.RankReward)
-		Notify.granted(player, Grants.rewardsOf(report))
+		local sku = "rank:" .. tier.id
+		local report = Grants.apply(player, grant, sku, AnalyticsConfig.Transaction.RankReward)
+		local rewards = Grants.rewardsOf(report)
+		-- A prize that cannot land -- already owned, or an item at its stack cap -- is paid back at its
+		-- own value, since the tier is marked claimed either way and would otherwise pay nothing once
+		-- and forever. An UNPRICED unlock is worth 0 and still pays nothing: World Class's HoverKart
+		-- carries no price, so a player who already pulled it out of a wheel needs a fallback here.
+		local refund = 0
+		for _, missed in report.missed do
+			refund += Grants.voltsValueOf(missed)
+		end
+		if refund > 0 then
+			DataService:Increment(player, "Coins", refund)
+			Import("Analytics").earnedVolts(player, refund, AnalyticsConfig.Transaction.RankReward, sku)
+			table.insert(rewards, { kind = "Volts", id = "Volts", qty = refund })
+		end
+		Notify.granted(player, rewards)
 	end
 	return paid
 end
@@ -159,6 +211,11 @@ function RankService.settle(player: Player, won: boolean, modeId: string?): Resu
 
 	local after = math.max(0, before + delta)
 	write(player, "Trophies", after)
+	-- The TIER they raced at, not the one they landed in: "what does a win pay at Gold" is the
+	-- question, and a promotion would otherwise credit the gain to the tier above.
+	trophyFlow(player, after - before,
+		if won then AnalyticsConfig.Transaction.RankedWin else AnalyticsConfig.Transaction.RankedLoss,
+		tier.label)
 	DataService:Increment(player, { "Ranked", if won then "Wins" else "Losses" }, 1)
 	if after > read(player, "Peak", 0) then
 		write(player, "Peak", after)

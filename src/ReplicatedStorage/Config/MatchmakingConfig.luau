@@ -46,10 +46,11 @@ local MatchmakingConfig = {
 	-- anything travels.
 	MatchPlaceId = 0,
 
-	-- RANKED TRAVELS, and it is OFF. Nothing teleports while this is false -- ranked races on an arena
-	-- in this server like everything else, which is where the whole game is being played for now.
-	-- Flip it to true to arm the reserved-server flow below; nothing else has to change.
-	RankedTravels = false,
+	-- RANKED TRAVELS, and it is ON. A ladder race reserves its own server -- and that is also what
+	-- puts ranked on the CROSS-SERVER queue, which is the reason it is on: while this was false the
+	-- ranked queue only ever saw your own lobby server, so two players queueing 1v1 from different
+	-- servers each waited out RankConfig.BotFillSeconds and raced a bot instead of each other.
+	RankedTravels = true,
 
 	-- Which place ranked reserves once RankedTravels is on. By default one of THIS place: same build,
 	-- same lobby geometry to return into, no second place to keep in sync. Independent of MatchPlaceId
@@ -276,6 +277,25 @@ function MatchmakingConfig.HostsReservedMatches(): boolean
 		or MatchmakingConfig.RankedTargetPlaceId() == game.PlaceId
 end
 
+-- TEAM TEST IS NOT RunService:IsStudio(). Its server DataModel reports false, so every IsStudio()
+-- guard in the game silently stops guarding -- while the clients are still Studio clients and Roblox
+-- still refuses every teleport. A live server always carries a JobId; nothing launched from Studio does.
+function MatchmakingConfig.IsStudioSession(): boolean
+	return game:GetService("RunService"):IsStudio() or game.JobId == ""
+end
+
+-- CAN A MATCH RUN ON THIS SERVER? A hub is not "the place matches never happen" -- it is where every
+-- match that does not travel runs, and ranked does not travel today. The MatchOnly strip in ServerInit
+-- keys off this rather than off IsMatchServer: a hub that stripped MapService still built an arena and
+-- a grid, but MapService:Init is what creates workspace.CurrentMap, so the map had nowhere to load and
+-- the round opened on the bare road.
+function MatchmakingConfig.RunsLocalMatches(): boolean
+	if MatchmakingConfig.IsStudioSession() or workspace:GetAttribute("Kart_ForceHub") == true then
+		return true -- nothing here can be reserved, so every match is in-lobby
+	end
+	return MatchmakingConfig.MatchTargetPlaceId() == 0 or MatchmakingConfig.RankedTargetPlaceId() == 0
+end
+
 -- IS THIS SERVER HOSTING ONE MATCH? The question almost everything actually means when it reaches
 -- for IsMatchPlace, and the two are NOT the same once MatchPlaceId is this place's own id — which is
 -- the recommended setting, and which makes IsMatchPlace true on the public lobby servers too. A
@@ -287,7 +307,15 @@ function MatchmakingConfig.IsMatchServer(): boolean
 	if not MatchmakingConfig.HostsReservedMatches() then
 		return false
 	end
-	if game:GetService("RunService"):IsStudio() then
+	-- TEAM TEST. Measured: it sets PrivateServerId with owner 0, reports IsStudio false, a real JobId
+	-- and a real PlaceVersion -- every field a reserved match server has, so nothing below can tell
+	-- them apart and the whole session comes up as a match server with no lobby. Set this on Workspace
+	-- to test the lobby in Team Test. UNCONDITIONAL, and loud in ServerInit, because the thing it has
+	-- to override is indistinguishable from the real one: clear it before publishing.
+	if workspace:GetAttribute("Kart_ForceHub") == true then
+		return false
+	end
+	if MatchmakingConfig.IsStudioSession() then
 		-- Studio can never be reserved, so it is the hub — unless it is pretending, which is the only
 		-- way to walk through what a party arrives into on a match server (/matchserver, mirroring
 		-- Kart_ForceMatchServer's tutorial twin). Workspace because the CLIENT has to read the same
@@ -317,13 +345,12 @@ function MatchmakingConfig.MatchTargetPlaceId(): number
 	return game.PlaceId
 end
 
--- Where a tutorial's reserved server is taken from. Falls back to the ordinary match place (and then
--- to in-lobby) when no tutorial place is configured, so this is safe to leave at 0.
+-- Where a tutorial's reserved server is taken from. 0 -- run it in-lobby -- unless a tutorial place
+-- is named above, and it does NOT fall through to the ordinary match place: a first race that
+-- teleports is a first race nobody in this server can watch, and it would start doing that the
+-- moment casual matches began to travel rather than because anyone decided the tutorial should.
 function MatchmakingConfig.TutorialTargetPlaceId(): number
-	if MatchmakingConfig.TutorialPlaceId ~= 0 then
-		return MatchmakingConfig.TutorialPlaceId
-	end
-	return MatchmakingConfig.MatchTargetPlaceId()
+	return MatchmakingConfig.TutorialPlaceId
 end
 
 -- Name set for one part of TutorialSkip, for the boot scripts and UI.init to test against.

@@ -41,12 +41,34 @@ function BotSkill.of(player: Player): number
 	return clamp(value)
 end
 
+local function streakOf(player: Player): number
+	local ok, streak = pcall(function()
+		return Import("DataService"):Get(player, "WinStreak")
+	end)
+	return if ok and type(streak) == "number" then streak else 0
+end
+
+-- A run of wins, read as difficulty rather than as history. The rating is a running average and cannot
+-- move faster than one race at a time, so a player five deep into a streak spends several more races
+-- beating a field they have already proved is beatable. This lifts the NEXT grid immediately, is
+-- capped, and is never stored: break the streak and it is gone the same race.
+local function streakBump(player: Player): number
+	local skill = BotConfig.Skill
+	local n = streakOf(player)
+	if n < skill.StreakBumpFrom then
+		return 0
+	end
+	return math.min(skill.StreakBumpMax, (n - skill.StreakBumpFrom + 1) * skill.StreakBump)
+end
+
 -- What one player's grid should be built around. RANKED reads the ladder instead of this rating: the
 -- trophies already say how well they race, and a Bronze player whose casual rating has quietly climbed
--- would otherwise meet a Grandmaster's field for Bronze trophies.
+-- would otherwise meet a Grandmaster's field for Bronze trophies. The streak bump is casual-only for
+-- the same reason -- a ranked streak has already been paid in trophies, and paying it twice would have
+-- the ladder and the grid disagreeing about who this player is.
 local function ratingOf(player: Player, ranked: boolean): number
 	if not ranked then
-		return BotSkill.of(player)
+		return clamp(BotSkill.of(player) + streakBump(player))
 	end
 	local ok, trophies = pcall(function()
 		return Import("DataService"):Get(player, { "Ranked", "Trophies" })
@@ -69,7 +91,16 @@ function BotSkill.forField(players: { Player }, modeId: string?): number?
 	end
 	-- The drift is the LAST thing that happens, once, on the averaged rating: rolled inside ratingOf it
 	-- would be averaged away again by any field with more than one human in it.
-	return clamp(if ranked then RankConfig.driftSkill(total / n) else total / n)
+	if ranked then
+		return clamp(RankConfig.driftSkill(total / n))
+	end
+	-- ...and so is the spike, for the same reason: it is one question asked of one grid ("is this the
+	-- hard one?"), not something each human in the lobby rolls separately.
+	local skill = BotConfig.Skill
+	local spike = if math.random() < skill.SpikeChance
+		then skill.SpikeBoost.Min + math.random() * (skill.SpikeBoost.Max - skill.SpikeBoost.Min)
+		else 0
+	return clamp(total / n + spike)
 end
 
 -- How fast this race moves the rating. A run of wins climbs faster than the same wins spread out:
@@ -84,10 +115,7 @@ local function learnFor(player: Player, result: number): number
 	if result <= current then
 		return skill.Learn
 	end
-	local ok, streak = pcall(function()
-		return Import("DataService"):Get(player, "WinStreak")
-	end)
-	local n = if ok and type(streak) == "number" then streak else 0
+	local n = streakOf(player)
 	if n < skill.StreakFrom then
 		return skill.Learn
 	end

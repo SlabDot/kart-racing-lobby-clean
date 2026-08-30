@@ -162,6 +162,10 @@ local fadeConns: { [Instance]: RBXScriptConnection } = {}
 -- already takes the gradient with it. CanvasGroup falls through to BackgroundTransparency on
 -- purpose -- we fade its children individually, so also driving GroupTransparency would fade that
 -- subtree twice as fast as the rest of the panel.
+-- A node that must stay at full strength while its tree fades: the ban stamp over a dimmed card is
+-- the message, and dimming it with the card says the opposite. Set by UIAnim.noFade.
+local NO_FADE_ATTR = "_uiNoFade"
+
 local function fadeProps(inst: Instance): { string }?
 	if inst:IsA("UIStroke") or inst.ClassName == "UIShadow" then
 		return { "Transparency" }
@@ -218,7 +222,7 @@ local function fadeList(root: GuiObject): { FadeEntry }
 	local list: { FadeEntry } = {}
 	local function add(inst: Instance)
 		local props = fadeProps(inst)
-		if not props then
+		if not props or inst:GetAttribute(NO_FADE_ATTR) then
 			return
 		end
 		for _, p in props do
@@ -384,6 +388,11 @@ end
 -- Put a tree back to its authored transparency once it is HIDDEN. sinkOut does this for you; call it
 -- by hand after any close that ends on fadeTree(root, 1) instead, so the panel is never left parked
 -- invisible between uses. See resetFade.
+-- Keep `inst` at its authored transparency through every fade of the tree it sits in.
+function UIAnim.noFade(inst: Instance)
+	inst:SetAttribute(NO_FADE_ATTR, true)
+end
+
 function UIAnim.clearFade(root: GuiObject)
 	resetFade(root)
 end
@@ -1441,6 +1450,9 @@ function UIAnim.gleam(
 	streak.TextTransparency = 0
 	streak.TextStrokeTransparency = 1
 	streak.Size = UDim2.fromScale(1, 1)
+	-- It has to FILL the host, not hug its own text: an AutomaticSize twin sizes itself and parks at the
+	-- host's top-left, so the gleam misses a word the host is centring.
+	streak.AutomaticSize = Enum.AutomaticSize.None
 	streak.Position = UDim2.new()
 	streak.AnchorPoint = Vector2.zero
 	streak.ZIndex = label.ZIndex + 1
@@ -1701,16 +1713,32 @@ end
 
 -- Only the WIDTH is progress. The vertical half stays as authored: the quests panel draws its fill at
 -- 0.64 of the bar's height, and writing 1 there stretched it over the frame it sits in.
-function UIAnim.fillBar(fill: GuiObject, alpha: number)
+-- The horizontal half follows the ANCHOR. A centre-anchored fill has to walk its position out as it
+-- grows; a left-anchored one already grows from the left edge, and a position write there slides it
+-- along the track -- at full it hangs half outside the bar. Nearly every bar in the place is authored
+-- left-anchored, which is why call sites kept reaching past this for a bare Size write.
+-- `instant` seats the bar with no travel, for a panel's first paint: the art ships part-filled, so
+-- springing out of that reads as progress the player did not just earn.
+function UIAnim.fillBar(fill: GuiObject, alpha: number, instant: boolean?)
 	alpha = math.clamp(alpha, 0, 1)
 	local size = UDim2.new(alpha, 0, fill.Size.Y.Scale, fill.Size.Y.Offset)
-	local pos = UDim2.new(alpha / 2, 0, fill.Position.Y.Scale, fill.Position.Y.Offset)
-	if reduced then
+	local pos = if fill.AnchorPoint.X > 0
+		then UDim2.new(alpha * fill.AnchorPoint.X, 0, fill.Position.Y.Scale, fill.Position.Y.Offset)
+		else nil
+	if reduced or instant then
 		fill.Size = size
-		fill.Position = pos
+		if pos then
+			fill.Position = pos
+		end
+		spr.stop(fill, "Size")
+		spr.stop(fill, "Position")
 		return
 	end
-	spr.target(fill, FILL[1], FILL[2], { Size = size, Position = pos })
+	if pos then
+		spr.target(fill, FILL[1], FILL[2], { Size = size, Position = pos })
+	else
+		spr.target(fill, FILL[1], FILL[2], { Size = size })
+	end
 end
 
 function UIAnim.springTo(inst: Instance, props: { [string]: any }, preset: { number }?)
@@ -1841,6 +1869,29 @@ function UIAnim.flash(gui: GuiObject, color: Color3?)
 		if owned and stroke then stroke:Destroy() end
 	end)
 	out:Play()
+end
+
+-- Live per-frame drivers this module owns, for _FrameProbe: a count that climbs while the screen
+-- count does not is a driver whose stop was never called.
+function UIAnim.census(): { [string]: number }
+	local out: { [string]: number } = {}
+	for _, kind in liveLoops do
+		out[kind] = (out[kind] or 0) + 1
+	end
+	local fades = 0
+	for _ in fadeConns do
+		fades += 1
+	end
+	local dots = 0
+	for _ in dotLoops do
+		dots += 1
+	end
+	local grads = 0
+	for _ in cycling do
+		grads += 1
+	end
+	out.fade, out.dots, out.gradient = fades, dots, grads
+	return out
 end
 
 return UIAnim

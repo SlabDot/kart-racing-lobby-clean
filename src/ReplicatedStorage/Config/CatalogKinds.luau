@@ -161,6 +161,48 @@ CatalogKinds.Kinds = {
 -- Dictionary order is not guaranteed in Luau, so anything walking every kind walks this.
 CatalogKinds.List = { "Karts", "Abilities", "Paints", "ModelSkins", "AbilitySkins" }
 
+-- ANALYTICS RESOURCES ─────────────────────────────────────────────────────────
+-- Keyed by AnalyticsConfig.RewardKind rather than by the kind names above, so a call sits beside the
+-- Analytics.reward it accompanies carrying the same first argument.
+--
+-- Which Economy-dashboard resource a grant's HOLDINGS report under. Roblox charts five
+-- currencies-or-resources and this experience spends all five: Volts, Robux, Trophies, and the two
+-- below. A kart and its two skin economies are ONE resource because they are one thing a player
+-- shops for -- likewise an ability and its skins -- and the fold costs no detail, since the
+-- dashboard breaks its sources-and-sinks table down by itemSku, which stays the bare item id.
+--
+-- `item` is deliberately absent: an inventory quantity is not an unlock, and there is no sixth slot.
+CatalogKinds.Resource = {
+	kart = "Karts",
+	kartSkin = "Karts",
+	kartModelSkin = "Karts",
+	ability = "Abilities",
+	abilitySkin = "Abilities",
+} :: { [string]: string }
+
+local KIND_OF_REWARD = {
+	kart = "Karts",
+	ability = "Abilities",
+	kartSkin = "Paints",
+	kartModelSkin = "ModelSkins",
+	abilitySkin = "AbilitySkins",
+}
+
+-- Every owned-list field folded into one resource, so a balance counts across all of them -- "Skins"
+-- is three lists. Derived rather than written out: a sixth kind picking up a resource above appears
+-- here on its own.
+function CatalogKinds.resourceFields(resource: string): { string }
+	local out = {}
+	for rewardKind, name in CatalogKinds.Resource do
+		local spec = if name == resource then CatalogKinds.Kinds[KIND_OF_REWARD[rewardKind]] else nil
+		if spec then
+			table.insert(out, spec.ownedField)
+		end
+	end
+	table.sort(out)
+	return out
+end
+
 -- Product-name OVERRIDES, for a product whose dashboard name can't follow the "<prefix>: <id>"
 -- convention. MonetizationService maps products by name at startup, so an override must match the
 -- dashboard EXACTLY.

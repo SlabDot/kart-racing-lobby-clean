@@ -22,6 +22,7 @@
 ]]
 
 local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local UserInputService = game:GetService("UserInputService")
 
 local BootGate = require(script.Parent:WaitForChild("BootGate"))
@@ -31,6 +32,7 @@ local Blur = require(script.Parent:WaitForChild("Blur"))
 local UI = require(script.Parent:WaitForChild("UI"))
 local UiSound = require(script.Parent:WaitForChild("UiSound"))
 local PadHint = require(script.Parent:WaitForChild("PadHint"))
+local Zones = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Zones"))
 
 -- MODAL PRESENTATION -- the shared "this panel is the whole screen now" treatment: blur the world
 -- behind it and drop the lobby chrome (UI.Huds' "lobby" policy hides on any active context, and
@@ -499,6 +501,16 @@ local function setMovementFrozen(on: boolean)
 	end
 end
 
+-- Lobby-side with no character: PlayerRider stows the real body for as long as a rider is drawn.
+local function noBodyOnFoot(): boolean
+	local lp = Players.LocalPlayer
+	if not lp or lp.Character then
+		return false
+	end
+	local zone = lp:GetAttribute(Zones.ATTR)
+	return typeof(zone) ~= "string" or Zones.isLobbySide(zone :: string)
+end
+
 -- Deferred + coalesced for the same reason the modal reconcile is: a grouped panel swap closes its
 -- peer (open-set momentarily empty) before opening the next, and a direct call would re-enable then
 -- disable — flashing the thumbstick back for a frame. One evaluation per frame off the final open-set.
@@ -513,7 +525,10 @@ local function reconcileMovement()
 		-- Only menus that ASK to freeze count. Most panels are "stop and look", but Settings is
 		-- reachable from the topbar anywhere and reads as an overlay, not a place you go — being
 		-- rooted to the spot while you turn the volume down is just being stuck.
-		local freeze = false
+		-- NO BODY, NO CONTROLS: the PlayerModule left enabled over a stowed character calls Player:Move
+		-- against a body that isn't there, every frame. Lobby side only — in a match those same
+		-- controls ARE the "roblox" mobile scheme's steering (InGameHud/RobloxStick).
+		local freeze = noBodyOnFoot()
 		for _, id in openStack do
 			local e = entries[id]
 			if e and e.def.freeze ~= false then
@@ -551,7 +566,7 @@ end
 -- `force` is what the GAME uses to take a screen down (closeAll on a zone change, a race starting) and
 -- it always wins: a guard left up by a controller that died would otherwise strand a panel over the
 -- lobby for the rest of the session.
-local closeGuards: { [string]: (() -> boolean)? } = {}
+local closeGuards: { [string]: ((silent: boolean) -> boolean)? } = {}
 
 -- ...and the mirror of it: one veto over OPENING anything, for a state that owns the whole screen
 -- (onboarding walking the player through the lobby). Global rather than per-menu because the point is
@@ -570,7 +585,9 @@ local function setOpen(id: string, open: boolean, silent: boolean?, force: boole
 	end
 	if not open and not force then
 		local guard = closeGuards[id]
-		if guard and guard() == false then
+		-- The guard is told WHY. `silent` is a close the player did not ask for -- a peer swapping this
+		-- panel out -- and a guard that refuses one of those leaves both panels on screen at once.
+		if guard and guard(silent == true) == false then
 			return
 		end
 	end
@@ -808,8 +825,9 @@ function MenuManager.closeAll()
 end
 
 -- Refuse closes of `id` while `fn` returns false; nil clears it. Always pair the set with the clear
--- off the same state, and never leave one behind a timeout.
-function MenuManager.setCloseGuard(id: string, fn: (() -> boolean)?)
+-- off the same state, and never leave one behind a timeout. `silent` says the close was NOT the
+-- player's doing: a guard standing in for a Back step must let those through (see setOpen).
+function MenuManager.setCloseGuard(id: string, fn: ((silent: boolean) -> boolean)?)
 	closeGuards[id] = fn
 end
 
@@ -836,6 +854,11 @@ do
 	local lp = Players.LocalPlayer
 	if lp then
 		lp.CharacterAdded:Connect(refreezeAfterRespawn)
+		lp.CharacterRemoving:Connect(reconcileMovement)
+		lp:GetAttributeChangedSignal(Zones.ATTR):Connect(reconcileMovement)
+		if not lp.Character then
+			reconcileMovement()
+		end
 	end
 end
 

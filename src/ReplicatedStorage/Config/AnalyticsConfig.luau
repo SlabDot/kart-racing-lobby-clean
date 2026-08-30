@@ -237,6 +237,9 @@ AnalyticsConfig.Transaction = table.freeze({
 	AdminGrant = "AdminGrant",
 	GuideTopUp = "GuideTopUp",
 	RankReward = "RankReward",
+	RankedWin = "RankedWin",
+	RankedLoss = "RankedLoss",
+	SeasonReset = "SeasonReset",
 })
 
 -- Volts moved by staff or by the lobby guide's safety net. Real ledger flow, but nothing the player
@@ -250,10 +253,21 @@ AnalyticsConfig.UncreditedTransactions = table.freeze({
 
 AnalyticsConfig.CURRENCY_SOFT = "Volts"
 AnalyticsConfig.CURRENCY_HARD = "Robux"
+-- The ranked ladder's trophies. A real balance that moves both ways -- a lost match is a Sink -- so
+-- it earns a resource slot rather than riding a custom event: it is the one number that answers
+-- "how much does a ranked player actually gain per match, and at which tier".
+AnalyticsConfig.CURRENCY_RANK = "Trophies"
 
--- Grants that move no currency (a crate drop, an admin grant, the item half of a purchase). They
--- can't be economy events -- LogEconomyEvent only speaks currency -- so they ride one custom event
--- with these two closed sets as its dimensions.
+-- The Economy dashboard holds FIVE currencies-or-resources and all five are spoken for: Volts,
+-- Robux and Trophies above, plus Karts and Abilities (CatalogKinds.Resource folds each item kind
+-- into the one a player shops for). A sixth does not fail, it just never charts -- so a new one has
+-- to displace a row here rather than join it.
+AnalyticsConfig.RESOURCE_BUDGET = 5
+
+-- Grants that move no CURRENCY (a crate drop, an admin grant, the item half of a purchase). They
+-- ride one custom event with these two closed sets as its dimensions. The item itself is also an
+-- economy event against its CatalogKinds.Resource -- LogEconomyEvent tracks resources, not only
+-- currency -- so this event is the per-grant count and that one is the holdings.
 AnalyticsConfig.RewardKind = table.freeze({
 	Kart = "kart",
 	KartSkin = "kartSkin",

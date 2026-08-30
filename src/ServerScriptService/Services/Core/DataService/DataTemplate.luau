@@ -89,11 +89,13 @@ return {
 	-- Current consecutive-win streak: +1 per won round, reset to 0 on a non-win. Feeds the
 	-- "Win Streaks" leaderboard + the streak fire-flame.
 	WinStreak = 0,
-	-- The streak the last non-win wiped, buyable back for Volts until the next race ends
-	-- (StreakRecoverService + the RecoverStreak modal). Recoveries is the lifetime count and picks the
-	-- rung on PriceConfig.StreakRecover.
+	-- The biggest streak a non-win has wiped and not been bought back yet: it survives later races and
+	-- only ever moves UP, so a 50 stays on the table after a fresh streak of 3 dies. Cleared by buying
+	-- it back (StreakRecoverService) or by rebuilding it -- a WinStreak that reaches it wins it outright.
+	-- Recoveries is a lifetime stat; Rung is what the price is read off and resets on the next win.
 	LostStreak = 0,
 	StreakRecoveries = 0,
+	StreakRecoverRung = 0,
 
 	-- The ranked ladder (Config.RankConfig; Round/Ranked/RankService is the only writer). Trophies is
 	-- the live rating and Peak the season's high-water mark. Placements counts COMPLETED placement

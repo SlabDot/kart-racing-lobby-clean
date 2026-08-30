@@ -1,6 +1,7 @@
 --@title: ProfileService
 --[[@description: Serves the public player-profile card (PlayerProfileController). Answers the
-	"ProfileRequest" RemoteFunction with a summary of any userId: name, level, wins, win rate, and the
+	"ProfileRequest" RemoteFunction with a summary of any userId: name, level, wins, win rate, ranked
+	trophies, and the
 	most-played kart + top 3 abilities (from the KartPlays / AbilityStats race tallies, falling back to the
 	live loadout for players who haven't raced yet) + the skins they wear on those + their most-raced
 	map, which the card wears as its backdrop. A player in this server is read live; anyone else (a global leaderboard entry) is read
@@ -113,7 +114,11 @@ local function wornSkin(equipped: any, key: string?, owned: any, legacy: boolean
 	return nil
 end
 
-local function build(userId: number, displayName: string, username: string, data: any): any?
+-- `known` is whether these numbers are a READING of this account or a stand-in for one. A card that
+-- cannot tell the difference reports "level 1, 0 wins, bottom rank" for a player whose profile simply
+-- did not load, which is not a blank card -- it is a wrong one, and it looks exactly like a real
+-- beginner. The client leaves the card empty rather than painting fiction.
+local function build(userId: number, displayName: string, username: string, data: any, known: boolean?): any?
 	if type(data) ~= "table" then
 		return nil
 	end
@@ -144,6 +149,7 @@ local function build(userId: number, displayName: string, username: string, data
 
 	return {
 		userId = userId,
+		known = known ~= false,
 		displayName = displayName,
 		username = username,
 		level = tonumber(data.Level) or 1,
@@ -154,6 +160,10 @@ local function build(userId: number, displayName: string, username: string, data
 		kartSkin = wornSkin(data.EquippedKartModelSkins, equippedKart, data.OwnedKartModelSkins, false),
 		kartPaint = wornSkin(data.EquippedKartSkins, equippedKart, data.OwnedKartSkins, true),
 		abilitySkins = abilitySkins,
+		-- The ranked standing, as TROPHIES rather than a tier name: the card resolves the tier itself
+		-- through RankConfig, so a re-tuned ladder re-reads every profile instead of showing labels
+		-- baked at the moment each card was built.
+		trophies = tonumber(type(data.Ranked) == "table" and data.Ranked.Trophies or nil) or 0,
 		topKart = topKey(data.KartPlays) or equippedKart,
 		topMap = topKey(data.MapPlays),
 		topAbilities = topAbilities,
@@ -192,10 +202,15 @@ local function buildAbsent(userId: number): any?
 	local hit = peeked[userId]
 	if not (hit and os.clock() - hit.at < CACHE_SECONDS) then
 		sweepExpired(os.clock())
-		local data = DataService:PeekAsync(userId)
+		local data, reachable = DataService:PeekAsync(userId)
 		-- The name lookup is a web call of its own, so it belongs behind the SAME cache entry — read
 		-- outside it, a repeat view of one card still cost a UserService round trip every time.
 		local displayName, username = identify(userId)
+		-- An unreachable store is NOT cached as "no profile": that would pin a wrong answer to this
+		-- userId for the whole cache window, long after the store came back.
+		if not reachable then
+			return build(userId, displayName, username, DataService:Defaults(), false)
+		end
 		hit = { at = os.clock(), data = data or false, displayName = displayName, username = username }
 		peeked[userId] = hit
 	end
@@ -225,8 +240,11 @@ function ProfileService:Init()
 			-- Present: read the live profile, which is fresher than anything persisted. Defaults cover
 			-- the window where they are in the server but their profile hasn't loaded yet.
 			local profile = DataService:GetProfile(target)
+			-- No loaded profile is the one case a PRESENT player still has nothing to report: they are
+			-- mid-load, or the data layer is down (which is what a server booting without DataStores
+			-- looks like). Either way these are defaults, not their record.
 			local data = if profile then profile.Data else DataService:Defaults()
-			return build(targetUserId, target.DisplayName, target.Name, data)
+			return build(targetUserId, target.DisplayName, target.Name, data, profile ~= nil)
 		end
 		if busy[player] then
 			return nil

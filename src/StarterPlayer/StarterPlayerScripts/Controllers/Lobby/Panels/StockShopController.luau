@@ -40,6 +40,7 @@ local GiftPickerController = require(script.Parent.GiftPickerController)
 local BackpackController = require(script.Parent.BackpackController)
 local SharedUI = Controllers:WaitForChild("Shared")
 local UIAnim = require(SharedUI:WaitForChild("UIAnim"))
+local StockAccess = require(SharedUI:WaitForChild("StockAccess"))
 local Loop = require(SharedUI:WaitForChild("Loop"))
 local MenuManager = require(SharedUI:WaitForChild("MenuManager"))
 local UI = require(SharedUI:WaitForChild("UI"))
@@ -196,7 +197,7 @@ local function paintTimer()
 	if not shelf then
 		return
 	end
-	local left = math.max(0, (shelf.resetsAt or 0) - os.time())
+	local left = math.max(0, (shelf.resetsAt or 0) - StockAccess.now())
 	setLabel(timerLabel, Format.clock(left))
 	-- The digits breathe only once the reset is near: an always-on pulse reads as decoration and stops
 	-- meaning anything, which is the whole point of a countdown in the header.

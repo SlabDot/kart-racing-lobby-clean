@@ -24,6 +24,7 @@ local Shared = ReplicatedStorage.Scripts
 local Network = require(Shared.Network)
 local MatchLayer = require(Shared.MatchLayer)
 local MatchScene = require(Shared.MatchScene)
+local KartPlacement = require(Shared.Kart.Util.KartPlacement)
 local RateLimit = require(Shared.RateLimit)
 local MatchModes = require(ReplicatedStorage.Config.MatchModes)
 local TutorialConfig = require(ReplicatedStorage.Config.TutorialConfig)
@@ -252,7 +253,20 @@ function SpectateService.followPlayer(watcher: Player, target: Player): (boolean
 		while following[watcher] == target and target.Parent and watcher.Parent
 			and not MatchLayer.isMatch(watcher:GetAttribute(MatchLayer.KART_ATTR)) do
 			local root = target.Character and target.Character:FindFirstChild("HumanoidRootPart")
-			watcher.ReplicationFocus = if root and root:IsA("BasePart") then root :: BasePart else nil
+			-- HOLD, don't blind. A target claimed by a match has their body stowed for the whole race
+			-- (PlayerRider), and `nil` here does not mean "no focus" -- it means "stream around the
+			-- WATCHER's own root", i.e. the follow silently starts loading the wrong end of the map.
+			-- Their kart's honest position is the answer while they have no body; failing that, whatever
+			-- we were already pointed at beats pointing somewhere known to be wrong.
+			if root and root:IsA("BasePart") then
+				watcher.ReplicationFocus = root :: BasePart
+			else
+				local kart = MatchScene.findByOwner(target.UserId)
+				local body = if kart then KartPlacement.bodyOf(kart) else nil
+				if body then
+					watcher.ReplicationFocus = body
+				end
+			end
 			task.wait(FOLLOW_REFRESH)
 		end
 		if following[watcher] == target then

@@ -110,10 +110,13 @@ function DriftBoost.attach(gui: GuiObject, topCharge: number): Handle
 		shownFill = alpha
 	end
 
-	local function show()
+	-- `rise` is false when the widget is already up: a bump mid-slide plays a verdict and the drift
+	-- resumes under the same held key, so the readout has to start over WITHOUT re-entering.
+	local function arm(rise: boolean)
 		up = true
 		shownTier = -1
 		verdictSeen = false
+		holdUntil = 0
 		paintFill(0, true)
 		if count then
 			(count :: TextLabel).Text = multiplier(0)
@@ -124,8 +127,14 @@ function DriftBoost.attach(gui: GuiObject, topCharge: number): Handle
 			-- park it -- that is a task.delay thread per drift, and task.delay cannot be cancelled.
 			stopGleam, sweep = UIAnim.gleam(count :: TextLabel, { band = 0.13, strength = 0, gap = 60 })
 		end
-		UIAnim.riseIn(box :: GuiObject, RISE)
+		if rise then
+			UIAnim.riseIn(box :: GuiObject, RISE)
+		end
 		shine(0)
+	end
+
+	local function show()
+		arm(true)
 	end
 
 	local function hide()
@@ -233,6 +242,8 @@ function DriftBoost.attach(gui: GuiObject, topCharge: number): Handle
 
 		if drifting and not up then
 			show()
+		elseif drifting and verdictSeen then
+			arm(false)
 		elseif up and not drifting and now >= holdUntil then
 			hide()
 		end

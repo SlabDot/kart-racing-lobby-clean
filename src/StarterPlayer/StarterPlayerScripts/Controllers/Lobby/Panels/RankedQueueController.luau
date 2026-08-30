@@ -35,16 +35,24 @@ local MENU_ID = "RankedQueue"
 local PANEL_DROP = 34
 local PANEL_SPRING = { 0.85, 5 }
 local TILE_MOTION = { hover = 1.045, press = 0.97, lightDim = 0.42 }
+-- The strip is full-bleed, so its own scale stays tiny; the reaction lives in the two badges and the
+-- Shine plates authored over them.
+local STRIP_MOTION = { hover = 1.015, press = 0.995, lightDim = 0.55 }
+local BADGE_LEAN = 1.07
 local DENY_CUE, DENY_VOL, DENY_PITCH = "Ability Denied", 0.35, 0.9
 
 local panel: Frame?
 local seasonLabel: TextLabel?
+local rankStrip: Frame?
 local currentCard: Frame?
 local nextCard: Frame?
 local requirements: Frame?
 local requirementText: TextLabel?
 local barFill: GuiObject?
+local barSeated = false
 local lockedStrip: Frame?
+local barShineStop: (() -> ())? = nil
+local shownTier: number? = nil
 
 local function trophies(): number
 	return tonumber(DataController:Get({ "Ranked", "Trophies" })) or 0
@@ -84,13 +92,19 @@ local function paint()
 
 	dressCard(currentCard, tier)
 	dressCard(nextCard, nextTier)
+	-- A tier that changed while the panel was open is the one moment the badge has something to say.
+	if shownTier and index ~= shownTier and currentCard then
+		UIAnim.punch(currentCard, 1.14)
+	end
+	shownTier = index
 
 	-- The top tier has nothing above it: the bar reads full and the count is the whole number rather
 	-- than a fraction of a ceiling that is not there.
 	local ceiling = if nextTier then nextTier.min else have
 	local span = math.max(1, ceiling - tier.min)
 	if barFill then
-		UIAnim.fillBar(barFill, if nextTier then math.clamp((have - tier.min) / span, 0, 1) else 1)
+		UIAnim.fillBar(barFill, if nextTier then math.clamp((have - tier.min) / span, 0, 1) else 1, not barSeated)
+		barSeated = true
 	end
 	ShadowText.set(
 		requirementText,
@@ -104,10 +118,16 @@ local function paint()
 	if lockedStrip then
 		lockedStrip.Visible = locked
 		ShadowText.set(lockedStrip:FindFirstChild("GamemodeText[Text]"), lockLine())
+	elseif locked then
+		-- The strip is optional art and this layout ships without one. Without a fallback the panel
+		-- said NOTHING about being locked -- the bar simply vanished -- so the reason takes over the
+		-- trophy readout, which is the only line in the strip that can carry it.
+		ShadowText.set(requirementText, lockLine())
 	end
-	-- Locked and the progress readout are the same slot.
+	-- Locked and the progress readout are the same slot -- unless the readout IS where the reason is
+	-- being written, in which case it has to stay up to be read.
 	if requirements then
-		requirements.Visible = not locked
+		requirements.Visible = not locked or lockedStrip == nil
 	end
 	local bar = if barFill then barFill.Parent else nil
 	if bar and bar:IsA("GuiObject") then
@@ -193,9 +213,17 @@ local function setOpen(on: boolean)
 		paint()
 		frame.Interactable = true
 		UIAnim.riseIn(frame, PANEL_DROP, PANEL_SPRING)
+		local gradient = if barFill then barFill:FindFirstChildOfClass("UIGradient") else nil
+		if gradient and not barShineStop then
+			barShineStop = UIAnim.shine({ gradient }, { amount = 0.22, period = 2.8 })
+		end
 		return
 	end
 	frame.Interactable = false
+	if barShineStop then
+		barShineStop()
+		barShineStop = nil
+	end
 	UIAnim.sinkOut(frame, PANEL_DROP)
 end
 
@@ -230,7 +258,8 @@ function RankedQueueController:Init()
 	-- Renamed from `Bottom` when the strip got its own name; both are accepted, since this art has been
 	-- re-authored under the code before.
 	local bottom = frame:FindFirstChild("BottomRank") or frame:FindFirstChild("Bottom")
-	if bottom then
+	if bottom and bottom:IsA("Frame") then
+		rankStrip = bottom :: Frame
 		currentCard = bottom:FindFirstChild("Current") :: Frame?
 		nextCard = bottom:FindFirstChild("Next") :: Frame?
 		requirements = bottom:FindFirstChild("Requirements") :: Frame?
@@ -270,20 +299,62 @@ function RankedQueueController:Start()
 		end)
 	end
 
-	-- Both go to the ladder: it is the one screen that says what a tier is worth and who is on top.
+	-- All three go to the ladder: it is the one screen that says what a tier is worth and who is on top.
+	-- The strip naming your tier and the next one is the same trip as Rewards, so it is pressable too --
+	-- full-bleed, since the art has no button on it, and moving less than a chip does because it is wide.
 	local top = frame:FindFirstChild("Top")
 	local ranks = if top then top:FindFirstChild("Ranks") else nil
-	local rankHit = if ranks then ranks:FindFirstChild("Main") else nil
-	local info = if seasonLabel then seasonLabel:FindFirstChild("InfoButton") else nil
-	for _, node in { rankHit, info } do
-		if node and node:IsA("GuiButton") then
-			UIAnim.bindButton(node, { target = if node == rankHit then ranks :: GuiObject else nil })
-			node.Activated:Connect(function()
-				MenuManager.close(MENU_ID, true)
-				-- Lazy for the same cycle as press(): RankedController's Play button opens THIS panel.
-				require(script.Parent.RankedController).Open()
-			end)
+	local strip = rankStrip
+	local function toLadder(node: Instance?, motion: any)
+		if not (node and node:IsA("GuiButton")) then
+			return
 		end
+		UIAnim.bindButton(node, motion)
+		node.Activated:Connect(function()
+			MenuManager.close(MENU_ID, true)
+			-- Lazy for the same cycle as press(): RankedController's Play button opens THIS panel.
+			require(script.Parent.RankedController).Open()
+		end)
+	end
+	toLadder(if ranks then ranks:FindFirstChild("Main") else nil, { target = ranks })
+	toLadder(if seasonLabel then seasonLabel:FindFirstChild("InfoButton") else nil, nil)
+
+	local stripHit = if strip then UIAnim.cardHit(strip) else nil
+	local shines: { GuiObject } = {}
+	for _, card in { currentCard, nextCard } do
+		local shine = if card then card:FindFirstChild("Shine") else nil
+		if shine and shine:IsA("GuiObject") then
+			table.insert(shines, shine)
+		end
+	end
+	local motion = table.clone(STRIP_MOTION) :: any
+	motion.target = strip
+	motion.lights = shines
+	toLadder(stripHit, motion)
+	if stripHit then
+		-- Both badges lean in off the ONE hit target. GuiState rather than MouseEnter/Leave: the panel
+		-- closes under the cursor every time a mode is queued, and a missed leave parks them leaning.
+		local hit = stripHit
+		hit:GetPropertyChangedSignal("GuiState"):Connect(function()
+			local state = hit.GuiState
+			local lean = state == Enum.GuiState.Hover or state == Enum.GuiState.Press
+			for _, card in { currentCard, nextCard } do
+				if card then
+					UIAnim.scaleTo(card, if lean then BADGE_LEAN else 1)
+				end
+			end
+		end)
+	end
+
+	-- Same screen, landing on its board page instead of the ladder.
+	local board = if top then top:FindFirstChild("Leaderboard") else nil
+	local boardHit = if board then board:FindFirstChild("Main") else nil
+	if boardHit and boardHit:IsA("GuiButton") then
+		UIAnim.bindButton(boardHit, { target = board :: GuiObject })
+		boardHit.Activated:Connect(function()
+			MenuManager.close(MENU_ID, true)
+			require(script.Parent.RankedController).OpenBoard()
+		end)
 	end
 
 	DataController:OnReady(function()

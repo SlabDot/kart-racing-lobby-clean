@@ -24,6 +24,7 @@ local MatchLayer = require(Shared:WaitForChild("MatchLayer"))
 local MatchScene = require(Shared:WaitForChild("MatchScene"))
 local Karts = require(Shared:WaitForChild("Abilities"):WaitForChild("Util"):WaitForChild("Karts"))
 local KartPoseCache = require(script.Parent:WaitForChild("KartPoseCache"))
+local BotRiderController = require(script:FindFirstAncestor("Controllers").Shared.Import)("BotRiderController")
 local Log = require(Shared:WaitForChild("Log"))
 
 local KART_BODY_TAG = "Kart"
@@ -135,6 +136,14 @@ function RemoteContactProvider.new(opts: Options): Provider
 		local localPlayer = Players.LocalPlayer
 		if localPlayer and localPlayer.Character then
 			table.insert(ignore, localPlayer.Character)
+		end
+		-- The drawn riders, for the same reason as the character above -- they ARE the characters now
+		-- (PlayerRider), and they sit OUTSIDE the kart model, so the kart exclusions miss them. Our own
+		-- driver stands in the ground probe's path: the cast reads him as ground, the chassis pops up to
+		-- meet him, loses him, drops. A folder rather than the rigs, so one built later is covered.
+		local riders = BotRiderController.ridersFolder()
+		if riders then
+			table.insert(ignore, riders)
 		end
 		for _, tagged in CollectionService:GetTagged(KART_BODY_TAG) do
 			if tagged ~= rootPart then

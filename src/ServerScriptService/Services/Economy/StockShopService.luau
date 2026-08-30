@@ -7,7 +7,9 @@
 
 	Scarcity is the CLOCK, not a unit count: nothing runs out, so there is no per-server remainder to
 	disagree about and no reason to hop servers looking for a fresh one. A shelved ability is buyable
-	until the reset takes it away.
+	until the reset takes it away -- and, until then, LENT: isLoaned/loanedIds let anyone equip and cast
+	it without owning it, in training and in matches alike. The loan is derived, never written to a
+	profile, so the ability stays fully priced and buyable while it is on trial.
 
 	One exception to "nothing is stored": the Robux RESTOCK (ShopConfig "Ability Restock"). It buys
 	that player a private shelf -- the same draw with their restock count salted into the seed -- which
@@ -20,6 +22,7 @@
 		StockShelfUpdate (S->C)   same payload, broadcast on a reset and to one player on a restock
 		StockBuyRequest  (C->S)   slot
 		StockBuyResult   (S->C)   ok, abilityId, reason
+		AbilityLoanSwapped (S->C) { { lost, gained } } -- a reset took a lent ability out of the rack
 ]]
 
 local Players = game:GetService("Players")
@@ -31,12 +34,16 @@ local Network = require(Shared.Network)
 local RateLimit = require(Shared.RateLimit)
 local StockShopConfig = require(Config.StockShopConfig)
 local AbilityConfigs = require(Shared.Abilities)
+local Zones = require(Shared.Zones)
 local Import = require(script:FindFirstAncestor("Services").Import)
 
 local StockShopService = {}
 
 -- Buys per second. Every one of these writes to a profile, and a human presses a card once.
 local BUY_RATE = 2
+
+-- Fired with the { lost, gained } pairs when a reset takes a loaned ability out of someone's rack.
+local SWAP_REMOTE = "AbilityLoanSwapped"
 
 local pool: { string } = {}
 -- Abilities the shelf must carry whatever the clock rolled, for as long as something holds them
@@ -80,11 +87,37 @@ local function payload(shelf: { StockShopConfig.Offer }?): any
 	return { cycle = cycle, resetsAt = resetsAt, offers = rows }
 end
 
+-- Repair one player's rack against the shelf that just replaced theirs, and TELL THEM. The repair on
+-- its own is silent, which is how a player standing in training found out by pressing a key that had
+-- quietly become a different ability -- or, worse, read the swap as the game taking one away.
+--
+-- NEVER MID-RACE, for either half: see broadcast below.
+local function reclaim(AbilityService: any, player: Player)
+	local ok, _, swaps = pcall(AbilityService.normalizeLoadout, player)
+	if ok and type(swaps) == "table" and #swaps > 0 then
+		Network:FireClient(SWAP_REMOTE, player, swaps)
+	end
+end
+
 -- Per player, because a paid restock and the event pin can both be live at once and the shelf they
 -- imply is not the same for two people.
 local function broadcast()
+	-- The shelf that just left was LENDING what it carried (isLoaned), so anything a player had slotted
+	-- on that loan is theirs no longer. Repaired here rather than at the next race, or it renders as a
+	-- card that refuses to fire -- a broken HUD rather than something taken away.
+	-- pcall'd around the Import too: the FIRST broadcast happens inside this service's own Start, which
+	-- can be before AbilityService has loaded. A shelf that fails to publish because of that would be a
+	-- shop that never opens.
+	local okImport, AbilityService = pcall(Import, "AbilityService")
 	for _, p in Players:GetPlayers() do
 		Network:FireClient("StockShelfUpdate", p, payload(shelfFor(p)))
+		-- NEVER MID-RACE. Repairing the rack here would swap the card out from under a player who is
+		-- driving with it -- their loadout silently changing between corners. An expired loan KEEPS its
+		-- slot for the rest of the match and simply stops firing (tryActivate gates on hasAccess); the
+		-- HUD greys the card and says so. AbilityService repairs it on the way back out of the match.
+		if okImport and p:GetAttribute(Zones.ATTR) ~= Zones.Zone.Match then
+			reclaim(AbilityService, p)
+		end
 	end
 end
 
@@ -225,6 +258,23 @@ function StockShopService.canBuy(player: Player, abilityId: string): boolean
 	return not isSellable(abilityId) or isShelved(shelfFor(player), abilityId)
 end
 
+-- THE LOAN. A shelved ability may be equipped and cast without being owned, for as long as the shelf
+-- carries it -- that is what the picker's "yours for a limited time" banner promises. Deliberately NOT
+-- routed through OwnedAbilities: a loan that wrote to the profile would survive the reset, read as a
+-- purchase to every buy path, and make the ability unsellable to the player it was advertised to.
+-- (Same rule as an admin's temp grant: access is not ownership.)
+function StockShopService.isLoaned(player: Player, abilityId: string): boolean
+	return isShelved(shelfFor(player), abilityId)
+end
+
+function StockShopService.loanedIds(player: Player): { string }
+	local out: { string } = {}
+	for _, offer in shelfFor(player) do
+		table.insert(out, offer.abilityId)
+	end
+	return out
+end
+
 local function reply(player: Player, ok: boolean, abilityId: string, reason: string?)
 	Network:FireClient("StockBuyResult", player, ok, abilityId, reason or "")
 end
@@ -256,12 +306,15 @@ function StockShopService.Restock(player: Player): boolean
 	end
 	DataService:Set(player, "StockShop", { Cycle = cycle, Salt = saltOf(player) + 1 })
 	Network:FireClient("StockShelfUpdate", player, payload(shelfFor(player)))
+	-- A private shelf replaces the one that was lending, so the same claw-back the cycle reset does.
+	reclaim(Import("AbilityService"), player)
 	return true
 end
 
 function StockShopService:Init()
 	Network.getRemoteFunction("StockShelf")
 	Network.getRemoteEvent("StockShelfUpdate")
+	Network.getRemoteEvent(SWAP_REMOTE)
 	Network.getRemoteEvent("StockBuyRequest")
 	Network.getRemoteEvent("StockBuyResult")
 end

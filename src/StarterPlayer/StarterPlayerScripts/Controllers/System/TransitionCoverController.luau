@@ -26,6 +26,7 @@ local Zones = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Zo
 local Network = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Network"))
 local DriverSeat = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Kart")
 	:WaitForChild("Util"):WaitForChild("DriverSeat"))
+local MatchScene = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("MatchScene"))
 
 local Controllers = script:FindFirstAncestor("Controllers")
 local SharedUI = Controllers:WaitForChild("Shared")
@@ -77,7 +78,13 @@ local GRAD_LEAD = 0.08
 -- the fade is finished before the world changes underneath it.
 local FADE_IN = 0.2
 local WIPE_OUT = 0.45 -- the finish: gradient wipes away as the wheel completes its run off the left
-local MIN_HOLD = 0.75 -- floor only; the real gate is grounded(), so a cold stream still waits longer
+local MIN_HOLD = 0.2 -- floor only; the real gate is grounded(), so a cold stream still waits longer
+-- ...and a beat AFTER the gate opens, long enough that a gate flapping for a frame does not release.
+-- Measured from when the gate FIRST reads ready; a gate that flaps restarts it.
+local ARRIVAL_SETTLE = 0.15
+-- The beat every release waits, whichever path it came in by (see lower). This is the one the player
+-- actually feels on a warm lobby <-> garage <-> training trip, where nothing else is holding.
+local BASE_HOLD = 0.15
 local MAX_HOLD = 12 -- a cover that can trap the player is worse than one that lifts too early
 -- The wheel ROLLS: its rotation comes from how far it has travelled, not from a clock, so it turns
 -- slowly while creeping and fast during the wipe. Travelling left rolls it counter-clockwise, which
@@ -127,6 +134,9 @@ local wheelX = WHEEL_START
 local generation = 0
 local up = false
 local manual = false
+-- A base hold already running. lower() yields now, so two callers (the manual closure and the hold
+-- loop's own release) could otherwise stack two waits and two wipes on one cover.
+local lowering = false
 local solidAt = 0
 
 local function loadTips()
@@ -365,6 +375,16 @@ local function grounded(): (boolean, string)
 	local character = player.Character
 	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
 	if not humanoid then
+		-- A DRAWN RIDER HAS NO CHARACTER AT ALL, by design and for as long as they are in a kart
+		-- (PlayerRider stows it). That is the same reasoning as the mount check below, one step
+		-- earlier: their kart standing in the world IS the arrival, and there is no humanoid left to
+		-- ask about floors. Without this the gate answered "no humanoid" forever and every trip INTO
+		-- training or onto a grid held the cover to MAX_HOLD -- the exact symptom the mount check was
+		-- added to fix, reappearing once the rider stopped being a character.
+		local kart = MatchScene.findByOwner(player.UserId)
+		if kart and kart.Parent then
+			return true, "drawn rider on a kart"
+		end
 		return false, "no humanoid"
 	end
 	-- A KART ARRIVAL IS NOT STANDING ON ANYTHING. The rider is welded into an anchored seat, so
@@ -430,12 +450,48 @@ local function raise(): number?
 	return token
 end
 
+-- Forward-declared: lower() spawns the base hold and calls this once it expires.
+local wipe: (token: number) -> ()
+
 local function lower(token: number)
 	if token ~= generation or not up then
 		clog("lower gen=%d IGNORED (current gen=%d, up=%s)", token, generation, tostring(up))
 		return
 	end
-	clog("lower gen=%d -- wiping", token)
+	-- BASE HOLD, on EVERY release path -- and OFF-THREAD, because hide() is public and its callers do
+	-- not expect to block. holdThenLower's settle only covers the grounded-gated route; hide() and the
+	-- manual closure call straight in here, which is most of the lobby/garage trips, so the extra beat
+	-- has to live at the one place they all pass through.
+	if lowering then
+		clog("lower gen=%d IGNORED -- a base hold is already running", token)
+		return
+	end
+	lowering = true
+	clog("lower gen=%d -- base hold %.2fs", token, BASE_HOLD)
+	task.spawn(function()
+		local t0 = os.clock()
+		while os.clock() - t0 < BASE_HOLD do
+			if token ~= generation then
+				lowering = false
+				clog("lower gen=%d abandoned in base hold after %.2fs -- gen=%d owns the screen now",
+					token, os.clock() - t0, generation)
+				return
+			end
+			task.wait(0.05)
+		end
+		local waitedFor = os.clock() - t0
+		lowering = false
+		if token ~= generation or not up then
+			clog("lower gen=%d dropped after its %.2fs hold (gen=%d, up=%s)",
+				token, waitedFor, generation, tostring(up))
+			return
+		end
+		clog("lower gen=%d -- wiping after %.2fs hold", token, waitedFor)
+		wipe(token)
+	end)
+end
+
+wipe = function(token: number)
 	up = false
 	manual = false
 	stopCue()
@@ -478,6 +534,7 @@ local function holdThenLower(token: number)
 		local started = os.clock()
 		local lastWhy = ""
 		local released = false
+		local readyAt: number? = nil
 		-- Poll rather than wait on a signal: streaming has no "this area is ready" event, and the
 		-- honest question is whether there is ground under the character yet.
 		while os.clock() - started < MAX_HOLD do
@@ -494,8 +551,16 @@ local function holdThenLower(token: number)
 				lastWhy = why
 				clog("hold gen=%d @%.2fs: %s", token, waited, why)
 			end
-			if waited >= MIN_HOLD and ready then
-				clog("hold gen=%d releasing after %.2fs (%s)", token, waited, why)
+			if ready then
+				readyAt = readyAt or os.clock()
+			else
+				-- Lost it again (a rebuild, a stream-out): the settle is about a STABLE arrival, so it
+				-- starts over rather than counting time the player was not actually there.
+				readyAt = nil
+			end
+			if waited >= MIN_HOLD and readyAt and os.clock() - readyAt >= ARRIVAL_SETTLE then
+				clog("hold gen=%d releasing after %.2fs (%s, settled %.2fs)",
+					token, waited, why, os.clock() - readyAt)
 				released = true
 				break
 			end

@@ -27,6 +27,7 @@ local Import = require(script:FindFirstAncestor("Services").Import)
 local RoadPath = Import("Scripts/RoadPath")
 local Catchup = Import("Catchup")
 local KartRegistry = require(game:GetService("ServerScriptService").Services.KartService.Registry)
+local KartPlacement = require(game:GetService("ReplicatedStorage").Scripts.Kart.Util.KartPlacement)
 
 -- Forward-node search window each poll (~48 studs at 4-stud spacing): wide enough to keep
 -- up with a fast kart between polls, tight enough to not jump across a hairpin.
@@ -112,10 +113,10 @@ end)
 
 local loopDelta = RoadPath.loopDelta
 
--- Live lap/checkpoint tracing to the server console (F9 -> Server while playtesting). On by default while
--- we tune lap detection; silence at runtime with  workspace:SetAttribute("LapDebug", false)  (no resync).
+-- Live lap/checkpoint tracing to the server console (F9 -> Server while playtesting). Off unless asked
+-- for: workspace:SetAttribute("LapDebug", true).
 local function lapLog(fmt: string, ...)
-	if workspace:GetAttribute("LapDebug") ~= false then
+	if workspace:GetAttribute("LapDebug") == true then
 		Log.print("[LapTracker] " .. string.format(fmt, ...))
 	end
 end
@@ -250,9 +251,11 @@ function LapTracker.new(mapName: string, gameLogic: Instance?, lapPart: BasePart
 			-- somehow unregistered (Body is frozen server-side now, so this is a last resort).
 			local pos = KartRegistry.positionByUserId(state.userId)
 			if not pos then
+				-- Body fallback via KartPlacement, which refuses it for a parked (drawn-rider) kart: no
+				-- answer beats the parking lot, and the next tick has a real pose.
 				local kart = kartByOwner(state.userId)
-				local body = kart and kart:FindFirstChild("Body")
-				if body and body:IsA("BasePart") then
+				local body = if kart then KartPlacement.bodyOf(kart) else nil
+				if body then
 					pos = body.Position
 				end
 			end
@@ -606,8 +609,12 @@ function LapTracker.new(mapName: string, gameLogic: Instance?, lapPart: BasePart
 
 		local function seed(userId: number, name: string)
 			local kart = kartByOwner(userId)
-			local body = kart and kart:FindFirstChild("Body")
-			local startPos = (body and body:IsA("BasePart")) and body.Position or finishPos
+			-- The SEAM comes off this, so a wrong answer here misplaces every lap the racer drives. A
+			-- drawn rider's Body is 150k studs out (KartPlacement), which put their seam nowhere near the
+			-- grid and had their laps rejected for visiting too few nodes.
+			local startPos = KartRegistry.positionByUserId(userId)
+				or (kart and KartPlacement.position(kart))
+				or finishPos
 			-- Grid coordinate on the racing line. It is this racer's own seam, so lap N lands where they
 			-- started — consistent regardless of where the LapDetection part sits relative to the grid.
 			local startIdx = if nodePath and startPos then RoadPath.nearestIndex(nodePath, startPos) else 0

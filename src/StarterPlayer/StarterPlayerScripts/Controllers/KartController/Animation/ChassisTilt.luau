@@ -266,19 +266,21 @@ end
 
 local function flushMoves()
 	local n = moveCount
-	if n == 0 then return end
 	moveCount = 0
+	-- Trim before writing, on every path: the tables are reused across frames, so a slot past this
+	-- frame's count still holds the Body of a kart that has since been destroyed. Nothing overwrites
+	-- it until a busier frame comes along, and once the last kart detaches the binding is gone and
+	-- none ever does.
+	for i = #moveParts, n + 1, -1 do
+		moveParts[i] = nil
+		moveCFrames[i] = nil
+	end
+	if n == 0 then return end
 	if not LiveAttr.bool("Kart_BulkMove", false) then
 		for i = 1, n do
 			moveParts[i].CFrame = moveCFrames[i]
 		end
 		return
-	end
-	-- BulkMoveTo takes the whole arrays, so they are trimmed to the frame's count rather than
-	-- rebuilt (the tables themselves are reused across frames).
-	for i = #moveParts, n + 1, -1 do
-		moveParts[i] = nil
-		moveCFrames[i] = nil
 	end
 	workspace:BulkMoveTo(moveParts, moveCFrames, Enum.BulkMoveMode.FireCFrameChanged)
 end
@@ -323,6 +325,10 @@ local function removeStep(step: (number) -> ())
 	if #steps == 0 and bindActive then
 		bindActive = false
 		RunService:UnbindFromRenderStep(GLOBAL_BIND)
+		-- No flush will ever run again to trim these.
+		table.clear(moveParts)
+		table.clear(moveCFrames)
+		moveCount = 0
 	end
 end
 

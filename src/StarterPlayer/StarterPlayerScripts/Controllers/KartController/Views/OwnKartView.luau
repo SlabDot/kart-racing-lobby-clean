@@ -69,6 +69,7 @@ local DriftRepel = Import("DriftRepel")
 local SurfaceState = Import("SurfaceState")
 local KartHaptics = Import("KartHaptics")
 local SkateHop = Import("SkateHop")
+local BotRiderController = Import("BotRiderController")
 local RemoteContactProvider = require(script.Parent:WaitForChild("RemoteContactProvider"))
 local KartPoseCache = require(script.Parent:WaitForChild("KartPoseCache"))
 local KartDebug = Import("KartDebug")
@@ -180,7 +181,16 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 		Log.printf("[OwnKartView] RIDE-HEIGHT kartId=%s modelName=%s template=%s RestingYOffset=%.3f",
 			kartId, kartModel.Name, templateModel and templateModel.Name or "nil(live model)", stats.RestingYOffset)
 	end
-	local state = Tick.initialState(rootPart.CFrame, 0)
+	-- SnapPosition/SnapYaw over the Body, for the same reason rebootstrapFromBody prefers them: under
+	-- PlayerRider our kart is PARKED the instant it spawns, so the Body we can see stands 150k studs
+	-- from the grid. Seeding the integrator there drops us into the void, still driving. They match the
+	-- Body exactly for a kart that was never parked.
+	local seedPos = kartModel:GetAttribute("SnapPosition")
+	local seedYaw = kartModel:GetAttribute("SnapYaw")
+	local seedCF = if typeof(seedPos) == "Vector3"
+		then CFrame.new(seedPos) * CFrame.fromOrientation(0, if typeof(seedYaw) == "number" then seedYaw else 0, 0)
+		else rootPart.CFrame
+	local state = Tick.initialState(seedCF, 0)
 	state.debugOwn = true -- gates sim debug logs to just this (own) kart, not bots/remotes
 
 	local snapshotBoostMagnitudeFallback = inferBoostMagnitudeFallback()
@@ -500,6 +510,79 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 		return input.throttle or input.brake or math.abs(input.steer) > STUCK_INPUT_EPSILON
 	end
 
+	-- DRIVE TRACE (Kart_DriveLog). "I hold W and nothing happens" has four answers that are identical
+	-- from the seat, and the whole point of the line is that they are all on it: the input never
+	-- arrived, a gate is holding it (start line / picker / round lock), the sim has the input and
+	-- refuses to accelerate, or the sim IS moving and the drawn kart is not following it.
+	--
+	-- That last one is new and is why this exists: the kart, its bodywork and its rider are all drawn
+	-- locally now, so "my kart is stuck" and "the thing I am looking at is stuck" are different claims.
+	-- simMoved is the integrator; bodyMoved is the part on screen. They should agree every tick.
+	local driveLogAt = 0
+	local lastBodyPos: Vector3? = nil
+	local yMin, yMax = math.huge, -math.huge
+	-- Worst gap between the rider rig and the kart it is welded into, over the window. A rider that is
+	-- its OWN physics assembly is moved by the solver a step after the sim writes Body.CFrame, so it
+	-- trails the kart by one frame -- which is what "the driver lags behind and isn't smooth" is.
+	local riderLagMax = 0
+	local riderGapRef: number? = nil
+	-- Accumulated over the SAME window the body delta covers. Printing one tick of sim travel beside a
+	-- second of body travel compared 16ms against 1000ms, which read as a 100x mismatch every line.
+	local simMovedWindow = 0
+
+	local function driveTrace(input: Types.Input, moved: number)
+		if workspace:GetAttribute("Kart_DriveLog") ~= true then
+			lastBodyPos = nil
+			simMovedWindow = 0
+			yMin, yMax, riderLagMax = math.huge, -math.huge, 0
+			return
+		end
+		local rig = BotRiderController.ownRig()
+		local rigRoot = if rig then rig:FindFirstChild("HumanoidRootPart") else nil
+		if rigRoot and rigRoot:IsA("BasePart") then
+			local seat = kartModel:FindFirstChildOfClass("Seat")
+			if seat then
+				-- Distance from the seat is not the measure (the rider sits ABOVE it); the CHANGE in that
+				-- distance is. A rigid rider holds it constant whatever the kart does.
+				local gap = (rigRoot.Position - seat.Position).Magnitude
+				riderGapRef = riderGapRef or gap
+				riderLagMax = math.max(riderLagMax, math.abs(gap - riderGapRef))
+			end
+		end
+		simMovedWindow += moved
+		-- The VERTICAL channel, sampled every tick rather than once a print: a chassis bouncing at any
+		-- rate above 1Hz is invisible in a snapshot -- vY reads 0.0 and onGround reads true on every line
+		-- while the kart visibly pogos. The spread between the extremes is the bounce.
+		local y = state.position.Y
+		yMin = math.min(yMin, y)
+		yMax = math.max(yMax, y)
+		local now = os.clock()
+		local bodyPos = rootPart.Position
+		local bodyMoved = if lastBodyPos then (bodyPos - lastBodyPos).Magnitude else 0
+		if now - driveLogAt < 1 then
+			return
+		end
+		local window = now - driveLogAt
+		driveLogAt = now
+		lastBodyPos = bodyPos
+		moved = simMovedWindow
+		simMovedWindow = 0
+		print(string.format(
+			"[Drive] thr=%-5s brk=%-5s steer=%+.2f | gates drive=%-5s ui=%-5s parked=%-5s | v=%6.1f vY=%6.1f ground=%-5s surf=%s"
+				.. " | over %.2fs: simMoved=%.1f bodyMoved=%.1f Yspread=%.2f riderSlip=%.3f anchored=%s"
+				.. " | pos=(%.0f, %.0f, %.0f) body=(%.0f, %.0f, %.0f) drawnRider=%s",
+			tostring(input.throttle), tostring(input.brake), input.steer,
+			tostring(InputGather.driveEnabled), tostring(InputGather.uiLocked),
+			tostring(kartModel:GetAttribute("Parked")),
+			state.velocity, state.verticalVel, tostring(state.onGround), tostring(state.surfaceName),
+			window, moved, bodyMoved,
+			if yMax > yMin then yMax - yMin else 0, riderLagMax, tostring(rootPart.Anchored),
+			state.position.X, state.position.Y, state.position.Z,
+			bodyPos.X, bodyPos.Y, bodyPos.Z,
+			tostring(kartModel:GetAttribute("RiderAvatar") ~= nil)))
+		yMin, yMax, riderLagMax = math.huge, -math.huge, 0
+	end
+
 	local function printStuckDiagnostic(input: Types.Input)
 		if not Log.isVerbose() then return end
 		local CollectionService = game:GetService("CollectionService")
@@ -622,6 +705,7 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 			stuckTicks = 0
 		end
 
+		driveTrace(input, moved)
 		publishContactAttributes()
 		DebugHUD.update(state)
 	end

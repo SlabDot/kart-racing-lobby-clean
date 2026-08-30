@@ -45,6 +45,7 @@ local DataService = Import("DataService")
 local LobbySpawnService = Import("LobbySpawnService")
 local MatchLayer = require(Shared.MatchLayer)
 local MatchScene = require(Shared.MatchScene)
+local KartPlacement = require(Shared.Kart.Util.KartPlacement)
 local AbilitySweep = require(Shared.Abilities.Util.AbilitySweep)
 local LapTracker = Import("LapTracker")
 local BotDriver = Import("BotDriver")
@@ -110,23 +111,81 @@ local Match = {}
 -- the one that answers "is anybody actually queueing ranked". Read by /matches.
 Match.Played = { ranked = 0, normal = 0 }
 
--- The racers sharing the highest lap count at the buzzer, or nil when there's a clear leader (or
+-- Lap credit is a float (an outnumbered side's laps are multiplied), so "level" is a tolerance.
+local CREDIT_EPS = 1e-4
+
+-- The racers who can still win this at the buzzer, or nil when the result is already decided (or
 -- overtime is off). Lap count, not the progress scalar: a metre of racing line is not a win.
-local function tiedLeaders(results: { any }): { number }?
+--
+-- WHAT COUNTS AS A TIE DEPENDS ON THE MODE. Reading it as "two racers share the top lap count"
+-- regardless is why every 2v2 and 3v3 went to sudden death: a team match is won on the side's TOTAL
+-- lap credit (see scoredWinnerTeam), so 10+10+9 against 10+8+7 is a clear win -- but both sides have
+-- a racer on lap 10 and that test called it a tie. It also called two TEAMMATES sharing the top lap
+-- count a tie, which sent a team that had already won into sudden death against itself.
+--   FFA   every roster is a singleton, so the racers sharing the top lap count ARE the tie.
+--   Teams the SIDES level on lap credit are the tie, and every racer on one of them is a contender:
+--         the next lap any of them completes is the credit that breaks it.
+-- A grid that completed NO laps is not a tie either. It used to be one -- every racer sat on lap 0,
+-- which the test read as level -- so a race nobody drove bought itself an overtime window and then
+-- ended with no winner anyway (scoredWinnerTeam pays nothing on zero credit). Sudden death breaks a
+-- tie between racers who earned one; it is not a retry for a race that never happened.
+local function overtimeContenders(
+	results: { any },
+	isFFA: boolean,
+	teamOf: { [number]: number },
+	lapCredit: { [number]: number }
+): { number }?
 	if (RoundConfig.OvertimeDuration or 0) <= 0 then
 		return nil
 	end
-	local best = -1
-	for _, entry in results do
-		best = math.max(best, entry.lap or 0)
+	if isFFA then
+		local best = 0
+		for _, entry in results do
+			best = math.max(best, entry.lap or 0)
+		end
+		if best <= 0 then
+			return nil
+		end
+		local tied = {}
+		for _, entry in results do
+			if (entry.lap or 0) == best then
+				table.insert(tied, entry.userId)
+			end
+		end
+		return if #tied >= 2 then tied else nil
 	end
-	local tied = {}
+	local score: { [number]: number } = {}
 	for _, entry in results do
-		if (entry.lap or 0) == best then
-			table.insert(tied, entry.userId)
+		local ti = teamOf[entry.userId]
+		if ti then
+			score[ti] = (score[ti] or 0) + (lapCredit[entry.userId] or 0)
 		end
 	end
-	return if #tied >= 2 then tied else nil
+	local best = 0
+	for _, s in score do
+		best = math.max(best, s)
+	end
+	if best <= 0 then
+		return nil
+	end
+	local level: { [number]: boolean } = {}
+	local sides = 0
+	for ti, s in score do
+		if math.abs(s - best) <= CREDIT_EPS then
+			level[ti] = true
+			sides += 1
+		end
+	end
+	if sides < 2 then
+		return nil
+	end
+	local contenders = {}
+	for _, entry in results do
+		if level[teamOf[entry.userId] or 0] then
+			table.insert(contenders, entry.userId)
+		end
+	end
+	return if #contenders >= 2 then contenders else nil
 end
 
 -- id: unique layer string; players: the party; candidates: the map ballot; teams: { { userId } };
@@ -569,19 +628,9 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 	-- pin them too — an invisible avatar that can still be walked around the lobby is worse than a
 	-- visible one. DriverMount unanchors on the way into the seat; teardown covers everyone it never
 	-- reached (a sat-out racer, an abandoned vote).
-	-- A claimed player is GONE from the lobby, and the body is the last thing to hear about it: it
-	-- stands on the queue pad through the vote, the selection and the arena load. Anchoring it was
-	-- always a workaround for it still being there -- so when the rider will be DRAWN at spawn
-	-- (PlayerRider), take it away here instead and there is nothing to anchor, nothing to hide from
-	-- everyone else in the lobby, and nothing to replicate. Restored by destroyKart on the way out, or
-	-- by the unpin step below for a match that ends before any kart exists.
-	--
-	-- canDraw, not enabled(): stowing someone whose avatar never published leaves them with no body to
-	-- weld and no rig to draw, which is a racer sitting in an invisible seat the watchdog then fights.
 	local function pinCharacter(p: Player, pinned: boolean)
-		if pinned and PlayerRider.canDraw(p) and PlayerRider.stow(p) then
-			return
-		end
+		-- Hands back a body stowMembers took, for a match that ends before any kart exists (despawn
+		-- covers everyone who got one). Before the anchor: there is nothing to anchor until it is back.
 		if not pinned then
 			PlayerRider.restore(p)
 		end
@@ -591,6 +640,27 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			hrp.AssemblyLinearVelocity = Vector3.zero
 			hrp.Anchored = pinned
 		end
+	end
+
+	-- A claimed player is GONE from the lobby, and the body is the last thing to hear about it: it
+	-- stands on the queue pad through the selection and the arena load before the grid mounts it.
+	-- Where the rider will be DRAWN at spawn (PlayerRider) the body is not needed for any of that, so
+	-- take it away and there is nothing to anchor, nothing for every other lobby client to hide, and
+	-- nothing to replicate.
+	--
+	-- AT SELECTION, not at claim: the client's camera has no subject of its own here, and
+	-- MatchViewController only claims it when a phase packet arrives. Stowing at claim took the body
+	-- away in the same instant the vote's camera was being set up, and the vote ran with the camera
+	-- pointed at nothing. By Selection the claim is live and holds until the kart chase cam takes over.
+	--
+	-- canDraw, not enabled(): stowing someone whose avatar never published leaves them with no body to
+	-- weld and no rig to draw, which is a racer sitting in an invisible seat the watchdog then fights.
+	local function stowMembers()
+		forEachPlayer(players, "stow", function(p)
+			if PlayerRider.canDraw(p) then
+				PlayerRider.stow(p)
+			end
+		end)
 	end
 
 	local function pinCharacters(pinned: boolean)
@@ -660,6 +730,7 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 	-- half-fills. Removing a focus a player no longer holds is a no-op, so this stays safe on someone
 	-- who has already been moved into the next match.
 	local focusHeldBy: { [Player]: BasePart } = {}
+	local warnedNoFocusApi = false
 	local function setStreamFocus(part: BasePart?)
 		for p, held in focusHeldBy do
 			pcall(function()
@@ -669,21 +740,59 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 		end
 		if part then
 			for _, p in members() do
-				pcall(function()
+				-- Recorded as held only on success. Recording it either way was a lie the release then acted
+				-- on, and a refused Add left the arena reaching that member by luck with nothing said.
+				local ok, err = pcall(function()
 					p:AddReplicationFocus(part)
 				end)
-				focusHeldBy[p] = part
+				if ok then
+					focusHeldBy[p] = part
+				elseif not warnedNoFocusApi then
+					warnedNoFocusApi = true
+					MatchLog.warn(id, "AddReplicationFocus refused (%s) - the grid cannot be streamed to members before their karts exist",
+						tostring(err))
+				end
 			end
 		end
 		streamFocus = part
+	end
+
+	-- "Handing streaming back to the character" is a lie for a DRAWN rider: stowMembers destroyed the
+	-- body, and their kart is parked 150k studs out, so releasing the grid left them anchored on empty
+	-- space -- the track streamed out from under a kart that then fell through the floor for the rest of
+	-- the race. Release only once there is something real to hand it to.
+	local function hasLiveAnchor(p: Player): boolean
+		if p.Character then
+			return true
+		end
+		local focus = p.ReplicationFocus
+		return focus ~= nil and not KartPlacement.isParked(focus.Parent)
 	end
 
 	-- Hand streaming back to the character, but not on the frame it teleports. Guarded on `part` still
 	-- being the live focus so a later setStreamFocus isn't clobbered by an in-flight release.
 	local function releaseStreamFocusSoon(part: BasePart?)
 		task.delay(STREAM_HOLD_AFTER_SPAWN, function()
-			if streamFocus == part then
-				setStreamFocus(nil)
+			if streamFocus ~= part then
+				return
+			end
+			for p, held in focusHeldBy do
+				if hasLiveAnchor(p) then
+					pcall(function()
+						p:RemoveReplicationFocus(held)
+					end)
+					focusHeldBy[p] = nil
+				end
+			end
+			-- Anyone still holding it keeps the grid for the race. That is a second streaming centre on the
+			-- start line rather than a racer in the void; teardown's setStreamFocus(nil) takes it back. It
+			-- should be nobody -- say who, because it means MatchStreaming never gave them an anchor.
+			if next(focusHeldBy) == nil then
+				streamFocus = nil
+			else
+				for p in focusHeldBy do
+					MatchLog.warn(id, "%s kept the grid stream focus: no body and no kart focus to hand it to", p.Name)
+				end
 			end
 		end)
 	end
@@ -1192,10 +1301,17 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			if won then
 				DataService:Increment(p, "Wins", 1)
 				DataService:Increment(p, "WinStreak", 1)
-				DataService:Set(p, "LostStreak", 0)
-			else
-				-- Kept for the recover offer; either way this race decides it, so a stale one dies here.
-				DataService:Set(p, "LostStreak", tonumber(DataService:Get(p, "WinStreak")) or 0)
+				DataService:Set(p, "StreakRecoverRung", 0)
+				-- A parked offer is worth nothing once the live streak has caught it back up on its own.
+				if (tonumber(DataService:Get(p, "WinStreak")) or 0) >= (tonumber(DataService:Get(p, "LostStreak")) or 0) then
+					DataService:Set(p, "LostStreak", 0)
+				end
+			elseif not self.keepStreak then
+				-- The offer holds the BIGGEST streak lost, not the newest, and outlives later races: losing a
+				-- fresh 3 must not overwrite a 50 that is still on the table.
+				local wiped = tonumber(DataService:Get(p, "WinStreak")) or 0
+				local parked = tonumber(DataService:Get(p, "LostStreak")) or 0
+				DataService:Set(p, "LostStreak", math.max(parked, wiped))
 				DataService:Set(p, "WinStreak", 0)
 			end
 			DataService:Increment(p, if ranked then "RankedMatches" else "NormalMatches", 1)
@@ -1684,12 +1800,20 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 				local selectionTime = RoundConfig.SelectionTime + (if duo then DuoConfig.RoleTime else 0) + banTime
 				phase(Enums.Phase.Selection, selectionTime,
 					{ mapName = winner, cameraCFrame = gridCamera, gridPos = gridPos, duo = duo ~= nil, ban = ban ~= nil })
+				-- After the packet: the client claims its camera off this phase, and the body goes once
+				-- something else is driving the view. A match with no Selection window never gets here and
+				-- keeps its bodies until spawnKart stows them, which is where this used to live.
 				if ban then
 					applyBans(ban.run(banTime, RoundConfig.SelectionTime))
 				end
 				if duo then
 					duo.pickRoles(DuoConfig.RoleTime, RoundConfig.SelectionTime)
 				end
+				-- IMMEDIATELY BEFORE THE GRID, not before the ban/role vote. The body is a player's streaming
+				-- anchor until their kart becomes one, so taking it away any earlier leaves them with neither
+				-- for the whole of that vote -- 12s of holding on nothing but Match's grid focus. Both votes
+				-- run after the phase packet either way, which is the claim stowing had to wait for.
+				stowMembers()
 				-- Populate the grid NOW so players watch their karts (locked, collision-off) while they pick.
 				spawnGrid()
 				if duo then
@@ -1950,11 +2074,12 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			dev.endRace = false
 			dev.rush = false
 
-			-- SUDDEN DEATH: the buzzer with the leaders on the same lap count isn't a result, it's a tie
-			-- broken by a progress scalar nobody can see. Race on instead — first of the tied racers to
-			-- complete another lap takes it; if nobody does inside the window, the normal ranking stands.
+			-- SUDDEN DEATH: the buzzer on a level score isn't a result, it's a tie broken by a progress
+			-- scalar nobody can see. Race on instead — the first contender to complete another lap takes
+			-- it (their SIDE takes it, in a team mode); if nobody does inside the window, the normal
+			-- ranking stands. What "level" means is per-mode — see overtimeContenders.
 			local overtimeWinnerId: number? = nil
-			local contenders = if devEnded then nil else tiedLeaders(lap.results())
+			local contenders = if devEnded then nil else overtimeContenders(lap.results(), isFFA, teamOf, lapCredit)
 			if contenders and #members() > 0 then
 				local isContender: { [number]: boolean } = {}
 				for _, userId in contenders do
@@ -1973,8 +2098,8 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 						RaceVolts.overtime(racer)
 					end
 				end
-				MatchLog.event(id, "OVERTIME: %d racers tied — sudden death for %ds",
-					#contenders, RoundConfig.OvertimeDuration)
+				MatchLog.event(id, "OVERTIME: %s tied (%d contender(s)) — sudden death for %ds",
+					if isFFA then "racers" else "sides", #contenders, RoundConfig.OvertimeDuration)
 				sendViewers("RaceOvertime", { duration = RoundConfig.OvertimeDuration, contenders = contenders })
 				if finale then
 					finale.overtime()

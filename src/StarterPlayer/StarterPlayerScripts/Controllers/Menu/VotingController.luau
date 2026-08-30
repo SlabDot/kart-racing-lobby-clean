@@ -2,7 +2,7 @@
 --@author: wharkk
 --@date: 06/19/26
 --[[@description: Client map-voting UI. Drives the authored MapVoting screen
-	(StarterGui.Match.MapVoting — a 2×2 map grid) from the OpenVote payload: fills each tile's
+	(StarterGui.Shared.ModalUI.MapVoting — a flat grid of map tiles plus a Random one) from the OpenVote payload: fills each tile's
 	image/name, lays a click button over it to fire CastVote, live-updates per-tile vote tallies as
 	badges, and highlights your pick. Registered {show=vote} in the central UI, so it shows only
 	while a vote is open. ]]
@@ -47,6 +47,7 @@ type Tile = {
 	shownVoters: { [number]: boolean }?, -- uids already on the tile, so only ARRIVALS animate
 	picTemplate: GuiObject?, -- the authored PlayerPic, cloned per voter
 	scatterYMax: number?, -- lowest avatar CENTRE that still clears the MapName strip
+	isShuffle: boolean?, -- the authored Random tile; takes the ballot's Random candidate, never a map
 }
 
 local mainFrame: GuiObject? = nil -- MapVoting.Main; animated out at the end of the winner hold
@@ -311,12 +312,31 @@ local function onOpenVote(payload: any)
 	end
 
 	candidateIds = {}
-	for i, t in tiles do
-		local cand = payload.candidates[i]
+	-- Paired by KIND, not by index: Random is always last in the ballot but its authored tile sits mid
+	-- grid, so a positional pairing would draw "Random" on a map card and hide the real one.
+	local maps, shuffle = {}, nil
+	for _, cand in payload.candidates do
+		if cand.shuffle then
+			shuffle = cand
+		else
+			table.insert(maps, cand)
+		end
+	end
+	local nextMap = 0
+	for _, t in tiles do
+		local cand
+		if t.isShuffle then
+			cand = shuffle
+		else
+			nextMap += 1
+			cand = maps[nextMap]
+		end
 		if cand then
 			t.candidateId = cand.name
 			t.frame.Visible = true
-			if t.image then
+			-- The Random tile keeps its authored art; it stands for no one map, and the payload carries no
+			-- image for it.
+			if t.image and not t.isShuffle then
 				t.image.Image = cand.imageId or ""
 			end
 			t.displayName = cand.displayName
@@ -557,6 +577,28 @@ local function makeBadge(frame: Instance): TextLabel
 	return badge
 end
 
+-- The authored grid is a flat UIGridLayout of look-alike tiles (they ship as clones of one another, so
+-- most are named "Map1"), plus one named Shuffle — the Random option. Collected by SHAPE rather than by
+-- name for that reason, in the order the grid lays them out.
+local SHUFFLE_TILE = "Shuffle"
+local function ballotTiles(maps: Instance): { GuiObject }
+	local out: { GuiObject } = {}
+	local at: { [Instance]: number } = {}
+	for _, child in maps:GetChildren() do
+		if child:IsA("GuiObject") and child:FindFirstChild("MapImage") then
+			table.insert(out, child)
+			at[child] = #out -- child order is the tiebreak; every authored tile ships LayoutOrder 0
+		end
+	end
+	table.sort(out, function(a, b)
+		if a.LayoutOrder ~= b.LayoutOrder then
+			return a.LayoutOrder < b.LayoutOrder
+		end
+		return at[a] < at[b]
+	end)
+	return out
+end
+
 local function bind(): boolean
 	local screen = UI.wait("MapVoting", 10)
 	local main = screen and screen:FindFirstChild("Main")
@@ -573,17 +615,7 @@ local function bind(): boolean
 	titleLabel = (titleHolder and titleHolder:FindFirstChild("Title")) :: TextLabel?
 	titleShadow = (titleHolder and titleHolder:FindFirstChild("Shadow")) :: TextLabel?
 
-	-- Fixed display order across the 2×2 grid.
-	local order = {
-		maps:FindFirstChild("Row1") and maps.Row1:FindFirstChild("Map1"),
-		maps:FindFirstChild("Row1") and maps.Row1:FindFirstChild("Map2"),
-		maps:FindFirstChild("Row2") and maps.Row2:FindFirstChild("Map1"),
-		maps:FindFirstChild("Row2") and maps.Row2:FindFirstChild("Map2"),
-	}
-	for _, frame in order do
-		if not (frame and frame:IsA("GuiObject")) then
-			continue
-		end
+	for _, frame in ballotTiles(maps) do
 		local mapName = frame:FindFirstChild("MapName")
 		local stroke = Instance.new("UIStroke")
 		stroke.Thickness = 4
@@ -602,6 +634,7 @@ local function bind(): boolean
 			voterScatter = voterScatter,
 			picTemplate = picTemplate,
 			scatterYMax = scatterYMax,
+			isShuffle = frame.Name == SHUFFLE_TILE,
 		}
 		frame.Visible = false
 		overlayButton(frame, function()

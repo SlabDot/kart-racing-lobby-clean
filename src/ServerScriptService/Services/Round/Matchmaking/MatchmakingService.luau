@@ -27,6 +27,9 @@
 	(0 = now), so a newcomer's first races form instantly on their own reserved server against a field
 	rolled to their rating rather than in front of an empty queue counter.
 
+	Public per-player attributes (every client reads them, SearchPlateController draws them):
+		QueueMode / QueueCount / QueueNeeded -- nil unless the player holds a ticket.
+
 	Remotes:
 		MatchmakeRequest (C->S)  { action = "join"|"leave", modeId, channel = "lobby"|"global" }
 		MatchmakeStatus  (S->C)  { inQueue, modeId, channel, count, needed, state, botFillAt }
@@ -86,6 +89,28 @@ type Ticket = { channel: string, modeId: string }
 -- queues[channel.."|"..modeId] = ordered groups (parties or solos); ticket[userId] = one ticket.
 local queues: { [string]: { Group } } = {}
 local ticket: { [number]: Ticket } = {}
+
+-- The searching plate every OTHER client draws over a queued player's head reads these three, and
+-- they are the whole of that channel -- MatchmakeStatus stays private to the player it is about.
+local MODE_ATTR, COUNT_ATTR, NEEDED_ATTR = "QueueMode", "QueueCount", "QueueNeeded"
+
+local function stamp(userId: number, modeId: string?, count: number?, needed: number?)
+	local player = Players:GetPlayerByUserId(userId)
+	if not player then
+		return
+	end
+	player:SetAttribute(MODE_ATTR, modeId)
+	player:SetAttribute(COUNT_ATTR, count)
+	player:SetAttribute(NEEDED_ATTR, needed)
+end
+
+-- Every write to `ticket` goes through here so the public attributes can never outlive the ticket: a
+-- plate left up over someone already racing is worse than no plate at all. The headcount lands a beat
+-- later, from broadcastQueue.
+local function setTicket(userId: number, t: Ticket?)
+	ticket[userId] = t
+	stamp(userId, t and t.modeId)
+end
 
 local function keyOf(channel: string, modeId: string): string
 	return channel .. "|" .. modeId
@@ -234,6 +259,7 @@ local function broadcastQueue(channel: string, modeId: string)
 	local fillAt = botFillAt(q)
 	for _, g in q do
 		for _, uid in g.members do
+			stamp(uid, modeId, count, needed)
 			fireStatus(uid, {
 				inQueue = true,
 				modeId = modeId,
@@ -256,7 +282,7 @@ local function removeGroupOf(userId: number): ({ number }, Ticket?)
 	end
 	local q = queues[keyOf(t.channel, t.modeId)]
 	if not q then
-		ticket[userId] = nil
+		setTicket(userId, nil)
 		return { userId }, t
 	end
 	for i, g in q do
@@ -264,12 +290,12 @@ local function removeGroupOf(userId: number): ({ number }, Ticket?)
 			table.remove(q, i)
 			dropGlobal(g)
 			for _, uid in g.members do
-				ticket[uid] = nil
+				setTicket(uid, nil)
 			end
 			return table.clone(g.members), t
 		end
 	end
-	ticket[userId] = nil
+	setTicket(userId, nil)
 	return { userId }, t
 end
 
@@ -361,8 +387,9 @@ local function notifyStarting(party: { number }, mode: MatchModes.Mode, channel:
 	end
 end
 
--- `channel` is the player's CHOICE of where to play, not a capability: "lobby" always runs here,
--- "global" reserves a server when one is configured (MatchLaunch falls back to here when it isn't).
+-- `channel` is the player's CHOICE of who to be matched WITH -- "global" also stands in the shared
+-- cross-server queue -- not a promise about where the race runs. A match formed from players already
+-- in this server races here on either channel; see runHere below.
 -- `teamSize` is the shape actually launched, which a bot fill may have shrunk below the mode's own
 -- (BotFill.shape). nil = the mode's.
 local function startMatch(party: { number }, teams: { { number } }, mode: MatchModes.Mode, channel: string, botTeamIds: { string }?, onboarding: boolean?, teamSize: number?)
@@ -391,16 +418,23 @@ local function startMatch(party: { number }, teams: { { number } }, mode: MatchM
 		teams = teams,
 		modeId = mode.id,
 		teamSize = teamSize or mode.teamSize,
-		-- A queued match leaves for a reserved server, bots included: the AI fill travels (MatchHost
-		-- rebuilds it there), so a grid with bots in it is not a reason to stay. The only way to keep a
-		-- menu match here is the player asking for it -- the "lobby" channel -- and the pads, which are
-		-- in-lobby by definition. MatchLaunch still falls back to an arena here when no match place is
-		-- armed or in Studio.
-		-- ...and a ranked match never stays, whichever channel it somehow arrived on. MatchLaunch still
-		-- falls back to an arena here when no match place is armed (or in Studio), which is the only way
-		-- ranked is testable without one -- see the warning below.
+		-- A MENU MATCH TRAVELS ONLY WHEN IT HAS A REASON TO. This is the LOCAL pairing: everyone in it
+		-- is already standing in this server, so reserving one and teleporting them out buys a loading
+		-- screen and nothing else -- they race on an arena here, layer-scoped like the pads. The two
+		-- reasons to leave:
+		--   • BOTS FILLED IT. Nobody in this lobby is waiting to watch a mostly-AI grid, and it would eat
+		--     an arena slot a match of real players wants. Same call the pads already make
+		--     (PadBotMatchesGoPrivate), for the same reason.
+		--   • RANKED, whichever channel it somehow arrived on.
+		-- The "lobby" channel overrules the bot rule: that one IS the player asking to stay.
+		-- A genuinely CROSS-SERVER match never reaches this line: GlobalQueue hands its claim straight to
+		-- MatchLaunch with an access code, which teleports whatever this says.
+		--
+		-- MatchLaunch still falls back to an arena here when no match place is armed or in Studio, which
+		-- is the only way ranked is testable without one -- see the warning below.
 		runHere = not RankConfig.isRanked(mode.id)
-			and (channel == "lobby" or (onboarding == true and MatchmakingConfig.OnboardingRunsHere)),
+			and (channel == "lobby"
+				or (bots == 0 and not (onboarding == true and not MatchmakingConfig.OnboardingRunsHere))),
 		bots = if bots > 0 then bots else nil,
 		botTeamIds = botTeamIds,
 	}, function(ok, reason)
@@ -504,7 +538,7 @@ local function tryLaunch(channel: string, modeId: string)
 			dropGlobal(g)
 			for _, uid in g.members do
 				table.insert(party, uid)
-				ticket[uid] = nil
+				setTicket(uid, nil)
 			end
 		end
 		startMatch(party, assignTeams(picked, mode.teamCount, mode.teamSize), mode, channel)
@@ -558,7 +592,7 @@ local function fillWithBots(channel: string, modeId: string)
 		onboarding = onboarding or g.onboarding == true
 		for _, uid in g.members do
 			table.insert(party, uid)
-			ticket[uid] = nil
+			setTicket(uid, nil)
 		end
 	end
 
@@ -589,7 +623,7 @@ local function fillWithBots(channel: string, modeId: string)
 			publishGlobal(g, channel, modeId)
 		end
 		for _, uid in party do
-			ticket[uid] = { channel = channel, modeId = modeId }
+			setTicket(uid, { channel = channel, modeId = modeId })
 		end
 		tryLaunch(channel, modeId)
 		return
@@ -669,7 +703,7 @@ local function enqueue(roster: { number }, seen: { [number]: boolean }, channel:
 	-- the lobby channel and wherever no reserved destination is armed, so nothing below changes shape.
 	publishGlobal(group, channel, mode.id)
 	for _, uid in roster do
-		ticket[uid] = { channel = channel, modeId = mode.id }
+		setTicket(uid, { channel = channel, modeId = mode.id })
 	end
 	ensureTicker() -- from here the wait is on a clock: bot fill takes over if nobody else shows
 

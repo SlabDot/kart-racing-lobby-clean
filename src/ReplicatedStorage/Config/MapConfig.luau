@@ -52,6 +52,12 @@ local Maps = {
 -- Map that takes the first vote slot whenever it is on the ballot.
 local BALLOT_FIRST = "Desert"
 
+-- The ballot's "Random" option, drawn on the vote grid's own authored Shuffle tile. Not a map: it is
+-- voted and tallied like one, then resolves to a random real candidate when the ballot closes. Prefixed
+-- so it can never collide with a Maps key (which must match a folder under the map library).
+MapConfig.ShuffleId = "__shuffle"
+MapConfig.ShuffleDisplay = "Random"
+
 function MapConfig.OrderBallot(ballot: { string }): { string }
 	for i, name in ballot do
 		if name == BALLOT_FIRST then

@@ -35,30 +35,44 @@ export type Tier = {
 
 local BotConfig = {}
 
+-- `level` is spaced so the top of the table is REACHABLE: `ace` used to sit at 0.95, which meant only
+-- a near-maxed rating ever met one and the field a good player raced was mostly `solid`. An ace now
+-- tops out at 0.86 and 1.0 is kept for `elite`.
 BotConfig.Tiers = {
 	{
 		id = "rookie", weight = 2, level = 0.10,
-		pace = 0.74, corner = 0.72, steerGain = 1.8, reaction = 0.30,
-		lineOffset = 9, mistakeRate = 0.10,
-		launchDelay = NumberRange.new(0.25, 0.7),
+		pace = 0.78, corner = 0.76, steerGain = 1.9, reaction = 0.28,
+		lineOffset = 8, mistakeRate = 0.085,
+		launchDelay = NumberRange.new(0.2, 0.6),
 	},
 	{
-		id = "casual", weight = 3, level = 0.40,
-		pace = 0.86, corner = 0.84, steerGain = 2.2, reaction = 0.22,
-		lineOffset = 6, mistakeRate = 0.05,
-		launchDelay = NumberRange.new(0.12, 0.4),
+		id = "casual", weight = 3, level = 0.38,
+		pace = 0.89, corner = 0.88, steerGain = 2.3, reaction = 0.20,
+		lineOffset = 5.5, mistakeRate = 0.042,
+		launchDelay = NumberRange.new(0.1, 0.34),
 	},
 	{
-		id = "solid", weight = 3, level = 0.70,
-		pace = 0.95, corner = 0.93, steerGain = 2.6, reaction = 0.15,
-		lineOffset = 4, mistakeRate = 0.025,
-		launchDelay = NumberRange.new(0.06, 0.22),
+		id = "solid", weight = 3, level = 0.64,
+		pace = 0.97, corner = 0.96, steerGain = 2.7, reaction = 0.13,
+		lineOffset = 3.5, mistakeRate = 0.02,
+		launchDelay = NumberRange.new(0.05, 0.18),
 	},
 	{
-		id = "ace", weight = 2, level = 0.95,
-		pace = 1.0, corner = 1.0, steerGain = 3.0, reaction = 0.10,
-		lineOffset = 2.5, mistakeRate = 0.01,
-		launchDelay = NumberRange.new(0.03, 0.12),
+		id = "ace", weight = 3, level = 0.86,
+		pace = 1.0, corner = 1.0, steerGain = 3.0, reaction = 0.09,
+		lineOffset = 2.2, mistakeRate = 0.008,
+		launchDelay = NumberRange.new(0.03, 0.1),
+	},
+	-- The one tier allowed past the notional ceiling. `pace` above 1 buys nothing (it is a fraction of
+	-- the kart's LIVE top speed, boost included, so 1.0 is already flat out), so the extra comes out of
+	-- the corner solve: 1.06 asks for 1.4 rad/s, still under the kart's own LowSpeedYawRate and the same
+	-- over-drive BotPilot already tolerates on a chase (FORM_CORNER_CEIL). Bots do not drift, so this is
+	-- about where an AI kart tops out against a player who does.
+	{
+		id = "elite", weight = 2, level = 1.0,
+		pace = 1.0, corner = 1.06, steerGain = 3.3, reaction = 0.06,
+		lineOffset = 1.4, mistakeRate = 0.003,
+		launchDelay = NumberRange.new(0.02, 0.07),
 	},
 } :: { Tier }
 
@@ -359,8 +373,11 @@ BotConfig.Profiles = {
 		deadzone = 0.01,
 		full = 0.05,
 		fullBehind = 0.025,
-		-- Low enough that a genuinely slow first-timer still has company on screen.
-		minForm = 0.40,
+		-- Low enough that a genuinely slow first-timer still has company on screen, but no lower: at 0.40
+		-- this was 55 studs/s off a 138 base, and a field crawling at 40% of its pace does not read as
+		-- "beatable", it reads as broken. The player still wins -- that is the OVERTIME band's job and
+		-- the gap targets', neither of which needs the floor dragged this far down.
+		minForm = 0.62,
 		-- Above 1 so a bot that has been DROPPED can actually come back. It was capped at its own
 		-- tier, which read as the field quietly giving up and trailing for the rest of the race —
 		-- the opposite of the close race this mode exists to produce.
@@ -469,9 +486,9 @@ BotConfig.Profiles = {
 			-- [2] carries the magnet. The shield lesson force-casts it anyway (forceActivate ignores
 			-- what a bot "has"), but a bot that owns the ability it is told to fire is one less thing
 			-- that reads as scripted.
-			{ tier = "ace", kartId = "Kart3", -- Golf Kart, 700 Volts
+			{ tier = "elite", kartId = "Kart3", -- Golf Kart, 700 Volts
 				abilities = { "NitroBoost", "Shield", "Magnetizer" } },
-			{ tier = "solid", kartId = "Kart7", -- Truck, 400 Volts
+			{ tier = "ace", kartId = "Kart7", -- Truck, 400 Volts
 				abilities = { "NitroBoost", "BalloonBoost", "SlimeThrow" } },
 		},
 	},
@@ -479,25 +496,27 @@ BotConfig.Profiles = {
 	-- is chosen BEFORE the lights (BotConfig.Skill picks the tiers you race), so the band no longer has
 	-- to carry it. What is left is a floor under a runaway result -- somebody still in the mirror -- and
 	-- it is tuned so the ease-off is never a thing you can watch happen.
-	--   deadzone   ~350 studs of a 3900 stud lap where the governor does nothing whatsoever
-	--   minForm    0.88, so the most a bot ever gives up is a tenth of its pace. It used to be 0.7,
-	--              which off a 138 base is 41 studs/s missing -- a car braking on the straight.
-	--   slew       half the old rate: the change arrives over ~4s, under the player rather than at them
+	--   deadzone   ~250 studs of a 3900 stud lap where the governor does nothing whatsoever
+	--   minForm    0.97, so the most a leading bot ever gives up is 3% of its pace
+	--   maxForm    1.20: the chase side is the loose one, and it is loose deliberately
 	default = {
 		tiers = {},
 		abilities = {},
-		-- WIDE ON PURPOSE. The band is the half of the difficulty a player can SEE -- a bot easing off
-		-- mid-corner is the tell -- and BotSkill now carries the difficulty by picking the field before
-		-- the lights. So the ahead side is loosened: nearly a lap of free racing before anything bends,
-		-- and a leading bot gives up 5% of its pace at the very worst instead of 12%.
-		deadzone = 0.14,
+		-- ASYMMETRIC ON PURPOSE. The band is the half of the difficulty a player can SEE -- a bot easing
+		-- off mid-corner is the tell -- so the AHEAD side stays nearly free: a leading bot gives up 3% of
+		-- its pace at the very worst. BotSkill carries the difficulty by picking the field before the
+		-- lights; the band's job is only to keep somebody in the mirror.
+		deadzone = 0.10,
 		full = 0.45,
 		-- The BEHIND side is untouched. A dropped bot closing back up is a race, and it costs the
 		-- player nothing they had already won.
-		fullBehind = 0.16,
-		minForm = 0.95,
-		maxForm = 1.12,
-		slew = 0.12,
+		fullBehind = 0.20,
+		-- A leading bot now barely gives anything up: the field is meant to be won off, not handed over.
+		-- What was loosened instead is the CHASE -- a dropped bot presses harder and gets there sooner,
+		-- because the race worth remembering is the one still on at the flag.
+		minForm = 0.97,
+		maxForm = 1.20,
+		slew = 0.16,
 		allyGap = 0,
 		enemyGap = 0,
 		jitter = 0.03,
@@ -519,12 +538,12 @@ BotConfig.Skill = {
 	-- Where a profile with no history starts. Low-middle on purpose: a first race that is too easy
 	-- reads as a tutorial, and one that is too hard is where people leave.
 	Default = 0.40,
-	-- How much one race moves the rating, as a fraction of the gap to that race's result. 0.25 needs
-	-- roughly three races to cross half the scale, so a single bad start is not a demotion.
-	Learn = 0.25,
+	-- How much one race moves the rating, as a fraction of the gap to that race's result. Roughly three
+	-- races to cross half the scale, so a single bad start is not a demotion.
+	Learn = 0.30,
 	-- Width of the draw around the rating, in the same units as Tier.level. Wide enough that a grid is
 	-- never three copies of one tier; narrow enough that an `ace` does not turn up for a beginner.
-	Spread = 0.30,
+	Spread = 0.28,
 	-- Weight a tier keeps however far it sits from the rating. The reason a good player still meets the
 	-- occasional slower kart: a field where everyone is your speed has no shape to it.
 	Floor = 0.15,
@@ -535,9 +554,21 @@ BotConfig.Skill = {
 	-- there is nothing above it -- what a streak changes is how FAST the grid catches up. Losing is
 	-- unaffected and always falls at the base Learn, so a hot run tightens the field quickly and one
 	-- bad race never undoes more than it should.
-	StreakFrom = 2, -- wins in a row before the rating starts climbing faster
-	StreakLearn = 0.20, -- added to Learn per win past StreakFrom
-	LearnMax = 0.60, -- ceiling: even a long streak takes a few races to reach `ace`
+	StreakFrom = 1, -- wins in a row before the rating starts climbing faster
+	StreakLearn = 0.26, -- added to Learn per win past StreakFrom
+	LearnMax = 0.80, -- ceiling: even a long streak takes a couple of races to reach `elite`
+	-- ...and the same streak read a SECOND time, as a direct lift on the field this race is drawn for.
+	-- The rating above is a running average and slow on purpose; a player four wins deep does not want
+	-- to wait for an average to agree with them. This is capped, and it evaporates the moment the streak
+	-- breaks -- nothing about it is ever written down.
+	StreakBumpFrom = 2,
+	StreakBump = 0.07,
+	StreakBumpMax = 0.28,
+	-- SPICE. Now and then a grid is drawn hotter than the rating asks, so "how hard is this one" is a
+	-- question the player still has at the lights. Only ever upward: a randomly EASY race is a race
+	-- nobody remembers.
+	SpikeChance = 0.18,
+	SpikeBoost = NumberRange.new(0.10, 0.30),
 }
 
 function BotConfig.profileFor(modeId: string?): Profile
@@ -545,16 +576,51 @@ function BotConfig.profileFor(modeId: string?): Profile
 	return row or BotConfig.Profiles.default
 end
 
+-- LANES. Every bot solves the same racing line from the same nodes, so without this the whole field
+-- converges onto one ribbon a couple of studs wide: they run nose-to-tail through each other, and a
+-- tier's `lineOffset` cannot fix it because it is rolled independently per bot around the SAME centre
+-- -- three bots wandering randomly are on top of each other about as often as not.
+--
+-- A bot instead owns a lane for the race, laid out as a ladder either side of centre in spawn order,
+-- and its wander rides on top of that. That alone is what makes a grid read as a field.
+--
+-- Avoid* is the second half: a lane is a plan, and two bots at different speeds still meet. A bot
+-- that finds someone in the box ahead of it slides its aim point sideways to go around, which is what
+-- a driver does and what a shove (BotContact) is not.
+BotConfig.Lanes = {
+	-- Studs between neighbouring lanes, and how far from centre a lane plus its wander may end up.
+	-- Max has to stay inside the narrowest road on the roster or a bot lanes itself into the scenery.
+	Step = 5.0,
+	Max = 11.0,
+	-- What is left of a tier's own lineOffset once it has a lane. The wander is now texture on top of
+	-- a real position rather than the only thing separating two karts, so it wants to be small.
+	Wander = 0.45,
+	-- The box a bot looks in: this far ahead, this far back, this far to either side.
+	AvoidLead = 22,
+	AvoidBack = 5,
+	AvoidWidth = 7.5,
+	-- Studs of lateral aim shift one neighbour at zero range is worth, and the ceiling on the total.
+	AvoidPush = 6.0,
+	AvoidMax = 12.0,
+	-- Studs/s the avoidance term is allowed to move. Snapping it reads as a twitch, which is the one
+	-- thing an evasive move must not look like.
+	AvoidSlew = 22,
+}
+
 -- WHAT A BOT IS PUSHED BY. This is only ever about the BOT's side of a contact — the player's own
 -- client resolves its bumps against bot karts either way (RemoteContactProvider), so a player always
 -- feels the hit whatever this says.
 --   "off"     bots are pushed by nobody. They still shove YOU; you just drive through them. Also the
 --             cheapest, since the whole per-tick contact capture is skipped.
 --   "players" bots are pushed by humans, but never by each other — no AI pile-ups on lap one.
+--   "bots"    bots are pushed by EACH OTHER, never by a player. Two bots are simulated by the same
+--             server on the same tick, so the instant-mismatch below does not apply to that half.
 --   "all"     everything pushes everything.
--- Currently "off": two-sided bot contact resolves each half against a different instant (yours on a
--- predicted kart, theirs on your last pose) and the result read worse than no contact at all.
-BotConfig.BotContact = "off" :: "off" | "players" | "all"
+-- Currently "bots": a bot is never pushed by a PLAYER, because that half resolves each side against a
+-- different instant (yours on a predicted kart, theirs on your last pose) and read worse than no
+-- contact at all. Bot-on-bot has no such split, and without it a field sharing one racing line simply
+-- occupies the same studs -- see BotConfig.Lanes, which keeps them apart before it comes to this.
+BotConfig.BotContact = "bots" :: "off" | "players" | "bots" | "all"
 
 local function skillWeight(tier: Tier, skill: number?): number
 	if not skill then

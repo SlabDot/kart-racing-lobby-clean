@@ -33,6 +33,11 @@ local LeaderboardService = {}
 
 local SPECTATE_GUI = "Spectate Display"
 
+-- The overhead plate's global-rank tag: best board + place, stamped on the player so NameTagController
+-- reads it like every other plate value. Nil on anyone the cached top N doesn't hold.
+local BOARD_STAT_ATTR = "BoardStat"
+local BOARD_PLACE_ATTR = "BoardPlace"
+
 local BG = Color3.fromRGB(13, 16, 28)
 local ROW = Color3.fromRGB(26, 32, 52)
 local SUBTLE = Color3.fromRGB(150, 158, 185)
@@ -789,6 +794,28 @@ local function pushFor(player: Player)
 	end
 end
 
+-- Their best standing across the boards: lowest place wins, and a tie goes to the earlier board.
+local function bestPlacement(userId: number): (string?, number?)
+	local bestStat: string?, bestPlace: number? = nil, nil
+	for _, board in Config.Boards do
+		for place, entry in cachedRows[board.stat] or {} do
+			if entry.userId == userId then
+				if not bestPlace or place < bestPlace then
+					bestStat, bestPlace = board.stat, place
+				end
+				break
+			end
+		end
+	end
+	return bestStat, bestPlace
+end
+
+local function stampPlacement(player: Player)
+	local stat, place = bestPlacement(player.UserId)
+	player:SetAttribute(BOARD_STAT_ATTR, stat)
+	player:SetAttribute(BOARD_PLACE_ATTR, place)
+end
+
 local function fetchAll()
 	for _, board in Config.Boards do
 		local store = stores[board.store]
@@ -820,6 +847,9 @@ local function fetchAll()
 			end
 			cacheNames(ids)
 		end
+	end
+	for _, p in Players:GetPlayers() do
+		stampPlacement(p)
 	end
 	-- The shown tab is holding whatever the last fetch gave it (or "Loading…" on the first pass), and
 	-- with the rotation now deadline-driven nothing else repaints it until it changes.
@@ -894,6 +924,11 @@ function LeaderboardService:Start()
 	-- the session before a PlayerRemoving listener here can run and pushFor finds no profile to read --
 	-- which left a leaver's final numbers unranked until they next came back. OnSave fires before every
 	-- save, autosave and closing alike, so what ranks is what persists.
+	Players.PlayerAdded:Connect(stampPlacement) -- from cache; the next fetch re-stamps everyone
+	for _, p in Players:GetPlayers() do
+		stampPlacement(p)
+	end
+
 	DataService.ProfileLoaded:Connect(function(player: Player, profile)
 		pushFor(player)
 		profile.OnSave:Connect(function()

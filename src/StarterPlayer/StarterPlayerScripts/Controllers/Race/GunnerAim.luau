@@ -356,6 +356,8 @@ function GunnerAim.detach()
 	padVec = Vector2.zero
 
 	RunService:UnbindFromRenderStep(CAM_BIND)
+	-- Holds the kart and both characters from the last frame, and only a later gunner ride overwrites it.
+	occludeParams.FilterDescendantsInstances = {}
 	for _, c in conns do
 		c:Disconnect()
 	end

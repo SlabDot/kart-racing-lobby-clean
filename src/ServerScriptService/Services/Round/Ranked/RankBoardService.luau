@@ -17,6 +17,7 @@ local UserService = game:GetService("UserService")
 
 local Network = require(ReplicatedStorage.Scripts.Network)
 local Log = require(ReplicatedStorage.Scripts.Log)
+local RateLimit = require(ReplicatedStorage.Scripts.RateLimit)
 local RankConfig = require(ReplicatedStorage.Config.RankConfig)
 local Import = require(script:FindFirstAncestor("Services").Import)
 
@@ -39,6 +40,13 @@ local names: { [number]: { display: string, user: string } } = {}
 -- userId -> the packed value this server last got into the store. A profile saves far more often than
 -- its trophies change, and an unchanged rewrite still spends write budget.
 local lastWritten: { [number]: number } = {}
+-- The first fetch of a server's life is the slow one: a sorted read plus up to a hundred name lookups.
+-- Until it lands there is no board, and "no board yet" has to reach the screen as something other than
+-- an empty one, or an early open reads as "nobody is ranked".
+local ready = false
+-- The answer is a cached table, but building it per invoke is still work, and a client that asks in a
+-- loop is a client that stopped asking on its own schedule.
+local askLimit = RateLimit.New(1)
 
 local function pushFor(player: Player)
 	local store = writeStore
@@ -126,6 +134,7 @@ local function fetch()
 		row.user = if n then n.user else ""
 	end
 	cached = rows
+	ready = true
 	Log.printf("[RankBoard] season %d top %d", RankConfig.Season, #rows)
 end
 
@@ -139,7 +148,7 @@ function RankBoardService.snapshot(player: Player)
 			break
 		end
 	end
-	return { season = RankConfig.Season, rows = cached, place = place }
+	return { season = RankConfig.Season, rows = cached, place = place, ready = ready }
 end
 
 function RankBoardService:Init()
@@ -176,6 +185,11 @@ function RankBoardService:Start()
 	end)
 
 	Network.getRemoteFunction(RankBoardService.REMOTE).OnServerInvoke = function(player: Player)
+		-- Cast: the vendored limiter types `source` as a string, and a Player is what it is handed here
+		-- and at every other call site. It drops the reference itself when the player leaves.
+		if not askLimit:CheckRate(player :: any) then
+			return nil -- the caller keeps what it has; nil is not an empty board
+		end
 		return RankBoardService.snapshot(player)
 	end
 

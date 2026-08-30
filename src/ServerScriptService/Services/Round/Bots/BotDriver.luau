@@ -132,6 +132,10 @@ type Bot = {
 	locked: boolean,
 	-- Measured d(chassis Y)/dt from the last sim tick, for the pose stream's world velocity.
 	vertRate: number?,
+	-- The kart's rubber-band attributes (Round/Catchup), mirrored here off AttributeChanged. Read every
+	-- frame by stepBot and written quantized and rarely, which is the whole reason they are not polled.
+	catchupBonus: number,
+	catchupAccel: number,
 	-- The pose entry handed to PoseBatcher, reused. The batcher keys pending entries by slot and
 	-- overwrites (latest-wins), so the newest values in ONE table are exactly what it wants -- and the
 	-- alternative is a fresh table per bot per frame.
@@ -230,6 +234,11 @@ local gates = {
 	poseDummies = true,
 	poseBots = true,
 }
+
+local function readNumberAttr(inst: Instance, name: string): number
+	local v = inst:GetAttribute(name)
+	return if typeof(v) == "number" then v else 0
+end
 
 local function readGates()
 	gates.writeBody = workspace:GetAttribute("Kart_ServerWriteBody") == true
@@ -373,6 +382,20 @@ local function stampBotAbility(b: Bot)
 	Import("AbilityService").stampBotLoadout(model, ids, cds)
 end
 
+-- This bot's lane, from its spawn order: centre, then alternating sides one step further out each
+-- pair. Deterministic, so a tuning run of the tutorial is the same race twice.
+local function laneFor(racerIndex: number): number
+	local lanes = BotConfig.Lanes
+	local slots = math.max(math.floor(lanes.Max / lanes.Step) * 2 + 1, 1)
+	local i = racerIndex % slots
+	local rank = math.floor(i / 2) + (i % 2)
+	local sign = if i % 2 == 1 then 1 else -1
+	-- A grid wider than the road has lanes for starts the ladder over, offset by half a lane so the
+	-- second pass sits BETWEEN the first's rather than on top of it.
+	local wrap = math.floor(racerIndex / slots) * lanes.Step * 0.5
+	return math.clamp(sign * rank * lanes.Step + wrap, -lanes.Max, lanes.Max)
+end
+
 local function addBot(layer: string, cf: CFrame, locked: boolean, teamId: string?, home: CFrame?, kartIdOverride: string?): Bot?
 	ownerCounter += 1
 	local ownerId = -(100000 + ownerCounter) -- stable negative id, never a real UserId
@@ -384,16 +407,19 @@ local function addBot(layer: string, cf: CFrame, locked: boolean, teamId: string
 	if home == nil and not persona then
 		persona = BotPersona.roll(profile.tiers, profile.abilities, skillByLayer[layer])
 	end
-	-- A pinned roster (the tutorial's) overrides what the roll chose for anything that affects HOW
-	-- this bot races. Indexed by spawn order within this layer, which is pad order.
-	if persona and #profile.roster > 0 then
-		local index = 0
+	-- Spawn order within this layer (pad order): the pinned roster is indexed by it, and so is the lane.
+	local racerIndex = 0
+	if home == nil then
 		for _, other in bots do
 			if other.layer == layer and not other.home then
-				index += 1
+				racerIndex += 1
 			end
 		end
-		local spec = profile.roster[index + 1]
+	end
+	-- A pinned roster (the tutorial's) overrides what the roll chose for anything that affects HOW
+	-- this bot races.
+	if persona and #profile.roster > 0 then
+		local spec = profile.roster[racerIndex + 1]
 		if spec then
 			persona.kartId = spec.kartId or persona.kartId
 			-- A pinned rack, or the older single `ability` as a rack of one. Filtered like a rolled kit
@@ -501,6 +527,8 @@ local function addBot(layer: string, cf: CFrame, locked: boolean, teamId: string
 		layer = layer,
 		ownerId = ownerId,
 		kartId = kartId,
+		catchupBonus = 0,
+		catchupAccel = 0,
 		teamId = teamId or "FFA",
 		abilities = rack,
 		abilityId = rack[1] and rack[1].id,
@@ -512,7 +540,8 @@ local function addBot(layer: string, cf: CFrame, locked: boolean, teamId: string
 				yaw,
 				sense,
 				if layerPath then RoadPath.nearestIndex(layerPath, cf.Position) else 0,
-				profile.bendEvery
+				profile.bendEvery,
+				laneFor(racerIndex)
 			)
 			else nil,
 		tick = 0,
@@ -574,7 +603,19 @@ local function addBot(layer: string, cf: CFrame, locked: boolean, teamId: string
 	-- Effects are stamped as `Effect_<Kind>_<field>` attributes. Track how many are live so the sim
 	-- can skip the whole pump while there are none; the count falls back to 0 as Effects.clear
 	-- removes them, which is what re-arms the skip.
+	bot.catchupBonus = readNumberAttr(inst.kartModel, "CatchupBonus")
+	bot.catchupAccel = readNumberAttr(inst.kartModel, "CatchupAccel")
 	bot.effectConn = inst.kartModel.AttributeChanged:Connect(function(name: string)
+		-- CACHED, not polled. stepBot read both of these off the model EVERY frame for every bot, and
+		-- Catchup writes them quantized (steps of 1 and 0.05) so they almost never move -- measured at
+		-- 5.8% of TOTAL server time in Instance.GetAttribute alone, on a 5-bot grid.
+		if name == "CatchupBonus" then
+			bot.catchupBonus = readNumberAttr(inst.kartModel, name)
+			return
+		elseif name == "CatchupAccel" then
+			bot.catchupAccel = readNumberAttr(inst.kartModel, name)
+			return
+		end
 		if string.sub(name, 1, 7) ~= "Effect_" then
 			return
 		end
@@ -818,7 +859,7 @@ local function stepBot(b: Bot)
 	elseif reversing then
 		input = BotPilot.unwedge(mind, b.tick)
 	else
-		input = BotPilot.step(mind, state, inst.stats, nodePathByLayer[b.layer], b.tick, b.locked)
+		input = BotPilot.step(mind, state, inst.stats, nodePathByLayer[b.layer], b.tick, b.locked, b.peers)
 	end
 
 	-- Kart-vs-kart contact, from the BOT's side. BotConfig.BotContact = "off" leaves the world without
@@ -831,7 +872,7 @@ local function stepBot(b: Bot)
 	else
 		local now = workspace:GetServerTimeNow()
 		BotContact.capture(inst, b.peers, b.contactHits, b.contactInfo, now,
-			BotContact.ghosting(inst.kartModel, now))
+			BotContact.ghosting(inst.kartModel, now), BotConfig.BotContact)
 		if #b.contactHits > 0 then
 			inst.world.preTickContacts = b.contactHits
 			inst.world.getKartContact = b.getContact
@@ -933,10 +974,8 @@ local function writeBot(b: Bot, simNow: number)
 		state.catchupBonus = (layerProfile.chaseBonus or 0) * chase
 		state.catchupAccel = (layerProfile.chaseAccel or 0) * chase
 	else
-		local bonus = model:GetAttribute("CatchupBonus")
-		state.catchupBonus = if typeof(bonus) == "number" then bonus else 0
-		local accel = model:GetAttribute("CatchupAccel")
-		state.catchupAccel = if typeof(accel) == "number" then accel else 0
+		state.catchupBonus = b.catchupBonus or 0
+		state.catchupAccel = b.catchupAccel or 0
 	end
 	if gates.writeBody then
 		inst.rootPart.CFrame = CFrame.new(state.position) * CFrame.fromOrientation(0, state.yaw, 0)
@@ -1088,19 +1127,16 @@ local function ensureRunning()
 		-- Ghost tier resolved once per Heartbeat (see ghostLayerSet): a nil set means the gate is off
 		-- and every bot runs full.
 		ghosts = ghostLayerSet()
-		-- Who each bot could touch this frame. Membership (not position) is what changes slowly, so the
-		-- list is rebuilt once per Heartbeat and the substeps read live state through it. Dummies are
+		-- Each bot's neighbours: what it steers around (BotConfig.Lanes) and what may push it. Built
+		-- whatever BotContact says, because the pilot reads the same list -- capture() decides per mode
+		-- which of them actually push. Membership (not position) is what changes slowly, so this is per
+		-- Heartbeat rather than per substep, and staggered across four frames on top of that. Dummies are
 		-- parked scenery and resolve contact on the RAMMING player's client, so they need none.
-		local contactMode = BotConfig.BotContact
-		if contactMode ~= "off" then
-			-- Membership changes slowly (the reason this was already per-Heartbeat, not per-substep);
-			-- every 4th frame, staggered per bot, is the same information for a quarter of the scans.
-			frameCount += 1
-			for i, b in bots do
-				if not b.home and not isGhost(b)
-					and (#b.peers == 0 or (frameCount + i) % PEERS_REBUILD_EVERY == 0) then
-					b.peers = BotContact.peers(b.layer, b.inst, contactMode == "players")
-				end
+		frameCount += 1
+		for i, b in bots do
+			if not b.home and not isGhost(b)
+				and (#b.peers == 0 or (frameCount + i) % PEERS_REBUILD_EVERY == 0) then
+				b.peers = BotContact.peers(b.layer, b.inst)
 			end
 		end
 		readGates()

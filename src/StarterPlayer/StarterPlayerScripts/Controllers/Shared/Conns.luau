@@ -94,6 +94,17 @@ function Conns.onRelease(key: Instance, fn: () -> ())
 	table.insert(bagFor(key, not key:IsA("Player")).fns, fn)
 end
 
+-- Bags and tracked connections, for _FrameProbe. A bag count that only ever climbs means a key that
+-- is never released -- neither destroyed nor a leaving player.
+function Conns.census(): (number, number)
+	local keys, conns = 0, 0
+	for _, bag in bags do
+		keys += 1
+		conns += #bag.conns
+	end
+	return keys, conns
+end
+
 -- Connected at require rather than from a Start(), so a controller that imports this can never be
 -- the one that forgot to arm the teardown.
 Players.PlayerRemoving:Connect(Conns.release)

@@ -176,8 +176,9 @@ PriceConfig.Robux = {
 	} :: { [string]: number },
 }
 
--- Recovering a lost win streak (StreakRecoverService), in Volts. Rung = lifetime recoveries already
--- bought, so each one costs more than the last; past the end the last rung repeats.
+-- Recovering a lost win streak (StreakRecoverService), in Volts. Rung = recoveries since the last
+-- win (`StreakRecoverRung`), so buying back twice without winning costs more the second time, and a
+-- single win puts the price back at the first rung. Past the end the last rung repeats.
 PriceConfig.StreakRecover = { 25, 50, 100, 200, 500, 1000 }
 
 function PriceConfig.streakRecoverCost(done: number): number

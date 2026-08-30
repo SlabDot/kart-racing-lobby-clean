@@ -14,7 +14,9 @@
 ]]
 
 local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
+local Network = require(ReplicatedStorage.Scripts.Network)
 local Controllers = script:FindFirstAncestor("Controllers")
 local SharedUI = Controllers:WaitForChild("Shared")
 local UIAnim = require(SharedUI:WaitForChild("UIAnim"))
@@ -35,6 +37,17 @@ export type Request = {
 }
 
 local DEFAULT_ACCEPT, DEFAULT_DECLINE = "Accept", "Decline"
+
+-- The card is anchored at the TOP of the screen, so it arrives from off the top edge and leaves the
+-- same way -- a question sliding in over the game, not a box inflating in the middle of it.
+--
+-- NO ZOOM, deliberately. The authored Title is TextScaled AND TextWrapped, and a UIScale re-solves
+-- both every frame: the sender's name flips between one and two lines while the card grows, which is
+-- the jitter the old popIn showed on every invite. Position and transparency change nothing about the
+-- box the text is being fitted to.
+local TRAVEL = Vector2.new(0, -110)
+local GLIDE = { 0.85, 4.2 } -- barely overshoots: an invite is a question, not a reward
+local FADE_IN = 0.22
 
 local frame: Frame?
 local message: TextLabel?
@@ -96,7 +109,7 @@ end
 function RequestPrompt.hide()
 	live = nil
 	if frame and frame.Visible then
-		UIAnim.popOut(frame)
+		UIAnim.slideOut(frame, TRAVEL)
 	end
 end
 
@@ -126,7 +139,8 @@ function RequestPrompt.show(request: Request)
 	setLabel(labels[true], request.accept or DEFAULT_ACCEPT)
 	setLabel(labels[false], request.decline or DEFAULT_DECLINE)
 
-	UIAnim.popIn(f)
+	f.Visible = true
+	UIAnim.slideIn(f, TRAVEL, { preset = GLIDE, fadeTime = FADE_IN })
 	UiSound.play(UiSound.OPEN, 0.55)
 
 	local mine = request.respond
@@ -148,6 +162,28 @@ function RequestPrompt.cancel()
 		respond(false, false)
 	end
 end
+
+-- /testinvite, from AdminCommands. Goes through the real show(), so what is on screen is the prompt
+-- itself and not a mock of it -- the only fake part is that answering it reports to nobody. The lines
+-- are copies of the two callers' (PartyController, DuelController): they are what the preview exists
+-- to show, so they live where the preview is rather than being plumbed across two remotes.
+local PREVIEWS = {
+	party = { line = "%s invited you to their party", accept = "Join", ttl = 20 },
+	duel = { line = "%s challenged you to a 1v1 race!", accept = "Accept", ttl = 40 },
+}
+
+Network.onClient("RequestPromptPreview", function(payload)
+	local body = if type(payload) == "table" then payload else {}
+	local preview = PREVIEWS[body.kind] or PREVIEWS.duel
+	RequestPrompt.show({
+		text = string.format(preview.line, if type(body.from) == "string" then body.from else "A player"),
+		ttl = preview.ttl,
+		accept = preview.accept,
+		respond = function(accept: boolean, pressed: boolean)
+			print(`[RequestPrompt] preview answered accept={accept} pressed={pressed}`)
+		end,
+	})
+end)
 
 -- The prompt lives in the Notice screen, which every exclusive context is told to leave standing (an
 -- answer must reach the player whatever is up) -- so nothing else in the UI would ever take it down,

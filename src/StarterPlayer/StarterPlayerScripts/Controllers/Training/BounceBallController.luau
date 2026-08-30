@@ -479,6 +479,7 @@ local function step(dt: number)
 		end
 	else
 		lastKartPos = nil
+		reachKart = nil -- the cache pins a destroyed kart otherwise: nothing re-measures once it's gone
 	end
 
 	passiveAcc += dt
@@ -547,6 +548,7 @@ local function refreshActive()
 		heartbeat:Disconnect()
 		heartbeat = nil
 		lastKartPos = nil
+		reachKart = nil
 	end
 end
 

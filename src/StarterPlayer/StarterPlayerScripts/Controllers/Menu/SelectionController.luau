@@ -46,6 +46,10 @@ local Keybinds = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChil
 local AbilityIcon = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("AbilityIcon"))
 local DataController = require(script.Parent.Parent:WaitForChild("DataController"))
 local AssetPreload = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("AssetPreload"))
+local StockAccess = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("StockAccess"))
+local StockShopConfig = require(Config:WaitForChild("StockShopConfig"))
+local MatchScene = require(Shared:WaitForChild("MatchScene"))
+local MatchLayer = require(Shared:WaitForChild("MatchLayer"))
 
 local SelectionController = {}
 
@@ -74,6 +78,9 @@ local lockedIn = false -- the whole loadout is set; stops the lock-in celebratio
 local banMode = false
 local banSpent = false
 local banned: { string } = {}
+-- The beat between the last vote and the picker (RankConfig.Ban.RevealSeconds): the grid is still the
+-- ban roster, stamped with what went, and no packet may reopen it underneath the reveal.
+local banRevealing = false
 -- The vote is broadcast ONCE, and on a teleported match server it lands while the join screen is
 -- still up. Held here instead of dropped, then replayed with the clock it has left.
 local heldBan: { payload: any, at: number }? = nil
@@ -123,9 +130,42 @@ end
 -- What this player may choose from. Normally everything they own; during a tutorial race, only
 -- TutorialConfig.AllowedAbilities — the server refuses anything else anyway (AbilityService), so
 -- offering it here would just be a tile that silently fails.
+-- Does the shelf lend into the race this picker is opening for? Casual and training, yes; ranked and
+-- the tutorial, no. Asked of the SAME rule the server enforces (StockShopConfig.lendsIn), so the grid
+-- never offers a tile AbilityEquipRequest is about to refuse -- the tile picks optimistically and then
+-- auto-advances, so an offer the server declines reads as a pick that silently did not take.
+local function loansAllowed(): boolean
+	local matchId = Players.LocalPlayer:GetAttribute("MatchId")
+	local scene = if MatchLayer.isMatch(matchId) then MatchScene.scene(matchId :: string) else nil
+	local mode = scene and scene:GetAttribute("Mode")
+	return StockShopConfig.lendsIn(
+		if typeof(mode) == "string" then mode else nil,
+		Players.LocalPlayer:GetAttribute("InTutorial") == true)
+end
+
+-- A tile's clock, or nil. Only for an ability the player does NOT own: a shelved one they bought is
+-- theirs for good, and putting a countdown on it would say the opposite.
+local function loanStamp(id: string): number?
+	local o = DataController:Get("OwnedAbilities")
+	if type(o) == "table" and table.find(o, id) then
+		return nil
+	end
+	return if StockAccess.has(id) and loansAllowed() then StockAccess.resetsAt() else nil
+end
+
+-- ...plus whatever the stock shelf is LENDING this cycle. The server gates equip and cast on the same
+-- shelf (AbilityService.hasAccess), so these are real picks, not an advert -- they simply stop working
+-- when the shelf turns over, which is what the tile's clock counts down to.
 local function owned(): { string }
 	local o = DataController:Get("OwnedAbilities")
-	local list = if type(o) == "table" then o else {}
+	local list = if type(o) == "table" then table.clone(o) else {}
+	if loansAllowed() then
+		for _, id in StockAccess.ids() do
+			if not table.find(list, id) then
+				table.insert(list, id)
+			end
+		end
+	end
 	if Players.LocalPlayer:GetAttribute("InTutorial") ~= true then
 		return list
 	end
@@ -142,11 +182,15 @@ end
 -- ("not-owned") while the tile picks optimistically and auto-advances, so an unowned tile reads
 -- as equipped here and then races with the old loadout. No admin-only filter for the same reason
 -- the training picker skips one -- an admin ability only enters a profile by being handed over.
+-- A BANNED ability stays in the grid, stamped and unpickable, rather than being dropped out of it.
+-- Pulling it left the vote with nothing to show for itself on this screen: the card the opponent took
+-- was simply not where the player had always found it, which reads as a bug and not as a ban.
 local function renderSlot(slotIndex: number)
 	local items = {}
 	for _, id in owned() do
 		local cfg = if type(id) == "string" then AbilityConfigs.get(id) else nil
-		if not cfg or cfg.Disabled or table.find(banned, id) then continue end
+		if not cfg or cfg.Disabled then continue end
+		local isBanned = table.find(banned, id) ~= nil
 		local takenElsewhere = false
 		for j = 1, slotCount() do
 			if j ~= slotIndex and slotAbilities[j] == id then
@@ -158,7 +202,9 @@ local function renderSlot(slotIndex: number)
 			id = id,
 			name = AbilityIcon.name(id) or cfg.Name or id,
 			image = abilityImage(id),
-			disabled = takenElsewhere,
+			disabled = takenElsewhere or isBanned,
+			banned = isBanned,
+			loanUntil = loanStamp(id),
 		})
 	end
 	table.sort(items, byRarity)
@@ -247,7 +293,33 @@ local function refreshTabIcons()
 end
 
 -- ── tile pick dispatch ────────────────────────────────────────────────────────
-local function onPick(id: string)
+local onPick: (id: string) -> ()
+
+-- The Random tile: take one of the cards this slot could actually have taken. Drawn from the same
+-- filtered roster the grid is showing, so it can never land on a banned ability, one the tutorial
+-- disallows, or one already sitting in another slot -- picking those is what a dimmed tile means.
+local function onShuffle()
+	local choices: { string } = {}
+	for _, id in owned() do
+		local cfg = if type(id) == "string" then AbilityConfigs.get(id) else nil
+		if not cfg or cfg.Disabled or table.find(banned, id) then continue end
+		local taken = false
+		for j = 1, slotCount() do
+			if j ~= activeSlot and slotAbilities[j] == id then
+				taken = true
+				break
+			end
+		end
+		if not taken and id ~= slotAbilities[activeSlot] then
+			table.insert(choices, id)
+		end
+	end
+	if #choices > 0 then
+		onPick(choices[math.random(1, #choices)])
+	end
+end
+
+function onPick(id: string)
 	local slotIndex = activeSlot
 	fireEquip("AbilityEquipRequest", id, slotIndex)
 	slotAbilities[slotIndex] = id -- optimistic; OnChange re-asserts
@@ -349,6 +421,7 @@ local function present()
 		tabs = labels,
 		onTab = selectTab,
 		onSelect = onPick,
+		onShuffle = onShuffle,
 	})
 
 	-- Read the remaining time off endsAt rather than the original duration: any wait above has
@@ -368,7 +441,11 @@ end
 
 -- One card per ability in the match's roster, blocked ones dimmed. Every ability, not just the
 -- player's: the ban worth spending is usually on something the opponent brought.
-local function renderBan(candidates: { string }, blocked: { [string]: boolean })
+--
+-- `gone` is the subset that is blocked because it was actually BANNED, which is the only kind worth
+-- stamping: the rest of `blocked` is the rack-protection rule, and a deny sign there would read as a
+-- ban nobody spent.
+local function renderBan(candidates: { string }, blocked: { [string]: boolean }, gone: { string })
 	local items = {}
 	for _, id in candidates do
 		local cfg = AbilityConfigs.get(id)
@@ -378,6 +455,7 @@ local function renderBan(candidates: { string }, blocked: { [string]: boolean })
 			name = AbilityIcon.name(id) or cfg.Name or id,
 			image = abilityImage(id),
 			disabled = blocked[id] == true,
+			banned = table.find(gone, id) ~= nil,
 		})
 	end
 	table.sort(items, byRarity)
@@ -386,6 +464,11 @@ end
 
 -- `theirs` is a ban already spent by a teammate: the screen settles the same way, but there is
 -- nothing to tell the server.
+--
+-- THE STAMP SAYS BANNED, so the header no longer has to. It says what the player is now doing instead
+-- -- waiting -- which is the question a locked grid with no clock left on it actually raises. The
+-- deny sign lands here rather than on the server's echo so it answers the press on the frame it
+-- happened; the echo re-asserts it a round trip later and agrees.
 local function showBan(id: string, theirs: boolean?)
 	if banSpent then
 		return
@@ -394,9 +477,14 @@ local function showBan(id: string, theirs: boolean?)
 	if not theirs then
 		fireEquip(RankConfig.Ban.PickRemote, id)
 	end
+	if not table.find(banned, id) then
+		table.insert(banned, id)
+	end
 	GridSelector.setSelected(id)
+	GridSelector.setBanned(id)
 	GridSelector.setLocked(true)
-	GridSelector.setTitle(if theirs then "TEAM BANNED IT" else "BANNED!")
+	GridSelector.setTitle(if theirs then "TEAMMATE BANNED IT - WAITING FOR OPPONENT"
+		else "WAITING FOR OPPONENT TO BAN")
 end
 
 local function open(duration: number?)
@@ -438,6 +526,7 @@ function close()
 	isOpen = false
 	banMode = false
 	banSpent = false
+	banRevealing = false
 	banned = {}
 	lockedIn = false
 	endsAt = nil
@@ -461,14 +550,21 @@ local function onBanOpen(payload: any)
 		heldBan = { payload = payload, at = os.clock() }
 		return
 	end
+	-- The vote is over and the result is being read. A late re-deal here would swap the stamps out
+	-- from under the reveal and then hand the screen to the picker anyway.
+	if banRevealing then
+		return
+	end
 	local duration = tonumber(payload.duration) or 0
+	local gone = if type(payload.banned) == "table" then payload.banned else {}
 	-- A re-deal (someone else banned a card out from under us) carries no clock: the one already
 	-- running is the same window, and restarting it here would add seconds nobody has.
 	if banMode then
 		if duration > 0 then
 			endsAt = os.clock() + duration
 		end
-		renderBan(payload.candidates or {}, payload.blocked or {})
+		banned = gone
+		renderBan(payload.candidates or {}, payload.blocked or {}, gone)
 		-- AFTER the re-render, never before: setItems would overwrite the selection showBan just drew.
 		if type(payload.taken) == "string" then
 			showBan(payload.taken, true)
@@ -476,7 +572,7 @@ local function onBanOpen(payload: any)
 		return
 	end
 	isOpen, banMode, banSpent = true, true, false
-	banned = {}
+	banned = gone
 	endsAt = if duration > 0 then os.clock() + duration else nil
 	UI.setContext("selection", true, "Selection")
 	GridSelector.open({
@@ -486,7 +582,7 @@ local function onBanOpen(payload: any)
 			showBan(id)
 		end,
 	})
-	renderBan(payload.candidates or {}, payload.blocked or {})
+	renderBan(payload.candidates or {}, payload.blocked or {}, gone)
 	pushTimer()
 	GamepadNav.claimPointer()
 	InputGather.uiLocked = true
@@ -495,8 +591,31 @@ local function onBanOpen(payload: any)
 	end
 end
 
+-- What the OTHER sides took. `mine` is this side's own ban, and no two sides can hold the same id, so
+-- taking it out leaves exactly the news: the thing the player did not choose and has to race without.
+local function theirBan(payload: any): string?
+	if type(payload.bans) ~= "table" then
+		return nil
+	end
+	local out: string? = nil
+	for _, ban in payload.bans do
+		if type(ban) == "table" and type(ban.id) == "string" and ban.id ~= payload.mine then
+			if out then
+				return nil -- more than one opposing ban; the stamps say it better than a header could
+			end
+			out = ban.id
+		end
+	end
+	return out
+end
+
 -- The vote closed. Straight into the loadout picker on the same screen -- closing and reopening it
 -- would sink the widget away and bring it back for no reason the player can see.
+--
+-- ...but not on the same FRAME. The bans are held up for a beat first: the grid keeps every card it
+-- was already showing and the ones that went get the deny sign, so the player reads the result on the
+-- screen they were looking at. Without it the only trace of the opponent's ban was an ability quietly
+-- absent from a picker that had just replaced the grid.
 local function onBanState(payload: any)
 	if type(payload) ~= "table" then
 		return
@@ -510,8 +629,28 @@ local function onBanState(payload: any)
 	lockedIn = false
 	activeSlot = 1
 	slotAbilities = {}
+	-- Off the packet, not off the end of the beat: the server started the Selection clock when it sent
+	-- this, so the reveal is spent out of it. Counting from present() would promise seconds that are
+	-- already gone and leave the picker still up when the phase ends.
 	endsAt = os.clock() + (tonumber(payload.selectionTime) or 0)
-	present()
+
+	for _, id in banned do
+		GridSelector.setBanned(id)
+	end
+	GridSelector.setSelected(nil) -- the halo said "your pick"; the stamps say it for both sides now
+	GridSelector.setLocked(true)
+	local theirs = theirBan(payload)
+	GridSelector.setTitle(if theirs then ("BANNED: %s"):format(AbilityIcon.name(theirs) or theirs)
+		else "ABILITIES BANNED")
+
+	banRevealing = true
+	task.delay(RankConfig.Ban.RevealSeconds, function()
+		if not banRevealing then
+			return -- the screen closed under us (phase ended, player left the match)
+		end
+		banRevealing = false
+		present()
+	end)
 end
 
 local function onRoundPhase(payload: any)
@@ -563,6 +702,14 @@ function SelectionController:Start()
 		warn("[SelectionController] GridSelector not bound; selection disabled")
 		return
 	end
+
+	-- The shelf can turn over with the picker up: the tiles it was lending have to leave the grid the
+	-- moment they stop working, and the clocks on the rest re-read the new reset.
+	StockAccess.onChange(function()
+		if isOpen and not banMode then
+			renderSlot(activeSlot)
+		end
+	end)
 
 	Network.onClient("RoundPhase", onRoundPhase)
 	Network.onClient(DuoConfig.StateRemote, onDuoRole)

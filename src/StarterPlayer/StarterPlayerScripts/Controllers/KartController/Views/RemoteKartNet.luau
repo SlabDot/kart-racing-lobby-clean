@@ -68,6 +68,9 @@ local MAX_LAG = 0.35
 -- asymptotic decay: bounding the INPUT keeps the coast affine, where bending the curve did not.
 -- 0.12 s is ~30 studs at racing pace and ~38 at the 318 peak, both under MAX_COAST_DIST.
 local MAX_EXTRAP = 0.12
+-- Staleness past which a kart counts as SILENT rather than lagging: the buffer can only ever cover
+-- MAX_LAG + MAX_EXTRAP, so beyond it there is nothing left to wait for.
+local SILENT_STALE = MAX_LAG + MAX_EXTRAP
 -- ...and the distance bound the decay's asymptote used to provide. Sits under ERROR_SMOOTH_MAX so the
 -- invariant holds: the worst correction a coast can generate is always absorbable, never snapped.
 local MAX_COAST_DIST = 40
@@ -229,6 +232,42 @@ export type Stat = { lag: number, stale: number, extrap: number, depth: number }
 local poseHandlers: { [number]: (pl: any, sendTime: number, serverNow: number) -> () } = {}
 local dispatcherConnected = false
 
+-- ARRIVAL RATE OF THE BATCH ITSELF. One batch per layer carries every kart, so a per-kart "time since
+-- last pose" cannot tell a slow SENDER from a kart that stopped moving -- every kart on the layer
+-- reports the same number either way. This is the sender's real cadence as received: at the flush rate
+-- (PoseBatcher DEFAULT_HZ = 30) the grid is smooth, and anything materially below it is visible stutter
+-- however close the camera is.
+local batchIntervals: { number } = {}
+local lastBatchAt: number? = nil
+local BATCH_SAMPLES = 60
+
+local function noteBatch()
+	local now = os.clock()
+	if lastBatchAt then
+		table.insert(batchIntervals, now - lastBatchAt)
+		if #batchIntervals > BATCH_SAMPLES then
+			table.remove(batchIntervals, 1)
+		end
+	end
+	lastBatchAt = now
+end
+
+--- Measured batches per second, and the worst gap in the recent window. 0 when nothing has arrived.
+function RemoteKartNet.batchRate(): (number, number)
+	local n = #batchIntervals
+	if n == 0 then
+		return 0, 0
+	end
+	local total, worst = 0, 0
+	for _, v in batchIntervals do
+		total += v
+		if v > worst then
+			worst = v
+		end
+	end
+	return n / total, worst
+end
+
 local function epochNow(): number?
 	local epoch = workspace:GetAttribute(POSE_EPOCH_ATTR)
 	if typeof(epoch) ~= "number" then
@@ -243,6 +282,7 @@ local function ensureDispatcher()
 	Net.KartPoseBroadcast.On(function(batch)
 		local serverNow = epochNow()
 		if serverNow == nil then return end
+		noteBatch()
 		local base = batch.Base
 		for _, pl in batch.Poses do
 			local handler = poseHandlers[pl.Slot]
@@ -397,7 +437,14 @@ local function ensureDriver()
 		-- ~1.5 s window, so it already moves slowly, and the render clock is the single smoother.
 		local worst = 0
 		for _, v in liveStale do
-			if v > worst then worst = v end
+			-- SILENT KARTS DO NOT SET THE DEPTH. Past this a deeper buffer buys nothing -- the kart has
+			-- no newer pose to wait for and is held frozen either way -- while the max here is shared, so
+			-- one kart that stopped streaming (race over, parked, ghost tier) pinned the WHOLE grid at
+			-- MAX_LAG. Measured: bufferDelay stuck at 0.350 for a full race, against 0.095-0.109 when
+			-- every kart was live, i.e. every opponent drawn a third of a second in the past.
+			if v <= SILENT_STALE and v > worst then
+				worst = v
+			end
 		end
 		sharedLag = math.clamp(worst + LAG_MARGIN, MIN_LAG, MAX_LAG)
 	end)
@@ -629,7 +676,13 @@ function RemoteKartNet.attach(poseSlot: number, ownerUserId: number, origin: Vec
 		-- a pose lands the ceiling moves and the clock follows it immediately, with nothing to unwind.
 		renderClock = math.min(renderClock :: number, newest.t + MAX_EXTRAP)
 		local renderT = renderClock :: number
-		liveDelay[id] = math.max(serverNow - renderT, 0)
+		-- BOUNDED, because a SILENT sender's entry otherwise grows forever: the render clock holds at
+		-- newest.t + MAX_EXTRAP while serverNow keeps running, so a kart that stopped streaming (race
+		-- over, parked, a bot dropped to the ghost tier) adds a second of "delay" per second of silence.
+		-- renderDelay() takes the max across every kart, so ONE of those sets the cast rewind for the
+		-- whole grid -- measured at 36 SECONDS after half a minute parked. Past the cap we are not
+		-- drawing a kart further behind, we are drawing a kart that is not moving.
+		liveDelay[id] = math.clamp(serverNow - renderT, 0, MAX_LAG + MAX_EXTRAP)
 
 		local newPos, newYaw = renderPos, renderYaw
 

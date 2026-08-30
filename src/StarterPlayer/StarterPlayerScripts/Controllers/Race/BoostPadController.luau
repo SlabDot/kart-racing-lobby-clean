@@ -69,8 +69,19 @@ end
 -- thousands of studs away and streamed out, so scoping the scan would cost a filter to save nothing.
 local function repaint()
 	showing = BoostPadConfig.activeForLayer(MatchLayer.viewLayer(player))
+	-- An arena the server drops reaches us as Parent = nil with the tag still on, so the tag-removed
+	-- signal never fires for its pads: this is the only place their rows come out. `original` is weak
+	-- and heals itself; `hooked` holds a connection per pad and cannot.
+	for pad, conn in hooked do
+		if not pad.Parent then
+			conn:Disconnect()
+			hooked[pad] = nil
+		end
+	end
 	for _, pad in CollectionService:GetTagged(BoostPadConfig.TAG) do
-		paint(pad, showing)
+		if pad.Parent then
+			paint(pad, showing)
+		end
 	end
 end
 

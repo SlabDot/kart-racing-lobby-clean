@@ -18,8 +18,26 @@
 
 local AbilityShopConfig = require(script.Parent.AbilityShopConfig)
 local PriceConfig = require(script.Parent.PriceConfig)
+local RankConfig = require(script.Parent.RankConfig)
 
 local StockShopConfig = {}
+
+-- WHERE A LOAN IS GOOD. The shelf lends what it carries (StockShopService.isLoaned), but only for
+-- CASUAL racing and TRAINING -- never ranked, never the tutorial.
+--
+-- Ranked is a ladder, and a ladder run on a rented ability is measuring the shop rather than the
+-- player; the trophies would be paid out for something that expires in ten minutes. The tutorial runs
+-- on a fixed three (TutorialConfig.AllowedAbilities), so a loan there is an offer the first race
+-- cannot take anyway.
+--
+-- `isRankedMode`, NOT `isRanked`: the latter answers no while the ranked feature is dark, which would
+-- quietly let loans into ranked modes the moment they were switched on.
+function StockShopConfig.lendsIn(modeId: string?, inTutorial: boolean?): boolean
+	if inTutorial == true then
+		return false
+	end
+	return not RankConfig.isRankedMode(modeId)
+end
 
 -- ─────────────────────────────────────────────────────────────────────────────
 -- 1. TIMING + SIZE

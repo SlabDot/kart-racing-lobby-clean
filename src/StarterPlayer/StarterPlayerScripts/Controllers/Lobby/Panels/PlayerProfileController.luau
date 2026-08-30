@@ -24,6 +24,7 @@ local AbilitySkinConfig = require(ReplicatedStorage.Config.AbilitySkinConfig)
 local KartSkinConfig = require(ReplicatedStorage.Config.KartSkinConfig)
 local KartShopConfig = require(ReplicatedStorage.Config.KartShopConfig)
 local MapConfig = require(ReplicatedStorage.Config.MapConfig)
+local RankConfig = require(ReplicatedStorage.Config.RankConfig)
 local Zones = require(ReplicatedStorage.Scripts.Zones)
 local Controllers = script:FindFirstAncestor("Controllers")
 local AbilityCard = require(Controllers:WaitForChild("Shared"):WaitForChild("AbilityCard"))
@@ -75,6 +76,8 @@ local mouse = player:GetMouse()
 
 local target: Player? = nil
 local cardOpen = false
+-- Bumped on every open; an in-flight ProfileRequest carries the stamp it was sent under.
+local cardGen = 0
 local highlight: Highlight
 local promptGui: BillboardGui?
 local promptLabel: TextLabel?
@@ -96,6 +99,13 @@ local levelLabel: TextLabel
 local levelShadow: TextLabel
 local kartImage: ImageLabel
 local kartName: TextLabel
+-- The rank slot beside the kart (Base.RankBadge). All optional: a place file without the authored
+-- frame still opens a profile.
+local rankBadge: Frame?
+local rankIcon: ImageLabel?
+local rankTitle: TextLabel?
+local rankTrophyIcon: ImageLabel?
+local rankCount: TextLabel?
 local mapBg: ImageLabel
 local mapRest = 0 -- the backdrop's authored ImageTransparency; every fade here ends on it
 local abilityTiles: { Frame }
@@ -493,6 +503,23 @@ local function findCard(pg: Instance): boolean
 	levelShadow = icon.Level.Level.Shadow
 	kartImage = base:WaitForChild("TopKart") :: ImageLabel
 	kartName = kartImage.KartName
+	-- The rank slot beside the kart. Optional: the card predates it, and a place file without the
+	-- authored frame should still open a profile rather than fail to bind one.
+	rankBadge = base:FindFirstChild("RankBadge") :: Frame?
+	if rankBadge then
+		-- Still scoped to each half rather than searched from the badge. The trophy was renamed to
+		-- `TrophyIcon` (2026-08-30) so the two are no longer both `Icon`, but the rank badge keeps the
+		-- plain name every other rank card in the game uses -- and the old name stays as a fallback,
+		-- since a re-clone from one of those cards would bring `Icon` back with it.
+		local card = rankBadge:FindFirstChild("Current")
+		local req = rankBadge:FindFirstChild("Requirements")
+		rankIcon = (if card then card:FindFirstChild("Icon") else nil) :: ImageLabel?
+		rankTitle = (if card then card:FindFirstChild("Title") else nil) :: TextLabel?
+		rankTrophyIcon = (if req
+			then req:FindFirstChild("TrophyIcon") or req:FindFirstChild("Icon")
+			else nil) :: ImageLabel?
+		rankCount = (if req then req:FindFirstChild("Requirement") else nil) :: TextLabel?
+	end
 	mapBg = base:WaitForChild("Main").MapBg
 	mapRest = mapBg.ImageTransparency
 
@@ -579,10 +606,42 @@ local function setMapBackdrop(mapName: string?, animate: boolean?)
 	UIAnim.tween(mapBg, MAP_FADE, { ImageTransparency = mapRest })
 end
 
+-- THE RANK SLOT. Trophies arrive on the payload and the TIER is resolved here rather than server-side,
+-- so a re-tuned ladder re-reads every card instead of showing labels baked when each was built.
+-- Hidden outright while ranked is dark: a tier nobody can race for is not a stat.
+local function fillRank(data: any)
+	local badge = rankBadge
+	if not badge then
+		return
+	end
+	badge.Visible = RankConfig.Enabled
+	if not RankConfig.Enabled then
+		return
+	end
+	local have = tonumber(data.trophies) or 0
+	local tier = RankConfig.tierAt(have)
+	if rankIcon then
+		RankConfig.dressBadge(rankIcon, tier)
+	end
+	ShadowText.set(rankTitle, tier.label)
+	if rankTrophyIcon then
+		rankTrophyIcon.Image = RankConfig.Art.Trophy
+	end
+	ShadowText.set(rankCount, Format.comma(have))
+end
+
 local function fillCard(data: any)
-	setMapBackdrop(data.topMap, true)
 	nameLabel.Text = DisplayName.text(data.displayName)
 	userLabel.Text = DisplayName.user(data.username)
+	-- The server could not read this account (DataStore down, or they are still mid-load). Everything
+	-- below would be DEFAULTS, and a card reading "level 1, 0 wins, bottom rank" is not blank -- it is
+	-- wrong, and indistinguishable from a real beginner. So the card stays as blankCard left it and
+	-- says which of the two this is; the name and avatar are still theirs.
+	if data.known == false then
+		rateLabel.Text = "Profile unavailable"
+		return
+	end
+	setMapBackdrop(data.topMap, true)
 	winsLabel.Text = `{Format.comma(tonumber(data.wins) or 0)} Wins`
 	rateLabel.Text = `{data.winRate}% Win Rate`
 	levelLabel.Text = tostring(data.level)
@@ -590,6 +649,7 @@ local function fillCard(data: any)
 
 	-- The slot is labelled "Equipped Kart", so it shows what they're driving now; topKart is the
 	-- most-played fallback for a profile fetched before the loadout is known.
+	fillRank(data)
 	local kartId = data.equippedKart or data.topKart
 	local desc = if kartId then KartConfigs.descriptorOf(kartId) else nil
 	-- A model skin renames and re-arts the kart the way it does in the garage, so the slot shows what
@@ -644,6 +704,32 @@ local function fillCard(data: any)
 	UIAnim.staggerIn(shown, 0.05)
 end
 
+-- EVERY VALUE THE PAYLOAD OWNS, cleared. The card is one reused frame and the profile is a round trip
+-- behind the open, so without this it spends that round trip showing the LAST player looked at --
+-- their level, their wins, their kart, their rank. Read on someone else's card that is not a stale
+-- number, it is a wrong one.
+--
+-- Values are emptied and value-bearing art is hidden, rather than filled with placeholder text: a
+-- blank slot reads as still loading, where "0 Wins" or a bottom-tier badge reads as a fact about this
+-- player. Name and avatar are deliberately NOT cleared -- openUserId already knows both, so they are
+-- the one part of the card that is correct from the first frame.
+local function blankCard()
+	setMapBackdrop(nil, false) -- back to the fallback art, not the last profile's map
+	winsLabel.Text = ""
+	rateLabel.Text = ""
+	levelLabel.Text = ""
+	levelShadow.Text = ""
+	kartName.Text = ""
+	kartImage.Visible = false
+	if rankBadge then
+		rankBadge.Visible = false
+	end
+	for _, tile in abilityTiles do
+		stopTileShine(tile)
+		tile.Visible = false
+	end
+end
+
 -- OPEN / CLOSE --------------------------------------------------------------
 
 -- Opens for a userId rather than a Player: a leaderboard entry is usually someone in ANOTHER server,
@@ -680,17 +766,7 @@ local function reveal(userId: number, displayName: string?, username: string?)
 	-- tiles now that a profile can be fetched for someone in ANOTHER server: that read can come back
 	-- empty (no saved profile, or the DataStore said no), and a card that keeps the last player's
 	-- wins is worse than one that shows none.
-	kartName.Text = ""
-	kartImage.Visible = false
-	setMapBackdrop(nil) -- the last player's map must not ride in on the entrance
-	winsLabel.Text = ""
-	rateLabel.Text = ""
-	levelLabel.Text = ""
-	levelShadow.Text = ""
-	for _, tile in abilityTiles do
-		stopTileShine(tile)
-		tile.Visible = false
-	end
+	blankCard()
 	-- The card is the whole screen, but neither half of that is ours: `exclusive = "profile"` on the
 	-- registration blanks the lobby chrome and the touch controls, and `modal = true` raises the blur —
 	-- both driven by MenuManager off "is this menu open", so a card closed by a peer opening (rather
@@ -705,9 +781,15 @@ local function reveal(userId: number, displayName: string?, username: string?)
 	nameLabel.Text = DisplayName.text(displayName)
 	userLabel.Text = if username then DisplayName.user(username) else ""
 
+	-- WHICH CARD THIS ANSWER IS FOR. `cardOpen` alone is not enough: opening one profile and then
+	-- another before the first replies let the FIRST answer land on the SECOND card, which is the
+	-- worst version of stale -- one player's name over another's record, with nothing to show it
+	-- happened. The stamp is re-read after the round trip and a late answer is dropped.
+	cardGen += 1
+	local gen = cardGen
 	task.spawn(function()
 		local _, data = Network.invoke("ProfileRequest", userId)
-		if not (cardOpen and data) then
+		if not (cardOpen and data) or gen ~= cardGen then
 			return
 		end
 		fillCard(data)

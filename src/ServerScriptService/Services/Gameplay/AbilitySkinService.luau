@@ -86,6 +86,7 @@ function AbilitySkinService.RevokeAbilitySkin(player: Player, skinId: string): b
 		return false
 	end
 	DataService:Set(player, "OwnedAbilitySkins", kept)
+	Analytics.resource(player, AnalyticsConfig.RewardKind.AbilitySkin, skinId, -1, AnalyticsConfig.RewardSource.Admin)
 	DataService:Update(player, "EquippedAbilitySkins", function(map)
 		if type(map) ~= "table" then
 			return map

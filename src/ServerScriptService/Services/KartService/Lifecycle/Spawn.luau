@@ -34,6 +34,7 @@ local KartRegistry = require(script.Parent.Parent:WaitForChild("Registry"))
 local Import = require(script:FindFirstAncestor("Services").Import)
 local PlayerReset = Import("PlayerReset")
 local PlayerRider = require(script.Parent:WaitForChild("PlayerRider"))
+local KartPlacement = require(game:GetService("ReplicatedStorage").Scripts.Kart.Util.KartPlacement)
 
 -- The kart every fallback lands on. MUST be a real model in KartTemplates.Base, not a stat preset:
 -- this was "Default", which has a KartConfigs row but no template, so every fallback path ended in
@@ -491,7 +492,13 @@ function Lifecycle.new(ctx: Context)
 		end)
 	end
 
-	local function destroyKart(player: Player)
+	-- `keepStowed` is the REBUILD caller saying the body is about to be taken away again anyway. Without
+	-- it, tearing a drawn rider's kart down to build the next one hands the character back through
+	-- LoadCharacter — which yields here, fires CharacterAdded, and onCharacterAdded then destroys the
+	-- kart we are in the middle of spawning and spawns its own on a lobby pad. That is what a garage
+	-- equip in training looked like: the new kart built at the training slot, then torn down and replaced
+	-- by one at the lobby, and the character stowed out from under the 5s HumanoidRootPart wait.
+	local function destroyKart(player: Player, keepStowed: boolean?)
 		local inst = ctx.karts[player]
 		if not inst then
 			-- No kart to destroy, but the reset still has work: Giant/Mini scale and cloak fade live on
@@ -508,7 +515,9 @@ function Lifecycle.new(ctx: Context)
 			-- ALSO here, not just below: this branch is the teardown RACE (fall watchdog, death, admin
 			-- delete got there first). A stowed player who only ever reaches this return would be left
 			-- with no character at all, for the rest of the session.
-			PlayerRider.restore(player)
+			if not keepStowed then
+				PlayerRider.restore(player)
+			end
 			return
 		end
 		-- Clear ability state while the kart still exists: nothing else runs the Effects onClear
@@ -526,7 +535,9 @@ function Lifecycle.new(ctx: Context)
 			ctx.DriverMount.unmount(character)
 		end
 		-- Hands back a character we stowed for a drawn rider. No-op for everyone else.
-		PlayerRider.restore(player)
+		if not keepStowed then
+			PlayerRider.restore(player)
+		end
 		if inst.octreeNode then
 			inst.octreeNode:Destroy()
 			inst.octreeNode = nil
@@ -592,7 +603,12 @@ function Lifecycle.new(ctx: Context)
 			return
 		end
 		local character = player.Character
-		if not character then
+		-- A DRAWN rider needs no body at all (PlayerRider): Match stows it at Selection, so by the time
+		-- the grid spawns there is deliberately no character to find, and the kart is placed on its grid
+		-- CFrame rather than anywhere the player was standing. The guards below are for everyone else,
+		-- whose driver is the real character welded into the seat.
+		local drawn = PlayerRider.canDraw(player)
+		if not character and not drawn then
 			-- A player who already quit still gets spawn attempts (the match roster isn't re-filtered
 			-- per call): nothing to build and nothing worth saying. Connected with no character is the
 			-- odd case — a reset racing the spawn, or a join that never loaded — and for a grid spawn
@@ -602,8 +618,7 @@ function Lifecycle.new(ctx: Context)
 			end
 			return
 		end
-		local hrp = character:FindFirstChild("HumanoidRootPart") :: BasePart?
-		if not hrp then
+		if character and not character:FindFirstChild("HumanoidRootPart") then
 			warn(string.format("[Lifecycle] %s has no HumanoidRootPart at spawn", player.Name))
 			return
 		end
@@ -652,8 +667,17 @@ function Lifecycle.new(ctx: Context)
 			-- getting here is a caller that forgot one, and a mid-match respawn landing here is ~100k
 			-- studs from the arena, which reads to the player as falling into the void. Loud, because
 			-- nothing downstream can tell this from a real spawn.
-			warn(string.format("[Lifecycle] %s spawning at WORLD ORIGIN (no floor override) — if this is mid-match, that is the void", player.Name))
-			spawnCFrame = CFrame.new(0, 5, 0)
+			-- ...unless their match has a grid, which is the honest answer to "where do they belong" and
+			-- is now reachable in ordinary play: a drawn rider has no character to spawn beside and a
+			-- parked kart no position to reuse, so a caller that would have passed one passes nothing.
+			local gridPos = KartPlacement.matchStart(player)
+			if gridPos then
+				warn(string.format("[Lifecycle] %s spawning at their MATCH GRID (no floor override)", player.Name))
+				spawnCFrame = CFrame.new(gridPos)
+			else
+				warn(string.format("[Lifecycle] %s spawning at WORLD ORIGIN (no floor override) — if this is mid-match, that is the void", player.Name))
+				spawnCFrame = CFrame.new(0, 5, 0)
+			end
 		end
 
 		-- A player can only ever own one kart: overwriting ctx.karts[player] below without this ORPHANS
@@ -661,7 +685,7 @@ function Lifecycle.new(ctx: Context)
 		-- reads in-game as an invisible wall where the player respawned. Past every bail-out, so a
 		-- failed spawn doesn't destroy the kart they still have.
 		if ctx.karts[player] then
-			destroyKart(player)
+			destroyKart(player, drawn)
 		end
 
 		-- A fresh kart starts clean; the rider's carried-over scale/cloak is what this actually clears.
@@ -669,6 +693,9 @@ function Lifecycle.new(ctx: Context)
 
 		local inst = buildKartInstance(kartId, spawnCFrame, modelName)
 		if not inst then
+			-- Nothing to draw a rider into: whatever body we held back above has to come home, or the
+			-- player is left with no kart AND no character.
+			PlayerRider.restore(player)
 			return
 		end
 
@@ -744,6 +771,22 @@ function Lifecycle.new(ctx: Context)
 		-- replicated value. Set before parenting so it arrives atomically with the kart.
 		inst.poseOrigin = inst.state.position
 		inst.kartModel:SetAttribute("PoseOrigin", inst.state.position)
+		-- The spawn pose on the SAME channel a warp uses, because a DRAWN rider's kart is parked
+		-- immediately below and its Body then replicates from the parking lot: the owner's client seeds
+		-- its integrator off these, not off the Body it can see. Identical to the Body for every kart
+		-- that is not parked.
+		inst.kartModel:SetAttribute("SnapPosition", inst.state.position)
+		inst.kartModel:SetAttribute("SnapYaw", inst.state.yaw)
+
+		-- THE RIDER STAMP GOES ON BEFORE THE PARENT, same rule as ModelStreamingMode and for the same
+		-- reason: parenting is what makes the rest of the server look at this kart, and the stamp is what
+		-- tells it the Body is no longer where the kart is (KartPlacement.isParked -- park() sends it
+		-- 150k studs out two lines below). Stamped after the parent, MatchStreaming picked the Body as the
+		-- owner's streaming focus in that window and nothing ever re-asked, so the track streamed out from
+		-- under a racer who then fell through the floor for the rest of the race.
+		local drawnRider = inst.seatPart ~= nil
+			and PlayerRider.seat(inst.kartModel, inst.kartId, inst.player)
+
 		inst.kartModel.Parent = MatchScene.kartsFolder(resolvedMatchId) or ctx.kartsFolder
 
 		ctx.karts[player] = inst
@@ -751,13 +794,12 @@ function Lifecycle.new(ctx: Context)
 		rebuildServerCastFilters(inst)
 		refreshAllServerCastFilters()
 
-		-- The rider is either DRAWN by every client (PlayerRider stamps the kart and no body is
-		-- welded in) or welded here as before. Never both: a stamped kart already has a rider on
-		-- screen, and a welded character would sit inside it.
+		-- The rider is either DRAWN by every client (stamped above, no body welded in) or welded here as
+		-- before. Never both: a stamped kart already has a rider on screen, and a welded character would
+		-- sit inside it. The stow and the park stay AFTER the parent -- the character has to be off the
+		-- kart before it is parked, or the weld drags a replicated body out to the park spot with it.
 		if inst.seatPart then
-			if PlayerRider.seat(inst.kartModel, inst.kartId, inst.player) then
-				-- Order matters: the character has to be off the kart before it is parked, or the
-				-- weld drags a replicated body out to the park spot with it.
+			if drawnRider then
 				PlayerRider.stow(inst.player)
 				PlayerRider.park(inst.kartModel)
 			elseif inst.player.Character then
@@ -885,8 +927,18 @@ function Lifecycle.new(ctx: Context)
 		-- beside it.
 		ctx.CollisionGroups.bindCharacterCollision(player, character)
 		destroyKart(player)
-		if not character:WaitForChild("HumanoidRootPart", 5) then
-			warn(string.format("[Lifecycle] HumanoidRootPart timed out for %s", player.Name))
+		-- Abortable, because a stow destroys the character outright (PlayerRider): a plain WaitForChild
+		-- left this holding a body that was already gone for the full 5s, then called it a timeout.
+		local hrp = character:FindFirstChild("HumanoidRootPart")
+		local deadline = os.clock() + 5
+		while not hrp and character.Parent and player.Character == character and os.clock() < deadline do
+			task.wait(0.05)
+			hrp = character:FindFirstChild("HumanoidRootPart")
+		end
+		if not hrp then
+			if character.Parent and player.Character == character then
+				warn(string.format("[Lifecycle] HumanoidRootPart timed out for %s", player.Name))
+			end
 			return
 		end
 

@@ -184,6 +184,18 @@ function CameraKit.lookAt(from: Vector3, target: Vector3): CFrame
 	return CFrame.lookAt(from, target)
 end
 
+-- Armed by release() when there is no character to hand the camera back to; dropped the moment it
+-- fires or another release() supersedes it. One at a time, or a match that releases twice leaves a
+-- second listener to re-point a camera somebody has since claimed.
+local releaseWaiter: RBXScriptConnection? = nil
+
+local function dropReleaseWaiter()
+	if releaseWaiter then
+		releaseWaiter:Disconnect()
+		releaseWaiter = nil
+	end
+end
+
 local function localHumanoid(): Humanoid?
 	local char = Players.LocalPlayer and Players.LocalPlayer.Character
 	return char and char:FindFirstChildOfClass("Humanoid")
@@ -199,30 +211,38 @@ function CameraKit.release()
 		return
 	end
 	cancelActive()
+	dropReleaseWaiter()
 	c.CameraType = Enum.CameraType.Custom
 	local hum = localHumanoid()
 	if hum then
 		c.CameraSubject = hum
 		return
 	end
-	-- No character yet (still streaming in / mid-respawn): retake it when one arrives.
-	task.spawn(function()
-		for _ = 1, 40 do
-			task.wait(0.1)
-			if #owners > 0 then
-				return -- somebody claimed the camera while we waited
-			end
-			local h = localHumanoid()
-			if h then
-				local cc = cam()
-				if cc then
-					cc.CameraType = Enum.CameraType.Custom
-					cc.CameraSubject = h
-				end
-				return
-			end
+	-- No character to point at. Not always a respawn in flight: a racer whose rider is drawn locally
+	-- (PlayerRider) has no character for the whole match, and the wait then outlasts any poll worth
+	-- running -- the old 4s ceiling gave up and left the camera pointed at nothing until something else
+	-- happened to claim it. Wait on the event instead, and let the next claim cancel us.
+	local function retake(character: Model)
+		dropReleaseWaiter() -- one shot: a later release() arms its own
+		if #owners > 0 then
+			return -- somebody claimed the camera while we waited; it is theirs to point now
 		end
-	end)
+		local h = character:FindFirstChildOfClass("Humanoid") or character:WaitForChild("Humanoid", 5)
+		local cc = cam()
+		if h and h:IsA("Humanoid") and cc and #owners == 0 then
+			cc.CameraType = Enum.CameraType.Custom
+			cc.CameraSubject = h
+		end
+	end
+	local lp = Players.LocalPlayer
+	if lp then
+		releaseWaiter = lp.CharacterAdded:Connect(retake)
+		-- The character can land between the check above and the connect.
+		local existing = lp.Character
+		if existing then
+			task.spawn(retake, existing)
+		end
+	end
 end
 
 local function indexOf(name: string): number?

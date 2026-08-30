@@ -74,7 +74,21 @@ local SIZE_32 = 2 ^ 32 - 1
 
 local MAX_FIELDS = 2 ^ 8 - 1
 
-local BB = buffer.create(BIG_BUFFER_SIZE) -- Big reusable buffer
+-- ALLOCATED ON FIRST USE, not on require. A megabyte reserved at module load, on every client and
+-- every server, for a serializer this game never calls -- nothing outside Scripts/Utilities requires
+-- Sera or FunctionUtils.Buffer. Measured as the largest single object in the client's Lua heap
+-- (1,000,008 B of 12.1 MB), once the base64 tables beside it were made lazy the same way.
+local BB: buffer? = nil
+
+local function bigBuffer(): buffer
+	local b = BB
+	if b then
+		return b
+	end
+	local made = buffer.create(BIG_BUFFER_SIZE)
+	BB = made
+	return made
+end
 
 ----- Public -----
 
@@ -95,7 +109,6 @@ export type Schema = {
 }
 
 local Sera = {
-	BB = BB,
 }
 
 Sera.Boolean = table.freeze({
@@ -631,6 +644,7 @@ function Sera.Deserialize(schema: Schema, b: buffer, offset: number?): ({[string
 end
 
 local function SerializeUnsafe(schema: Schema, t: {[string]: any}): number
+	local BB = bigBuffer()
 
 	local offset = 0
 
@@ -644,6 +658,7 @@ end
 
 -- Returns new buffer of serialized schema or error message if fail.
 function Sera.Serialize(schema: Schema, t: any): (buffer?, string?)
+	local BB = bigBuffer()
 
 	local success, offset = pcall(SerializeUnsafe, schema, t)
 
@@ -743,6 +758,7 @@ function Sera.DeltaDeserialize(schema: Schema, b: buffer, offset: number?): ({[s
 end
 
 local function DeltaSerializeUnsafe(schema: Schema, t: {[string]: any}): number
+	local BB = bigBuffer()
 
 	local field_count = 0
 	local offset = 1
@@ -764,6 +780,7 @@ end
 
 -- Returns new buffer of serialized deltas or error message if fail.
 function Sera.DeltaSerialize(schema: Schema, t: any): (buffer?, string?)
+	local BB = bigBuffer()
 
 	local success, offset = pcall(DeltaSerializeUnsafe, schema, t)
 

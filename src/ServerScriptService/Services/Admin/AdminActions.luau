@@ -623,6 +623,7 @@ function AdminActions.ffaOp(mapName: string?, fill: number?): (string, boolean?)
 		bots = bots,
 		mapName = mapName,
 		solo = #players < 2 and bots == 0,
+		keepStreak = true,
 	} :: any)
 	if not id then
 		return "could not start (no map, at capacity, or nobody free)", false
@@ -1333,16 +1334,32 @@ local function voltsOp(player: Player, payload: any): (string, boolean?)
 			math.max(1, (rec.endsAt - os.time()) // 60)), true
 	elseif op == "rush" then
 		local mode = tostring(payload.mode)
+		if tostring(payload.scope) == "global" then
+			if mode == "stop" or mode == "off" then
+				workspace:SetAttribute(VoltDropConfig.Rush.Attr, nil)
+				local live = VoltDrops.eventStatus()
+				local was = if live and live.rush then VoltDrops.stopEvent() else false
+				return if was then "🛑 volt day called off everywhere" else "no global volt day was running", was
+			end
+			local minutes = if type(payload.minutes) == "number" then payload.minutes else nil
+			local place = if type(payload.place) == "string" then payload.place else nil
+			local rec, why = VoltDrops.startRush(place, minutes, nil, nil, nil, player.DisplayName)
+			if not rec then
+				return why or "could not arm volt day", false
+			end
+			return string.format("⚡ volt day on every server for %dm%s",
+				math.max(1, (rec.endsAt - os.time()) // 60),
+				if rec.place then " · " .. rec.place .. " kept stocked" else ""), true
+		end
 		if mode == "auto" then
 			workspace:SetAttribute(VoltDropConfig.Rush.Attr, nil)
 		else
 			workspace:SetAttribute(VoltDropConfig.Rush.Attr, mode == "on")
 		end
 		local override = workspace:GetAttribute(VoltDropConfig.Rush.Attr)
-		return string.format("⚡ Volt rush %s (%s) — %d per race",
+		return string.format("⚡ Volt rush %s here (%s)",
 			if VoltDropConfig.rushActive() then "ON" else "off",
-			if type(override) == "boolean" then "forced" else "by calendar",
-			VoltDropConfig.Rush.Count), true
+			if type(override) == "boolean" then "forced" else "by calendar"), true
 	end
 	return "unknown Volts op", false
 end

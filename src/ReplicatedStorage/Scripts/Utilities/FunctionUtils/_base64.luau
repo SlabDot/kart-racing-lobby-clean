@@ -34,49 +34,64 @@ for C1 = 0, 255 do
 end
 ]]
 
-local C1 = 0
-local C2 = 0
-local C3 = 0
+-- BUILT ON FIRST USE, NOT ON REQUIRE. S1/S2/S3/S5 are 65,536 entries each (S4 4,096) and every key and
+-- value is its own 2-character string, so standing them up costs ~6 MB of Lua heap plus ~262k
+-- string.char/concat iterations -- on every client and every server, at boot, in a module that is
+-- required transitively by ModuleUtils. Measured in a heap snapshot as the single largest object in
+-- the client's Lua heap. Only encode/decode read them; the one caller anywhere in this game is
+-- Base64.random(), which uses the 64-entry alphabet alone and never touches them.
+local built = false
 
-for C1 = 0, 255 do
-	for C2 = 0, 255 do
-		local Sum = C3 * 65536 + C2 * 256 + C1
-
-		local B1 = base[ bit32.extract(Sum, 0,6) ]
-		local B2 = base[ bit32.extract(Sum, 6,6) ]
-
-		S1[string.char(C1, C2)] = B1 .. B2
-		S3[B1 .. B2] = string.char(C1)
+local function build()
+	if built then
+		return
 	end
-end
+	built = true
+	local C1 = 0
+	local C2 = 0
+	local C3 = 0
 
-for C2 = 0, 255 do
-	for C3 = 0, 255 do
-		local Sum = C3 * 65536 + C2 * 256 + C1
-
-		local B3 = base[ bit32.extract(Sum,12,6) ]
-		local B4 = base[ bit32.extract(Sum,18,6) ]
-
-		S2[string.char(C2, C3)] = B3 .. B4
-		S5[B3 .. B4] = string.char(C3)
-	end
-end
-
-for C1 = 0, 192, 64 do
-	for C2 = 0, 255 do
-		for C3 = 0, 3 do
+	for C1 = 0, 255 do
+		for C2 = 0, 255 do
 			local Sum = C3 * 65536 + C2 * 256 + C1
 
+			local B1 = base[ bit32.extract(Sum, 0,6) ]
 			local B2 = base[ bit32.extract(Sum, 6,6) ]
-			local B3 = base[ bit32.extract(Sum,12,6) ]
 
-			S4[B2 .. B3] = string.char(C2)
+			S1[string.char(C1, C2)] = B1 .. B2
+			S3[B1 .. B2] = string.char(C1)
+		end
+	end
+
+	for C2 = 0, 255 do
+		for C3 = 0, 255 do
+			local Sum = C3 * 65536 + C2 * 256 + C1
+
+			local B3 = base[ bit32.extract(Sum,12,6) ]
+			local B4 = base[ bit32.extract(Sum,18,6) ]
+
+			S2[string.char(C2, C3)] = B3 .. B4
+			S5[B3 .. B4] = string.char(C3)
+		end
+	end
+
+	for C1 = 0, 192, 64 do
+		for C2 = 0, 255 do
+			for C3 = 0, 3 do
+				local Sum = C3 * 65536 + C2 * 256 + C1
+
+				local B2 = base[ bit32.extract(Sum, 6,6) ]
+				local B3 = base[ bit32.extract(Sum,12,6) ]
+
+				S4[B2 .. B3] = string.char(C2)
+			end
 		end
 	end
 end
 
 local function encode(data: string): string
 	if data == "" then return data end --Empty string
+	build()
 
 	local padding = -#data % 3
 	data ..= string.rep("\0", padding) --Add padding
@@ -97,6 +112,7 @@ end
 
 local function decode(data: string): string
 	if data == "E" or data == "" then return "" end --Indicator of empty data
+	build()
 
 	local padding = base[data:sub(1,1)] --How many characters are to remove from the end
 	local result = table.create((#data-1)/4*3, "   ")

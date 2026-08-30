@@ -36,6 +36,7 @@ local CameraKit = Import("CameraKit")
 local CameraFov = Import("CameraFov")
 local CameraShake = Import("CameraShake")
 local CameraPunch = Import("CameraPunch")
+local BotRiderController = Import("BotRiderController")
 local Log = Import("Scripts/Log")
 
 local KartCamera = {}
@@ -553,6 +554,14 @@ local function refreshOccludeFilter(dt: number)
 	for _, p in Players:GetPlayers() do
 		local char = p.Character
 		if char then table.insert(ignoreList, char) end
+	end
+	-- Drawn riders are drivers, not scenery -- the same exclusion their real characters get above, which
+	-- is what they replace under PlayerRider. Your OWN rig sits in your seat a stud from the lens, and a
+	-- Humanoid re-enables collision on its limbs after BotRiderController makes them inert, so without
+	-- this the camera is occluded by its own driver and rides inside the kart.
+	local riders = BotRiderController.ridersFolder()
+	if riders then
+		table.insert(ignoreList, riders)
 	end
 	occludeParams.FilterDescendantsInstances = ignoreList
 end
@@ -1160,6 +1169,11 @@ function KartCamera.stop()
 			CameraKit.release()
 		end
 		kartModel = nil
+		-- The filter outlives the mount: it pins the kart model and every player's character, and
+		-- nothing rebuilds it until the next start().
+		table.clear(ignoreList)
+		occludeParams.FilterDescendantsInstances = ignoreList
+		filterAge = math.huge
 		stateRef = nil
 		statsRef = nil
 		focusAttachment = nil

@@ -22,6 +22,7 @@ local Network = require(Shared.Network)
 local MatchModes = require(Config.MatchModes)
 local RankConfig = require(Config.RankConfig)
 local IconConfig = require(Config.IconConfig)
+local Format = require(Shared.Format)
 local Controllers = script:FindFirstAncestor("Controllers")
 local SharedFolder = Controllers:WaitForChild("Shared")
 local UIAnim = require(SharedFolder:WaitForChild("UIAnim"))
@@ -512,6 +513,103 @@ end
 --
 -- The line itself is authored "Unlocked at Level 50"; it is written here instead, off
 -- RankConfig.Unlock.MinLevel, or the art and the gate drift the first time that number moves.
+-- The tile wears the player's OWN rank: the badge for the tier they are in and what they have banked.
+-- Authored as a sample ("Silver II", 130 trophies) with the flat fallback TierIcon rather than a cell
+-- of the badge sheet, so an unpainted tile reads as somebody else's rank drawn with placeholder art.
+-- Both halves go dark with the lock: a rank you cannot have yet is not worth showing.
+-- The pair of rank badges on the ends of the progress bar: where the player is now, and the tier the
+-- bar is filling towards. Both shipped named "Current" (clones of one card) until they were renamed in
+-- Studio on 2026-08-30; the position fallback stays because that is what actually distinguishes them
+-- if the pair is ever cloned again -- left is now, right is next, which is what the bar between them
+-- means. Child order never tracked it.
+local function rankCards(root: Instance): (GuiObject?, GuiObject?)
+	local current = root:FindFirstChild("Current")
+	local ahead = root:FindFirstChild("Next")
+	if current and ahead then
+		return current :: GuiObject, ahead :: GuiObject
+	end
+	local found: { GuiObject } = {}
+	for _, c in root:GetChildren() do
+		if c:IsA("GuiObject") and (c.Name == "Current" or c.Name == "Next") then
+			table.insert(found, c)
+		end
+	end
+	table.sort(found, function(a, b)
+		return a.Position.X.Scale < b.Position.X.Scale
+	end)
+	return found[1], found[2]
+end
+
+local function dressCard(card: GuiObject?, tier: any?)
+	if not card then
+		return
+	end
+	card.Visible = tier ~= nil
+	if not tier then
+		return
+	end
+	local icon = card:FindFirstChild("Icon")
+	if icon and icon:IsA("ImageLabel") then
+		RankConfig.dressBadge(icon, tier)
+	end
+	ShadowText.set(card:FindFirstChild("Title"), tier.label)
+end
+
+-- The tile's own trophy bar, the same readout the ranked panel's bottom strip carries: how far this
+-- player is between the tier they hold and the next one. Seated without motion the first time, so the
+-- menu opens on a filled bar rather than one animating up from empty every time it is reopened.
+local barSeated = false
+local function dressRankBar(btn: GuiButton, shut: boolean, have: number, tier: any, index: number)
+	-- Recursive: the bar has been authored both inside `Overlay` and as a direct child of the tile, and
+	-- a lookup pinned to either one silently stops driving it the next time it moves.
+	local bar = btn:FindFirstChild("ProgressBar", true)
+	if not (bar and bar:IsA("GuiObject")) then
+		return
+	end
+	bar.Visible = not shut
+	local nextTier = RankConfig.Tiers[index + 1]
+	local current, ahead = rankCards(bar)
+	dressCard(current, tier)
+	dressCard(ahead, nextTier)
+	local filler = bar:FindFirstChild("Filler")
+	if filler and filler:IsA("GuiObject") then
+		-- The top tier has nothing above it: the bar reads full rather than as a fraction of a ceiling
+		-- that is not there. Same rule as RankedQueueController's strip.
+		local span = math.max(1, (if nextTier then nextTier.min else have) - tier.min)
+		UIAnim.fillBar(filler, if nextTier then math.clamp((have - tier.min) / span, 0, 1) else 1, not barSeated)
+		barSeated = true
+	end
+end
+
+local function dressRank(btn: GuiButton, shut: boolean)
+	local have = tonumber(DataController:Get({ "Ranked", "Trophies" })) or 0
+	local tier, tierIndex = RankConfig.tierAt(have)
+	dressRankBar(btn, shut, have, tier, tierIndex)
+
+	-- The season badge on the tile. Short form ("S1") because the badge is a chip, not the ranked
+	-- panel's headline -- but the same number, off RankConfig, so the two can never disagree.
+	local season = btn:FindFirstChild("Season", true)
+	if season and season:IsA("GuiObject") then
+		ShadowText.set(season:FindFirstChild("Title"), `S{RankConfig.Season}`)
+	end
+
+	local current = btn:FindFirstChild("Current")
+	if current and current:IsA("GuiObject") then
+		dressCard(current, tier)
+		current.Visible = not shut -- dressCard shows it; the lock still has the last word
+	end
+
+	local req = btn:FindFirstChild("Requirements")
+	if req and req:IsA("GuiObject") then
+		req.Visible = not shut
+		local mark = req:FindFirstChild("Icon")
+		if mark and mark:IsA("ImageLabel") then
+			mark.Image = RankConfig.Art.Trophy
+		end
+		ShadowText.set(req:FindFirstChild("Requirement"), Format.comma(have))
+	end
+end
+
 local function dressRankedTile()
 	local btn = rankedButton
 	if not btn then
@@ -524,6 +622,7 @@ local function dressRankedTile()
 	if overlay and overlay:IsA("GuiObject") then
 		overlay.Visible = not shut
 	end
+	dressRank(btn, shut)
 	if not (locked and locked:IsA("GuiObject")) then
 		return
 	end
@@ -746,6 +845,8 @@ function PlayMenuController:Start()
 			DataController:OnReady(function()
 				dressRankedTile()
 				DataController:OnChange("Level", dressRankedTile)
+				-- The badge and the count on the tile move on every settled ranked race, not on level.
+				DataController:OnChange("Ranked", dressRankedTile)
 			end)
 		else
 			-- Still drawn, still in the row, simply dead: no motion binding, no hover blip, no Activated.

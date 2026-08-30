@@ -48,6 +48,22 @@ local MobileAssist = Import("MobileAssist")
 local SurfaceState = Import("SurfaceState")
 local Log = Import("Scripts/Log")
 
+-- Its OWN switch, not Log's LogVerbose. The per-frame trace below fires for every frame the driver is
+-- lost OR merely stopped -- which is the whole grid before GO, and every pause after -- so riding the
+-- global verbose flag meant turning on ANY trace buried the output in this one. Cached off the changed
+-- signal: this is read per frame, per driver.
+local NAV_LOG_ATTR = "Kart_NavArrowLog"
+local navLogOn = workspace:GetAttribute(NAV_LOG_ATTR) == true
+workspace:GetAttributeChangedSignal(NAV_LOG_ATTR):Connect(function()
+	navLogOn = workspace:GetAttribute(NAV_LOG_ATTR) == true
+end)
+
+local function navLog(fmt: string, ...: any)
+	if navLogOn then
+		print(string.format(fmt, ...))
+	end
+end
+
 local NavArrowController = {}
 
 local SAMPLE_INTERVAL = 0.15
@@ -93,7 +109,7 @@ local WRONG_STILL_CLEAR = 3
 -- Distance from the racing line that means off-piste rather than a wide line. Tracks here are wide
 -- and nodes sit ~20-50 studs apart, so mid-road is already tens of studs off the chain.
 local OFF_LINE_STUDS = 100
-local OFF_LINE_TIME = 1.5
+local OFF_LINE_TIME = 2.5
 -- ...and the OTHER way to be off the road, which is the one the driver can actually feel: a surface
 -- that is taking speed away (grass, sand, a slow material) whatever the racing line says. Distance
 -- from the chain misses it entirely — a wide track's verge is well inside OFF_LINE_STUDS — so a kart
@@ -101,16 +117,16 @@ local OFF_LINE_TIME = 1.5
 --
 -- Faster than the distance test because it needs no benefit of the doubt: being on grass is a fact the
 -- sim already resolved, not an inference from position, and the player wants to know now.
-local OFF_SURFACE_TIME = 0.6
+local OFF_SURFACE_TIME = 1.6
 -- Clears faster than it builds instead of snapping to zero. Straddling a verge flips the sim's answer
 -- several times a second, and an instant clear turns that into a strobing panel.
 local OFF_SURFACE_CLEAR_RATE = 2
 -- Moving, but not moving ALONG the track: driving into a wall, or circling. Measured as forward
 -- progress in studs/s along the chain, which is why it needs no separate "am I facing a wall" test.
 local STALL_STUDS_PER_SEC = 4
-local STALL_TIME = 3
+local STALL_TIME = 5
 local AFK_SPEED = 8
-local AFK_TIME = 2.5
+local AFK_TIME = 4
 
 -- THE POINTER. One arrow pinned in front of the driver's own view, lying ON THE ROAD and rotated to
 -- the road direction. This is the cue that actually gets seen: the lane below runs DOWN-TRACK from
@@ -173,7 +189,7 @@ local REBUILD_MOVE = ARROW_SPACING
 -- Held from the LAST tick the driver was lost, so an on/off/on wobble is one continuous lane.
 -- Only the arrows linger. The banner and the red wash are a DIAGNOSIS ("you are going the wrong
 -- way"), which stops being true the moment it stops being true — see tick.
-local ARROW_HOLD = 6
+local ARROW_HOLD = 2
 
 local PULSE_TIME = 0.55
 local BRIGHT_FACTOR = 0.2 -- of the template's authored transparency, i.e. the opaque end of the pulse
@@ -643,7 +659,7 @@ local function sample(dt: number)
 	-- 138 and NitroBoost adds 52, so ~190 studs/s is NORMAL — the old 150 ceiling meant the warning
 	-- switched off exactly when the player was quickest); a distance bound alone catches a long frame.
 	if speed > TELEPORT_SPEED and move.Magnitude > TELEPORT_STUDS then
-		Log.printf("[NavArrow] reposition ignored: %.0f studs in %.3fs (%.0f studs/s)", move.Magnitude, dt, speed)
+		navLog("[NavArrow] reposition ignored: %.0f studs in %.3fs (%.0f studs/s)", move.Magnitude, dt, speed)
 		wrongFor, wrongStuds, offLineFor, offSurfaceFor, stallFor, stillFor = 0, 0, 0, 0, 0, 0
 		-- Judge nothing off an invalid sample, but do NOT retire a latch on it either: a rescue is not
 		-- the player driving back onto the racing line.
@@ -760,7 +776,7 @@ local function tick(dt: number)
 		arrowsUntil = os.clock() + ARROW_HOLD
 	end
 	if found ~= reason then
-		Log.printf("[NavArrow] %s -> %s | speed=%.0f dot=%+.2f along=%+.0f latched=%s recovered=%.2f",
+		navLog("[NavArrow] %s -> %s | speed=%.0f dot=%+.2f along=%+.0f latched=%s recovered=%.2f",
 			tostring(reason), tostring(found), probe.speed, probe.dot, probe.along,
 			tostring(wrongLatched), recoveredFor)
 		reason = found
@@ -776,7 +792,7 @@ local function tick(dt: number)
 	end
 	local limit = wrongLimit()
 	if reason or wrongLatched or wrongFor > 0 then
-		Log.printf("[NavArrow]   %-8s spd=%6.1f dot=%+.2f along=%+7.1f wrong=%.2f/%.2fs %5.0f/%.0fst head=%s off=%5.0f surf=%.2f/%.2fs node=%d/%d lane=%d/%d ptr=%s latch=%s rec=%.2f still=%.2f",
+		navLog("[NavArrow]   %-8s spd=%6.1f dot=%+.2f along=%+7.1f wrong=%.2f/%.2fs %5.0f/%.0fst head=%s off=%5.0f surf=%.2f/%.2fs node=%d/%d lane=%d/%d ptr=%s latch=%s rec=%.2f still=%.2f",
 			tostring(reason), probe.speed, probe.dot, probe.along, wrongFor, limit.time, wrongStuds, limit.studs,
 			tostring(probe.heading), probe.offBy, probe.surf, offSurfaceFor, probe.idx, probe.nodes, laneShown, ARROW_COUNT - 1,
 			tostring(pointer ~= nil and pointer.Parent ~= nil), tostring(wrongLatched), recoveredFor, stillFor)

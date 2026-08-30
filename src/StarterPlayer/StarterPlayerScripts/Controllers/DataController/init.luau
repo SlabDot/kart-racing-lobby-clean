@@ -84,11 +84,29 @@ function DataController:GetAll(): any
 	return replica.Data
 end
 
+-- Fires for a write AT `path` and for any write BENEATH it. Replica keys its own set listeners on the
+-- exact joined path, so a subscription to a branch ("Ranked") heard nothing from the leaf writes that
+-- move it ("Ranked.Trophies") -- a panel bound to the branch simply never repainted. `new`/`old` are
+-- only meaningful for the exact path; a deeper write hands the listener nothing and expects it to
+-- re-read what it needs.
 function DataController:OnChange(path: {any} | string, listener: (new: any, old: any) -> ())
 	if not replica then
 		error("[DataController] OnChange called before data is ready. Use OnReady(fn) first.", 2)
 	end
-	return replica:OnSet(pathArray(path), listener)
+	local keys = pathArray(path)
+	local exact = replica:OnSet(keys, listener)
+	local prefix = table.concat(keys, ".") .. "."
+	local deeper = replica:OnChange(function(_action, changed: {any})
+		if #changed > #keys and (table.concat(changed, ".") .. "."):sub(1, #prefix) == prefix then
+			listener(nil, nil)
+		end
+	end)
+	return {
+		Disconnect = function()
+			exact:Disconnect()
+			deeper:Disconnect()
+		end,
+	}
 end
 
 function DataController:GetReplica(): any

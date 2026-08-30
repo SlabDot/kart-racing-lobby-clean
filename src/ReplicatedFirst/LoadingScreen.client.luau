@@ -317,9 +317,7 @@ local function warmMap(gridPos: Vector3)
 	params.MaxParts = MAP_MAX_PARTS
 	local parts = workspace:GetPartBoundsInRadius(gridPos, MAP_RADIUS, params)
 	local items = contentOf(parts)
-	-- One call with the whole list rather than a loop of small ones: several concurrent request
-	-- streams is what starves the geometry still arriving underneath. The outer boot loop owns the
-	-- deadline (MAP_HOLD) and opens without us if this runs long, so there is nothing to break out of.
+	
 	if not skipped and #items > 0 then
 		pcall(ContentProvider.PreloadAsync, ContentProvider, items)
 	end

@@ -1,10 +1,10 @@
 --!strict
 --@title: StreakRecoverService
 --[[@description:
-	Buys back the win streak the last loss wiped. Match.payout parks the wiped value in `LostStreak`;
-	this charges the Volts rung for it (PriceConfig.StreakRecover, priced off the server's own
-	`StreakRecoveries` count) and puts it back on `WinStreak`. The offer dies with the next race
-	either way, so there is nothing to expire here.
+	Buys back the biggest win streak a loss has wiped. Match.payout parks it in `LostStreak`, where it
+	survives later races; this charges the Volts rung for it (PriceConfig.StreakRecover, priced off
+	`StreakRecoverRung` -- recoveries since the last win, so the ladder starts over once they win one)
+	and puts it back on `WinStreak`. The offer expires only by being bought or rebuilt.
 ]]
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -42,7 +42,7 @@ local function recover(player: Player)
 	if lost <= 0 or lost <= current then
 		return refuse(player, "nothing-to-recover", `lost={lost} current={current}`)
 	end
-	local done = tonumber(DataService:Get(player, "StreakRecoveries")) or 0
+	local done = tonumber(DataService:Get(player, "StreakRecoverRung")) or 0
 	local cost = PriceConfig.streakRecoverCost(done)
 	local volts = tonumber(DataService:Get(player, "Coins")) or 0
 	if volts < cost then
@@ -50,6 +50,7 @@ local function recover(player: Player)
 	end
 	DataService:Increment(player, "Coins", -cost)
 	DataService:Increment(player, "StreakRecoveries", 1)
+	DataService:Increment(player, "StreakRecoverRung", 1)
 	DataService:Set(player, "WinStreak", lost)
 	DataService:Set(player, "LostStreak", 0)
 	Import("Analytics").spentVolts(player, cost, AnalyticsConfig.Transaction.ShopPurchase, "streak_recover")

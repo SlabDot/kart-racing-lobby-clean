@@ -326,6 +326,7 @@ local function unlightAll()
 		end
 	end
 	table.clear(active)
+	table.clear(stepSet)
 	for _, entry in proxies do
 		entry.info.SurfaceGui.Enabled = false
 	end
@@ -333,6 +334,9 @@ end
 
 local function step(dt: number)
 	if not fade or not next(shielded) then
+		-- Leaving a match empties `shielded`, and every entry still in the view points at a gui on the
+		-- map that is being torn down. Nothing rebuilds the view once we start returning here.
+		table.clear(stepSet)
 		return
 	end
 	if PerfMode.on() then
@@ -349,6 +353,7 @@ local function step(dt: number)
 	end
 	local elapsed = stepAccum
 	stepAccum = 0
+	table.clear(stepSet)
 	local pos = targetPosition()
 	if not pos then
 		return
@@ -362,7 +367,6 @@ local function step(dt: number)
 	-- that one face (vs all four) is the big saving with a few huge walls, and it also stops thin walls
 	-- lighting their back face. fade.TargetParts is restored right after so reconcile sees the full set;
 	-- step() never yields, so the swap is atomic.
-	table.clear(stepSet)
 	for part, geoms in faceInfos do
 		if not part.Parent then
 			continue

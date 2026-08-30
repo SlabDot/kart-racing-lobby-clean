@@ -14,6 +14,7 @@ local VoltFly = Import("VoltFly")
 local Money = Import("Money")
 local CountUp = Import("CountUp")
 local Notice = Import("Notice")
+local Network = Import("Scripts/Network")
 
 local CurrencyHudController = {}
 
@@ -40,6 +41,10 @@ local GARAGE_RIGHT = 0.90
 -- MEASURED off the last visible row and written back as pure scale — still no pixel Offset on the pill
 -- (docs/responsive-ui.md), just a scale derived from where the board actually ended up.
 local RACE_GAP = 0.018 -- of the screen height, between the board's last row and the pill
+-- Where it goes when the board cannot be measured: training has no standings at all, and on the first
+-- payout of a race it may not have laid out yet. NEVER the authored home -- that is top-CENTRE, the
+-- strip the lap/timer block owns, so the wallet used to appear on top of the race readouts.
+local RACE_FALLBACK = UDim2.fromScale(0.985, 0.2)
 
 -- TRANSIENT MODE. In the lobby and the garage the pill is a wallet: always up, and its + is a button.
 -- In a race or in training it is a NOTIFICATION — down until Volts land, up for the flight and the roll,
@@ -60,6 +65,10 @@ local amount: TextLabel?
 local docked: string? = nil
 local homePosition: UDim2? = nil
 local homeAnchor: Vector2? = nil
+
+-- /volthud holds the payout window open. A real one is TRANSIENT_HOLD long and only happens when
+-- Volts actually land, which is not something you can arrange while watching where the pill lands.
+local pinned = false
 
 local shown = 0
 local rolling: thread?
@@ -127,11 +136,10 @@ local function dock(where: string)
 		pill.Position = UDim2.fromScale(GARAGE_RIGHT, homePosition.Y.Scale)
 	elseif where == "race" then
 		-- The board may not have laid out yet (this fires on the context flip, the HUD sections cascade
-		-- in after it). Left at the authored home until the first reveal re-measures — and in training,
-		-- where there is no board at all, that home IS the answer.
+		-- in after it); the first reveal re-measures.
 		if not applyRaceDock() then
-			pill.AnchorPoint = homeAnchor
-			pill.Position = homePosition
+			pill.AnchorPoint = Vector2.new(1, 0)
+			pill.Position = RACE_FALLBACK
 		end
 	else
 		pill.AnchorPoint = homeAnchor
@@ -232,7 +240,18 @@ end
 -- wallet -- the exact failure the reveal path was already written to prevent.
 local announceHold = false
 
+-- A MenuManager `modal` panel has taken the screen. The pill's own "lobby" policy already blanks it
+-- there, but that pass only re-runs on a context flip, so anything written afterwards -- an announcement
+-- ending, a payout landing -- stands unopposed until the panel closes. SharedUI sits above every lobby
+-- panel in DisplayOrder, so what stands is the wallet over the panel.
+local function panelOwnsScreen(): boolean
+	return UI.contextActive("modal")
+end
+
 local function wanted(): boolean
+	if panelOwnsScreen() then
+		return false
+	end
 	if announceHold and not revealed then
 		return false
 	end
@@ -283,28 +302,40 @@ local armedUntil = 0
 local armGen = 0
 local ARM_LIFE = 12 -- covers a ten-open's stagger; a request that dies must not freeze the wallet
 
--- Volts just landed: in a race the wallet comes up for them and goes away again. Restarted by every
--- gain, so a burst of pickups holds it open rather than flickering it once per bolt.
--- The pill is genuinely on screen: its frame visible AND every screen above it enabled.
-local function pillObscured(): boolean
-	local frame = hud
-	if not (frame and frame.Visible) then
-		return true
+-- The BOUND pill as the player sees it: its own Visible, every ancestor's, up to an enabled screen.
+-- Asked of the pill rather than of `hud`, because the garage draws the balance on a pill of its own --
+-- so a gain there read the hidden lobby container, called itself obscured, and raised the lobby wallet
+-- over the showroom while the pill the number was rolling on was already on screen.
+local function pillOnScreen(): boolean
+	local node: Instance? = pill
+	while node do
+		if node:IsA("ScreenGui") then
+			return node.Enabled
+		end
+		if node:IsA("GuiObject") and not node.Visible then
+			return false
+		end
+		node = node.Parent
 	end
-	local screen = screenOf()
-	return screen ~= nil and not screen.Enabled
+	return false
 end
 
-local function reveal()
-	print(`[VoltHud] reveal | transient={transient} revealed={revealed} docked={tostring(docked)} hudVisible={hud and hud.Visible} obscured={pillObscured()}`)
-	if not transient then
-		-- Wallet mode with the wallet actually up: the roll on it IS the cue. But a payout can land
-		-- in a context whose policy has the wallet down (the tutorial race, a spectate flip) -- then
-		-- it gets the same transient window a race payout does, or the player sees bolts fly at
-		-- nothing.
-		if not pillObscured() then
-			return
-		end
+-- Volts just landed: in a race the wallet comes up for them and goes away again. Restarted by every
+-- gain, so a burst of pickups holds it open rather than flickering it once per bolt.
+-- Returns whether the wallet is (or is about to be) on screen, so the caller knows if there is
+-- anything for the bolts to fly to.
+local function reveal(): boolean
+	local up = pillOnScreen()
+	if up and not transient then
+		return true -- wallet mode with the wallet up: the roll on it IS the cue
+	end
+	if not up and (UI.exclusiveActive() or panelOwnsScreen()) then
+		-- A screen the registry has cleared down to a whitelist owns the display, and it re-hides
+		-- anything that lights up under it. Raising the wallet into that is a fight it loses on the
+		-- next frame: the win screen's payout used to pop the pill, lose it, and pay out as a +N chip
+		-- in the corner. The balance still rolls -- see applyGain -- it just does it quietly.
+		-- A modal panel makes the same claim and does NOT re-hide, so the wallet stayed up over it.
+		return false
 	end
 	-- Before it is shown, never after: the pill pops in at the position it is given, and re-seating it a
 	-- frame later would slide it across the screen in front of the player.
@@ -323,7 +354,7 @@ local function reveal()
 	revealToken += 1
 	local token = revealToken
 	task.delay(TRANSIENT_HOLD, function()
-		if token ~= revealToken then
+		if token ~= revealToken or pinned then
 			return
 		end
 		revealed = false
@@ -335,6 +366,7 @@ local function reveal()
 			raise(false)
 		end
 	end)
+	return true
 end
 
 -- "You can't afford that": the balance is what's wrong, so the balance is what reacts. Public because
@@ -428,7 +460,6 @@ end
 -- banked it up front precisely so the wallet would not answer before the reveal did.
 local function applyGain(payoff: boolean?)
 	local gained = coins() - shown - held
-	print(`[VoltHud] gain | coins={coins()} shown={shown} held={held} gained={gained} armed={os.clock() < armedUntil} transient={transient}`)
 	-- Armed: something the player set in motion is about to explain these Volts, so bank them and let
 	-- it pay them out. Without this the gain is spent HERE, on the frame the balance replicated, which
 	-- for a crate is before the wheel has even been thrown.
@@ -438,9 +469,9 @@ local function applyGain(payoff: boolean?)
 	end
 	if gained > 0 then
 		-- Before the burst, so the wallet is on screen (and measurable) by the time the bolts are
-		-- looking for somewhere to land.
-		reveal()
-		if VoltFly.burst(gained, function()
+		-- looking for somewhere to land. A wallet that cannot be shown gets no flight at all: bolts
+		-- aimed at a hidden pill degrade into the +N chip, over the very screen that blanked it.
+		if reveal() and VoltFly.burst(gained, function()
 			paint(true, false, payoff)
 		end) then
 			return
@@ -578,6 +609,26 @@ function CurrencyHudController:Start()
 			revealToken += 1 -- drop any hide still pending from the context we just left
 			applyVisibility(false)
 		end
+	end)
+
+	-- /volthud [amount|off], from AdminCommands. The real reveal, in whatever context the caller is
+	-- standing in, held open until they say off -- so where the pill docks and what the bolts fly into
+	-- can be looked at rather than caught in a 2.6 second window.
+	Network.onClient("VoltHudPreview", function(payload)
+		local body = if type(payload) == "table" then payload else {}
+		pinned = body.on == true
+		if not pinned then
+			revealed = false
+			revealToken += 1
+			applyVisibility(true)
+			return
+		end
+		local up = reveal()
+		local amount = if type(body.amount) == "number" then math.floor(body.amount) else 0
+		if up and amount > 0 then
+			VoltFly.burst(amount) -- no hint: with none fresh the bolts burst from mid-screen
+		end
+		print(`[VoltHud] pinned | up={up} transient={transient} docked={tostring(docked)} exclusive={UI.exclusiveActive()}`)
 	end)
 
 	if not amount then

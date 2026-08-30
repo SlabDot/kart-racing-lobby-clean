@@ -61,6 +61,17 @@ local DiscoPartyConfig = {
 	-- Half the ring on a phone. The colour sweep is what reads; the count is what costs.
 	PerfLights = 3,
 
+	-- The lobby DANCES: a standing player plays one of these and swaps to another every so often
+	-- (DiscoDanceController). Only ever the LOCAL character -- Roblox replicates a client's own
+	-- Animator, so animating the other characters here would double what their owner already sent.
+	DanceAnims = {
+		507771019, 507771955, 507772104,
+		507776043, 507776720, 507776879,
+		507777268, 507777451, 507777623,
+	},
+	DanceSwitch = { 9, 17 }, -- seconds one clip holds before the next is picked
+	DanceFade = 0.35,
+
 	-- What the lobby badge says when you hover it. Written from here rather than left on the authored
 	-- label: the two facts ARE the event -- the ability grant and the shelf pin, both armed above --
 	-- and a blurb authored in Studio drifts the first time either changes.

@@ -27,6 +27,9 @@ local SEAT_OFFSET = Vector3.new(0, 1.5, 0)
 -- A tagged kart with no seat or template yet is a timing state, not an error: under Legacy model
 -- streaming a foreign kart can sit hollow for minutes. Slow-poll while the kart is one we can see.
 local SETTLE_WAIT = 0.5
+-- Registered server-side (KartService/Physics/Groups): non-collidable with everything, out of every
+-- raycast. Same group KartVisualGraft gives grafted bodywork.
+local KART_VISUAL_GROUP = "KartVisual"
 
 type Session = {
 	rig: Model?,
@@ -67,6 +70,14 @@ end
 -- poll below never terminated: one 2Hz thread per foreign bot, for the life of the session.
 local function perceives(layer: string): boolean
 	return MatchLayer.perceives(layer, MatchLayer.perceivedLayer(localPlayer))
+end
+
+--- Every locally drawn rider, or nil before the first one is built. For anyone who has to treat these
+--- as the DRIVERS they are rather than as scenery -- a camera occlusion filter being the case that
+--- bites: a Humanoid re-enables collision on its own limbs after makeInert, so the rig your own kart
+--- is carrying will happily block your lens.
+function BotRiderController.ridersFolder(): Folder?
+	return if riderFolder and riderFolder.Parent then riderFolder else nil
 end
 
 local function holder(): Folder
@@ -122,6 +133,13 @@ local function makeInert(rig: Model)
 			d.CanQuery = false
 			d.CanTouch = false
 			d.Massless = true
+			-- The flags above are not enough on their own: a Humanoid re-enables collision on its own
+			-- limbs after we set them, which is how the rig ended up occluding its own kart's camera and
+			-- standing in the ground probe's path. KartVisual is non-collidable with everything and out
+			-- of every cast, the same group grafted bodywork and the flag marshal wear.
+			pcall(function()
+				d.CollisionGroup = KART_VISUAL_GROUP
+			end)
 		elseif d:IsA("LuaSourceContainer") then
 			d:Destroy()
 		elseif d:IsA("IKControl") then

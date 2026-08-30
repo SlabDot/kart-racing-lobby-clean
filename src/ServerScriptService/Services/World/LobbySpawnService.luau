@@ -11,7 +11,6 @@
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local ServerScriptService = game:GetService("ServerScriptService")
-local TeleportService = game:GetService("TeleportService")
 
 local Shared = ReplicatedStorage:WaitForChild("Scripts")
 local MatchmakingConfig = require(ReplicatedStorage:WaitForChild("Config"):WaitForChild("MatchmakingConfig"))
@@ -20,6 +19,7 @@ local MatchLayer = require(Shared:WaitForChild("MatchLayer"))
 local PlayerReset = require(script.Parent:WaitForChild("PlayerReset"))
 local Import = require(script:FindFirstAncestor("Services").Import)
 local PlayerConns = require(script:FindFirstAncestor("Services").Core.PlayerConns)
+local TeleportGuard = require(script:FindFirstAncestor("Services").Core.TeleportGuard)
 
 local LobbySpawnService = {}
 
@@ -123,6 +123,11 @@ local function ownsPlacement(player: Player): boolean
 	end
 	return not MatchLayer.isMatch(player:GetAttribute(MatchLayer.KART_ATTR))
 end
+
+-- How long returnToLobby waits for a body that a despawn's PlayerRider.restore has already asked for.
+-- Generous: a LoadCharacter round-trip is the thing being waited on, and the alternative is landing
+-- nobody. Bounded because the transition cover is held for the whole wait.
+local CHARACTER_WAIT = 5
 
 -- How long after the landing the settle watchdog keeps looking, and how often it looks.
 local SETTLE_WINDOW = 6
@@ -377,6 +382,24 @@ function LobbySpawnService.returnToLobby(player: Player)
 
 	local character = player.Character
 	if not character then
+		-- NOT AN EDGE CASE ANY MORE. A drawn rider's body is stowed for as long as they are in a kart
+		-- (PlayerRider), and the despawn that precedes every exit only ASKS for it back -- LoadCharacter
+		-- is asynchronous, so `Character` is reliably nil on the frame we arrive here. Wait for it:
+		-- everything below needs a body to place, including the settleCover that ends the transition.
+		local deadline = os.clock() + CHARACTER_WAIT
+		repeat
+			task.wait(0.1)
+			character = player.Character
+		until character or os.clock() > deadline or not player.Parent
+	end
+
+	if not character then
+		-- NEVER LEAVE THE SCREEN UP. settleCover is fired by the landing below and there is no landing
+		-- without a body, so returning silently here is what pinned the transition cover over the lobby
+		-- after a training round-trip -- kart rebuilt, player home, screen still black.
+		warn(string.format("[LobbySpawnService] %s came home with no character after %ds — releasing the cover unplaced",
+			player.Name, CHARACTER_WAIT))
+		Import("ZoneService").settleCover(player)
 		return
 	end
 
@@ -551,6 +574,10 @@ end
 -- `~= false`, so it is on unless something turns it off.
 local function rejoinHome(player: Player)
 	local placeId = MatchmakingConfig.HomePlaceId()
+	if MatchmakingConfig.IsStudioSession() then
+		warn(`[LobbySpawnService] STRANDED: {player.Name} is unplaceable, but Studio cannot teleport -- they stay put`)
+		return
+	end
 	if workspace:GetAttribute("Kart_StrandRejoin") == false then
 		warn(`[LobbySpawnService] STRANDED: {player.Name} is unplaceable and Kart_StrandRejoin is off; leaving them where they are`)
 		return
@@ -558,9 +585,7 @@ local function rejoinHome(player: Player)
 	warn(`[LobbySpawnService] STRANDED: REJOINING {player.Name} into place {placeId} as a last resort. They lose this server (and anything unsaved with it) but come back to a working session.`)
 	task.spawn(function()
 		Import("Analytics").markTeleport(player) -- a rescue is not a quit
-		local ok, err = pcall(function()
-			TeleportService:TeleportAsync(placeId, { player })
-		end)
+		local ok, err = TeleportGuard.send(placeId, { player }, nil, "LobbySpawnService.rejoinHome (stranded)")
 		if not ok then
 			Import("Analytics").clearTeleport(player)
 			warn(`[LobbySpawnService] STRANDED: rejoin refused for {player.Name}: {err} -- retrying in {REJOIN_RETRY}s while they stay stranded`)

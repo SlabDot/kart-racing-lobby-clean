@@ -410,6 +410,25 @@ end
 
 -- Spectating a match from the lobby wants the OnKart (arena) look even though the local player has no
 -- MatchId. MatchSpectateController toggles this on begin/stop.
+--- Is a preset blend still in flight? The transition cover asks before it wipes: the blend only starts
+--- when the zone changes, so a cover that lifts on "the kart is placed" alone shows the player the OLD
+--- lighting and lets them watch it change. A clock cannot answer this -- the blend starts at whatever
+--- moment the zone write lands, not when the arrival did.
+function LightingController.isSettling(): boolean
+	-- NOT JUST THE TWEEN. The swap only STARTS when the zone write lands, which can be after the move
+	-- the cover is hiding -- so asking "is a tween playing" answered false right up until the blend
+	-- began, and the player watched the lighting change after the screen had already wiped.
+	-- `current ~= resolve()` is "the preset for where I am NOW has not even been applied yet", which is
+	-- the half that was missing.
+	if current ~= resolve() then
+		return true
+	end
+	local scalar = scalarTween
+	local bloomT = bloomTween
+	return (scalar ~= nil and scalar.PlaybackState == Enum.PlaybackState.Playing)
+		or (bloomT ~= nil and bloomT.PlaybackState == Enum.PlaybackState.Playing)
+end
+
 function LightingController.setSpectating(active: boolean)
 	if spectateActive == active then
 		return

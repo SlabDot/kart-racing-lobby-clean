@@ -9,6 +9,10 @@
 
 local Loop = {}
 
+-- Per-label bookkeeping for _FrameProbe: how many of each loop are alive, and what their bodies cost.
+local live: { [string]: number } = {}
+local cost: { [string]: { calls: number, seconds: number } } = {}
+
 export type Handle = { stop: () -> () }
 
 -- Runs `fn` every `interval` seconds while `active()` is true; while it is false the thread sleeps at
@@ -26,12 +30,20 @@ function Loop.every(interval: number, fn: () -> (), opts: { active: (() -> boole
 	local source = debug.info(2, "s")
 	local label = `Loop {string.match(source, "[^.]+$") or source}`
 
+	live[label] = (live[label] or 0) + 1
+	local meter = cost[label]
+	if not meter then
+		meter = { calls = 0, seconds = 0 }
+		cost[label] = meter
+	end
+
 	task.spawn(function()
 		while alive do
 			if active ~= nil and not active() then
 				task.wait(idle)
 				continue
 			end
+			local began = os.clock()
 			debug.profilebegin(label)
 			-- xpcall, not pcall: `fn` returns nothing, and `local ok, err = pcall(fn)` is a type error
 			-- because the checker sees one return value where two are asked for.
@@ -39,15 +51,33 @@ function Loop.every(interval: number, fn: () -> (), opts: { active: (() -> boole
 				warn(`[Loop] tick errored, loop continues: {err}`)
 			end)
 			debug.profileend()
+			meter.calls += 1
+			meter.seconds += os.clock() - began
 			task.wait(interval)
 		end
 	end)
 
 	return {
 		stop = function()
+			if alive then
+				live[label] = math.max((live[label] or 1) - 1, 0)
+			end
 			alive = false
 		end,
 	}
+end
+
+-- {label -> alive, calls, ms} since the last call; the cost half is reset so each read is a window.
+function Loop.census(): { [string]: { alive: number, calls: number, ms: number } }
+	local out = {}
+	for label, n in live do
+		local meter = cost[label]
+		out[label] = { alive = n, calls = meter and meter.calls or 0, ms = (meter and meter.seconds or 0) * 1000 }
+		if meter then
+			meter.calls, meter.seconds = 0, 0
+		end
+	end
+	return out
 end
 
 return Loop

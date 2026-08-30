@@ -5,22 +5,28 @@
 	and the drop tools on the card grid -- the panel side of /voltdrop, /voltevent, /volttest and
 	/voltrush.
 
-	The drops are server-wide, so they ignore the target picker. A PLACE card cycles where they land
-	(AdminVoltPlaces, shared with the Global page) and the two cards under it drop there on this
-	server or arm the same place on EVERY live server. The global switch is on the Global page too;
-	it is here as well because this is the tab an admin opens looking for Volts.
+	The drops ignore the target picker. They are aimed by the four LEVERS at the top of the grid --
+	reach, place, amount, minutes -- and fired by the cards under them, which say what they will do
+	with the levers as they stand. Reach is AdminScope, the same THIS SERVER / EVERY SERVER switch the
+	Server tab carries, so the words mean one thing panel-wide: this server scatters once, every server
+	arms the restocked event at that place. Volt day follows the same switch.
+
+	The cards used to be pairs -- "Drop Lobby" beside "Global Lobby", "Drop 40" beside "Drop 100" -- and
+	a count with no place in its name read as an amount of nothing in particular. A lever the fire cards
+	quote is one thing to read instead of two to tell apart.
 ]]
 
 local RunService = game:GetService("RunService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local AdminKit = require(script.Parent.AdminKit)
+local AdminScope = require(script.Parent.AdminScope)
 local AdminVoltPlaces = require(script.Parent.AdminVoltPlaces)
 local VoltDropConfig = require(ReplicatedStorage.Config.VoltDropConfig)
 
 local AdminPageVolts = {}
 
-local DROP_COUNTS = { 40, 100 }
+local DROP_AMOUNTS = { 25, 40, 100, 200 }
 -- Quick places, kept as their own cards because they are the three an admin reaches for; everything
 -- else (every map, the queue pads, the shops, "everything") is on the Place cycler.
 local DROP_PLACES = {
@@ -28,6 +34,16 @@ local DROP_PLACES = {
 	{ key = "training", label = "Training" },
 	{ key = "maps", label = "Maps" },
 }
+
+-- A GLOBAL volt day: the switch is on with an end time beside it. A /voltrush on this server alone
+-- writes the switch and no clock, and must not read as an event this panel can stop.
+local function rushSecondsLeft(): number
+	local ends = workspace:GetAttribute(VoltDropConfig.Event.EndsAttr)
+	if workspace:GetAttribute(VoltDropConfig.Rush.Attr) ~= true or type(ends) ~= "number" then
+		return 0
+	end
+	return math.max(0, ends - os.time())
+end
 
 local function eventSecondsLeft(): number
 	local place = workspace:GetAttribute(VoltDropConfig.Event.Attr)
@@ -93,64 +109,120 @@ function AdminPageVolts.build(section: Frame, amountRow: Frame?, ctx: AdminKit.C
 		end)
 	end
 
-	for _, n in DROP_COUNTS do
-		sendCard("Drop " .. n, { action = "volts", op = "drop", amount = n })
-	end
-	for _, place in DROP_PLACES do
-		sendCard("Drop " .. place.label, { action = "volts", op = "drop", place = place.key })
-	end
-
 	local repaints: { () -> () } = {}
-	table.insert(repaints, card("Place", function()
-		return "Place: " .. AdminVoltPlaces.current().label
-	end, function()
-		local picked = AdminVoltPlaces.step(1)
-		ctx.status(string.format("Drops aim at %s", picked.label), true)
-	end))
-	table.insert(repaints, card("DropPlace", function()
-		return "Drop " .. AdminVoltPlaces.current().label
-	end, function()
-		local place = AdminVoltPlaces.current()
-		ctx.send({ action = "volts", op = "drop", place = place.key })
-	end))
-	table.insert(repaints, card("GlobalMinutes", function()
-		return string.format("Global for %dm", AdminVoltPlaces.minutes())
-	end, function()
-		ctx.status(string.format("A global drop will run %dm", AdminVoltPlaces.stepMinutes()), true)
-	end))
-	-- One switch both ways, and it reads the workspace attributes the service replicates rather than
-	-- what this client last pressed: another admin's event has to show up here as running.
-	table.insert(repaints, card("Global", function()
-		local left = eventSecondsLeft()
-		if left > 0 then
-			return string.format("Stop global (%dm)", math.ceil(left / 60))
-		end
-		return "Global " .. AdminVoltPlaces.current().label
-	end, function()
-		if eventSecondsLeft() > 0 then
-			ctx.send({ action = "volts", op = "event", mode = "stop" }, "stop the Volt drop on every server")
-			return
-		end
-		local place = AdminVoltPlaces.current()
-		local minutes = AdminVoltPlaces.minutes()
-		ctx.send({ action = "volts", op = "event", place = place.key, minutes = minutes },
-			string.format("scatter Volts at %s on EVERY server for %dm", place.label, minutes))
-	end))
-
-	sendCard("Clear Drops", { action = "volts", op = "clear" })
-	sendCard("Volt Test", { action = "volts", op = "test" })
-	sendCard("Rush On", { action = "volts", op = "rush", mode = "on" })
-	sendCard("Rush Off", { action = "volts", op = "rush", mode = "off" })
-	sendCard("Rush Auto", { action = "volts", op = "rush", mode = "auto" })
-
 	local function repaint()
 		for _, paint in repaints do
 			paint()
 		end
 	end
+	-- A card whose face changes: it says what it will do NEXT, and the levers move under it.
+	local function lever(name: string, label: () -> string, onClick: () -> ())
+		table.insert(repaints, card(name, label, onClick))
+	end
+
+	local amountIndex = 1
+	local function amount(): number
+		return DROP_AMOUNTS[amountIndex] or DROP_AMOUNTS[1]
+	end
+
+	lever("Reach", function()
+		return "Reach: " .. AdminScope.label()
+	end, function()
+		AdminScope.toggle()
+		ctx.status(if AdminScope.isGlobal()
+			then string.format("Volt drops arm EVERY server for %dm", AdminVoltPlaces.minutes())
+			else "Volt drops land on this server only", true)
+	end)
+	lever("Place", function()
+		return "Place: " .. AdminVoltPlaces.current().label
+	end, function()
+		ctx.status(string.format("Drops aim at %s", AdminVoltPlaces.step(1).label), true)
+	end)
+	lever("Amount", function()
+		return string.format("Amount: %d", amount())
+	end, function()
+		amountIndex = amountIndex % #DROP_AMOUNTS + 1
+		repaint()
+		ctx.status(string.format("%d bolts per drop", amount()), true)
+	end)
+	lever("Minutes", function()
+		return string.format("Global runs %dm", AdminVoltPlaces.minutes())
+	end, function()
+		ctx.status(string.format("A global drop will run %dm", AdminVoltPlaces.stepMinutes()), true)
+	end)
+
+	-- THIS SERVER scatters once; EVERY SERVER arms the event that keeps the same place stocked.
+	local function fire(placeKey: string, label: string)
+		if not AdminScope.isGlobal() then
+			ctx.send({ action = "volts", op = "drop", place = placeKey, amount = amount() })
+			return
+		end
+		local minutes = AdminVoltPlaces.minutes()
+		ctx.send({ action = "volts", op = "event", place = placeKey, minutes = minutes, amount = amount() },
+			string.format("scatter %d Volts at %s on EVERY server for %dm", amount(), label, minutes))
+	end
+
+	-- The picked place, and the switch that calls a running event off. It reads the workspace
+	-- attributes the service replicates rather than what this client last pressed: another admin's
+	-- event has to show up here as running.
+	lever("Drop", function()
+		local left = eventSecondsLeft()
+		if left > 0 and AdminScope.isGlobal() then
+			return string.format("Stop global (%dm)", math.ceil(left / 60))
+		end
+		return (if AdminScope.isGlobal() then "Global at " else "Drop at ") .. AdminVoltPlaces.current().label
+	end, function()
+		if eventSecondsLeft() > 0 and AdminScope.isGlobal() then
+			ctx.send({ action = "volts", op = "event", mode = "stop" }, "stop the Volt drop on every server")
+			return
+		end
+		local place = AdminVoltPlaces.current()
+		fire(place.key, place.label)
+	end)
+	for _, place in DROP_PLACES do
+		local entry = place
+		lever("Drop" .. entry.key, function()
+			return (if AdminScope.isGlobal() then "Global " else "Drop ") .. entry.label
+		end, function()
+			fire(entry.key, entry.label)
+		end)
+	end
+
+	-- Volt day: globally it is the timed record every server reads, here it is the plain switch.
+	lever("Rush", function()
+		if not AdminScope.isGlobal() then
+			return if workspace:GetAttribute(VoltDropConfig.Rush.Attr) == true then "Volt day: off" else "Volt day: on"
+		end
+		local left = rushSecondsLeft()
+		if left > 0 then
+			return string.format("Stop volt day (%dm)", math.ceil(left / 60))
+		end
+		return "Volt day at " .. AdminVoltPlaces.current().label
+	end, function()
+		if not AdminScope.isGlobal() then
+			local on = workspace:GetAttribute(VoltDropConfig.Rush.Attr) == true
+			ctx.send({ action = "volts", op = "rush", mode = if on then "off" else "on" })
+			return
+		end
+		if rushSecondsLeft() > 0 then
+			ctx.send({ action = "volts", op = "rush", scope = "global", mode = "stop" }, "call volt day off everywhere")
+			return
+		end
+		local place = AdminVoltPlaces.current()
+		local minutes = AdminVoltPlaces.minutes()
+		ctx.send({ action = "volts", op = "rush", scope = "global", place = place.key, minutes = minutes },
+			string.format("volt day on EVERY server for %dm, %s kept stocked", minutes, place.label))
+	end)
+	sendCard("Volt day: calendar", { action = "volts", op = "rush", mode = "auto" })
+
+	sendCard("Clear drops", { action = "volts", op = "clear" })
+	sendCard("Volt test", { action = "volts", op = "test" })
+
 	ctx.bind(workspace:GetAttributeChangedSignal(VoltDropConfig.Event.Attr):Connect(repaint))
 	ctx.bind(workspace:GetAttributeChangedSignal(VoltDropConfig.Event.EndsAttr):Connect(repaint))
+	ctx.bind(workspace:GetAttributeChangedSignal(VoltDropConfig.Rush.Attr):Connect(repaint))
 	AdminVoltPlaces.onChange("volts", repaint)
+	AdminScope.onChange("volts", repaint)
 	-- The countdown on the running switch, cheap enough to tick a second at a time.
 	local since = 0
 	ctx.bind(RunService.Heartbeat:Connect(function(dt)

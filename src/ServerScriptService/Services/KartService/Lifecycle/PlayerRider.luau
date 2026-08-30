@@ -16,6 +16,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local MatchLayer = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("MatchLayer"))
 local Zones = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Zones"))
+local KartPlacement = require(ReplicatedStorage.Scripts.Kart.Util.KartPlacement)
 
 local Import = require(script:FindFirstAncestor("Services").Import)
 local DummyRider = Import("DummyRider")
@@ -115,11 +116,7 @@ end
 -- (an avatar that never published falls back to the real body) answers per kart. The seat watchdog
 -- asks: a drawn rider has no seat weld by design, and striking on its absence resets the player.
 function PlayerRider.isDrawn(kart: Model?): boolean
-	if not kart then
-		return false
-	end
-	local avatar = kart:GetAttribute("RiderAvatar")
-	return typeof(avatar) == "string" and #avatar > 0
+	return KartPlacement.isDrawn(kart)
 end
 
 -- Take the real character off the map. Only ever called once seat() has stamped the kart, so what
@@ -145,7 +142,16 @@ function PlayerRider.restore(player: Player)
 	end
 	stowed[player] = nil
 	if player.Parent == Players and not player.Character then
-		player:LoadCharacter()
+		-- Guarded: `Parent == Players` is still true THROUGHOUT PlayerRemoving, so a leaver reaches here
+		-- and LoadCharacter throws "player not in world" -- which would otherwise abort whatever exit
+		-- path called us. The leave route drops the stow record first (Main's PlayerRemoving) so this
+		-- normally never runs for a leaver at all; this is the belt.
+		local ok, err = pcall(function()
+			player:LoadCharacter()
+		end)
+		if not ok then
+			warn(`[PlayerRider] LoadCharacter refused for {player.Name}: {err}`)
+		end
 	end
 end
 
