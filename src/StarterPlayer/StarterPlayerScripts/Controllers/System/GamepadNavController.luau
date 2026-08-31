@@ -71,6 +71,16 @@ local function onScreen(node: GuiObject): boolean
 	if node.AbsoluteSize.X <= 0 or node.AbsoluteSize.Y <= 0 then
 		return false
 	end
+	-- Visible-and-parented is not the whole test: the engine refuses an anchor sitting off the screen
+	-- too ("because it is outside the viewport"), and a refused Enable leaves NO pointer. Live hit this
+	-- on WinPanel.Actions, which is parked off-rect until it animates in.
+	local cam = workspace.CurrentCamera
+	if cam then
+		local vp, pos, size = cam.ViewportSize, node.AbsolutePosition, node.AbsoluteSize
+		if pos.X + size.X <= 0 or pos.Y + size.Y <= 0 or pos.X >= vp.X or pos.Y >= vp.Y then
+			return false
+		end
+	end
 	local cur: Instance? = node
 	while cur do
 		if cur:IsA("GuiObject") and not (cur :: GuiObject).Visible then

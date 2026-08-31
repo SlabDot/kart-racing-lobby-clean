@@ -105,6 +105,10 @@ type Slot = {
 	loanClock: TextLabel?,
 	loanUntil: number?,
 	expired: boolean, -- the loan ran out MID-RACE: the card keeps its slot and stops firing
+	-- This card HAS held a loan since the last time its ability changed. Kept because the shelf
+	-- stops answering for an ability it no longer carries, which is indistinguishable from
+	-- "never was a loan" -- see renderSlot.
+	wasLoan: boolean,
 	abilityId: string?,
 	cooling: boolean,
 	cdEndsAt: number,
@@ -617,6 +621,19 @@ local function paintLoan(slot: Slot)
 	end
 end
 
+-- IN A RACE, where a loan cannot be taken back. The shelf may turn over mid-match, but what a
+-- player started the race with is theirs until it ends (StockShopService freezes it), so nothing
+-- here may grey a card for an expiry the server is still honouring.
+local function racing(): boolean
+	return MatchLayer.isMatch(player:GetAttribute("MatchId"))
+end
+
+-- Bought outright, so no shelf has any say over it.
+local function ownsOutright(id: string?): boolean
+	local owned = DataController:Get("OwnedAbilities")
+	return id ~= nil and type(owned) == "table" and table.find(owned, id) ~= nil
+end
+
 -- Lent, and not already bought, and lent INTO THIS RACE. A shelved ability the player owns outright is
 -- theirs for good, so a countdown on it would say the opposite -- and the shelf does not lend into
 -- ranked or the tutorial at all (StockShopConfig.lendsIn, the same rule the server enforces), so a
@@ -668,10 +685,24 @@ local function renderSlot(i: number)
 			slot.icon.ImageTransparency = 1
 		end
 	end
-	slot.loanUntil = loanStampFor(id)
+	local stamp = loanStampFor(id)
 	-- Re-armed on every repaint: a card that changes ability is a fresh question, and the expiry the
 	-- old one may have hit says nothing about the new one.
-	slot.expired = slot.loanUntil ~= nil and StockAccess.secondsLeft() <= 0
+	--
+	-- AND THE STAMP GOING AWAY IS ITSELF AN EXPIRY. A reset does not just move the clock to zero --
+	-- it takes the ability off the shelf, and loanStampFor then answers nil, which reads exactly
+	-- like an ability the player owns. The card lost its badge, its clock and `expired` in one
+	-- repaint and went back to firing: predicted VFX on every press, no cooldown, and a server
+	-- refusal each time, which is the "unlimited use" it looked like. `wasLoan` is the memory that
+	-- closes it -- cleared only by the card changing ability, by the player buying it, or by
+	-- mirroring someone else's rack, which are the three ways nil honestly means "not a loan".
+	if changed or mirrorUserId ~= nil or ownsOutright(id) then
+		slot.wasLoan = false
+	end
+	slot.wasLoan = slot.wasLoan or stamp ~= nil
+	slot.loanUntil = stamp
+	slot.expired = not racing()
+		and (if stamp ~= nil then StockAccess.secondsLeft() <= 0 else slot.wasLoan)
 	paintLoan(slot)
 	paintRarity(slot)
 	setGlow(slot, not slot.cooling)
@@ -974,6 +1005,7 @@ local function buildRack(frames: { Frame }, rack: { Slot })
 			cdEndsAt = 0,
 			held = false,
 			expired = false,
+			wasLoan = false,
 		}
 	end
 end
@@ -1156,7 +1188,7 @@ function AbilitySlots.mount(ctx: any)
 				if slot.loanClock then
 					slot.loanClock.Text = loanText(left)
 				end
-				slot.expired = left <= 0
+				slot.expired = left <= 0 and not racing()
 			end
 		end
 	end)

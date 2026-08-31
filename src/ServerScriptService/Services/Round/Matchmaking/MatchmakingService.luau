@@ -151,10 +151,15 @@ local function publishGlobal(g: Group, channel: string, modeId: string)
 	if channel ~= "global" or g.dropped then
 		return
 	end
-	-- A group that waits for nothing — an onboarding one, whose whole point is a match starting NOW —
-	-- is never published. Its bot fill would land while the write was still in flight, and the row it
-	-- left behind is a window for another server to build a match around players already racing.
-	if g.fillAfter == 0 then
+	-- A group that waits for nothing is never published: its bot fill would land while the write was
+	-- still in flight, and the row it left behind is a window for another server to build a match
+	-- around players already racing.
+	--
+	-- NOR AN ONBOARDING GROUP while onboarding races stay here. Being claimed cross-server is a
+	-- teleport, and the whole reason OnboardingRunsHere is on is that a brand-new player should not be
+	-- bounced through a loading screen for each of their first races -- they have just come back from
+	-- one. Their short wait is a beat before the AI grid, not an invitation to another server.
+	if g.fillAfter == 0 or (g.onboarding == true and MatchmakingConfig.OnboardingRunsHere) then
 		return
 	end
 	task.spawn(function()
@@ -418,23 +423,18 @@ local function startMatch(party: { number }, teams: { { number } }, mode: MatchM
 		teams = teams,
 		modeId = mode.id,
 		teamSize = teamSize or mode.teamSize,
-		-- A MENU MATCH TRAVELS ONLY WHEN IT HAS A REASON TO. This is the LOCAL pairing: everyone in it
-		-- is already standing in this server, so reserving one and teleporting them out buys a loading
-		-- screen and nothing else -- they race on an arena here, layer-scoped like the pads. The two
-		-- reasons to leave:
-		--   • BOTS FILLED IT. Nobody in this lobby is waiting to watch a mostly-AI grid, and it would eat
-		--     an arena slot a match of real players wants. Same call the pads already make
-		--     (PadBotMatchesGoPrivate), for the same reason.
-		--   • RANKED, whichever channel it somehow arrived on.
-		-- The "lobby" channel overrules the bot rule: that one IS the player asking to stay.
-		-- A genuinely CROSS-SERVER match never reaches this line: GlobalQueue hands its claim straight to
-		-- MatchLaunch with an access code, which teleports whatever this says.
+		-- A LOCAL PAIRING NEVER LEAVES. Everyone in this match is already standing in this server, so
+		-- reserving one and teleporting them out buys a loading screen and nothing else -- bots in the
+		-- grid included, which used to be a reason to go and is not: a new server per AI race is how a
+		-- player ends up watching loading screens between every one of their first matches.
+		--
+		-- ONLY TWO THINGS SPAWN A SERVER, and neither is decided here: a match formed ACROSS servers
+		-- (GlobalQueue hands MatchLaunch a claim with an access code, which travels whatever this says)
+		-- and ranked, whichever channel it somehow arrived on.
 		--
 		-- MatchLaunch still falls back to an arena here when no match place is armed or in Studio, which
 		-- is the only way ranked is testable without one -- see the warning below.
-		runHere = not RankConfig.isRanked(mode.id)
-			and (channel == "lobby"
-				or (bots == 0 and not (onboarding == true and not MatchmakingConfig.OnboardingRunsHere))),
+		runHere = not RankConfig.isRanked(mode.id),
 		bots = if bots > 0 then bots else nil,
 		botTeamIds = botTeamIds,
 	}, function(ok, reason)

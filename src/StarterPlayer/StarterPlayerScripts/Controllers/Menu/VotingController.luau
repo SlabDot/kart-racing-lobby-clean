@@ -13,6 +13,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Shared = ReplicatedStorage.Scripts
 local Network = require(Shared.Network)
 local Enums = require(Shared.Enums)
+local Log = require(Shared.Log)
 
 local UI = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("UI"))
 local BootGate = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("BootGate"))
@@ -306,10 +307,13 @@ end
 
 local function onOpenVote(payload: any)
 	-- Don't pop the vote grid under the join loading screen; BootGate.onRelease re-syncs so a vote
-	-- in progress opens then, with the server's remaining time.
+	-- in progress opens then, with the server's remaining time (Match.resync -> VoteSession.syncTo).
 	if BootGate.isActive() then
+		warn("[Voting] OpenVote arrived while STILL BOOTING — deferred to the BootGate resync")
 		return
 	end
+	warn(string.format("[Voting] grid OPENING: %d candidate(s), %.0fs left",
+		#(payload.candidates or {}), tonumber(payload.duration) or 0))
 
 	candidateIds = {}
 	-- Paired by KIND, not by index: Random is always last in the ballot but its authored tile sits mid
@@ -677,8 +681,19 @@ function VotingController:Start()
 
 	-- Selection opening is what closes the vote now, so the winner stays up for the whole map load.
 	Network.onClient("RoundPhase", function(payload)
-		if type(payload) == "table" and payload.phase ~= Enums.Phase.Voting and isOpen then
+		if type(payload) ~= "table" then
+			return
+		end
+		if payload.phase ~= Enums.Phase.Voting and isOpen then
 			handoff()
+			return
+		end
+		-- The phase does NOT open the grid (OpenVote does), so this pairing is worth saying: the
+		-- match is in its ballot and this client has no grid up. Either the packet never came or it
+		-- landed under the boot screen and no resync followed.
+		if payload.phase == Enums.Phase.Voting and not isOpen then
+			warn(string.format("[Voting] phase is Voting but no grid is open (booting=%s) — waiting on"
+				.. " OpenVote", tostring(BootGate.isActive())))
 		end
 	end)
 
@@ -692,6 +707,11 @@ function VotingController:Start()
 		end,
 	})
 
+	-- Loud on purpose: this whole path only misbehaves on a live match server, where the gated Log
+	-- module prints nothing at all.
+	Network.onClient("VoteResolved", function(winner)
+		warn(string.format("[Voting] resolved -> %s", tostring(winner)))
+	end)
 	Network.onClient("OpenVote", onOpenVote)
 	Network.onClient("VoteUpdated", onVoteUpdated)
 	Network.onClient("VoteHurry", onVoteHurry)
@@ -700,6 +720,7 @@ function VotingController:Start()
 	-- Loading screen gone: ask the server to replay the current phase, so a vote opened while we
 	-- were loading shows now.
 	BootGate.onRelease(function()
+		warn("[Voting] boot screen gone — asking the server to replay the phase")
 		pcall(function()
 			Network:FireServer("RoundPhaseSyncRequest")
 		end)

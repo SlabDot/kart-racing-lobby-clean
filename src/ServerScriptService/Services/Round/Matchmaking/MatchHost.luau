@@ -94,6 +94,13 @@ function MatchHost.sendHome(players: { Player }, data: { [string]: any }?)
 	if #pending == 0 then
 		return
 	end
+	-- The way home is a teleport too, so the party has to be carried over it exactly as it was carried
+	-- here — otherwise a group races together and arrives in the hub disbanded.
+	local travelling = Import("PartyService").TravelSnapshot(pending)
+	if travelling then
+		data = if data then table.clone(data) else {}
+		data.parties = travelling
+	end
 	local opts: TeleportOptions? = nil
 	if data then
 		local built = Instance.new("TeleportOptions")
@@ -156,6 +163,23 @@ function MatchHost.leave(player: Player)
 	MatchHost.sendHome({ player })
 end
 
+-- A PLAYER OBJECT IS NOT A PLAYER WHO CAN SEE. `arrivals` counts the Player, which exists the
+-- instant the teleport lands -- their client is still behind the boot screen for seconds after
+-- that. Starting on the Player alone opened the map VOTE while half the grid was still loading:
+-- they missed the whole ballot and their screen lifted onto a map somebody else had picked.
+--
+-- HubRemotes owns the answer (ClientBootDone, fired by ClientInit once the overlay is actually
+-- gone) and Match reads the same one before the ballot. One definition of awake, not two.
+local function allBooted(party: { Player }): boolean
+	local HubRemotes = Import("HubRemotes")
+	for _, p in party do
+		if not HubRemotes.clientReady(p) then
+			return false
+		end
+	end
+	return true
+end
+
 -- Everyone here who the lobby said to expect. Returns the party and whether the roster is complete,
 -- so the caller can start early the moment the last one lands.
 local function arrivals(roster: { number }?): ({ Player }, boolean)
@@ -196,6 +220,32 @@ local function runHostedMatch()
 		-- without this the loop sat out the full ArrivalTimeout and then hosted nothing.
 		if pretend and #party > 0 then
 			break
+		end
+	end
+	-- ...and then for their CLIENTS, on the SAME deadline: a grid nobody can see yet is worth a few
+	-- seconds, but not a second more than the arrival budget already allows.
+	local bootWaitFrom = os.clock()
+	while os.clock() < deadline and not allBooted(party) do
+		task.wait(POLL)
+		party = (arrivals(plan.roster))
+	end
+	do
+		local waiting: { string } = {}
+		local HubRemotes = Import("HubRemotes")
+		for _, p in party do
+			if not HubRemotes.clientReady(p) then
+				table.insert(waiting, p.Name)
+			end
+		end
+		if #waiting == 0 then
+			-- warn, not Log: this is the line that says whether the wait did anything, and Log is muted
+			-- in a live server -- which is the only place a reserved match server ever runs.
+			warn(string.format("[MatchHost] all %d client(s) past their boot screen after %.1fs —"
+				.. " starting", #party, os.clock() - bootWaitFrom))
+		else
+			warn(string.format("[MatchHost] starting after %.1fs with %d of %d client(s) still LOADING"
+				.. " (%s) — they will miss the map vote unless the resync catches them",
+				os.clock() - bootWaitFrom, #waiting, #party, table.concat(waiting, ", ")))
 		end
 	end
 	plan = MatchService:GetTeleportPlan()
@@ -368,6 +418,7 @@ function MatchHost:Start()
 	if not MatchService:ShouldRunRaceLoop() then
 		return
 	end
+
 
 	-- A player who lands after the grid is built is on the wrong server — a teleport that resolved
 	-- late, or someone who followed a friend into a reserved instance. There is no lobby here for

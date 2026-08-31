@@ -826,6 +826,12 @@ local function bindBoard(): boolean
 		return false
 	end
 	gui.Adornee = part
+	-- ZOffset is in STUDS, not ZIndex, and the art shipped with 1000 of it. That renders the board's
+	-- plane a thousand studs toward the camera, so its pixels win the depth test against everything in
+	-- front of it -- players' overhead nameplates and their chat bubbles included, which is what the
+	-- board eating both looked like. Pinned here rather than only in the place file, because a Studio
+	-- re-author brings it straight back with nothing to warn you.
+	gui.ZOffset = 0
 	local holder = gui:FindFirstChild("DisplayHolder")
 	local list = holder and holder:FindFirstChild("ScrollingFrame")
 	local template = list and list:FindFirstChild("UserSlot")

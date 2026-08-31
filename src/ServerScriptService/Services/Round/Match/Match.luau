@@ -476,6 +476,10 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 	-- Forward-declared: the resync below re-deals a live ban vote, and the vote itself is only built
 	-- once the roster is known, far below here.
 	local ban = nil
+	-- Same for the MAP vote, and for the same reason: the grid opens on its own OpenVote packet, not
+	-- on the phase, so replaying the phase to a client that booted mid-ballot showed them nothing at
+	-- all -- they sat out the vote and their screen lifted onto a map somebody else had picked.
+	local liveVote = nil
 
 	local function phase(name: string, duration: number?, data: any?, includeWatchers: boolean?)
 		self.phase = name
@@ -531,25 +535,32 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 	-- remote this module does not own, and one poll a quarter-second costs nothing next to a race.
 	local DRESS_WAIT = 25
 
-	local function awaitDressedClients()
+	local function awaitDressedClients(what: string?)
 		local startedAt = os.clock()
+		local announced = false
 		while os.clock() - startedAt < DRESS_WAIT do
-			local waiting = 0
+			local waiting: { string } = {}
 			for _, p in members() do
 				if not HubRemotes.clientReady(p) then
-					waiting += 1
+					table.insert(waiting, p.Name)
 				end
 			end
-			if waiting == 0 then
+			if #waiting == 0 then
 				if os.clock() - startedAt > 0.3 then
-					MatchLog.trace(id, "held the grid %.1fs for the party's clients", os.clock() - startedAt)
+					MatchLog.warn(id, "held %s %.1fs for the party's clients — all ready now",
+						tostring(what or "the grid"), os.clock() - startedAt)
 				end
 				return
 			end
+			if not announced then
+				announced = true
+				MatchLog.warn(id, "holding %s for %d client(s) still on their boot screen: %s",
+					tostring(what or "the grid"), #waiting, table.concat(waiting, ", "))
+			end
 			task.wait(0.25)
 		end
-		MatchLog.event(id, "starting with client(s) still loading after %ds — they get the phase resync instead",
-			DRESS_WAIT)
+		MatchLog.warn(id, "gave up after %ds — starting %s with client(s) still loading; they get the"
+			.. " resync instead", DRESS_WAIT, tostring(what or "the grid"))
 	end
 
 	-- Replay the live phase to ONE player, on their request (RoundPhaseSyncRequest). Fired by every
@@ -566,6 +577,10 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 		-- data.ban is set, waiting on a packet that was already sent once and missed.
 		if ban and last.name == Enums.Phase.Selection then
 			ban.reopenFor(p)
+		end
+		if liveVote and last.name == Enums.Phase.Voting then
+			liveVote.syncTo(p)
+			MatchLog.warn(id, "vote re-sent to %s (booted mid-ballot)", p.Name)
 		end
 		MatchLog.trace(id, "resynced %s to %s (%ss left)", p.Name, last.name,
 			if left then string.format("%.0f", left) else "-")
@@ -1315,6 +1330,11 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 				DataService:Set(p, "WinStreak", 0)
 			end
 			DataService:Increment(p, if ranked then "RankedMatches" else "NormalMatches", 1)
+			-- A FIRST RACE'S RESULT. Nothing else sees it: the tutorial's own funnel tracks how far they
+			-- got, never whether they won, and its coach is long gone by payout.
+			if modeId == TutorialConfig.ModeId then
+				Import("TutorialService").recordResult(p, won, entry.position)
+			end
 			-- Trophies. Inert unless this mode is named in RankConfig.RankedModes; the result rides on
 			-- the entry so the win screen can draw the rank move off the same numbers that were written.
 			if ranked then
@@ -1353,10 +1373,21 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 				bonus = coins - base
 				entry.earlyEnd = true
 			end
-			entry.coins = coins
 			-- Laps, overtime and bolts already banked mid-race. Paid at the time, so it is only carried
-			-- here for the win screen's total.
+			-- here for the win screen's total -- and it is the first claim on the race's Volt ceiling.
 			entry.raceVolts = RaceVolts.earned(entry.userId)
+			-- THE ROUND'S CEILING (Rewards.MaxVoltsPerRace). Every source a race can pay from shares one
+			-- allowance, spent in the order the player earned it: the bolts they already banked, then the
+			-- placement, then an account level, then a kart level. Trimming from the end means the Volts
+			-- taken away are always the ones they never saw, and the levels themselves still land.
+			local budget = math.max((Rewards.MaxVoltsPerRace or math.huge) - entry.raceVolts, 0)
+			if coins > budget then
+				coins = budget
+				base = math.min(base, coins)
+				bonus = coins - base
+			end
+			budget -= coins
+			entry.coins = coins
 			if coins > 0 then
 				DataService:Increment(p, "Coins", coins)
 			else
@@ -1398,7 +1429,8 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 					-- Parity with RoundService: an in-lobby arena race used to level you up and pay
 					-- nothing for it, so the same level was worth 100 Volts or 0 depending on which
 					-- server you happened to race on.
-					local levelVolts = (Rewards.LevelUpVolts or 0) * gained
+					local levelVolts = math.min((Rewards.LevelUpVolts or 0) * gained, budget)
+					budget -= levelVolts
 					if levelVolts > 0 then
 						entry.levelVolts = levelVolts
 						DataService:Increment(p, "Coins", levelVolts)
@@ -1422,7 +1454,7 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			local kartId = DataService:Get(p, "EquippedKart")
 			if type(kartId) == "string" and kartId ~= "" then
 				DataService:Increment(p, { "KartPlays", kartId }, 1)
-				local kl = KartProgress.accrue(DataService, p, kartId, won)
+				local kl = KartProgress.accrue(DataService, p, kartId, won, budget)
 				if kl then
 					entry.kartXp = kl.xpGain
 					entry.kartLevel = kl.level
@@ -1694,11 +1726,18 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			local winner: string
 			if #candidates <= 1 then
 				winner = candidates[1]
-				MatchLog.event(id, "vote skipped — single candidate %s", winner)
+				MatchLog.warn(id, "vote SKIPPED — the ballot had one candidate (%s)", winner)
 			else
+				-- BEFORE THE BALLOT OPENS, not just before Selection. A vote is the first thing a match
+				-- shows and the only one with a deadline the player has to beat: opening it over a boot
+				-- screen spends somebody's whole ballot for them. Costs an ordinary match nothing --
+				-- those players have been in the lobby for minutes and pass on the first poll.
+				awaitDressedClients("the map vote")
 				phase(Enums.Phase.Voting, RoundConfig.VoteTime, { candidates = candidates })
-				MatchLog.trace(id, "vote opened — ballot {%s}", table.concat(candidates, ", "))
+				MatchLog.warn(id, "VOTE OPEN for %ds — ballot {%s}, %d voter(s)", RoundConfig.VoteTime,
+					table.concat(candidates, ", "), #members())
 				local vote = VoteSession.new(members(), candidates, RoundConfig.VoteTime, fillBots)
+				liveVote = vote
 				-- The AI racers vote on their own race. Off the ballot thread: the field is reserved
 				-- (rolled early and held for the grid) only once the identity pool has real accounts in
 				-- it, so the names on the tiles are the names that turn up, with their own faces.
@@ -1715,12 +1754,13 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 				end
 				holdVote(vote, RoundConfig.VoteTime)
 				winner = vote.close()
+				liveVote = nil
 			end
 			if dev.abort or callOffIfAbandoned("Voting") then
 				return -- nothing has been built yet; teardown just puts whoever is left back in the lobby
 			end
 			self.mapName = winner
-			MatchLog.event(id, "vote → %s", winner)
+			MatchLog.warn(id, "vote CLOSED → %s", winner)
 			-- Both branches above land here -- the ballot that was voted on and the one that was skipped
 			-- for having a single candidate -- which is what makes this a step every match passes.
 			for _, p in members() do

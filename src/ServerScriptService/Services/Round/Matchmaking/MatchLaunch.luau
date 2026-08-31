@@ -190,6 +190,9 @@ local function teleportData(req: Request)
 		bots = req.bots,
 		botTeamIds = req.botTeamIds,
 		tutorial = req.tutorial,
+		-- The party rides along, because it only ever existed in this server's memory: without it a
+		-- group that travels is three strangers the moment they land (PartyService.TravelSnapshot).
+		parties = Import("PartyService").TravelSnapshot(req.players),
 		mapName = req.mapName,
 		mapBallot = req.mapBallot,
 		-- WHERE HOME IS. The destination cannot work this out for itself: MatchmakingConfig.HomePlaceId

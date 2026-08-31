@@ -121,12 +121,35 @@ local function broadcast()
 	end
 end
 
+-- THE LOAN LASTS THE RACE. A shelf the player STARTED a race on is theirs until that race ends:
+-- an ability that dies between corners is a card that stops answering in the middle of the thing
+-- it was lent for, and no amount of HUD can make that read as anything but the game taking it
+-- away. Frozen per match id, so it lapses on its own the moment they are in a different race or
+-- none -- there is nothing to expire and nothing to clean up on a normal exit.
+local raceLoans: { [Player]: { matchId: string, ids: { string } } } = {}
+
+local function matchIdOf(player: Player): string?
+	local id = player:GetAttribute("MatchId")
+	return if typeof(id) == "string" and id ~= "" then id else nil
+end
+
+-- Called with the OUTGOING shelf still in place: what it lends is exactly what a racer keeps.
+local function freezeRaceLoans()
+	for _, p in Players:GetPlayers() do
+		local matchId = matchIdOf(p)
+		if matchId and p:GetAttribute(Zones.ATTR) == Zones.Zone.Match then
+			raceLoans[p] = { matchId = matchId, ids = StockShopService.loanedIds(p) }
+		end
+	end
+end
+
 -- Rebuilds the shelf if `now` belongs to a cycle we haven't drawn yet. Returns the seconds until the
 -- next reset either way, so the caller can sleep to the boundary rather than poll.
 local function refresh(): number
 	local now = os.time()
 	local current, endsAt = StockShopConfig.cycleAt(now)
 	if current ~= cycle then
+		freezeRaceLoans() -- before the shelf moves; after it, what they were racing with is gone
 		cycle = current
 		resetsAt = endsAt
 		offers = StockShopConfig.shelfAt(cycle, pool)
@@ -264,13 +287,26 @@ end
 -- purchase to every buy path, and make the ability unsellable to the player it was advertised to.
 -- (Same rule as an admin's temp grant: access is not ownership.)
 function StockShopService.isLoaned(player: Player, abilityId: string): boolean
-	return isShelved(shelfFor(player), abilityId)
+	if isShelved(shelfFor(player), abilityId) then
+		return true
+	end
+	local held = raceLoans[player]
+	return held ~= nil and held.matchId == matchIdOf(player)
+		and table.find(held.ids, abilityId) ~= nil
 end
 
 function StockShopService.loanedIds(player: Player): { string }
 	local out: { string } = {}
 	for _, offer in shelfFor(player) do
 		table.insert(out, offer.abilityId)
+	end
+	local held = raceLoans[player]
+	if held and held.matchId == matchIdOf(player) then
+		for _, id in held.ids do
+			if not table.find(out, id) then
+				table.insert(out, id)
+			end
+		end
 	end
 	return out
 end
@@ -326,6 +362,11 @@ function StockShopService:Start()
 		return
 	end
 	refresh()
+
+	-- The frozen loan is keyed by a Player, so it would pin one for the life of the server.
+	Players.PlayerRemoving:Connect(function(player)
+		raceLoans[player] = nil
+	end)
 
 	Network.getRemoteFunction("StockShelf").OnServerInvoke = function(player)
 		return payload(shelfFor(player))

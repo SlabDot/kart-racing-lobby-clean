@@ -159,6 +159,7 @@ end)
 -- the server, but the instant the overlay is actually GONE only exists here. Reported off
 -- BootScreenDone rather than off ClientBootReady above, because the two are not the same moment — the
 -- overlay still has its fade to play, and the funnel should measure what the player waited through.
+local bootClock = os.clock()
 task.spawn(function()
 	local player = Players.LocalPlayer
 	while player:GetAttribute("BootScreenDone") ~= true do
@@ -166,4 +167,16 @@ task.spawn(function()
 	end
 	BootState.markReady() -- the player is looking at the game; the boot watchdog has nothing left to catch
 	require(Shared:WaitForChild("Telemetry")).step("Session", "ScreenLifted")
+	-- ...and TELL THE SERVER, which has no other way to know. A Player object exists from the moment
+	-- a teleport lands and a client-set attribute never replicates, so "this player can see" is a fact
+	-- only this line carries. MatchHost holds the map vote on it (a ballot that opens under a boot
+	-- screen is a ballot that player never voted in).
+	warn(string.format("[Boot] client ready — boot screen gone after %.1fs; telling the server",
+		os.clock() - bootClock))
+	-- ReplicatedStorage.Scripts, NOT the `Shared` above -- that one is Controllers.Shared and has no
+	-- Network in it, which yields for ever instead of failing.
+	pcall(function()
+		local Net = require(game:GetService("ReplicatedStorage"):WaitForChild("Scripts"):WaitForChild("Network"))
+		Net:FireServer("ClientBootDone")
+	end)
 end)

@@ -36,11 +36,11 @@ MatchModes.List = {
 	-- a teammate runs just ahead as a line to follow, opponents sit just behind as answerable pressure.
 	-- SHORTER than the 2v2 it copies: a first race has three ability lessons to land and then wants to
 	-- be over, not to keep going once it has taught what it came to teach.
-	-- 130, not the 2v2's 150 and not the 90 it used to be. The lesson sequence is budgeted against this
-	-- clock (TutorialService.validateConfig sums it and warns), and the bomb lesson now waits for a
-	-- completed lap (TutorialConfig.afterLap + LapWaitCeiling) rather than a fixed gap -- roughly 17s
-	-- more than the old worst case, which at 90 no longer fit.
-	{ id = "beginners", label = "Beginners", teamSize = 2, teamCount = 2, duration = 130, hidden = true },
+	-- 105, well under the 2v2's 150. The lesson sequence is budgeted against this clock
+	-- (TutorialService.validateConfig sums it and warns) and now needs ~60s of it, plus the bomb's lap
+	-- gate (TutorialConfig.afterLap + LapWaitCeiling). What is left over is the race being a race --
+	-- shorten this before shortening a beat, and never below what validateConfig will take.
+	{ id = "beginners", label = "Beginners", teamSize = 2, teamCount = 2, duration = 105, hidden = true },
 	{ id = "3v3", label = "3v3", teamSize = 3, teamCount = 2, duration = 180 },
 	{ id = "4v4", label = "4v4", teamSize = 4, teamCount = 2, duration = 210 },
 	{ id = "2v2v2", label = "2v2v2", teamSize = 2, teamCount = 3, duration = 210 },

@@ -209,15 +209,6 @@ local MatchmakingConfig = {
 		["5v5"] = 45,
 	},
 
-	-- A pad station whose timer ran out and dressed the empty seats with AI reserves its own server
-	-- instead of racing on an arena here. A station that FILLED with humans is untouched — racing in
-	-- this server with the people stood next to you is the whole point of walking up to a pad.
-	--
-	-- Listed modes stay here either way: a bot-filled 1v1 is two karts, never worth a server of its own.
-	-- Falls back to an in-lobby arena on its own when MatchPlaceId is 0 or in Studio.
-	PadBotMatchesGoPrivate = true,
-	PadPrivateExemptModes = { "1v1" },
-
 	-- ONBOARDING. A player's first few trips through the Play menu skip the wait entirely: the match
 	-- forms the moment they press it, with AI racers in every other seat.
 	--
@@ -229,20 +220,27 @@ local MatchmakingConfig = {
 	-- don't spend the window), and it applies only when EVERY member of a queuing party is inside it:
 	-- a newcomer who pressed Play with a friend already has the human this exists to replace.
 	OnboardingMatches = 2,
-	-- What an onboarding group waits for real humans first. 0 = start now. Raise it to give a busy
-	-- server a chance to pair two newcomers with each other before either one gets the AI grid.
-	OnboardingBotFillSeconds = 0,
+	-- What an onboarding group waits for real humans first. 0 started the race in the same breath as
+	-- the press, which put a player who had just bought an ability on a grid before they had let go of
+	-- the button. A few seconds is not a queue -- it is the beat that makes pressing Play feel like
+	-- asking for something -- and on a busy server it is also long enough to pair two newcomers with
+	-- each other before either one gets the AI grid.
+	OnboardingBotFillSeconds = 6,
 	-- The channel an onboarding queue is forced onto whichever tile was pressed, and whether the match
-	-- it forms is allowed to stay in this server. "global" + false = the same trip a normal global
-	-- match takes: its own reserved server, the party alone on it (see MatchLaunch). Falls back to an
-	-- in-lobby arena on its own when MatchPlaceId is 0 or in Studio, so this is safe to leave armed.
+	-- it forms is allowed to stay in this server.
+	--
+	-- RUNS HERE, and that is the point: an onboarding match is bots by definition, so the reserved
+	-- server it used to take meant a brand-new player was teleported out and back for each of their
+	-- first races, one loading screen after another, having just been teleported home from the
+	-- tutorial. They race on an arena in this server instead -- where the lobby can see them.
 	OnboardingChannel = "global",
-	OnboardingRunsHere = false,
+	OnboardingRunsHere = true,
 
-	-- WHERE A MATCH RUNS is decided by the front-end, not by whether bots filled it: the queue pads
-	-- always race on an arena in this server, the Play menu always reserves one (its "lobby" channel
-	-- is the player asking to stay). Bot fill travels either way — MatchHost rebuilds the same grid on
-	-- the far side. The old BotFillRunsHere knob kept queued bot matches here and is gone with it.
+	-- WHERE A MATCH RUNS. A match leaves this server only when it has a reason to: it formed ACROSS
+	-- servers (GlobalQueue claimed it), AI filled its seats, or it is ranked. Everything else -- the
+	-- pads, the "lobby" channel, and a Play-menu match that paired humans who were already here --
+	-- races on an arena in this server, where the lobby can watch it. See MatchmakingService's
+	-- `runHere` and MatchLaunch.destination; the old BotFillRunsHere knob is gone.
 
 	-- MATCH SERVER (MatchHost). How long it holds the grid for players still teleporting in before
 	-- racing with whoever made it, and how long it stays idle after a match ends before sending
@@ -301,8 +299,9 @@ end
 -- the recommended setting, and which makes IsMatchPlace true on the public lobby servers too. A
 -- reserved instance is the one with a PrivateServerId and no owner; everything else is the hub.
 --
--- Shared rather than server-only because the client has to ask it as well: both PrivateServerId and
--- PrivateServerOwnerId replicate.
+-- Shared rather than server-only because the client has to ask it as well — but a client cannot read
+-- `PrivateServerId` at all: Roblox refuses it ("cannot be checked on the client"). It reads the answer
+-- ServerInit stamped onto Workspace instead, which arrives with the initial snapshot.
 function MatchmakingConfig.IsMatchServer(): boolean
 	if not MatchmakingConfig.HostsReservedMatches() then
 		return false
@@ -321,6 +320,9 @@ function MatchmakingConfig.IsMatchServer(): boolean
 		-- Kart_ForceMatchServer's tutorial twin). Workspace because the CLIENT has to read the same
 		-- answer and `PrivateServerId` is empty there.
 		return workspace:GetAttribute("Kart_ForceMatchServer") == true
+	end
+	if game:GetService("RunService"):IsClient() then
+		return workspace:GetAttribute("RaceServer") == true
 	end
 	return game.PrivateServerId ~= "" and game.PrivateServerOwnerId == 0
 end
@@ -370,19 +372,6 @@ function MatchmakingConfig.PadWaitFor(modeId: string?): number
 	end
 	local override = modeId and MatchmakingConfig.PadWaitSeconds[modeId]
 	return if override then override else base
-end
-
--- Whether a pad match that needed AI to fill its seats stays in this server.
-function MatchmakingConfig.PadBotMatchRunsHere(modeId: string?): boolean
-	if not MatchmakingConfig.PadBotMatchesGoPrivate then
-		return true
-	end
-	for _, id in MatchmakingConfig.PadPrivateExemptModes do
-		if id == modeId then
-			return true
-		end
-	end
-	return false
 end
 
 -- Where a ranked match's reserved server is taken from. 0 = nowhere: run it in this server.

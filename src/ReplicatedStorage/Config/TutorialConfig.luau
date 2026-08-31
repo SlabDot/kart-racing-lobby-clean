@@ -68,7 +68,12 @@ local TutorialConfig = {}
 
 TutorialConfig.Enabled = true
 TutorialConfig.AutoStart = true
-TutorialConfig.StartDelay = 4
+-- The beat between joining and the first race taking over. It is NOT part of the lesson sequence and
+-- trimming it does not shorten the tutorial -- it is the only moment a brand-new player has to see
+-- the lobby, land, and read the screen before the game starts driving them. Only spent by a player
+-- who can actually see it: a travelling tutorial skips it entirely (they are behind a loading
+-- screen), which is no longer the case here.
+TutorialConfig.StartDelay = 6
 
 TutorialConfig.ModeId = "beginners"
 TutorialConfig.BotTeamIds = { "T1", "T2", "T2" }
@@ -218,12 +223,12 @@ TutorialConfig.Lessons = {
 		-- something, so the slow is there to make the shot readable rather than to buy reaction time.
 		slowMo = { factor = 0.45, seconds = 4 } },
 
-	-- GAP 12, not the default 5. Two staged threats back to back read as one long scripted stretch --
+	-- GAP 9, more than the default. Two staged threats back to back read as one long scripted stretch --
 	-- the wall is barely behind them when the rocket is already coming -- and the beat before this one
 	-- ends in slow motion, so the 5s landed while the screen was still coming back up to speed. The
 	-- extra seconds are spent just racing, which is also what makes the threat land as an interruption
-	-- rather than as the next thing on a list. Costs the worst-case budget 7s; see LessonTimeout.
-	{ ability = "Shield", text = "Use your SHIELD ability!", gap = 12,
+	-- rather than as the next thing on a list. Costs the worst-case budget 5s; see LessonTimeout.
+	{ ability = "Shield", text = "Use your SHIELD ability!", gap = 9,
 		stageFrom = "T2", stageAbility = "Rocket",
 		stageRange = 170, stageMinRange = 60, stageCone = 0.85, stageNeedsSight = true,
 		stageAheadOptional = true, stageLeadBoost = 45, stageRepeat = 7,
@@ -364,10 +369,10 @@ TutorialConfig.ReactionGap = 0
 -- goal.
 -- A staged lesson that never fires (the opponent is too far away to shoot) must not strand the
 -- sequence: past this the ability is released and cued anyway.
-TutorialConfig.StageTimeout = 12
+TutorialConfig.StageTimeout = 9
 -- Breathing room between lessons. Back-to-back they blur into one instruction; a beat apart, each
 -- one is its own moment. A lesson may name its own `gap` to buy more (the shield does).
-TutorialConfig.LessonGap = 5
+TutorialConfig.LessonGap = 4
 
 -- How long a lesson waits for the press before giving up and moving on. It has to be budgeted against
 -- the race clock, not chosen for feel alone: three lessons at (LessonTimeout + LessonGap), after
@@ -375,10 +380,10 @@ TutorialConfig.LessonGap = 5
 -- and an unopened lesson leaves its two held abilities locked for the rest of the race.
 -- The STAGING WAIT counts as well, which this used to ignore: a staged lesson can spend a whole
 -- StageTimeout looking for a shot before the answer clock starts. Honest worst case is
---   6 + 3 x 12 + (5 + 5 + 12) + 2 x 12 = 88s, inside a 90s race -- the shield's own `gap` is the 12.
--- 12 rather than 20 because the beat no longer needs a long window: the threat repeats every few
+--   4 + 3 x 10 + (4 + 4 + 9) + 9 = 60s, and the bomb's lap gate can add LapWaitCeiling on top.
+-- 10 rather than 20 because the beat does not need a long window: the threat repeats every few
 -- seconds and answers itself for them (autoAnswerAfter) if they never press.
-TutorialConfig.LessonTimeout = 12
+TutorialConfig.LessonTimeout = 10
 -- Fallback ceiling for a lesson that names no stageRange of its own. Studs.
 TutorialConfig.StageRange = 220
 -- How long after GO the first lesson opens — enough that they are moving and off the grid.
@@ -388,9 +393,9 @@ TutorialConfig.StageRange = 220
 --
 -- Budgeted against the race, not picked: this is the only wait in the sequence that is not already in
 -- validateConfig's sum, so raising it eats the same headroom LessonTimeout does.
-TutorialConfig.LapWaitCeiling = 40
+TutorialConfig.LapWaitCeiling = 28
 
-TutorialConfig.FirstLessonDelay = 6
+TutorialConfig.FirstLessonDelay = 4
 
 -- The few keys the field cannot demonstrate for them. Everything else is taught by the pulsing
 -- ability card or the checklist.

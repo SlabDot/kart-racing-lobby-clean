@@ -43,6 +43,7 @@ local KartSkinConfig = require(ReplicatedStorage.Config.KartSkinConfig)
 local AnalyticsConfig = require(ReplicatedStorage.Config.AnalyticsConfig)
 local PriceConfig = require(ReplicatedStorage.Config.PriceConfig)
 local RoundConfig = require(ReplicatedStorage.Config.RoundConfig)
+local LeaderboardConfig = require(ReplicatedStorage.Config.LeaderboardConfig)
 local SlotConfig = require(ReplicatedStorage.Scripts.Abilities.Util.AbilitySlotConfig)
 -- Shared admin gate (same allowlist the abuse panel uses).
 local Import = require(script:FindFirstAncestor("Services").Import)
@@ -3143,6 +3144,49 @@ local function cmdPlate(deps: Deps, player: Player, args: { string })
 	print(string.format("%s /plate set %s's %s to %d", tag(player), target.Name, field.label, n))
 end
 
+-- /boardtag <stat|off> [place] [player] — wear a world-rank tag without being top 100, which is the
+-- only way to look at one on a test server. Pinned in LeaderboardService, so the next fetch does not
+-- wipe it; `off` gives the real standing back. It shows in both places the tag lives: the overhead
+-- plate and the chat prefix. A staff role still wins the slot, so /untag yourself to see it.
+local function boardMatching(wanted: string): string?
+	local needle = string.lower(wanted)
+	for _, board in LeaderboardConfig.Boards do
+		local stat = string.lower(board.stat)
+		if stat == needle or string.find(stat, needle, 1, true) or string.find(string.lower(board.title), needle, 1, true) then
+			return board.stat
+		end
+	end
+	return nil
+end
+
+local function cmdBoardTag(_deps: Deps, player: Player, args: { string })
+	local LeaderboardService = Import("LeaderboardService")
+	local first = string.lower(args[1] or "")
+	local target = resolveTarget(player, args[3])
+	if not target then
+		warn(string.format("%s /boardtag no player matching %q", tag(player), tostring(args[3])))
+		return
+	end
+	if first == "off" or first == "clear" or first == "none" then
+		LeaderboardService.preview(target, nil)
+		print(string.format("%s /boardtag cleared %s's preview — their real standing is back", tag(player), target.Name))
+		return
+	end
+	local stat = if first ~= "" then boardMatching(first) else nil
+	if not stat then
+		local names: { string } = {}
+		for _, board in LeaderboardConfig.Boards do
+			table.insert(names, board.stat)
+		end
+		warn(string.format("%s /boardtag <%s|off> [place] [player]", tag(player), table.concat(names, "|")))
+		return
+	end
+	local place = math.max(1, math.floor(tonumber(args[2]) or 1))
+	LeaderboardService.preview(target, stat, place)
+	print(string.format("%s /boardtag %s wears %s", tag(player), target.Name,
+		LeaderboardConfig.tagText(stat, place) or stat))
+end
+
 -- /cruise [kartId] [size] [abilityId …] — free-roam the LOBBY on a kart with abilities live, without
 -- walking to the training area. Every argument is optional and order-free: each token is read as a
 -- kart, a size or an ability, whichever it matches (case-insensitively), so /cruise Kart3 0.5 Shield
@@ -3549,6 +3593,7 @@ local HELP: { { title: string, lines: { string } } } = {
 	} },
 	{ title = "STAFF", lines = {
 		"/tag <player> <role>   ·   /untag <player>   ·   /tags",
+		"/boardtag <stat|off> [place] [player]         wear a world-rank tag to look at it",
 		"/hidetag [player]   ·   /showtag [player]     keep the rank, drop the plate",
 		"/plate <streak|level> [n] [player]   what the overhead plate shows (streak 0 = level badge back)",
 		"/rank [win|loss|set <n>|reset] [player]   drive the ranked ladder by hand",
@@ -3791,6 +3836,8 @@ handlers = {
 	cmds = cmdHelp,
 	tag = cmdTag,
 	untag = cmdUntag,
+	boardtag = cmdBoardTag,
+	ranktag = cmdBoardTag,
 	hidetag = hideCmd(true),
 	showtag = hideCmd(false),
 	unhidetag = hideCmd(false),

@@ -12,6 +12,18 @@ local Rewards = {
 	-- Extra Volts for actually completing the lap goal (stacks with win/lose payout).
 	FinishBonus = 0,
 
+	-- THE ROUND'S CEILING. The most Volts one race can pay a player, whatever it is made of: bolts off
+	-- the road, the placement, an account level, a kart level. Enforced in Match.payout, which is the
+	-- one place that sees all four -- and spent in the order a player earned them, so the bolts they
+	-- watched themselves collect are never the part taken away.
+	--
+	-- Added 2026-08-31. The parts had each been tuned against the race payout and never against each
+	-- other, and together they had drifted to 37-49 a race -- two thirds of it from the road and the
+	-- two level drips rather than from finishing anywhere in particular. TrackVoltsPerRace and
+	-- LevelUpVolts were halved in the same pass; this is the backstop that keeps the next tuning
+	-- honest, and the number VIP cannot buy past.
+	MaxVoltsPerRace = 30,
+
 	-- ANTI-FARM GATE. Under this many completed laps a player is paid NOTHING for the match -- not the
 	-- win, not the loss, not the finish bonus -- however it ended. A bot parked on the grid wins its
 	-- share of a team match by doing nothing at all, and an idle payout is the whole reason to write
@@ -30,7 +42,8 @@ local Rewards = {
 	-- it paid ~29 Volts a race to a level-10 account, more than the whole race did.
 	-- Halved from 20 on 2026-08-14: at 20 a level-1 account earned 24 Volts a race from levelling alone
 	-- against 21 from the race itself, so the first hours of the game paid more for existing than racing.
-	LevelUpVolts = 10,
+	-- Halved again 10 -> 5 on 2026-08-31: see MaxVoltsPerRace.
+	LevelUpVolts = 5,
 
 	-- Fallbacks for a match whose mode has no row in Rewards.Modes below (ffa, a dev match, training).
 	-- A NAMED mode should always have its own row -- these exist so an unlisted one still pays something
@@ -42,7 +55,10 @@ local Rewards = {
 	-- to earn "pick the softest target and hit them eight times" rather than "drive". The road pays
 	-- instead: it costs a line, it can be taken from you, and it runs out. Past the cap a racer simply
 	-- stops collecting -- the bolt stays on the road for somebody who still can.
-	TrackVoltsPerRace = 20,
+	--
+	-- Halved 20 -> 10 on 2026-08-31: at 20 the road paid more than winning a 5v5 did, so the race's own
+	-- result was the small half of its payout. See MaxVoltsPerRace.
+	TrackVoltsPerRace = 10,
 
 	-- Multiplies the race payout (placement + finish bonus) for VIP owners. The pass was a one-time
 	-- 250-Volt drop, which is nothing to keep paying for; this is what makes it worth owning.

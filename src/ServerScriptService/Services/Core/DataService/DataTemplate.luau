@@ -197,6 +197,11 @@ return {
 		Done = false,
 		Completed = false,
 		Attempts = 0,
+		-- How the first race actually WENT, which Completed cannot say: it is true for a player who came
+		-- last as much as for one who won. "" until a result lands, then "won" or "lost" for the most
+		-- recent attempt; Wins counts them across attempts.
+		Result = "",
+		Wins = 0,
 		Guide = "",
 		GuideTries = 0,
 		GuideToppedUp = false,

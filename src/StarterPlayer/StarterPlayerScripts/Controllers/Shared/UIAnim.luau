@@ -214,7 +214,35 @@ local function baseOfProp(inst: Instance, prop: string): number?
 	return v
 end
 
-type FadeEntry = { inst: Instance, prop: string, base: number }
+-- STROKES LEAD THE FADE, and this is the whole reason the entry carries a flag.
+--
+-- A text OUTLINE -- the legacy TextStrokeTransparency, or a UIStroke on a text label -- is drawn as
+-- offset copies of the glyph UNDERNEATH its fill. At rest the opaque fill covers them and all you see
+-- is a rim. Half way through a fade it does not: the dark copies show through the translucent letters
+-- and read as a hollow, see-through middle. Everything that fades out through here wore it -- every
+-- toast and notification, the ability cooldown notice, the drift readout.
+--
+-- Fading them in step cannot fix it (that IS in step -- both at 0.5 still composites fill-over-rim).
+-- The outline has to be GONE while the fill is still solid enough to hide it, so it runs at this
+-- multiple of the tree's alpha and is fully out by the time the fill reaches 1/LEAD. At alpha 0 it is
+-- still exactly as authored, so nothing about the resting look changes.
+local STROKE_LEAD = 2.5
+
+local function isTextOutline(inst: Instance, prop: string): boolean
+	if prop == "TextStrokeTransparency" then
+		return true
+	end
+	if prop ~= "Transparency" then
+		return false
+	end
+	if not (inst:IsA("UIStroke") or inst.ClassName == "UIShadow") then
+		return false
+	end
+	local host = inst.Parent
+	return host ~= nil and (host:IsA("TextLabel") or host:IsA("TextButton") or host:IsA("TextBox"))
+end
+
+type FadeEntry = { inst: Instance, prop: string, base: number, lead: boolean? }
 
 -- Rebuilt per transition rather than cached: panels add and destroy children between opens (shop
 -- grid, settings rows, backpack slots), and a stale list would leave the new ones un-faded.
@@ -228,7 +256,7 @@ local function fadeList(root: GuiObject): { FadeEntry }
 		for _, p in props do
 			local b = baseOfProp(inst, p)
 			if b then
-				table.insert(list, { inst = inst, prop = p, base = b })
+				table.insert(list, { inst = inst, prop = p, base = b, lead = isTextOutline(inst, p) or nil })
 			end
 		end
 	end
@@ -241,8 +269,10 @@ end
 
 -- alpha 0 = exactly as authored, 1 = fully invisible.
 local function applyFade(root: GuiObject, list: { FadeEntry }, alpha: number)
+	local outline = math.min(alpha * STROKE_LEAD, 1)
 	for _, e in list do
-		(e.inst :: any)[e.prop] = e.base + (1 - e.base) * alpha
+		local a = if e.lead then outline else alpha;
+		(e.inst :: any)[e.prop] = e.base + (1 - e.base) * a
 	end
 	fadeAlpha[root] = alpha
 end

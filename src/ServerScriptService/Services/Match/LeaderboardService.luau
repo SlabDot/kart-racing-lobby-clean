@@ -810,10 +810,27 @@ local function bestPlacement(userId: number): (string?, number?)
 	return bestStat, bestPlace
 end
 
+-- A placement pinned by an admin (/boardtag) so the plate and the chat tag can be looked at without
+-- being top 100. Held here rather than written straight onto the attributes because the next fetch
+-- re-stamps everyone off the real cache and would wipe it a minute later.
+local previewed: { [number]: { stat: string, place: number } } = {}
+
 local function stampPlacement(player: Player)
+	local pin = previewed[player.UserId]
+	if pin then
+		player:SetAttribute(BOARD_STAT_ATTR, pin.stat)
+		player:SetAttribute(BOARD_PLACE_ATTR, pin.place)
+		return
+	end
 	local stat, place = bestPlacement(player.UserId)
 	player:SetAttribute(BOARD_STAT_ATTR, stat)
 	player:SetAttribute(BOARD_PLACE_ATTR, place)
+end
+
+-- stat = nil clears the pin and puts the player's real standing back.
+function LeaderboardService.preview(player: Player, stat: string?, place: number?)
+	previewed[player.UserId] = if stat then { stat = stat, place = place or 1 } else nil
+	stampPlacement(player)
 end
 
 local function fetchAll()

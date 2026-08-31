@@ -372,6 +372,26 @@ function AdminPageActions.build(section: Frame, ctx: AdminKit.Ctx, group: string
 			end)
 		end
 
+		-- WATCH THE PERSON YOU ARE ABOUT TO ACT ON. The Round tab can already watch a tutorial, the
+		-- first live race it finds, or a named first-timer off the onboarding roster -- none of which
+		-- is "the player this report is about", who is the one already selected on the rail here.
+		--
+		-- `card`, not `moderate`: watching costs the watched player nothing, so it does not spend the
+		-- two-click confirm the kick/ban cards do. It also names the userId rather than leaning on the
+		-- rail stamp, because the server reads spectate off `userId` alone (see AdminActions).
+		card("Watch Player", function()
+			local target = ctx.target()
+			if type(target) ~= "number" then
+				ctx.status("pick ONE player to watch", false)
+				return
+			end
+			ctx.send({ action = "spectate", op = "player", userId = target })
+		end)
+		-- Its pair, or watching from here would have to be stopped from the Round tab.
+		card("Stop Watching", function()
+			ctx.send({ action = "spectate", op = "stop" })
+		end)
+
 		moderate("Kick", { action = "kick" })
 		moderate("Ban 1 Day", { action = "ban", amount = 1 })
 		moderate("Ban Forever", { action = "ban" })

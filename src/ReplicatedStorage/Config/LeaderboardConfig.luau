@@ -8,7 +8,7 @@
 	"Loading…" state shows until the first fetch lands. The Duels board is live, not an ordered store.
 ]]
 
-return {
+local LeaderboardConfig = {
 	-- Rows fetched per tab. Past ~5 the list is taller than the board's window, which is the point:
 	-- the authored holder is a ScrollingFrame (AutomaticCanvasSize Y), so the overflow scrolls under
 	-- the cursor rather than being clipped away. 100 is the ceiling — GetSortedAsync's page size.
@@ -53,3 +53,50 @@ return {
 		{ stat = "Level", title = "Highest Level", icon = "⭐", iconImage = "rbxassetid://71693857949848", unit = "Lvl", monotonic = true, min = 2, store = "LB_Level_v1", accent = { 80, 150, 240 } },
 	},
 }
+
+-- ONE SPELLER for the world-rank tag, shared by the overhead plate (NameTagController) and the chat
+-- prefix (ChatTagController): the two showed the same standing and had no reason to agree on how it
+-- reads. `stat` + `place` are the BoardStat / BoardPlace attributes LeaderboardService stamps.
+function LeaderboardConfig.boardOf(stat: string?): any
+	if type(stat) ~= "string" then
+		return nil
+	end
+	for _, board in LeaderboardConfig.Boards do
+		if board.stat == stat then
+			return board
+		end
+	end
+	return nil
+end
+
+function LeaderboardConfig.tagText(stat: string?, place: number?): string?
+	local board = LeaderboardConfig.boardOf(stat)
+	if not board or not place then
+		return nil
+	end
+	return string.format("%s #%d", board.icon, place)
+end
+
+-- Same shape as RoleConfig.chatPrefix, so a line reads the same whether the tag came from a rank or a
+-- role. NOTHING is darkened: a role's brackets are its second gradient stop, a full-strength colour,
+-- and halving the accent to fake one turned every bracket muddy against the chat's dark ground. The
+-- accent IS the bracket; the tag inside is the same hue lifted toward white so the place still leads.
+local function lift(channel: number, amount: number): number
+	return math.floor(channel + (255 - channel) * amount + 0.5)
+end
+
+function LeaderboardConfig.chatPrefix(stat: string?, place: number?): string?
+	local text = LeaderboardConfig.tagText(stat, place)
+	local board = LeaderboardConfig.boardOf(stat)
+	if not text or not board then
+		return nil
+	end
+	local a = board.accent
+	local bracket = string.format("#%02X%02X%02X", a[1], a[2], a[3])
+	local inner = string.format("#%02X%02X%02X", lift(a[1], 0.25), lift(a[2], 0.25), lift(a[3], 0.25))
+	return string.format(
+		'<font color="%s"><b>[</b></font><font color="%s"><b>%s</b></font><font color="%s"><b>]</b></font>',
+		bracket, inner, text, bracket)
+end
+
+return LeaderboardConfig

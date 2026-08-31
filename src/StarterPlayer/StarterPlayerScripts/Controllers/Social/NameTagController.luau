@@ -107,19 +107,11 @@ local function tagFolder(): Instance?
 end
 
 -- Top of a world board and no staff tag: the plate wears the rank instead. LeaderboardService stamps
--- the best of the four boards; this only spells it.
+-- the best of the four boards.
 local function boardTag(player: Player): string?
 	local stat = player:GetAttribute("BoardStat")
-	local place = tonumber(player:GetAttribute("BoardPlace"))
-	if type(stat) ~= "string" or not place then
-		return nil
-	end
-	for _, board in LeaderboardConfig.Boards do
-		if board.stat == stat then
-			return string.format("%s #%d", board.icon, place)
-		end
-	end
-	return nil
+	return LeaderboardConfig.tagText(if type(stat) == "string" then stat else nil,
+		tonumber(player:GetAttribute("BoardPlace")))
 end
 
 local function build(player: Player, head: BasePart): Entry?
