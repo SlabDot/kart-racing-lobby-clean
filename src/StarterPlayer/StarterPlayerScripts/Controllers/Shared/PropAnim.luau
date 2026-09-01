@@ -106,18 +106,21 @@ function PropAnim.due(prop: Lod, center: Vector3, at: Vector3?, dt: number): (nu
 end
 
 -- Binds every model wearing `tag`, now and later, and runs `step` on RenderStepped while the player is
--- lobby-side, the lobby motion rung allows `system`, and `ready()` says there is something to move.
--- refresh() re-asks that for a reason only the caller knows about.
+-- somewhere the prop can be seen, the lobby motion rung allows `system`, and `ready()` says there is
+-- something to move. refresh() re-asks that for a reason only the caller knows about.
 function PropAnim.rig(opts: {
 	tag: string,
 	system: string,
+	-- Which zones the prop moves in, when lobby-side is not the answer: the training room's golden
+	-- wheels are the first props standing outside the lobby. Re-asked on every zone change.
+	active: (() -> boolean)?,
 	bind: (Model) -> (),
 	unbind: (Model) -> (),
 	ready: () -> boolean,
 	step: (dt: number, at: Vector3?, clock: number) -> (),
 }): Rig
 	local conn: RBXScriptConnection? = nil
-	local inLobby = false
+	local inZone = false
 
 	-- Named for the MicroProfiler. Safe to annotate because `step` is a per-frame writer that never
 	-- yields: an annotation lives on the current frame's stack, so a begin whose end is on the far side
@@ -134,7 +137,7 @@ function PropAnim.rig(opts: {
 	end
 
 	local function refresh()
-		local on = inLobby and not MotionTuning.lobbyStops(opts.system) and opts.ready()
+		local on = inZone and not MotionTuning.lobbyStops(opts.system) and opts.ready()
 		if on == (conn ~= nil) then
 			return
 		end
@@ -172,7 +175,7 @@ function PropAnim.rig(opts: {
 	end
 
 	PlayerState.observe(function()
-		inLobby = PlayerState.isLobby()
+		inZone = if opts.active then opts.active() else PlayerState.isLobby()
 		refresh()
 	end)
 	MotionTuning.onChanged(refresh)

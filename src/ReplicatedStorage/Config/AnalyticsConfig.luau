@@ -239,6 +239,7 @@ AnalyticsConfig.Transaction = table.freeze({
 	RankReward = "RankReward",
 	RankedWin = "RankedWin",
 	RankedLoss = "RankedLoss",
+	RankedForfeit = "RankedForfeit",
 	SeasonReset = "SeasonReset",
 })
 

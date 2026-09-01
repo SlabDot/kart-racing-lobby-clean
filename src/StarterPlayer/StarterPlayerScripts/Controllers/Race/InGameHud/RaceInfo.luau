@@ -573,6 +573,9 @@ local function spectateOrder(matchId: string): { any }
 				userId = uid,
 				name = DisplayName.forKart(k) or "Racer",
 				lap = k:GetAttribute("Lap"),
+				-- What the side is actually SCORED on: raw laps for an even field, multiplied for an
+				-- outnumbered one (Match banks it, TeamBoard sums it).
+				score = k:GetAttribute("LapScore"),
 				team = k:GetAttribute("TeamId"),
 				place = tonumber(k:GetAttribute("Place")),
 			})
@@ -748,6 +751,7 @@ local function onRacePositions(payload: any)
 			userId = userId,
 			name = DisplayName.forKart(kart),
 			lap = kart and kart:GetAttribute("Lap"),
+			score = kart and kart:GetAttribute("LapScore"),
 			team = kart and kart:GetAttribute("TeamId"),
 		})
 	end

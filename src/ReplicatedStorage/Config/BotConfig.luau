@@ -492,13 +492,16 @@ BotConfig.Profiles = {
 				abilities = { "NitroBoost", "BalloonBoost", "SlimeThrow" } },
 		},
 	},
-	-- Everything else. BARELY A LEASH AT ALL, and that is the point: difficulty in an ordinary match
-	-- is chosen BEFORE the lights (BotConfig.Skill picks the tiers you race), so the band no longer has
-	-- to carry it. What is left is a floor under a runaway result -- somebody still in the mirror -- and
-	-- it is tuned so the ease-off is never a thing you can watch happen.
-	--   deadzone   ~250 studs of a 3900 stud lap where the governor does nothing whatsoever
+	-- Everything else. The band is ASYMMETRIC: the ease-off is barely a leash at all, and the chase is
+	-- the half that does the work. Difficulty is still chosen BEFORE the lights (BotConfig.Skill picks
+	-- the tiers you race); what the band owes the player is somebody to race, and the old numbers did
+	-- not pay it -- the chase did nothing until the player was ~390 studs clear and only reached full
+	-- strength at ~780, by which point the field was gone from the screen and the abilities had nobody
+	-- to be used on.
+	--   deadzone   ~60 studs of a 3900 stud lap where the governor does nothing whatsoever
 	--   minForm    0.97, so the most a leading bot ever gives up is 3% of its pace
-	--   maxForm    1.20: the chase side is the loose one, and it is loose deliberately
+	--   maxForm    1.35 and full chase by ~195 studs behind: the chase engages while you can still
+	--              see who it is in the mirror
 	default = {
 		tiers = {},
 		abilities = {},
@@ -506,28 +509,60 @@ BotConfig.Profiles = {
 		-- off mid-corner is the tell -- so the AHEAD side stays nearly free: a leading bot gives up 3% of
 		-- its pace at the very worst. BotSkill carries the difficulty by picking the field before the
 		-- lights; the band's job is only to keep somebody in the mirror.
-		deadzone = 0.10,
+		deadzone = 0.015,
 		full = 0.45,
-		-- The BEHIND side is untouched. A dropped bot closing back up is a race, and it costs the
-		-- player nothing they had already won.
-		fullBehind = 0.20,
+		-- The BEHIND side is the tight one. A dropped bot closing back up is a race, and it costs the
+		-- player nothing they had already won -- so it starts closing a couple of kart lengths back
+		-- rather than half a straight.
+		fullBehind = 0.05,
 		-- A leading bot now barely gives anything up: the field is meant to be won off, not handed over.
 		-- What was loosened instead is the CHASE -- a dropped bot presses harder and gets there sooner,
 		-- because the race worth remembering is the one still on at the flag.
 		minForm = 0.97,
-		maxForm = 1.20,
-		slew = 0.16,
+		maxForm = 1.35,
+		-- Held at the OLD rate of change, not the old engagement: 0.35 of form over ~1.6s is the same
+		-- studs/s per second the band moved at before, so what changed is when the chase starts, never
+		-- how fast it arrives. Faster than this and the assist is a surge you can watch.
+		slew = 0.22,
 		allyGap = 0,
 		enemyGap = 0,
 		jitter = 0.03,
 		-- The chase is the half worth keeping: a bot that has been dropped closing back up is a race,
 		-- and it costs the player nothing they had already won.
-		chaseBonus = 26,
-		chaseAccel = 0.6,
+		chaseBonus = 38,
+		chaseAccel = 0.85,
 		bendEvery = 4,
 		roster = {},
 	},
 } :: { [string]: Profile }
+
+-- READING THE PLAYER MID-RACE. The tier roll happens before the lights and cannot be revisited, so a
+-- player who turns out to be far better than their rating meets a field they walk away from for the
+-- whole race. This watches the one thing that says so without asking anything of the player: how fast
+-- the best human is PULLING AWAY from the best bot. Sustained daylight = they are good, and the chase
+-- side of the band is lifted toward the numbers below.
+--
+-- ONLY the chase side. A player who is losing must never meet a harder field -- the goal is somebody
+-- to race, not a field that cannot be beaten -- so nothing here touches minForm or the ease-off, and
+-- all of it decays again the moment the gap stops growing.
+BotConfig.Pressure = {
+	Enabled = true,
+	-- Laps per second of gap the human has to be GAINING before the field reads it as pace. A lap is
+	-- ~3900 studs and a kart tops out at 138 studs/s, so 0.004 laps/s is ~16 studs/s of real advantage:
+	-- daylight opening, not a good corner exit.
+	GainPerSec = 0.004,
+	-- Seconds of sustained gain to reach full pressure, and seconds without it to fall back to none.
+	-- Falls slower than it rises: a player who is quick is still quick through the one corner they
+	-- fluffed, and a field that relaxed there would be re-earning the chase every lap.
+	RiseSeconds = 6,
+	FallSeconds = 14,
+	-- What full pressure turns the chase into. Read against the profile's own numbers, which is what a
+	-- rated field already races at -- these are the ceiling, not the norm.
+	MaxForm = 1.55,
+	FullBehind = 0.03,
+	ChaseBonus = 50,
+	ChaseAccel = 1.0,
+}
 
 -- ADAPTIVE DIFFICULTY. One 0..1 rating per player, kept on the profile and moved by where they
 -- finish (Round/Bots/BotSkill owns the maths). It picks WHO IS ON THE GRID -- the tier roll above is

@@ -109,6 +109,20 @@ KartStockConfig.MaxPerRarity = {
 	Mythic = 1,
 } :: { [string]: number }
 
+-- Tiers a given SLOT may not hold, by slot number. Slot 2 is the CENTRE pedestal -- the stands run
+-- 1/2/3 along the row and the middle one is pushed forward, so it is the one a player walks toward
+-- and the one that sets what the whole shelf is worth. A Rare there reads as a quiet hour however
+-- good the wings are, so the centre is kept for the tiers that are worth the walk. Rare still shelves
+-- freely on 1 and 3, at its usual weight -- this moves it, it does not make it rarer.
+--
+-- Like MaxPerRarity this is a preference, not a guarantee: it is the LAST rule given up when the pool
+-- cannot fill a slot any other way, because an empty pedestal is worse than a Rare in the middle.
+-- With the roster as it stands (2 Rare, 3 Epic, 2 Legendary sellable) the centre always has the three
+-- Epics to fall back on, even on the cycles the Legendary gate is shut.
+KartStockConfig.SlotRarityExclude = {
+	[2] = { Rare = true },
+} :: { [number]: { [string]: boolean } }
+
 -- How often a tier is ELIGIBLE for the shelf at all, rolled once per cycle off the clock so every
 -- server gates the same hours. A tier that loses its roll is dropped from the pool before the draw.
 --
@@ -148,6 +162,11 @@ end
 
 function KartStockConfig.robuxOf(kartId: string): number
 	return PriceConfig.robux("Karts", kartId, KartStockConfig.voltsOf(kartId))
+end
+
+function KartStockConfig.slotAllows(slot: number, rarity: string): boolean
+	local blocked = KartStockConfig.SlotRarityExclude[slot]
+	return not (blocked and blocked[rarity])
 end
 
 function KartStockConfig.weightOf(kartId: string): number
@@ -262,15 +281,19 @@ export type Offer = {
 	rarity: string,
 }
 
--- One cycle's karts. Three rules, hardest first: no kart twice on one shelf, no tier over its
--- `MaxPerRarity` cap, and at most `Slots - MinChanged` carried over from `previous`. Uniqueness stops
--- the shelf offering the same kart twice, the cap keeps the top of the ladder scarce, and the
+-- One cycle's karts. Four rules, hardest first: no kart twice on one shelf, no tier the CENTRE slot
+-- refuses (SlotRarityExclude), no tier over its `MaxPerRarity` cap, and at most `Slots - MinChanged`
+-- carried over from `previous`. Uniqueness stops the shelf offering the same kart twice, the slot rule
+-- keeps the middle pedestal worth walking to, the cap keeps the top of the ladder scarce, and the
 -- carry-over budget is what makes the shelf visibly turn over.
 --
 -- They relax in reverse of that order when the pool is too small to honour them (a three-kart pool
 -- cannot rotate two out of three) -- a repeated kart is a smaller lie than two Legendaries, and both
 -- beat a slot with nothing in it.
-local RELAX_NONE, RELAX_CARRY, RELAX_CAP = 0, 1, 2
+-- RELAX_SLOT is last on purpose: the centre pedestal's tier rule is the one worth holding longest,
+-- so it outlives both the carry-over budget and the per-tier cap and is only given up to avoid an
+-- empty plinth.
+local RELAX_NONE, RELAX_CARRY, RELAX_CAP, RELAX_SLOT = 0, 1, 2, 3
 
 local function drawIds(cycle: number, pool: { string }, previous: { [string]: boolean }): { string }
 	local slots = math.min(KartStockConfig.Slots, #pool)
@@ -283,7 +306,7 @@ local function drawIds(cycle: number, pool: { string }, previous: { [string]: bo
 	local perRarity: { [string]: number } = {}
 	local carried = 0
 
-	local function accept(id: string, relax: number): boolean
+	local function accept(id: string, slot: number, relax: number): boolean
 		if taken[id] then
 			return false
 		end
@@ -294,6 +317,9 @@ local function drawIds(cycle: number, pool: { string }, previous: { [string]: bo
 		local rarity = KartStockConfig.rarityOf(id)
 		local cap = KartStockConfig.MaxPerRarity[rarity]
 		if cap and (perRarity[rarity] or 0) >= cap and relax < RELAX_CAP then
+			return false
+		end
+		if not KartStockConfig.slotAllows(slot, rarity) and relax < RELAX_SLOT then
 			return false
 		end
 		taken[id] = true
@@ -308,7 +334,7 @@ local function drawIds(cycle: number, pool: { string }, previous: { [string]: bo
 		local chosen: string? = nil
 		for attempt = 0, 24 do
 			local candidate = draw(cycle * 2179 + slot * 23 + attempt, pool)
-			if accept(candidate, RELAX_NONE) then
+			if accept(candidate, slot, RELAX_NONE) then
 				chosen = candidate
 				break
 			end
@@ -317,12 +343,12 @@ local function drawIds(cycle: number, pool: { string }, previous: { [string]: bo
 		-- tier's cap (a lopsided pool). Walk the pool in order, giving up one rule per pass. The slot
 		-- count is clamped to the pool, so the last pass -- which only asks that the kart isn't already
 		-- on this shelf -- always finds one.
-		for relax = RELAX_NONE, RELAX_CAP do
+		for relax = RELAX_NONE, RELAX_SLOT do
 			if chosen then
 				break
 			end
 			for _, id in pool do
-				if accept(id, relax) then
+				if accept(id, slot, relax) then
 					chosen = id
 					break
 				end

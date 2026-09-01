@@ -1,6 +1,7 @@
 --@title: InteractionController
 --[[@description: Lobby "press E" proximity prompts. Raises one card, drawn in PlayerGui.WorldPrompts and
-	tracking the nearest part tagged "LobbyInteract" (attrs Title/Prompt/Action/Range), and opens the panel
+	tracking the nearest part tagged "LobbyInteract" (attrs Title/Prompt/Action/Range, plus Key/PadKey
+	where the default E / ✕ would collide with a kart's abilities), and opens the panel
 	a controller registered via registerPanel(action, fn). The whole card is a button, which is the whole
 	interaction on touch — where it reads "TAP" and there is no key to arm. Code-driven contexts
 	(setContext, e.g. training kart switch on M) arm the key silently — no on-screen hint. ]]
@@ -13,6 +14,10 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Workspace = game:GetService("Workspace")
 
 local Templates = ReplicatedStorage:WaitForChild("Assets"):WaitForChild("Templates")
+
+-- The local player's KART, for the half of the game where they have no body: read through Karts, which
+-- is where a kart's position is allowed to be read from (MatchScene.bodyOf answers "which instance").
+local Karts = require(ReplicatedStorage.Scripts.Abilities.Util.Karts)
 
 local Shared = script.Parent:WaitForChild("Shared")
 local MenuManager = require(Shared:WaitForChild("MenuManager"))
@@ -29,8 +34,35 @@ local KEY = Enum.KeyCode.E
 local ACTION_KEYS: { [string]: Enum.KeyCode } = {
 	["kart-switch"] = Enum.KeyCode.M,
 }
-local function keyFor(action: string?): Enum.KeyCode
-	return (action and ACTION_KEYS[action]) or KEY
+-- A pad you drive up to cannot use the default key: E is ability slot 2 and ✕ is slot 3, so one press by
+-- the training wheels would cast AND open the shop. `Key` / `PadKey` on the PAD name the KeyCode to use
+-- instead -- on the pad rather than on the action, because it is where the pad stands that decides it.
+local keyByName: { [string]: Enum.KeyCode }? = nil
+local scolded: { [BasePart]: true } = setmetatable({}, { __mode = "k" }) :: any
+local function keyOn(part: BasePart?, attr: string): Enum.KeyCode?
+	local name = part and part:GetAttribute(attr)
+	if type(name) ~= "string" then
+		return nil
+	end
+	if not keyByName then
+		local map: { [string]: Enum.KeyCode } = {}
+		for _, item in Enum.KeyCode:GetEnumItems() do
+			map[item.Name] = item
+		end
+		keyByName = map
+	end
+	local key = (keyByName :: any)[name]
+	-- Once per pad: the card is redrawn several times a second, and a typo would otherwise scroll the
+	-- output past everything else in it.
+	if not key and not scolded[part :: BasePart] then
+		scolded[part :: BasePart] = true
+		warn(`[InteractionController] {(part :: BasePart):GetFullName()} {attr}="{name}" is not a KeyCode`)
+	end
+	return key
+end
+
+local function keyFor(part: BasePart?, action: string?): Enum.KeyCode
+	return keyOn(part, "Key") or (action and ACTION_KEYS[action]) or KEY
 end
 
 -- The pad half of a prompt key. Circle is the default: it is free in-kart (ability 3 moved to Cross)
@@ -60,8 +92,8 @@ local PAD_KEY = Enum.KeyCode.ButtonA
 local ACTION_PAD_KEYS: { [string]: Enum.KeyCode } = {
 	["kart-switch"] = Enum.KeyCode.DPadLeft,
 }
-local function padKeyFor(action: string?): Enum.KeyCode
-	return (action and ACTION_PAD_KEYS[action]) or PAD_KEY
+local function padKeyFor(part: BasePart?, action: string?): Enum.KeyCode
+	return keyOn(part, "PadKey") or (action and ACTION_PAD_KEYS[action]) or PAD_KEY
 end
 
 local InteractionController = {}
@@ -69,7 +101,7 @@ local InteractionController = {}
 -- The training hint bar names the same two keys this arms, and a bar that disagrees with the pad you
 -- are stood on is worse than no bar.
 function InteractionController.promptKeys(action: string?): (Enum.KeyCode, Enum.KeyCode)
-	return keyFor(action), padKeyFor(action)
+	return keyFor(nil, action), padKeyFor(nil, action)
 end
 
 local player = Players.LocalPlayer
@@ -313,7 +345,7 @@ local function showCard(pad: BasePart, prompt: string, action: string?)
 	-- platform prints on it ("ButtonB" would mean nothing).
 	c.key.Text = if InputMode.isTouch()
 		then "TAP"
-		else Keybinds.buttonLabel(if InputMode.isGamepad() then padKeyFor(action) else keyFor(action))
+		else Keybinds.buttonLabel(if InputMode.isGamepad() then padKeyFor(pad, action) else keyFor(pad, action))
 	if shownPad == pad then
 		return
 	end
@@ -340,14 +372,24 @@ local function sweep()
 	end
 end
 
+-- Where the player IS. Their body while they have one -- and they do not while they drive: a kart's
+-- driver is drawn by every client and their real character destroyed (PlayerRider.stow), which is why
+-- no world prompt had ever appeared in training.
+local function playerAt(): Vector3?
+	local character = player.Character
+	local hrp = character and character:FindFirstChild("HumanoidRootPart")
+	if hrp and hrp:IsA("BasePart") then
+		return hrp.Position
+	end
+	return Karts.getPos(Karts.findByOwner(player.UserId))
+end
+
 -- nearest tagged part within its range, or nil
 local function nearestWorld(): (BasePart?, string?, string?)
-	local character = player.Character
-	local hrp = character and character:FindFirstChild("HumanoidRootPart") :: BasePart?
-	if not hrp then
+	local pos = playerAt()
+	if not pos then
 		return nil, nil, nil
 	end
-	local pos = hrp.Position
 	local best: BasePart?, bestPrompt, bestAction = nil, nil, nil
 	local bestDist = math.huge
 	for _, inst in CollectionService:GetTagged(TAG) do
@@ -423,7 +465,7 @@ function InteractionController.armedKey(): Enum.KeyCode?
 	if isSuppressed() or not activeAction then
 		return nil
 	end
-	return keyFor(activeAction)
+	return keyFor(activePart, activeAction)
 end
 
 -- Panels call this when they close so prompts resume + E re-arms.
@@ -474,7 +516,9 @@ function InteractionController:Start()
 		end
 		-- A press ON the card is the button's own business now that it lives in the player's gui; this is
 		-- only the key half.
-		if input.KeyCode == keyFor(activeAction) or (pad and input.KeyCode == padKeyFor(activeAction)) then
+		if input.KeyCode == keyFor(activePart, activeAction)
+			or (pad and input.KeyCode == padKeyFor(activePart, activeAction))
+		then
 			pressOpen(activeAction, activePart)
 		end
 	end)

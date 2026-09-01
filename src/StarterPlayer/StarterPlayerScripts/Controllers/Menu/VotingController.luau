@@ -127,7 +127,7 @@ end
 local MAP_DIM = Color3.fromRGB(150, 150, 158)
 local MAP_LIT = Color3.fromRGB(255, 255, 255)
 
--- The map's name IS the tally now: "Studs (2)". The separate "2 votes" badge is gone -- it was a
+-- The map's name IS the tally now: "Studs (40%)". The separate "2 votes" badge is gone -- it was a
 -- second place to read the same number, on a card that already has a name on it.
 local function setTileTitle(t: Tile, suffix: string?)
 	local text = (t.displayName or "") .. (suffix or "")
@@ -416,19 +416,33 @@ end
 -- payload per map is either a voter list { userId, ... } (VoteSession — drives avatars) or a bare count
 -- number (legacy VotingService). Handle both: count from the list length or the number; avatars only
 -- when we have the list.
+local function voteCountOf(v: any): number
+	if typeof(v) == "table" then
+		return #v
+	elseif typeof(v) == "number" then
+		return v
+	end
+	return 0
+end
+
 local function onVoteUpdated(payload: any)
+	local total = 0
+	for _, t in tiles do
+		if t.candidateId then
+			total += voteCountOf(payload[t.candidateId])
+		end
+	end
 	for _, t in tiles do
 		if t.candidateId then
 			local v = payload[t.candidateId]
 			local list: { number } = {}
-			local count = 0
 			if typeof(v) == "table" then
 				list = v
-				count = #v
-			elseif typeof(v) == "number" then
-				count = v
 			end
-			local suffix = if count > 0 then string.format(" (%d)", count) else nil
+			local count = voteCountOf(v)
+			local suffix = if count > 0 and total > 0
+				then string.format(" (%d%%)", math.floor(count / total * 100 + 0.5))
+				else nil
 			local before = t.title and t.title.Text
 			setTileTitle(t, suffix)
 			-- Punch the NAME when its number moves. The title sits inside MapName, which is absolutely

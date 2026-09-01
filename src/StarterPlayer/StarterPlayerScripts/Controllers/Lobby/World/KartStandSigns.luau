@@ -29,7 +29,10 @@ local CLOCK_TAG = "KartRestockSign"
 local INDEX_ATTR = "StandIndex"
 
 local signOf: { [number]: BillboardGui } = {}
-local clockGui: BillboardGui? = nil
+-- Every tagged plate, not the last one to arrive: the ranked sign was a copy of this one and kept the
+-- tag, so a single slot handed the countdown to whichever streamed in second -- and that one carries no
+-- RestockText, which is a clock that silently stops.
+local clockLabels: { [BillboardGui]: TextLabel } = setmetatable({}, { __mode = "k" }) :: any
 
 local function indexOf(inst: Instance): number?
 	local idx = inst:GetAttribute(INDEX_ATTR)
@@ -107,8 +110,8 @@ function KartStandSigns.gleam()
 	for idx, gui in signOf do
 		light(gui, idx - 1)
 	end
-	if clockGui then
-		light(clockGui, 0)
+	for gui in clockLabels do
+		light(gui, 0)
 	end
 end
 
@@ -197,23 +200,21 @@ end
 -- One clock for the whole room: every stand carries the same ResetsAt, so `resetsAt` is whichever
 -- stand is currently streamed in rather than a stand of its own.
 function KartStandSigns.clock(resetsAt: number?)
-	local gui = clockGui
-	local label = gui and gui:FindFirstChild("RestockText")
-	if not (label and label:IsA("TextLabel")) then
-		return
-	end
 	local left = if resetsAt then math.max(0, resetsAt - os.time()) else nil
 	if left == lastLeft then
 		return
 	end
 	lastLeft = left
-	label.Text = if left then countdownText(left) else ""
-	if left and left <= URGENT_SECONDS then
-		UIAnim.punch(label, if left == 0 then 1.3 else 1.1)
-		if left == 0 then
-			local sweep = sweeps[label]
-			if sweep then
-				sweep()
+	local text = if left then countdownText(left) else ""
+	for _, label in clockLabels do
+		label.Text = text
+		if left and left <= URGENT_SECONDS then
+			UIAnim.punch(label, if left == 0 then 1.3 else 1.1)
+			if left == 0 then
+				local sweep = sweeps[label]
+				if sweep then
+					sweep()
+				end
 			end
 		end
 	end
@@ -239,19 +240,27 @@ function KartStandSigns.start()
 		end
 	end)
 
+	-- The label is what makes a plate a clock, so a sign wearing the tag by inheritance (a copy of this
+	-- art with different text in it) is named rather than silently taking the countdown.
 	local function addClock(gui: Instance)
-		if gui:IsA("BillboardGui") then
-			clockGui = gui :: BillboardGui
-			lastLeft = nil
+		if not gui:IsA("BillboardGui") then
+			return
 		end
+		local label = gui:FindFirstChild("RestockText")
+		if not (label and label:IsA("TextLabel")) then
+			warn(`[KartStandSigns] {gui:GetFullName()} is tagged {CLOCK_TAG} with no RestockText label`)
+			return
+		end
+		clockLabels[gui :: BillboardGui] = label :: TextLabel
+		lastLeft = nil
 	end
 	for _, gui in CollectionService:GetTagged(CLOCK_TAG) do
 		addClock(gui)
 	end
 	CollectionService:GetInstanceAddedSignal(CLOCK_TAG):Connect(addClock)
 	CollectionService:GetInstanceRemovedSignal(CLOCK_TAG):Connect(function(gui)
-		if clockGui == gui then
-			clockGui = nil
+		if gui:IsA("BillboardGui") then
+			clockLabels[gui :: BillboardGui] = nil
 		end
 	end)
 end

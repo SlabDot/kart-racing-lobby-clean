@@ -194,6 +194,14 @@ function AirborneStep.run(state, input, surface, stats, dt, world, ctx): boolean
 		-- threw the bonus away the moment you left the ground, and the idle bleed then ate most of
 		-- what was left across a long float.
 		local floorSpeed = state.airSpeedFloor or 0
+		-- Overspeed bleed (BalloonBoost): walk the floor down to its target, and let it CAP the flight
+		-- while it does -- otherwise the cap below stays at the top-speed envelope and the excess is
+		-- never actually given up.
+		local floorTarget = state.airSpeedFloorTarget
+		if floorTarget and floorSpeed > floorTarget then
+			floorSpeed = math.max(floorTarget, floorSpeed - (state.airSpeedFloorRate or 0) * dt)
+			state.airSpeedFloor = floorSpeed
+		end
 		local fwd = forwardFromYaw(state.yaw)
 		if input.throttle and not input.brake then
 			local thrustAccel = stats.BaseAccel * 1.4 * airCtrl
@@ -215,7 +223,7 @@ function AirborneStep.run(state, input, surface, stats, dt, world, ctx): boolean
 			local idleDecay = math.clamp(1 - 0.4 * airCtrl * dt, 0, 1)
 			airV0 = airV0 * idleDecay
 		end
-		local cap = math.max((stats.BaseTopSpeed or 0) * 1.05, floorSpeed)
+		local cap = if floorTarget then floorSpeed else math.max((stats.BaseTopSpeed or 0) * 1.05, floorSpeed)
 		local newSpeed = math.sqrt(airV0.X * airV0.X + airV0.Z * airV0.Z)
 		if cap > 0 and newSpeed > cap then
 			airV0 = airV0 * (cap / newSpeed)
@@ -225,6 +233,11 @@ function AirborneStep.run(state, input, surface, stats, dt, world, ctx): boolean
 			airV0 = airV0 * (floorSpeed / newSpeed)
 		end
 		state.airHorizontalVel = airV0
+		if floorTarget then
+			-- The speedometer reads state.velocity, which otherwise stays frozen at the launch value for the
+			-- whole float -- the bleed has to be visible while it happens, not only on touchdown.
+			state.velocity = math.sqrt(airV0.X * airV0.X + airV0.Z * airV0.Z)
+		end
 	end
 
 	-- Headroom. A shapecast cannot see geometry it STARTS inside, so a kart whose roof is already

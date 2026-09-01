@@ -287,6 +287,28 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 		return math.max(1, biggest / mine)
 	end
 
+	-- Sides that still have somebody on them, and how many sides there are. Bots count as present, so
+	-- an AI side never goes quiet. Below two of them there is nobody left to race, however many karts
+	-- are still on the track: a 2v2 whose whole red side quits is two team-mates driving alone, and a
+	-- head count of the grid cannot see that.
+	local function sidesAlive(): (number, number)
+		local alive, total = 0, 0
+		for ti in teamRoster do
+			total += 1
+			if teamSizeNow(ti) > 0 then
+				alive += 1
+			end
+		end
+		return alive, total
+	end
+
+	-- The other side is GONE -- every human on it has left and it has no bots. A 1v1 is one player per
+	-- side, so this is also what makes a duel end the moment the loser walks out.
+	local function contestLost(): boolean
+		local alive, total = sidesAlive()
+		return total >= 2 and alive < 2
+	end
+
 	-- MatchManager expands FFA into one team per player, so an all-singleton roster IS FFA. Tagging
 	-- those karts "T1"/"T2" would have clients read every racer as their own team (allies, colour).
 	-- Measured over the FULL sides (bots included): a 2v2 against AI arrives here as one human team
@@ -380,6 +402,9 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 		if self.soloOk then
 			return false
 		end
+		if contestLost() then
+			return true
+		end
 		return racersOnTrack() < 2
 	end
 
@@ -396,6 +421,12 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 	end
 	local function abandonedForReal(): boolean
 		if #members() == 0 then
+			return true
+		end
+		-- A side that has gone dark is not a dip. The grace is there for a kart model that vanishes for
+		-- a beat (a death, a swap); nobody rebuilds a player who left the server, so a 1v1 whose
+		-- opponent quits ends on the spot rather than six seconds later.
+		if not self.soloOk and contestLost() then
 			return true
 		end
 		if not abandoned() then
@@ -1719,6 +1750,18 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 				end
 			end))
 
+			-- LEAVING A LIVE MATCH IS A FORFEIT, and it is the quitter's alone: the side left behind
+			-- settles nothing, because a match called off before the lights never reaches payout. The
+			-- win screen is not a live match -- a player who walks out of PostRace has already raced --
+			-- and neither is an admin-forced race, which keeps streaks by the same argument (/ffa).
+			table.insert(conns, Players.PlayerRemoving:Connect(function(p)
+				if teamOf[p.UserId] == nil or self.phase == Enums.Phase.PostRace or self.keepStreak then
+					return
+				end
+				MatchLog.event(id, "%s left during %s -- forfeit", p.Name, tostring(self.phase))
+				Import("LeavePenalty").forfeit(p, modeId)
+			end))
+
 			-- VOTE: this match's members ballot on their own candidates (scoped to members, not server-wide).
 			-- A one-map ballot is not a vote — it is a screen between the player and their race with a
 			-- single button on it, and the answer was decided when the ballot was built. The tutorial
@@ -2046,6 +2089,15 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 				creditedLap[userId] = lapNo
 				local mult = teamMultiplier(teamOf[userId])
 				lapCredit[userId] = (lapCredit[userId] or 0) + (lapNo - prev) * mult
+				-- PUBLISHED, because the board was reading the wrong number. A side wins on CREDIT, and
+				-- a board that summed raw laps told an outnumbered racer they were losing a race they
+				-- were winning: solo against a pair, four laps of yours beat their three each, and the
+				-- row still read 4 against 6. Rounded here so every surface spells one number (a 2v3
+				-- credits 1.5 a lap) and the row total stays the sum of the seat badges.
+				local scoreKart = MatchScene.findByOwner(userId)
+				if scoreKart then
+					scoreKart:SetAttribute("LapScore", math.floor((lapCredit[userId] or 0) + 0.5))
+				end
 				if mult > 1 then
 					MatchLog.event(id, "lap %d for %d counted x%.2f (outnumbered)", lapNo, userId, mult)
 				end

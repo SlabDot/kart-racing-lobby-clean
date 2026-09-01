@@ -213,6 +213,12 @@ local reservedByLayer: { [string]: { BotPersona.Persona } } = {}
 -- `overtime` band folded in. Built once when the band is raised, not per poll.
 local concededByLayer: { [string]: BotConfig.Profile } = {}
 local concedeStepByLayer: { [string]: number } = {}
+-- ...and the profile a layer paces off while the reference human is proving fast (BotGovernor's
+-- pressure read). Same shape, rebuilt only when the read moves a step, and always the mode's own
+-- profile with a bigger chase folded in -- never a softer one.
+local pressedByLayer: { [string]: BotConfig.Profile } = {}
+local pressureByLayer: { [string]: BotGovernor.Pressure } = {}
+local pressureStepByLayer: { [string]: number } = {}
 local lastPaceAt: { [string]: number } = {}
 local ownerCounter = 0
 -- Rolling cost of the whole bot loop, so "are the bots what's lagging?" is a measurement rather than
@@ -968,7 +974,8 @@ local function writeBot(b: Bot, simNow: number)
 	-- The CONCEDED profile while this layer is conceding, same as pace(): the chase is derived from
 	-- maxForm, and a bot still carrying form from before the band was raised would otherwise be handed
 	-- a straggler's assist on the one lap it is meant to be giving away.
-	local layerProfile = concededByLayer[b.layer or ""] or profileByLayer[b.layer or ""] or BotConfig.profileFor(nil)
+	local layerProfile = concededByLayer[b.layer or ""] or pressedByLayer[b.layer or ""]
+		or profileByLayer[b.layer or ""] or BotConfig.profileFor(nil)
 	if b.governed then
 		local chase = math.clamp(((b.mind and b.mind.form or 1) - 1) / math.max(layerProfile.maxForm - 1, 1e-3), 0, 1)
 		state.catchupBonus = (layerProfile.chaseBonus or 0) * chase
@@ -1321,8 +1328,8 @@ end
 -- reference — the best HUMAN — and each bot is moved toward the form its own target gap asks for.
 -- Never a hard set: BotGovernor slews, so the band's result shows and the band itself doesn't.
 function BotDriver.pace(layer: string, standings: { BotGovernor.Standing })
-	local profile = concededByLayer[layer] or profileByLayer[layer]
-	if not profile then
+	local base = profileByLayer[layer]
+	if not (base or concededByLayer[layer]) then
 		return
 	end
 	local reference = BotGovernor.reference(standings)
@@ -1351,6 +1358,37 @@ function BotDriver.pace(layer: string, standings: { BotGovernor.Standing })
 	local now = os.clock()
 	local dt = now - (lastPaceAt[layer] or now)
 	lastPaceAt[layer] = now
+
+	-- HOW THE PLAYER IS ACTUALLY DOING, asked every poll: daylight opening on the best bot means the
+	-- rating this grid was rolled for was too low, and the chase is lifted for the rest of the race.
+	-- Quantised like the concession band is -- a derived profile rebuilt 20 times across a race, not
+	-- several times a second.
+	local pressure = pressureByLayer[layer]
+	if not pressure then
+		pressure = BotGovernor.newPressure()
+		pressureByLayer[layer] = pressure
+	end
+	local bestBot = BotGovernor.bestBot(standings)
+	if base ~= nil and bestBot ~= nil then
+		local gap = reference - bestBot
+		local step = math.round(BotGovernor.readPressure(pressure, gap, dt) * 20) / 20
+		if pressureStepByLayer[layer] ~= step then
+			pressureStepByLayer[layer] = step
+			if step > 0 then
+				pressedByLayer[layer] = BotGovernor.pressed(base, step)
+			else
+				pressedByLayer[layer] = nil
+			end
+			Log.printf("[BotDriver] %s pressure %.2f (human %.2f laps up on the best bot)", layer, step, gap)
+		end
+	end
+
+	-- The conceded profile still wins: a lesson-first mode handing the race over must not be pressed
+	-- back into chasing.
+	local profile = concededByLayer[layer] or pressedByLayer[layer] or base
+	if not profile then
+		return
+	end
 	for _, b in bots do
 		local mind = b.mind
 		if b.layer ~= layer or not mind or b.home then
@@ -1834,6 +1872,9 @@ function BotDriver.clearLayer(layer: string)
 	reservedByLayer[layer] = nil
 	concededByLayer[layer] = nil
 	concedeStepByLayer[layer] = nil
+	pressedByLayer[layer] = nil
+	pressureByLayer[layer] = nil
+	pressureStepByLayer[layer] = nil
 	lastPaceAt[layer] = nil
 	stopIfEmpty()
 end
@@ -1882,6 +1923,9 @@ function BotDriver.clearAll()
 	table.clear(reservedByLayer)
 	table.clear(concededByLayer)
 	table.clear(concedeStepByLayer)
+	table.clear(pressedByLayer)
+	table.clear(pressureByLayer)
+	table.clear(pressureStepByLayer)
 	table.clear(lastPaceAt)
 	accumulator = 0
 end

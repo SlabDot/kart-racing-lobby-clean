@@ -50,6 +50,10 @@ return {
 	RankedMatches = 0,
 	NormalMatches = 0,
 
+	-- Live matches walked out of, ranked and casual (Round/Match/LeavePenalty). Never bumped by
+	-- leaving the win screen: the race is over by then and nothing is owed.
+	Forfeits = 0,
+
 	-- ADAPTIVE DIFFICULTY, 0..1 (Round/Bots/BotSkill). How well this player races, moved a little by
 	-- where they finish each race; the AI grid built for their next one is drawn around it. An
 	-- estimate, never a rank -- it is not shown anywhere and nothing else reads it.
@@ -113,6 +117,9 @@ return {
 		LastTrophies = 0,
 		Wins = 0,
 		Losses = 0,
+		-- Ranked matches quit part-way through. Counted apart from Losses (which a forfeit bumps too)
+		-- so "how often does this account abandon a race" is answerable on its own.
+		Leaves = 0,
 		ClaimedTiers = {} :: { [string]: boolean },
 	},
 

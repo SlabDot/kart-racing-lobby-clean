@@ -144,6 +144,11 @@ export type KartState = {
 	-- the plain BaseTopSpeed envelope with its idle bleed. Until auto-clears both.
 	airSpeedFloor: number?,
 	airSpeedFloorUntil: number?,
+	-- Overspeed bleed inside that same window (BalloonBoost): while airSpeedFloor sits above
+	-- airSpeedFloorTarget it walks down at airSpeedFloorRate studs/s per second, and it then CAPS the
+	-- flight rather than only flooring it, so a launch above the target sheds speed instead of holding it.
+	airSpeedFloorTarget: number?,
+	airSpeedFloorRate: number?,
 	-- Hint that this airborne window is intentional (Jump, BalloonBoost) so the
 	-- camera tracks altitude tightly instead of holding ground level.
 	cameraFollowAirUntil: number?,

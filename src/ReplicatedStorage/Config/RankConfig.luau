@@ -250,6 +250,21 @@ RankConfig.Placement = {
 	LoseTrophies = true,
 }
 
+-- QUITTING A LIVE MATCH. A forfeit is a loss the other side never got to race, so it costs more than
+-- one -- and it costs it during placements too, where an ordinary loss may be free. Only the quitter
+-- pays: a match called off before the lights never reaches payout, so nobody who stayed settles
+-- anything. Applied by Round/Match/LeavePenalty through RankService.settleLeave.
+RankConfig.Forfeit = {
+	-- Twice a loss: a tier loses 3-7, so quitting costs 6-14.
+	Multiplier = 2,
+	MinTrophies = 5,
+}
+
+-- What leaving a live ranked match costs a player racing at `tier`.
+function RankConfig.forfeitLoss(tier: Tier): number
+	return math.max(RankConfig.Forfeit.MinTrophies, math.ceil(tier.lose * RankConfig.Forfeit.Multiplier))
+end
+
 -- Tier holding `trophies`, plus its 1-based index. Never nil: the first row starts at 0 and the last
 -- has no ceiling.
 function RankConfig.tierAt(trophies: number): (Tier, number)
@@ -357,9 +372,12 @@ export type RewardTile = {
 	kind: string?,
 	id: string?,
 	-- The tier the slot is painted in. Nil is not "Common": it means the prize has no tier to wear
-	-- (Volts, a roll that is a different skin every time), and those keep the authored blue.
+	-- (a roll that is a different skin every time), and those keep the authored blue.
 	rarity: string?,
 	exclusive: boolean?,
+	-- A prize that is a DIFFERENT thing per player: the CatalogKinds kind it is drawn from. The ladder
+	-- screen shows the whole pool on one slot rather than a single icon that names none of it.
+	roll: string?,
 }
 
 -- Grant field -> CatalogKinds kind. Spelled out rather than read off CatalogKinds: that module requires
@@ -385,6 +403,11 @@ RankConfig.ExclusiveHolder = ColorSequence.new({
 	ColorSequenceKeypoint.new(1, Color3.new(0.24705882, 0.039215688, 0.6117647)),
 })
 
+-- Never drawn by a `roll`, however rollable the catalogue says it is: the HoverKart is World Class's
+-- own prize, and a Platinum that can hand it over four tiers early is the ladder paying its top reward
+-- for less. Read by RankService's draw AND by the screen that advertises the pool.
+RankConfig.RollExcluded = { Kart1_HoverKart = true } :: { [string]: boolean }
+
 -- What a `roll` tier promises, in the words the ladder card shows. Keyed by CatalogKinds kind.
 RankConfig.RollLabels = {
 	ModelSkins = "Random Kart Skin",
@@ -396,14 +419,19 @@ RankConfig.RollLabels = {
 function RankConfig.rewardTiles(tier: Tier): { RewardTile }
 	local out: { RewardTile } = {}
 	if tier.roll then
-		return { { image = IconConfig.KART, amount = 1, label = RankConfig.RollLabels[tier.roll] or tier.roll } }
+		return {
+			{ image = IconConfig.KART, amount = 1, label = RankConfig.RollLabels[tier.roll] or tier.roll,
+				roll = tier.roll },
+		}
 	end
 	local grant = tier.grant
 	if not grant then
 		return out
 	end
 	if grant.volts and grant.volts > 0 then
-		table.insert(out, { image = IconConfig.VOLTS, amount = grant.volts, label = "Volts" })
+		-- Volts have no tier of their own; they wear Legendary because that gold IS the currency's
+		-- colour, and the slot reads as a prize instead of an unpainted hole in the row.
+		table.insert(out, { image = IconConfig.VOLTS, amount = grant.volts, label = "Volts", rarity = "Legendary" })
 	end
 	local items: { [string]: number } = grant.items or {}
 	for itemId, qty in items do

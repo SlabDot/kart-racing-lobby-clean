@@ -93,13 +93,13 @@ local function durationText(seconds: number): string
 	return string.format("%ds", s)
 end
 
--- `withUnit` is the slot badge, which appends the board's unit; the pill shows the bare number.
-local function valueText(board, value: number, withUnit: boolean?): string
+-- Bare value, no unit word after it: the tab title already says which board you are reading, and a
+-- row is read from across the lobby where "132" lands and "132 Streak" is a smear.
+local function valueText(board, value: number): string
 	if board.format == "duration" then
 		return durationText(value)
 	end
-	local unit = if withUnit then board.unit else nil
-	return comma(value) .. (if unit and unit ~= "" then " " .. unit else "")
+	return comma(value)
 end
 
 local function infoFor(userId: number): { display: string, user: string }
@@ -247,7 +247,7 @@ local function buildState(loading: boolean): StatState
 				userId = entry.userId,
 				display = info.display,
 				user = info.user,
-				text = valueText(board, entry.value, true),
+				text = valueText(board, entry.value),
 			})
 		end
 	end

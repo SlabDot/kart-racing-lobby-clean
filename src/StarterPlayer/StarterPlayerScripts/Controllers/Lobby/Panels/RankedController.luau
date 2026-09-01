@@ -26,6 +26,7 @@ local UI = require(SharedUI:WaitForChild("UI"))
 local UIAnim = require(SharedUI:WaitForChild("UIAnim"))
 local MenuManager = require(SharedUI:WaitForChild("MenuManager"))
 local ShadowText = require(SharedUI:WaitForChild("ShadowText"))
+local Loop = require(SharedUI:WaitForChild("Loop"))
 local DataController = require(Controllers:WaitForChild("DataController"))
 local AbilityCard = require(SharedUI:WaitForChild("AbilityCard"))
 local Import = require(SharedUI:WaitForChild("Import"))
@@ -154,13 +155,35 @@ local function tileRarity(tile: RankConfig.RewardTile): string?
 	return if tile.kind and tile.id then CatalogKinds.look({ kind = tile.kind, id = tile.id }).rarity else nil
 end
 
+-- The ladder's FLAT art -- the tier word, the "Your Rank!" flag, a prize's quantity chip. None of it
+-- carries a tier, so it wears the offset slide rather than the rarity scroll, staggered per card so
+-- light crosses the row instead of the whole ladder breathing at once. The ladder is built once and
+-- lives as long as the screen, so nothing here needs stopping.
+local function shineArt(nodes: { Instance? }, index: number)
+	local gradients: { UIGradient } = {}
+	for _, node in nodes do
+		local grad = if node then node:FindFirstChildOfClass("UIGradient") else nil
+		if grad then
+			table.insert(gradients, grad)
+		end
+	end
+	UIAnim.shine(gradients, { amount = 0.22, period = 2.8, phase = AbilityCard.phaseFor(index) })
+end
+
 -- The slot ships the ability card's tree (Main, its rim stroke, the Glow halo), so its three layers go
 -- on through AbilityCard -- a prize reads the same tier here as it does in the shop and the garage.
--- A tier-less prize keeps the authored blue: Volts are not a rarity.
-local function paintSlot(slot: Frame, tile: RankConfig.RewardTile)
+-- A tier-less prize (a roll) keeps the authored blue.
+--
+-- Then the ramp travels: painted means the slot carries a tier, so it gets the same rarity scroll every
+-- other tier card in the game wears. The exclusive holder is written BEFORE the scroll samples it, or
+-- the tier ramp underneath is what ends up on the rail.
+-- Returns stop(): a slot that is REPAINTED -- the roll slot, walking its pool -- must hand the old
+-- tier's ramp back before the new one is sampled. A slot painted once never needs it: the ladder is
+-- built once and lives as long as the screen.
+local function paintSlot(slot: Frame, tile: RankConfig.RewardTile): () -> ()
 	local rarity = tileRarity(tile)
 	if not (rarity or tile.exclusive) then
-		return
+		return function() end
 	end
 	local painted = AbilityCard.paint(slot, rarity)
 	if tile.exclusive then
@@ -168,9 +191,48 @@ local function paintSlot(slot: Frame, tile: RankConfig.RewardTile)
 			gradient.Color = RankConfig.ExclusiveHolder
 		end
 	end
+	return UIAnim.scroll(painted)
 end
 
-local function dressReward(card: Frame, tier: RankConfig.Tier)
+-- A ROLL prize is a different thing per player -- Platinum pays a kart skin the player does not own
+-- yet, drawn at pay time -- so one generic kart icon advertises none of it. The slot walks the POOL
+-- instead: every skin the ladder can draw, one at a time, each in its own tier.
+local ROLL_SWAP = 1.6
+
+local function rollTiles(kind: string): { RankConfig.RewardTile }
+	local out: { RankConfig.RewardTile } = {}
+	-- The pool as the ladder can EVER draw it, not as this player would draw it: the card is an
+	-- advertisement, and filtering it by ownership would empty it for the collector it is aimed at.
+	for _, id in CatalogKinds.rollableIds(kind) do
+		if not RankConfig.RollExcluded[id] then
+			table.insert(out, { image = "", amount = 1, label = id, kind = kind, id = id })
+		end
+	end
+	return out
+end
+
+-- Parked with the panel: the ladder is built once and outlives every close, so the swap only runs
+-- while someone is looking at it.
+local function cycleRoll(slot: Frame, tiles: { RankConfig.RewardTile })
+	local icon = image(slot, "AbilityIcon")
+	local at = 0
+	local unpaint: () -> () = function() end
+	local function step()
+		at = at % #tiles + 1
+		local tile = tiles[at]
+		if icon then
+			icon.Image = tileImage(tile) or icon.Image
+		end
+		unpaint()
+		unpaint = paintSlot(slot, tile)
+	end
+	step()
+	Loop.every(ROLL_SWAP, step, { active = function()
+		return open
+	end })
+end
+
+local function dressReward(card: Frame, tier: RankConfig.Tier, index: number)
 	-- The TITLE, not the Folder holding it: ShadowText.set writes every label under whatever it is
 	-- handed, so aiming it at the folder renames anything else that ever gets parented there.
 	ShadowText.set(card:FindFirstChild("Title", true), `{tier.label} Rewards`)
@@ -198,24 +260,31 @@ local function dressReward(card: Frame, tier: RankConfig.Tier)
 		if not tile then
 			continue
 		end
-		local icon = image(slot, "AbilityIcon")
-		if icon then
-			icon.Image = tileImage(tile) or icon.Image
+		local pool = if tile.roll then rollTiles(tile.roll) else {}
+		if #pool > 0 then
+			cycleRoll(slot, pool)
+		else
+			local icon = image(slot, "AbilityIcon")
+			if icon then
+				icon.Image = tileImage(tile) or icon.Image
+			end
+			paintSlot(slot, tile)
 		end
-		paintSlot(slot, tile)
 		-- Always the quantity chip, never the name: it is a corner badge sized for "x50", and a reward
 		-- called "Basic Skin Wheel" dropped into it renders as three unreadable characters.
 		local amount = label(slot, "Amount")
 		if amount then
 			amount.Text = `x{Format.comma(tile.amount)}`
+			shineArt({ amount }, index + i)
 		end
 	end
+	shineArt({ card:FindFirstChild("Title", true) }, index)
 	if #tiles > #slots then
 		warn(`[Ranked] {tier.label} has {#tiles} rewards but only {#slots} authored slots`)
 	end
 end
 
-local function dressTier(card: Frame, tier: RankConfig.Tier)
+local function dressTier(card: Frame, tier: RankConfig.Tier, index: number)
 	ShadowText.set(card:FindFirstChild("Title"), tier.label)
 	local icon = image(card, "Icon")
 	if icon then
@@ -229,6 +298,7 @@ local function dressTier(card: Frame, tier: RankConfig.Tier)
 			mark.Image = RankConfig.Art.Trophy
 		end
 	end
+	shineArt({ card:FindFirstChild("Title"), card:FindFirstChild("YourRank") }, index)
 end
 
 -- A ScrollingFrame resolves a child's SCALE against its canvas, so a scale-sized child grows the
@@ -318,14 +388,14 @@ local function build(list: ScrollingFrame)
 		local card = (tierTemplate :: Frame):Clone()
 		card.LayoutOrder = TIER_ORDER + i * 2
 		card.Visible = true
-		dressTier(card, tier)
+		dressTier(card, tier, i)
 		card.Parent = list
 		tierCards[i] = card
 
 		local rewards = (rewardTemplate :: Frame):Clone()
 		rewards.LayoutOrder = TIER_ORDER + i * 2 + 1
 		rewards.Visible = true
-		dressReward(rewards, tier)
+		dressReward(rewards, tier, i)
 		rewards.Parent = list
 		rewardCards[i] = rewards
 	end

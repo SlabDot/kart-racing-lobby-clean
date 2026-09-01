@@ -10,6 +10,8 @@
 	  Notice.global(text, opts?)           -- server-wide announcement, on the authored GlobalMessages row
 	  Notice.banner(heading, body, dur?)   -- top slide-in card (code-placed; kept for its old callers)
 	  Notice.setWarning(on, text?, color?) -- persistent flashing centre warning (wrong way)
+	  Notice.card(templateName, opts?)     -- mount an authored card into the toast stack, caller-dismissed
+	  Notice.panel(title, body, opts?)     -- the authored GreenNoti / RedNoti receipt: headline + line
 
 	The TOASTS are the everyday one. A toast is now ONE TEXT LABEL — the authored Notice.Toasts
 	`Notifcation` (that spelling is the art's; the correct one is accepted too) — cloned into
@@ -37,6 +39,12 @@
 
 	`opts.icon` is accepted and ignored — the label has no badge slot. Left in the type because ~50 call
 	sites pass one and would rather keep saying what their news is about than be swept.
+
+	THE RECEIPT IS THE EXCEPTION (`panel`). A till hands over a thing, and that answer has two halves
+	the composer already knows -- what happened ("Bought!") and what it happened to ("Nitro Wheel ×3").
+	The authored GreenNoti / RedNoti cards have a slot for each, so a purchase is shown on the card and
+	the panel carries the colour again; everything else stays a line, where a second half has nowhere to
+	go. Missing art falls back to the line, so the receipt is never lost to a renamed template.
 
 	Lazy-binds the GUI on first use; a missing GUI just no-ops.
 ]]
@@ -199,7 +207,7 @@ local lastSoundAt, lastSoundKind = 0, "good"
 
 local toastHolder: Frame? = nil
 local toastTemplate: TextLabel? = nil
-local liveToasts: { TextLabel } = {}
+local liveToasts: { GuiObject } = {}
 local toastSeq = 0
 
 -- WHERE THE STACK PARKS, and the whole rule is "is anything else up there".
@@ -294,6 +302,14 @@ local function resolveToasts(): Frame?
 	tpl.Visible = false
 	toastTemplate = tpl
 	toastHolder = holder
+	-- Every OTHER authored child is a template as well. The art ships the quest card Visible (and a
+	-- second copy of it), which parks a permanent card in the stack with nothing to expire it; nothing
+	-- authored is ever the thing on screen here, only our own clones are.
+	for _, node in holder:GetChildren() do
+		if node:IsA("GuiObject") and node ~= tpl and not table.find(liveToasts, node) then
+			node.Visible = false
+		end
+	end
 	toastPadding = holder:FindFirstChildOfClass("UIPadding")
 	syncToastTop()
 	-- A toast alive across the lobby/match boundary must slide to the other park, not sit on the HUD
@@ -316,7 +332,7 @@ local function resolveToasts(): Frame?
 	return holder
 end
 
-local function retire(card: TextLabel)
+local function retire(card: GuiObject)
 	local idx = table.find(liveToasts, card)
 	if not idx then
 		return -- already on its way out
@@ -398,6 +414,23 @@ local function paintHighlight(card: TextLabel, text: string, phrase: string, rar
 	RarityPaint.ramp(over, rarity or "Common", { ensure = true, rotation = HIGHLIGHT_RAMP_ROTATION })
 end
 
+-- Sounded on the way IN rather than from ok/fail, so every route to a card is covered by one call and
+-- one that could not render stays silent. Layered: a toast almost always lands on the click that
+-- caused it, and UiSound's own throttle would read it as that click repeating — which is why the burst
+-- gate has to be Notice's own rather than something UiSound could have answered.
+--
+-- A RED TOAST INTERRUPTS. Inside the window the second cue is normally dropped, but a refusal landing
+-- under a confirmation is the one pairing where the second card is the important one ("Purchase
+-- Complete" then "Not enough Volts" for the next click), so bad beats good once.
+local function cue(kind: string)
+	local now = os.clock()
+	local interrupts = kind == "bad" and lastSoundKind ~= "bad"
+	if now - lastSoundAt >= SOUND_GAP or interrupts then
+		lastSoundAt, lastSoundKind = now, kind
+		UiSound.play(if kind == "bad" then "Notif Bad" else "Notif Good", TOAST_VOLUME, nil, true)
+	end
+end
+
 -- One toast. Returns nothing: a caller that needs to take it back wants a different widget.
 function Notice.toast(text: string, opts: ToastOpts?)
 	local o = opts or {}
@@ -415,20 +448,7 @@ function Notice.toast(text: string, opts: ToastOpts?)
 		return
 	end
 	syncToastTop() -- no-op unless the topbar or the message row above changed since the last one
-	-- Sounded here rather than in ok/fail, so every route to a toast is covered by one call and a
-	-- toast that could not render stays silent. Layered: a toast almost always lands on the click that
-	-- caused it, and UiSound's own throttle would read it as that click repeating — which is why the
-	-- burst gate below has to be Notice's own rather than something UiSound could have answered.
-	--
-	-- A RED TOAST INTERRUPTS. Inside the window the second cue is normally dropped, but a refusal
-	-- landing under a confirmation is the one pairing where the second card is the important one
-	-- ("Purchase Complete" then "Not enough Volts" for the next click), so bad beats good once.
-	local now = os.clock()
-	local interrupts = kind == "bad" and lastSoundKind ~= "bad"
-	if now - lastSoundAt >= SOUND_GAP or interrupts then
-		lastSoundAt, lastSoundKind = now, kind
-		UiSound.play(if kind == "bad" then "Notif Bad" else "Notif Good", TOAST_VOLUME, nil, true)
-	end
+	cue(kind)
 
 	-- Retire from the FRONT: the oldest card is the one the player has already read.
 	while #liveToasts >= MAX_TOASTS do
@@ -464,6 +484,57 @@ function Notice.toast(text: string, opts: ToastOpts?)
 	end)
 end
 
+-- A toast that is a WHOLE WIDGET rather than a line: the caller's own art, authored as a child of
+-- Notice.Toasts, mounted into the same stack. It exists so a card with its own animation (the quest
+-- card fills a bar, then stamps COMPLETED over it) does not grow a second ScreenGui — the stack, the
+-- cap, the park, the fade and the cue stay with the one owner and the caller only drives what is
+-- inside its clone.
+--
+-- No auto-expiry, which is the difference from `toast`: the card is on screen for as long as its own
+-- sequence runs, so the caller dismisses it. Returns the clone and that dismiss; a missing template
+-- returns nil and a no-op, so the caller falls back to a plain toast instead of erroring.
+local function noop() end
+
+function Notice.card(templateName: string, opts: { ambient: boolean?, silent: boolean? }?): (GuiObject?, () -> ())
+	local o = opts or {}
+	if o.ambient and not ambientWanted() then
+		return nil, noop
+	end
+	local holder = resolveToasts()
+	if not holder then
+		return nil, noop
+	end
+	local template = holder:FindFirstChild(templateName)
+	if not (template and template:IsA("GuiObject")) then
+		warn(`[Notice] Toasts has no {templateName} to clone; that card has nowhere to go`)
+		return nil, noop
+	end
+	template.Visible = false
+	syncToastTop()
+	if not o.silent then
+		cue("good")
+	end
+	while #liveToasts >= MAX_TOASTS do
+		retire(liveToasts[1])
+	end
+
+	local card = template:Clone()
+	toastSeq += 1
+	card.Name = templateName .. toastSeq -- never the authored name: a re-resolve must not adopt a clone
+	card.LayoutOrder = toastSeq
+	card.Visible = true
+	card.Parent = holder
+	table.insert(liveToasts, card)
+	UIAnim.fadeTree(card, 1, 0)
+	UIAnim.fadeTree(card, 0, TOAST_IN)
+
+	return card, function()
+		if card.Parent then
+			retire(card)
+		end
+	end
+end
+
 function Notice.ok(text: string, opts: ToastOpts?)
 	local o: ToastOpts = if opts then table.clone(opts) else {}
 	o.kind = "good"
@@ -474,6 +545,61 @@ function Notice.fail(text: string, opts: ToastOpts?)
 	local o: ToastOpts = if opts then table.clone(opts) else {}
 	o.kind = "bad"
 	Notice.toast(text, o)
+end
+
+-- THE RECEIPT CARD. Same stack, same cap, same cue and the same expiry as a line toast -- only the art
+-- differs: the authored GreenNoti / RedNoti, whose `MainTxt` takes the headline and `Description` the
+-- half it is about.
+--
+-- Nothing here writes a colour. On a line the text IS the verdict, but these cards ARE green and red,
+-- so tinting their labels on top would be the art saying it twice. The icon is the card's own check or
+-- cross for the same reason: `opts.icon` names the thing the news is about, and overwriting the badge
+-- with a wheel's art takes the verdict off the card to say something the line underneath already says.
+local PANEL_TEMPLATE = { good = "GreenNoti", bad = "RedNoti" }
+
+export type PanelOpts = {
+	kind: ("good" | "bad")?,
+	duration: number?,
+	ambient: boolean?,
+	icon: string?, -- accepted and ignored, as on a line: the card ships its own verdict badge
+	-- What to say when the card's art is missing, since a headline and a body have to become one line.
+	-- Defaults to the two joined by a space.
+	line: string?,
+}
+
+function Notice.panel(title: string, body: string?, opts: PanelOpts?)
+	local o = opts or {}
+	local kind = o.kind or "good"
+	-- Asked BEFORE the mount, so a suppressed receipt does not fall through to a line toast that the
+	-- same test would drop anyway.
+	if o.ambient and not ambientWanted() then
+		return
+	end
+	local card = Notice.card(PANEL_TEMPLATE[kind], { silent = true })
+	if not card then
+		Notice.toast(o.line or (if body and #body > 0 then `{title} {body}` else title),
+			{ kind = kind, duration = o.duration })
+		return
+	end
+	-- The stack is a UIListLayout, which owns Position: an authored AnchorPoint on the STACKING axis
+	-- slides the card half its own height out of the row it was given. The line toast is authored at
+	-- Y 0 for the same reason; X is the list's own centring and is left alone.
+	card.AnchorPoint = Vector2.new(card.AnchorPoint.X, 0)
+	local main = card:FindFirstChild("MainTxt", true)
+	if main and main:IsA("TextLabel") then
+		main.Text = title
+	end
+	local desc = card:FindFirstChild("Description", true)
+	if desc and desc:IsA("TextLabel") then
+		desc.Text = body or ""
+		desc.Visible = body ~= nil and #body > 0
+	end
+	cue(kind)
+	task.delay(o.duration or TOAST_TIME, function()
+		if card.Parent then
+			retire(card)
+		end
+	end)
 end
 
 -- The original single-line call. `color` is accepted and ignored: TEXT_COLOR says whether it worked,

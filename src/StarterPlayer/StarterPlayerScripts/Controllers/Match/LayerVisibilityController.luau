@@ -54,7 +54,6 @@ local bodyConns: { [Player]: RBXScriptConnection } = {}
 local effectStash: { [Instance]: boolean } = (setmetatable({}, { __mode = "k" }) :: any)
 local decalStash: { [Instance]: number } = (setmetatable({}, { __mode = "k" }) :: any)
 local soundStash: { [Instance]: number } = (setmetatable({}, { __mode = "k" }) :: any)
-local nameStash: { [Instance]: Enum.HumanoidDisplayDistanceType } = (setmetatable({}, { __mode = "k" }) :: any)
 
 -- These render independently of a BasePart's LocalTransparencyModifier (which only dims BaseParts),
 -- so a hidden cross-layer kart would still show drift smoke / boost trails / glow / a livery decal /
@@ -117,16 +116,14 @@ local function applyOne(d: Instance, hidden: boolean)
 		-- The name over a character is drawn by the engine off DisplayDistanceType, not by any
 		-- instance the branches above can dim -- and it draws THROUGH the map. A lobby body hidden from
 		-- inside a race left its username hanging over the start grid.
+		--
+		-- NOT stashed and restored like the rest of this pass: nothing in the game ever wants the
+		-- engine's own name (NameTagController silences every character on sight -- a lobby body wears
+		-- the authored plate, a driver wears the kart's). Putting the authored value back on unhide is
+		-- what put the default username over everyone coming home from a match, because the stash was
+		-- taken in the window before NameTagController got to that character.
 		local hum = d :: Humanoid
-		if hidden then
-			if nameStash[d] == nil then
-				nameStash[d] = hum.DisplayDistanceType
-			end
-			hum.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None
-		elseif nameStash[d] ~= nil then
-			hum.DisplayDistanceType = nameStash[d]
-			nameStash[d] = nil
-		end
+		hum.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None
 	end
 end
 

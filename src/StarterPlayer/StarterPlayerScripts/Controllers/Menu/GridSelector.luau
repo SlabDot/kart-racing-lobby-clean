@@ -126,6 +126,10 @@ local gridLayout: UIGridLayout? = nil
 local authoredCell: UDim2? = nil -- the design's scale cell, re-resolved to px on every resize
 local authoredPadding: UDim2? = nil
 local tileProto: GuiObject? = nil
+-- The state art a tile can wear, and the whole reason the grid picks its prototype by inspection: a
+-- sample missing one of these is a tile that can never show it.
+local BLOCKED_NAME = "Blocked"
+local TILE_STATES = { "Preview", BLOCKED_NAME }
 local closeButton: GuiButton? = nil
 -- The authored "Random" tile. It lives in the grid but is never dealt from the roster: it stays put
 -- while tiles come and go, so it is pulled aside at bind rather than cloned.
@@ -156,7 +160,7 @@ type Tile = {
 	mark: GuiObject?,
 	loanUntil: number?,
 	-- The deny sign. Held rather than looked up per repaint: the ban screen re-renders on every vote.
-	deny: ImageLabel?,
+	deny: GuiObject?,
 	banned: boolean,
 }
 local tiles: { [string]: Tile } = {}
@@ -256,16 +260,23 @@ local function bindGrid(root: GuiObject)
 		grid:GetPropertyChangedSignal("AbsoluteSize"):Connect(syncCells)
 		syncCells()
 	end
-	-- The design ships the tile in both its states (docs: two-state authored art) -- one plain, one
-	-- wearing the loan clock (Main.Preview + Main.Completed). The RICH one is the prototype; a plain
-	-- tile is that one with the clock hidden, and cloning the plain one would leave nothing to show it.
+	-- The design ships the tile in EVERY state it can wear (docs: two-state authored art) -- plain, the
+	-- loan clock (Main.Preview + Main.Completed), the ban stamp (Blocked). The richest sample is the
+	-- prototype; a plainer one is that tile with a state hidden, and cloning it would leave nothing to
+	-- show that state with.
+	local protoStates = -1
 	for _, c in grid:GetChildren() do
 		if not c:IsA("GuiObject") or c == shuffleTile then continue end
-		if not tileProto or (c:FindFirstChild("Preview", true) and not tileProto:FindFirstChild("Preview", true)) then
+		local states = 0
+		for _, marker in TILE_STATES do
+			states += if c:FindFirstChild(marker, true) then 1 else 0
+		end
+		if states > protoStates then
 			if tileProto then
 				tileProto:Destroy()
 			end
 			tileProto = c:Clone()
+			protoStates = states
 		end
 		c:Destroy()
 	end
@@ -415,15 +426,15 @@ function paintLoan(e: Tile)
 	end
 end
 
--- THE DENY SIGN, over the whole card. Code-placed, unlike every other mark this widget drives: the
--- authored tile ships no ban slot, and a design that grows one can take it over by naming a child
--- `Deny` -- that is what is looked for first. Stamped rather than merely dimmed because a dim tile
--- already means "spoken for, pick another", and "gone from this race" is a different sentence.
+-- THE DENY SIGN, over the whole card: the authored `Blocked` overlay the ranked ban vote stamps on a
+-- card that is out of this race. Stamped rather than merely dimmed because a dim tile already means
+-- "spoken for, pick another", and "gone from this race" is a different sentence.
+-- The code-built sign below is only the fallback for a tile whose design ships neither state.
 local DENY_ORDER = 50
 
-local function denyMark(tile: GuiObject): ImageLabel?
-	local authored = tile:FindFirstChild("Deny", true)
-	if authored and authored:IsA("ImageLabel") then
+local function denyMark(tile: GuiObject): GuiObject?
+	local authored = tile:FindFirstChild(BLOCKED_NAME) or tile:FindFirstChild("Deny", true)
+	if authored and authored:IsA("GuiObject") then
 		UIAnim.noFade(authored)
 		return authored
 	end
@@ -448,12 +459,25 @@ function paintBanned(e: Tile)
 	end
 end
 
+-- The card's own art, never the ban stamp's: `Blocked` ships an `AbilityIcon` of its own (the deny
+-- sign), and a recursive find promises nothing about which of the two it lands on -- painting that one
+-- overwrites the stamp with the ability that was banned.
+local function cardPart(tile: GuiObject, name: string): Instance?
+	local stamp = tile:FindFirstChild(BLOCKED_NAME)
+	for _, d in tile:GetDescendants() do
+		if d.Name == name and not (stamp and d:IsDescendantOf(stamp)) then
+			return d
+		end
+	end
+	return nil
+end
+
 local function decorateTile(tile: GuiObject, item, index: number): () -> ()
-	local label = tile:FindFirstChild("Ability", true)
+	local label = cardPart(tile, "Ability")
 	if label and label:IsA("TextLabel") then
 		label.Text = item.name or item.id
 	end
-	local icon = tile:FindFirstChild("AbilityIcon", true)
+	local icon = cardPart(tile, "AbilityIcon")
 	if icon and icon:IsA("ImageLabel") then
 		paintIcon(icon, item.id, item.image)
 	end

@@ -17,7 +17,6 @@ local Network = require(ReplicatedStorage.Scripts.Network)
 local RankConfig = require(ReplicatedStorage.Config.RankConfig)
 local CatalogKinds = require(ReplicatedStorage.Config.CatalogKinds)
 local ShopConfig = require(ReplicatedStorage.Config.ShopConfig)
-local KartSkinConfig = require(ReplicatedStorage.Config.KartSkinConfig)
 local AnalyticsConfig = require(ReplicatedStorage.Config.AnalyticsConfig)
 local Import = require(script:FindFirstAncestor("Services").Import)
 
@@ -78,18 +77,14 @@ local function ensureSeason(player: Player)
 	Log.printf("[Rank] %s placed into season %d from %d trophies", player.Name, RankConfig.Season, finished)
 end
 
--- Ids of `kind` this player could still be given. A personal skin is somebody's property and a
--- Gamepass one would undercut the pass, so neither is ever drawn -- the same two exclusions the
--- Basic Wheel's tail makes.
+-- Ids of `kind` this player could still be given: the rollable pool (CatalogKinds keeps the personal
+-- and Gamepass exclusions, shared with the screen that advertises it), less the ladder's own bans and
+-- what this player already owns.
 local function drawable(player: Player, kind: string): { string }
 	local Catalog = Import("Catalog")
 	local out: { string } = {}
-	for _, id in CatalogKinds.Kinds[kind].ids() do
-		local skin = if kind == "ModelSkins" then (KartSkinConfig.findSkin(id)) else nil
-		if skin and (KartSkinConfig.isPersonal(skin) or skin.Source == "Gamepass") then
-			continue
-		end
-		if not Catalog.owns(player, kind, id) then
+	for _, id in CatalogKinds.rollableIds(kind) do
+		if not RankConfig.RollExcluded[id] and not Catalog.owns(player, kind, id) then
 			table.insert(out, id)
 		end
 	end
@@ -237,6 +232,43 @@ function RankService.settle(player: Player, won: boolean, modeId: string?): Resu
 		before, after, result.delta, newTier.label,
 		if placing then string.format(" [placement, %d left]", result.placementsLeft) else "")
 	return result
+end
+
+-- A LIVE RANKED MATCH WALKED OUT OF. Charged instead of `settle`, never alongside it: the quitter is
+-- gone before the payout loop runs, so this is the only thing their profile hears about the match.
+-- It does not consume a placement -- they didn't play one -- and it never promotes.
+function RankService.settleLeave(player: Player, modeId: string?): Result?
+	if not RankConfig.isRanked(modeId) then
+		return nil
+	end
+	local DataService = Import("DataService")
+	if not DataService:GetProfile(player) then
+		return nil
+	end
+	ensureSeason(player)
+
+	local before = read(player, "Trophies", 0)
+	local tier, tierIndex = RankConfig.tierAt(before)
+	local after = math.max(0, before - RankConfig.forfeitLoss(tier))
+	write(player, "Trophies", after)
+	write(player, "Streak", 0)
+	trophyFlow(player, after - before, AnalyticsConfig.Transaction.RankedForfeit, tier.label)
+	DataService:Increment(player, { "Ranked", "Losses" }, 1)
+	DataService:Increment(player, { "Ranked", "Leaves" }, 1)
+
+	local newTier, newIndex = RankConfig.tierAt(after)
+	Log.printf("[Rank] %s forfeited: %d -> %d (%+d) %s", player.Name, before, after, after - before, newTier.label)
+	return {
+		before = before,
+		after = after,
+		delta = after - before,
+		tier = newTier,
+		promoted = false,
+		demoted = newIndex < tierIndex,
+		placement = false,
+		placementsLeft = math.max(0, RankConfig.Placement.Matches - read(player, "Placements", 0)),
+		rewarded = {},
+	}
 end
 
 -- Read-only snapshot for any surface that wants to draw the player's rank.

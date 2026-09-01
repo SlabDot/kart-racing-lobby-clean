@@ -282,6 +282,25 @@ function CatalogKinds.adminIds(kind: string): { string }
 	return if spec.adminIds then spec.adminIds() else spec.ids()
 end
 
+-- Ids a RANDOM draw may hand over, which is narrower than `ids`: a personal skin is somebody's
+-- property and a Gamepass one would undercut the pass. Shared so the ladder's roll and the surface
+-- ADVERTISING that roll cannot disagree about what is in the pool.
+function CatalogKinds.rollableIds(kind: string): { string }
+	local spec = CatalogKinds.Kinds[kind]
+	if not spec then
+		return {}
+	end
+	local out: { string } = {}
+	for _, id in spec.ids() do
+		local skin = KartSkinConfig.findSkin(id)
+		if skin and (KartSkinConfig.isPersonal(skin) or skin.Source == "Gamepass") then
+			continue
+		end
+		table.insert(out, id)
+	end
+	return out
+end
+
 function CatalogKinds.describe(kind: string, id: string): (string, string)
 	local spec = CatalogKinds.Kinds[kind]
 	if not spec then

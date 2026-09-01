@@ -26,7 +26,7 @@ local LeaderboardConfig = {
 
 	-- Tabs in display/rotation order. `stat` is the DataTemplate field; `path` overrides it when the
 	-- value is nested (Streak.Count). `store` is the OrderedDataStore name (bump the suffix to reset).
-	-- `accent` tints the value pill + active tab. `unit` follows the number on the slot badge.
+	-- `accent` tints the value pill + active tab.
 	--
 	-- `iconImage` is uploaded art; `icon` is the emoji it replaces. A tab keeps its emoji until art
 	-- lands, so the two coexist: the service paints whichever the authored Icon element can show
@@ -34,7 +34,7 @@ local LeaderboardConfig = {
 	-- retyping that element in Studio.
 	--
 	-- `format = "duration"` reads the value as SECONDS and writes it as "3h 24m" instead of a comma'd
-	-- count; it also drops `unit`, since the text already carries its own.
+	-- count.
 	--
 	-- `monotonic` marks a stat that can only ever climb (lifetime totals, a level). Those are written
 	-- with UpdateAsync(max) instead of SetAsync, so the stored rank cannot be knocked DOWN -- not by a
@@ -47,10 +47,10 @@ local LeaderboardConfig = {
 	-- rows, or a Highest Level board of Level 1s, reads as broken rather than as empty. Anything under
 	-- `min` is dropped when the top N is read, so a board shows real ranks or says it has none yet.
 	Boards = {
-		{ stat = "WinStreak", title = "Win Streaks", icon = "🔥", iconImage = "rbxassetid://133944058361242", unit = "Streak", min = 1, store = "LB_WinStreak_v1", accent = { 255, 140, 50 } },
+		{ stat = "WinStreak", title = "Win Streaks", icon = "🔥", iconImage = "rbxassetid://133944058361242", min = 1, store = "LB_WinStreak_v1", accent = { 255, 140, 50 } },
 		{ stat = "Playtime", title = "Time Played", icon = "⏳", iconImage = "rbxassetid://133775724317614", format = "duration", monotonic = true, min = 60, store = "LB_Playtime_v1", accent = { 90, 170, 255 } },
-		{ stat = "Wins", title = "Most Wins", icon = "🏆", iconImage = "rbxassetid://97432506055931", unit = "Wins", monotonic = true, min = 1, store = "LB_Wins_v1", accent = { 240, 200, 70 } },
-		{ stat = "Level", title = "Highest Level", icon = "⭐", iconImage = "rbxassetid://71693857949848", unit = "Lvl", monotonic = true, min = 2, store = "LB_Level_v1", accent = { 80, 150, 240 } },
+		{ stat = "Wins", title = "Most Wins", icon = "🏆", iconImage = "rbxassetid://97432506055931", monotonic = true, min = 1, store = "LB_Wins_v1", accent = { 240, 200, 70 } },
+		{ stat = "Level", title = "Highest Level", icon = "⭐", iconImage = "rbxassetid://71693857949848", monotonic = true, min = 2, store = "LB_Level_v1", accent = { 80, 150, 240 } },
 	},
 }
 

@@ -1,8 +1,9 @@
 --!strict
 --@title: WheelStands
 --[[@description:
-	The prize wheels over the lobby's wheel pads: each floats, turns on its axle, swings to face whoever
-	walks up, and is kicked into a real spin when its pad opens the Wheels shelf at that stand's card.
+	The prize wheels over the wheel pads -- the basic one in the lobby, the golden ones in training: each
+	floats, turns on its axle, swings to face whoever walks up, and is kicked into a real spin when its
+	pad opens the Wheels shelf at that stand's card.
 
 	STUDIO CONTRACT -- a stand wears the `WheelStand` tag and a `Crate` attribute naming the crate its pad
 	sells; the disc it turns wears `WheelStandDisc`. Untagged is not part of the display.
@@ -17,6 +18,7 @@ local Controllers = script:FindFirstAncestor("Controllers")
 local InteractionController = require(Controllers:WaitForChild("InteractionController"))
 local Shared = Controllers:WaitForChild("Shared")
 local PropAnim = require(Shared:WaitForChild("PropAnim"))
+local PlayerState = require(Shared:WaitForChild("PlayerState"))
 local Panels = Controllers:WaitForChild("Lobby"):WaitForChild("Panels")
 local ExclusiveShopController = require(Panels:WaitForChild("ExclusiveShopController"))
 local ShopWheels = require(Panels:WaitForChild("ShopWheels"))
@@ -307,6 +309,11 @@ function WheelStands:Start()
 	rig = PropAnim.rig({
 		tag = TAG,
 		system = "wheels",
+		-- The golden wheels stand in the TRAINING room, which is not lobby-side: on the default gate they
+		-- bound and were never stepped, so they sat dead in the one room they are in.
+		active = function()
+			return PlayerState.isLobby() or PlayerState.isTraining()
+		end,
 		bind = bind,
 		unbind = unbind,
 		ready = function()

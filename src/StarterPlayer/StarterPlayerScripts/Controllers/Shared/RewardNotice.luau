@@ -178,10 +178,15 @@ function RewardNotice.granted(rewards: { Reward }, opts: Opts?)
 	else
 		verb = if tier then UNLOCK_TITLE else BOUGHT_TITLE
 	end
-	-- The verb LEADS the sentence rather than heading it: "Bought Nitro Wheel ×3" is one message, where
-	-- the "Bought: ..." it replaced spent a colon announcing the half that mattered.
-	Notice.ok(NoticeConfig.fill(NoticeConfig.Reward.Line, { verb = o.title or verb, what = what }),
-		{ icon = iconFor(hero), duration = o.duration })
+	-- A receipt is the one notice with two halves: WHAT happened heads the card ("Bought!", or the tier
+	-- shout on a rare pull) and what it happened to sits under it. The line stays composed either way --
+	-- it is what a client with no card art falls back to, and it is the shape every other toast keeps.
+	local head = o.title or verb
+	Notice.panel(head, what, {
+		icon = iconFor(hero),
+		duration = o.duration,
+		line = NoticeConfig.fill(NoticeConfig.Reward.Line, { verb = head, what = what }),
+	})
 end
 
 -- SOMEONE HANDED IT TO YOU. Same grant, different news: nobody bought this and nothing was unlocked by

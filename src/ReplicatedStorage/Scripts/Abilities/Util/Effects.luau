@@ -515,6 +515,8 @@ register({
 		-- A float's speed floor would re-inflate the victim to its launch speed every tick, which is
 		-- exactly the cap this is here to enforce: abducted beats ballooning.
 		state.airSpeedFloor = nil
+		state.airSpeedFloorTarget = nil
+		state.airSpeedFloorRate = nil
 
 		-- Drag TOWARD the cap, never below it. Damping unconditionally is what stopped the victim dead;
 		-- under the cap the air thrust is left alone, so throttle still gets you moving.
