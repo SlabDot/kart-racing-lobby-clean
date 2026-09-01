@@ -9,15 +9,17 @@
 	copy each, and each copy grew its own bug.
 ]]
 
-local RunService = game:GetService("RunService")
+local Players = game:GetService("Players")
 local TeleportService = game:GetService("TeleportService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local MatchmakingConfig = require(ReplicatedStorage.Config.MatchmakingConfig)
 local TutorialConfig = require(ReplicatedStorage.Config.TutorialConfig)
+local RankConfig = require(ReplicatedStorage.Config.RankConfig)
 local Network = require(ReplicatedStorage.Scripts.Network)
 local Log = require(ReplicatedStorage.Scripts.Log)
 local Import = require(script:FindFirstAncestor("Services").Import)
+local TeleportGuard = require(script:FindFirstAncestor("Services").Core.TeleportGuard)
 local MatchManager = Import("MatchManager")
 local Analytics = Import("Analytics")
 
@@ -89,6 +91,14 @@ export type Request = {
 	-- Pin the map instead of putting a ballot up. The tutorial's; nothing else names one.
 	mapName: string?,
 	mapBallot: { string }?,
+	-- A CROSS-SERVER MATCH (GlobalQueue). The server is already reserved and other lobby servers are
+	-- teleporting their own members into the same code, so this launch skips the reservation, sends
+	-- only the players standing HERE, and may never fall back to an in-lobby match — that would be a
+	-- second, half-empty race running against the one everyone else is travelling to.
+	accessCode: string?,
+	-- The whole roster, when `players` is only this server's share of it. MatchHost waits on this, so
+	-- without it a cross-server match would start the moment the local half landed.
+	expectedUserIds: { number }?,
 }
 
 MatchLaunch.Lobby = "lobby"
@@ -99,11 +109,18 @@ local loggedLobbyFallback = false
 -- Which place a launch of this mode reserves on. The tutorial has its own, so a first race never
 -- shares a server with people who already know how to play; everything else uses the match place.
 -- Both fall through to 0 (run in-lobby) when unset, which is what Studio always gets.
-local function targetPlaceFor(modeId: string?): number
+-- Public because GlobalQueue reserves the server itself: a cross-server match is claimed on one
+-- server and teleported into from several, so the reservation happens before any of them calls start.
+function MatchLaunch.targetPlaceFor(modeId: string?): number
 	if modeId ~= nil and modeId == TutorialConfig.ModeId then
 		return MatchmakingConfig.TutorialTargetPlaceId()
 	end
-	return MatchmakingConfig.MatchPlaceId
+	-- Ranked has its own destination and it is armed by default: a ladder race is always worth a
+	-- private server, whether or not casual matches have been sent off this one yet.
+	if RankConfig.isRanked(modeId) then
+		return MatchmakingConfig.RankedTargetPlaceId()
+	end
+	return MatchmakingConfig.MatchTargetPlaceId()
 end
 
 -- Where a match with these options runs. Reads config only, so callers can branch on it too.
@@ -117,13 +134,13 @@ function MatchLaunch.destination(runHere: boolean?, modeId: string?): string
 	-- rematch reserves a fresh server and bounces the party through another teleport — and the one we
 	-- are standing on empties and dies. Import is lazy: MatchService is MatchOnly, so on a lobby
 	-- server it is loaded but never started, and this branch is false there anyway.
-	if MatchmakingConfig.IsMatchPlace() and Import("MatchService"):ShouldRunRaceLoop() then
+	if MatchmakingConfig.HostsReservedMatches() and Import("MatchService"):ShouldRunRaceLoop() then
 		return MatchLaunch.Lobby
 	end
 	-- A tutorial goes to the TUTORIAL place when one is configured; everything else to the match
 	-- place. Read per request rather than once, because the two destinations are different places.
-	local placeId = targetPlaceFor(modeId)
-	if placeId ~= nil and placeId ~= 0 and not RunService:IsStudio() then
+	local placeId = MatchLaunch.targetPlaceFor(modeId)
+	if placeId ~= nil and placeId ~= 0 and not MatchmakingConfig.IsStudioSession() then
 		return MatchLaunch.Teleport
 	end
 	-- Once per server, not per launch: with MatchPlaceId unset this branch is EVERY match, and
@@ -132,7 +149,7 @@ function MatchLaunch.destination(runHere: boolean?, modeId: string?): string
 		loggedLobbyFallback = true
 		Log.print(string.format(
 			"[MatchLaunch] matches run IN-LOBBY (no teleport): %s. Set MatchmakingConfig.MatchPlaceId to teleport to a reserved server.",
-			if RunService:IsStudio() then "Studio can't reserve servers" else "MatchmakingConfig.MatchPlaceId is 0/unset"
+			if MatchmakingConfig.IsStudioSession() then "Studio can't reserve servers" else "MatchmakingConfig.MatchPlaceId is 0/unset"
 		))
 	end
 	return MatchLaunch.Lobby
@@ -152,7 +169,9 @@ local function teleportData(req: Request)
 	local tutorialSessions: { [string]: string } = {}
 	local tutorial = req.modeId == TutorialConfig.ModeId
 	for _, p in req.players do
-		table.insert(expected, p.UserId)
+		if not req.expectedUserIds then
+			table.insert(expected, p.UserId)
+		end
 		funnelSessions[tostring(p.UserId)] = Analytics.sessionId(p, "Match") or Analytics.beginSession(p, "Match")
 		if tutorial then
 			tutorialSessions[tostring(p.UserId)] =
@@ -162,7 +181,7 @@ local function teleportData(req: Request)
 	return {
 		mode = req.modeId,
 		teamSize = req.teamSize,
-		expectedUserIds = expected,
+		expectedUserIds = req.expectedUserIds or expected,
 		teams = req.teams,
 		funnelSessions = funnelSessions,
 		tutorialSessions = tutorialSessions,
@@ -171,6 +190,9 @@ local function teleportData(req: Request)
 		bots = req.bots,
 		botTeamIds = req.botTeamIds,
 		tutorial = req.tutorial,
+		-- The party rides along, because it only ever existed in this server's memory: without it a
+		-- group that travels is three strangers the moment they land (PartyService.TravelSnapshot).
+		parties = Import("PartyService").TravelSnapshot(req.players),
 		mapName = req.mapName,
 		mapBallot = req.mapBallot,
 		-- WHERE HOME IS. The destination cannot work this out for itself: MatchmakingConfig.HomePlaceId
@@ -214,6 +236,17 @@ local function normalize(req: Request): { string }
 		return issues
 	end
 
+	-- Who may legally appear on a team. Normally the party standing here, but a CROSS-SERVER match
+	-- names its whole roster and only some of them are ours: pruning the rest would hand the far side
+	-- a 1v0 and put everyone who travelled from another lobby on no team at all.
+	local inMatch = inParty
+	if req.expectedUserIds then
+		inMatch = {}
+		for _, uid in req.expectedUserIds do
+			inMatch[uid] = true
+		end
+	end
+
 	local teams: { { number } } = {}
 	local placed: { [number]: boolean } = {}
 	for _, team in req.teams do
@@ -221,7 +254,7 @@ local function normalize(req: Request): { string }
 		for _, uid in team do
 			if placed[uid] then
 				table.insert(issues, `userId {uid} was on two teams`)
-			elseif not inParty[uid] then
+			elseif not inMatch[uid] then
 				table.insert(issues, `userId {uid} was on a team but not in the party`)
 			else
 				placed[uid] = true
@@ -279,14 +312,16 @@ local function beginHere(req: Request): string?
 	return id
 end
 
--- Reserve a server, retrying. Returns the access code, or nil when every attempt failed.
-local function reserve(placeId: number, req: Request): string?
+-- Reserve a server, retrying. Returns the access code and the reserved instance's PrivateServerId,
+-- or nil when every attempt failed. The second value is what lets MatchHost prove the server it landed
+-- on is the one we made: `owner == 0` only says SOMEBODY reserved it, and a Team Test says that too.
+local function reserve(placeId: number, req: Request): (string?, string?)
 	for attempt = 1, ATTEMPTS do
-		local ok, code = pcall(function()
+		local ok, code, serverId = pcall(function()
 			return TeleportService:ReserveServer(placeId)
 		end)
 		if ok and type(code) == "string" then
-			return code
+			return code, if type(serverId) == "string" then serverId else nil
 		end
 		warn(string.format("[MatchLaunch] ReserveServer(%d) attempt %d/%d failed for %d player(s): %s",
 			placeId, attempt, ATTEMPTS, #req.players, tostring(code)))
@@ -295,7 +330,7 @@ local function reserve(placeId: number, req: Request): string?
 			task.wait(RETRY_GAP)
 		end
 	end
-	return nil
+	return nil, nil
 end
 
 -- Every attempt at the trip is spent. THE BACKUP: run the match right here instead. A party that
@@ -316,6 +351,16 @@ local function failed(req: Request, placeId: number, reason: string, done: ((boo
 	warn(string.format("[MatchLaunch] %s launch to place %d gave up (%s) for %d player(s) — falling back to an in-lobby match",
 		tostring(req.modeId), placeId, reason, #req.players))
 
+	-- ...except into a match somebody else is already hosting. A cross-server launch shares its
+	-- reserved server with players travelling from other lobbies, so an arena here would be a second
+	-- race with a fraction of the grid, and the rest of the roster would still be waiting on the far
+	-- side for people who are never coming.
+	if req.accessCode then
+		tell(present(req.players), { state = "failed", modeId = req.modeId, reason = reason })
+		finish(done, false, reason)
+		return
+	end
+
 	if #present(req.players) > 0 and beginHere(req) then
 		tell(present(req.players), { state = "fallback", modeId = req.modeId })
 		finish(done, true, "ran-here")
@@ -324,6 +369,25 @@ local function failed(req: Request, placeId: number, reason: string, done: ((boo
 	tell(present(req.players), { state = "failed", modeId = req.modeId, reason = reason })
 	finish(done, false, reason)
 end
+
+-- The other half of "TeleportAsync returned" not meaning "they went". A trip that fails afterwards
+-- surfaces here, and the party is still standing in this server behind a loading screen (PENDING_ATTR)
+-- that nothing else will ever take down. Not tied to a request — whoever this names is not travelling,
+-- whatever they were last told — so it drops the screen and says so.
+TeleportService.TeleportInitFailed:Connect(function(player: Player, result, message)
+	-- THE SIGNAL IS GLOBAL: it fires for every teleport this server started, including ones that are
+	-- nothing to do with a match — an AFK recycle, a stranded-player rejoin. The pending hold is what
+	-- says this one was ours, so without the test a recycle that failed would report a TeleportFailed
+	-- against a match nobody launched.
+	if player.Parent ~= Players or player:GetAttribute(PENDING_ATTR) ~= true then
+		return
+	end
+	setPending({ player }, false)
+	tell({ player }, { state = "failed", reason = "teleport-init-failed" })
+	warn(string.format("[MatchLaunch] teleport failed after the call for %s (%s): %s — screen dropped",
+		player.Name, tostring(result), tostring(message)))
+	Analytics.custom(player, "TeleportFailed", 1, { "init-failed", tostring(result), "?" })
+end)
 
 -- Public: raise the "about to travel" hold before start() is called. For a caller that waits before
 -- launching — TutorialService sits on StartDelay first — where the wait itself is time the player
@@ -351,7 +415,9 @@ function MatchLaunch.start(req: Request, done: ((ok: boolean, reason: string?) -
 		Analytics.funnel(p, "Match", "TeleportIssued", { teamSize = req.teamSize })
 	end
 
-	if MatchLaunch.destination(req.runHere, req.modeId) == MatchLaunch.Lobby then
+	-- A cross-server match has a destination already: the code GlobalQueue reserved for the whole
+	-- roster. Where it runs is not this server's decision to re-take.
+	if not req.accessCode and MatchLaunch.destination(req.runHere, req.modeId) == MatchLaunch.Lobby then
 		local id = beginHere(req)
 		if not id then
 			-- Begin refuses at MAX_CONCURRENT or with no loadable map. Reporting it is what stops a
@@ -363,7 +429,7 @@ function MatchLaunch.start(req: Request, done: ((ok: boolean, reason: string?) -
 		return
 	end
 
-	local placeId = targetPlaceFor(req.modeId)
+	local placeId = MatchLaunch.targetPlaceFor(req.modeId)
 	local data = teleportData(req)
 	task.spawn(function()
 		-- The screen goes up BEFORE the reserve, which is the part that yields: without it the party
@@ -371,11 +437,17 @@ function MatchLaunch.start(req: Request, done: ((ok: boolean, reason: string?) -
 		setPending(req.players, true)
 		tell(req.players, { state = "launching", modeId = req.modeId, tutorial = req.tutorial })
 
-		local code = reserve(placeId, req)
+		local code, serverId = req.accessCode, nil
+		if not code then
+			code, serverId = reserve(placeId, req)
+		end
 		if not code then
 			failed(req, placeId, "reserve-failed", done)
 			return
 		end
+		data.serverId = serverId
+		Log.printf("[MatchLaunch] reserved place %d: accessCode=%s privateServerId=%s",
+			placeId, if code then "<set>" else "<none>", serverId or "<none, old ReserveServer?>")
 		local opts = Instance.new("TeleportOptions")
 		opts.ReservedServerAccessCode = code
 		opts:SetTeleportData(data)
@@ -401,9 +473,7 @@ function MatchLaunch.start(req: Request, done: ((ok: boolean, reason: string?) -
 			for _, p in party do
 				Analytics.markTeleport(p)
 			end
-			local sent, err = pcall(function()
-				TeleportService:TeleportAsync(placeId, party, opts)
-			end)
+			local sent, err = TeleportGuard.send(placeId, party, opts, "MatchLaunch (party -> reserved match server)")
 			if sent then
 				finish(done, true, nil)
 				return
@@ -413,6 +483,9 @@ function MatchLaunch.start(req: Request, done: ((ok: boolean, reason: string?) -
 			end
 			warn(string.format("[MatchLaunch] TeleportAsync(%d) attempt %d/%d failed for %d player(s): %s",
 				placeId, attempt, ATTEMPTS, #party, tostring(err)))
+			if TeleportGuard.blocked() then
+				break
+			end
 			if attempt < ATTEMPTS then
 				tell(party, { state = "retrying", modeId = req.modeId, tutorial = req.tutorial, attempt = attempt + 1, of = ATTEMPTS })
 				task.wait(RETRY_GAP)

@@ -161,6 +161,48 @@ CatalogKinds.Kinds = {
 -- Dictionary order is not guaranteed in Luau, so anything walking every kind walks this.
 CatalogKinds.List = { "Karts", "Abilities", "Paints", "ModelSkins", "AbilitySkins" }
 
+-- ANALYTICS RESOURCES ─────────────────────────────────────────────────────────
+-- Keyed by AnalyticsConfig.RewardKind rather than by the kind names above, so a call sits beside the
+-- Analytics.reward it accompanies carrying the same first argument.
+--
+-- Which Economy-dashboard resource a grant's HOLDINGS report under. Roblox charts five
+-- currencies-or-resources and this experience spends all five: Volts, Robux, Trophies, and the two
+-- below. A kart and its two skin economies are ONE resource because they are one thing a player
+-- shops for -- likewise an ability and its skins -- and the fold costs no detail, since the
+-- dashboard breaks its sources-and-sinks table down by itemSku, which stays the bare item id.
+--
+-- `item` is deliberately absent: an inventory quantity is not an unlock, and there is no sixth slot.
+CatalogKinds.Resource = {
+	kart = "Karts",
+	kartSkin = "Karts",
+	kartModelSkin = "Karts",
+	ability = "Abilities",
+	abilitySkin = "Abilities",
+} :: { [string]: string }
+
+local KIND_OF_REWARD = {
+	kart = "Karts",
+	ability = "Abilities",
+	kartSkin = "Paints",
+	kartModelSkin = "ModelSkins",
+	abilitySkin = "AbilitySkins",
+}
+
+-- Every owned-list field folded into one resource, so a balance counts across all of them -- "Skins"
+-- is three lists. Derived rather than written out: a sixth kind picking up a resource above appears
+-- here on its own.
+function CatalogKinds.resourceFields(resource: string): { string }
+	local out = {}
+	for rewardKind, name in CatalogKinds.Resource do
+		local spec = if name == resource then CatalogKinds.Kinds[KIND_OF_REWARD[rewardKind]] else nil
+		if spec then
+			table.insert(out, spec.ownedField)
+		end
+	end
+	table.sort(out)
+	return out
+end
+
 -- Product-name OVERRIDES, for a product whose dashboard name can't follow the "<prefix>: <id>"
 -- convention. MonetizationService maps products by name at startup, so an override must match the
 -- dashboard EXACTLY.
@@ -187,11 +229,14 @@ CatalogKinds.ProductIds = {
 	["ModelSkins:Kart2_Voltquad"] = 3612562265, -- Voldquad
 	["ModelSkins:Kart4_ApexGT"] = 3612562312, -- Apex GT
 	["ModelSkins:Kart6_Hypercar"] = 3612562386, -- Hypercar
+	["ModelSkins:Kart4_BananaDenis"] = 3710180952, -- denis
 
 	["Abilities:Magnetizer"] = 3612563236, -- Magnetizer
 	["Abilities:MiniMode"] = 3612563274, -- Mini Mode
 	["Abilities:SlimeThrow"] = 3612563322, -- Slime Throw
-	["Abilities:TNTDrop"] = 3612563373, -- TNT Drop
+	-- TNTDrop is a free starter now and Jump took its place in the priced roster; the dashboard
+	-- product was renamed with them, so this id moved rather than being duplicated.
+	["Abilities:Jump"] = 3612563373, -- Jump
 	["Abilities:BEWARE"] = 3612563415, -- BEWARE!
 	["Abilities:BalloonBoost"] = 3612563454, -- Balloon Boost
 	["Abilities:DiscoFever"] = 3612563496, -- Dance Party
@@ -235,6 +280,25 @@ function CatalogKinds.adminIds(kind: string): { string }
 		return {}
 	end
 	return if spec.adminIds then spec.adminIds() else spec.ids()
+end
+
+-- Ids a RANDOM draw may hand over, which is narrower than `ids`: a personal skin is somebody's
+-- property and a Gamepass one would undercut the pass. Shared so the ladder's roll and the surface
+-- ADVERTISING that roll cannot disagree about what is in the pool.
+function CatalogKinds.rollableIds(kind: string): { string }
+	local spec = CatalogKinds.Kinds[kind]
+	if not spec then
+		return {}
+	end
+	local out: { string } = {}
+	for _, id in spec.ids() do
+		local skin = KartSkinConfig.findSkin(id)
+		if skin and (KartSkinConfig.isPersonal(skin) or skin.Source == "Gamepass") then
+			continue
+		end
+		table.insert(out, id)
+	end
+	return out
 end
 
 function CatalogKinds.describe(kind: string, id: string): (string, string)

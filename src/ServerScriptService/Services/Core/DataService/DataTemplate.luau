@@ -44,6 +44,16 @@ return {
 	-- about the queue: the first couple of times someone presses Play, nobody should be made to wait.
 	MatchmadeRaces = 0,
 
+	-- Matches FINISHED, split by ladder: a ranked race is one whose mode is named in
+	-- RankConfig.RankedModes, every other race is Normal. Counted at payout (Round/Match/Match), so a
+	-- match somebody left before the buzzer is not one they played. `/matchcount` reads both.
+	RankedMatches = 0,
+	NormalMatches = 0,
+
+	-- Live matches walked out of, ranked and casual (Round/Match/LeavePenalty). Never bumped by
+	-- leaving the win screen: the race is over by then and nothing is owed.
+	Forfeits = 0,
+
 	-- ADAPTIVE DIFFICULTY, 0..1 (Round/Bots/BotSkill). How well this player races, moved a little by
 	-- where they finish each race; the AI grid built for their next one is drawn around it. An
 	-- estimate, never a rank -- it is not shown anywhere and nothing else reads it.
@@ -83,11 +93,35 @@ return {
 	-- Current consecutive-win streak: +1 per won round, reset to 0 on a non-win. Feeds the
 	-- "Win Streaks" leaderboard + the streak fire-flame.
 	WinStreak = 0,
-	-- The streak the last non-win wiped, buyable back for Volts until the next race ends
-	-- (StreakRecoverService + the RecoverStreak modal). Recoveries is the lifetime count and picks the
-	-- rung on PriceConfig.StreakRecover.
+	-- The biggest streak a non-win has wiped and not been bought back yet: it survives later races and
+	-- only ever moves UP, so a 50 stays on the table after a fresh streak of 3 dies. Cleared by buying
+	-- it back (StreakRecoverService) or by rebuilding it -- a WinStreak that reaches it wins it outright.
+	-- Recoveries is a lifetime stat; Rung is what the price is read off and resets on the next win.
 	LostStreak = 0,
 	StreakRecoveries = 0,
+	StreakRecoverRung = 0,
+
+	-- The ranked ladder (Config.RankConfig; Round/Ranked/RankService is the only writer). Trophies is
+	-- the live rating and Peak the season's high-water mark. Placements counts COMPLETED placement
+	-- matches and Streak the wins in a row inside that run, which is what a placement win is paid on
+	-- top of its tier -- kept apart because a loss zeroes Streak and still counts a Placement. Season
+	-- is the ladder generation this record belongs to; an older one is soft-reset on the next settle,
+	-- which is what LastTrophies is read for. ClaimedTiers is tierId -> true and does NOT reset with the season: a tier reward is
+	-- paid once per account, or Grandmaster hands out five wheels every season.
+	Ranked = {
+		Trophies = 0,
+		Peak = 0,
+		Placements = 0,
+		Streak = 0,
+		Season = 0,
+		LastTrophies = 0,
+		Wins = 0,
+		Losses = 0,
+		-- Ranked matches quit part-way through. Counted apart from Losses (which a forfeit bumps too)
+		-- so "how often does this account abandon a race" is answerable on its own.
+		Leaves = 0,
+		ClaimedTiers = {} :: { [string]: boolean },
+	},
 
 	-- Lifetime play counts keyed by id, bumped once per race (RoundService). Drive the
 	-- "Most Played" kart + abilities on the player profile card.
@@ -170,6 +204,11 @@ return {
 		Done = false,
 		Completed = false,
 		Attempts = 0,
+		-- How the first race actually WENT, which Completed cannot say: it is true for a player who came
+		-- last as much as for one who won. "" until a result lands, then "won" or "lost" for the most
+		-- recent attempt; Wins counts them across attempts.
+		Result = "",
+		Wins = 0,
 		Guide = "",
 		GuideTries = 0,
 		GuideToppedUp = false,

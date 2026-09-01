@@ -18,6 +18,9 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Shared = ReplicatedStorage.Scripts
 local MatchLayer = require(Shared.MatchLayer)
 local MatchScene = require(Shared.MatchScene)
+-- The sim's own position table, not KartService: this file is on KartService's require path.
+local KartRegistry = require(game:GetService("ServerScriptService").Services.KartService.Registry)
+local KartPlacement = require(Shared.Kart.Util.KartPlacement)
 
 local MatchStreaming = {}
 
@@ -41,6 +44,29 @@ end
 local function slog(fmt: string, ...: any)
 	if logging() then
 		print("[MatchStreaming] " .. string.format(fmt, ...))
+	end
+end
+
+-- A STREAMING FAULT IS SILENT BY CONSTRUCTION: the player sees an empty world and the server sees
+-- nothing at all -- which is why the only signal for months was a bug report. These always speak (not
+-- behind Kart_StreamLog), latched one line per player per fault so a stuck state names itself once
+-- rather than four times a second, and say so again when it clears.
+local faulted: { [Player]: string } = {}
+local kartlessSince: { [Player]: number } = {}
+
+local function streamFault(player: Player, why: string)
+	if faulted[player] == why then
+		return
+	end
+	faulted[player] = why
+	warn(string.format("[MatchStreaming] %s is streaming nothing: %s. MatchStreaming.dump() for the full picture.",
+		player.Name, why))
+end
+
+local function streamOk(player: Player)
+	if faulted[player] then
+		warn(string.format("[MatchStreaming] %s: streaming focus recovered (was: %s)", player.Name, faulted[player]))
+		faulted[player] = nil
 	end
 end
 
@@ -85,18 +111,26 @@ local function unpinAll(player: Player)
 		pinnedKarts[player] = nil
 	end
 	pinnedLayer[player] = nil
-	player.ReplicationFocus = nil
+	faulted[player] = nil
+	kartlessSince[player] = nil
+	-- ONLY WHEN THERE IS A BODY TO FALL BACK TO. `nil` does not mean "no focus", it means "use the
+	-- character's root" -- and a player whose rider is drawn (PlayerRider) has no character at all, so
+	-- clearing it leaves the client with no streaming anchor and the world simply never arrives. Hold
+	-- the last focus until a character exists to take over; CharacterAdded below hands it back.
+	if player.Character then
+		player.ReplicationFocus = nil
+	end
 end
 
 local function bodyOnLayer(kart: Model?, layer: string): BasePart?
 	if not kart or MatchLayer.kartLayer(kart) ~= layer then
 		return nil
 	end
-	local b = kart:FindFirstChild("Body")
-	-- A thin BOT kart has no server Body, and its probe is PARKED far off the arena on purpose
-	-- (Lifecycle/Spawn) -- focusing it would stream a void. Bot-only layers focus through the
-	-- per-layer focus part below instead.
-	return if b and b:IsA("BasePart") then b :: BasePart else nil
+	-- KartPlacement refuses the Body of a parked (drawn-rider) kart: focusing it streams the parking
+	-- lot and the arena never arrives. Such a racer gets the sim-position focus below instead.
+	-- A thin BOT kart has no server Body at all, and its probe is PARKED off the arena on purpose
+	-- (Lifecycle/Spawn), so bot-only layers focus through the per-layer focus part.
+	return KartPlacement.bodyOf(kart)
 end
 
 -- Where a bot-only race actually is. The server kart models are parked away from the arena, so the
@@ -105,8 +139,18 @@ end
 local Import = require(script:FindFirstAncestor("Services").Import)
 local PlayerConns = require(script:FindFirstAncestor("Services").Core.PlayerConns)
 
-local focusParts: { [string]: BasePart } = {}
+-- Keyed, not one-per-layer: a bot-only layer gets a single part riding the field, while a racer whose
+-- rider is DRAWN gets one of their own riding their kart's sim position (their kart is parked, so
+-- there is no Body to focus). `at` is how each key re-answers "where is this now".
+type Focus = { part: BasePart, layer: string, at: () -> Vector3?, slow: boolean }
+
+local focusParts: { [string]: Focus } = {}
 local focusMoverRunning = false
+
+-- The mover's tick. A player focus follows a kart at racing speed and must not lag its own streaming
+-- radius; a layer focus is a whole field's centre and moves slowly, so it keeps its original ~1s.
+local FOCUS_TICK = 0.25
+local SLOW_EVERY = 4
 
 local function fieldPosition(layer: string, watched: number?): Vector3?
 	-- Lazy: BotDriver requires MatchStreaming (registerLayerModel), so requiring it at the top of
@@ -118,11 +162,11 @@ local function fieldPosition(layer: string, watched: number?): Vector3?
 	return BotDriver.fieldPosition(layer, watched)
 end
 
-local function layerFocusPart(layer: string, position: Vector3): BasePart
-	local part = focusParts[layer]
-	if not (part and part.Parent) then
-		part = Instance.new("Part")
-		part.Name = "_LayerFocus_" .. layer
+local function focusPart(key: string, layer: string, position: Vector3, at: () -> Vector3?, slow: boolean): BasePart
+	local entry = focusParts[key]
+	if not (entry and entry.part.Parent) then
+		local part = Instance.new("Part")
+		part.Name = "_Focus_" .. key
 		part.Anchored = true
 		part.CanCollide = false
 		part.CanQuery = false
@@ -130,10 +174,38 @@ local function layerFocusPart(layer: string, position: Vector3): BasePart
 		part.Transparency = 1
 		part.Size = Vector3.one
 		part.Parent = workspace
-		focusParts[layer] = part
+		entry = { part = part, layer = layer, at = at, slow = slow }
+		focusParts[key] = entry
 	end
-	part.CFrame = CFrame.new(position)
-	return part
+	entry.at = at
+	entry.part.CFrame = CFrame.new(position)
+	return entry.part
+end
+
+local function layerFocusPart(layer: string, position: Vector3): BasePart
+	return focusPart(layer, layer, position, function()
+		return fieldPosition(layer, nil)
+	end, true)
+end
+
+-- The focus a racer gets when their own kart is parked because their rider is drawn. Their sim
+-- position is the only live answer for where they actually are.
+local function playerFocusPart(player: Player, layer: string, position: Vector3): BasePart
+	local userId = player.UserId
+	return focusPart(`{layer}#{userId}`, layer, position, function()
+		return KartRegistry.positionByUserId(userId)
+	end, false)
+end
+
+-- Someone is still streaming AROUND this part. Destroying it would drop them to no focus at all --
+-- which is not the same as the character fallback, because a drawn rider has no character.
+local function focusedBySomeone(part: BasePart): boolean
+	for _, p in Players:GetPlayers() do
+		if p.ReplicationFocus == part then
+			return true
+		end
+	end
+	return false
 end
 
 local function anyPinnedTo(layer: string): boolean
@@ -145,28 +217,36 @@ local function anyPinnedTo(layer: string): boolean
 	return false
 end
 
+-- Assigned once refocus exists, below. The audit rides this loop rather than adding one of its own.
+local auditStrayFocus: ((tick: number) -> boolean)? = nil
+
 local function ensureFocusMover()
 	if focusMoverRunning then
 		return
 	end
 	focusMoverRunning = true
 	task.spawn(function()
+		local tick = 0
 		while true do
-			task.wait(1)
+			task.wait(FOCUS_TICK)
+			tick += 1
 			local live = false
-			for layer, part in focusParts do
-				if anyPinnedTo(layer) then
+			for key, entry in focusParts do
+				if anyPinnedTo(entry.layer) then
 					live = true
-					local pos = fieldPosition(layer, nil)
-					if pos and part.Parent then
-						part.CFrame = CFrame.new(pos)
+					if not (entry.slow and tick % SLOW_EVERY ~= 0) then
+						local pos = entry.at()
+						if pos and entry.part.Parent then
+							entry.part.CFrame = CFrame.new(pos)
+						end
 					end
-				else
-					part:Destroy()
-					focusParts[layer] = nil
+				elseif not focusedBySomeone(entry.part) then
+					entry.part:Destroy()
+					focusParts[key] = nil
 				end
 			end
-			if not live and next(focusParts) == nil then
+			local pinnedLive = if auditStrayFocus then auditStrayFocus(tick) else false
+			if not live and not pinnedLive and next(focusParts) == nil then
 				focusMoverRunning = false
 				break
 			end
@@ -199,6 +279,21 @@ local function refocus(player: Player)
 			end
 		end
 	end
+	-- OUR OWN KART FIRST, before any field average: a drawn racer's kart is parked, so bodyOnLayer
+	-- refused it above and every fallback below would point this player at somebody else's race.
+	if not focus then
+		local ownKart = MatchScene.findByOwner(player.UserId)
+		if ownKart and MatchLayer.kartLayer(ownKart) == layer then
+			-- PoseOrigin as the seed: this runs off the kart's own ChildAdded, which can beat
+			-- KartRegistry.register by a frame, and a focus we decline to create here is never asked for
+			-- again. The mover takes over from the sim the moment it has an answer.
+			local seed = KartRegistry.positionByUserId(player.UserId) or KartPlacement.position(ownKart)
+			if seed then
+				focus = playerFocusPart(player, layer, seed)
+				ensureFocusMover()
+			end
+		end
+	end
 	if not focus then
 		local watched = player:GetAttribute(MatchLayer.VIEW_KART_ATTR)
 		local pos = fieldPosition(layer, if typeof(watched) == "number" and watched ~= 0 then watched else nil)
@@ -207,9 +302,79 @@ local function refocus(player: Player)
 			ensureFocusMover()
 		end
 	end
-	if focus then
-		player.ReplicationFocus = focus
+	if not focus then
+		slog("%s: nothing to focus on layer %q yet", player.Name, layer)
+		return
 	end
+	-- NEVER OFF A BODY THAT IS STANDING SOMEWHERE ELSE. ReplicationFocus is a single slot, so pointing
+	-- it at the arena moves the streaming centre 100k studs off a racer who is still in the lobby --
+	-- their floor streams out and they fall through it. This runs on every kart added to the layer, so
+	-- the first BOT kart to spawn did exactly that to anyone stowMembers had skipped (an avatar that
+	-- never published is not drawn, so it keeps its body). A spectator asked to look at the match and
+	-- gets the focus regardless; a racer with a body has Match's ADDITIVE grid focus instead.
+	if player.Character and player:GetAttribute(MatchLayer.VIEW_ATTR) ~= layer then
+		slog("%s keeps character streaming: still has a body and is not spectating %q", player.Name, layer)
+		return
+	end
+	player.ReplicationFocus = focus
+end
+
+-- A racer with no body has ReplicationFocus as their ONLY streaming anchor, and the two ways it goes
+-- wrong are both silent and both unrecoverable: nil streams NOTHING (confirmed engine behaviour -- the
+-- property is server-set and there is no character to fall back to), and a focus left on their own
+-- kart's Body streams the parking lot PlayerRider.park sent it to. Either reads to the player as the
+-- track vanishing under a kart that then falls forever, while the server logs nothing at all. So audit
+-- it and put them back. Returns whether anyone is pinned, which keeps the mover alive for a match whose
+-- racers are all welded (no focus parts of their own).
+local STRAY_FOCUS_STUDS = 2000
+local AUDIT_EVERY = 4
+local KARTLESS_GRACE = 5
+
+auditStrayFocus = function(tick: number): boolean
+	local anyPinned = false
+	for _, p in Players:GetPlayers() do
+		local layer = pinnedLayer[p]
+		if not (layer and MatchLayer.isMatch(layer)) then
+			continue
+		end
+		anyPinned = true
+		if p.Character or tick % AUDIT_EVERY ~= 0 then
+			continue
+		end
+		-- The beat between stowMembers and spawnGrid is normal and refocus has nothing better to offer,
+		-- so give it a grace window -- but a stowed racer with no kart PAST it is stranded with no body,
+		-- no kart and no anchor, and that has to speak.
+		local ownKart = MatchScene.findByOwner(p.UserId)
+		if not (ownKart and MatchLayer.kartLayer(ownKart) == layer) then
+			local since = kartlessSince[p]
+			if not since then
+				kartlessSince[p] = os.clock()
+			elseif os.clock() - since > KARTLESS_GRACE then
+				streamFault(p, "stowed on a match layer with no kart of their own")
+			end
+			continue
+		end
+		kartlessSince[p] = nil
+		local focus = p.ReplicationFocus
+		local body = if focus and focus:IsA("BasePart") then focus :: BasePart else nil
+		local at = KartRegistry.positionByUserId(p.UserId)
+		local stray = body == nil
+			or KartPlacement.isParked(body.Parent)
+			or (at ~= nil and (body.Position - at).Magnitude > STRAY_FOCUS_STUDS)
+		if stray then
+			-- Fix it, then say so -- every time, including a gap that heals on the next tick. A player with
+			-- no streaming anchor is worth a line even when it lasts 250ms; streamFault's latch keeps a stuck
+			-- one to a single line rather than four a second, and streamOk says when it cleared.
+			refocus(p)
+			local reason = if body == nil then "they have no focus at all"
+				elseif KartPlacement.isParked(body.Parent) then "it is their own parked kart Body"
+				else "it is too far from their kart"
+			streamFault(p, string.format("focus %s: %s", focus and focus:GetFullName() or "nil", reason))
+		else
+			streamOk(p)
+		end
+	end
+	return anyPinned
 end
 
 -- Pin every kart on the player's perceived match layer + focus replication there. Pinning is a no-op
@@ -224,6 +389,9 @@ local function reconcile(player: Player)
 	local leaving = pinnedLayer[player]
 	unpinAll(player)
 	pinnedLayer[player] = layer
+	if MatchLayer.isMatch(layer) then
+		ensureFocusMover() -- so the stray-focus audit runs even for a grid with no focus parts on it
+	end
 	-- Re-pin the player's own kart(s) first -- unpinAll just dropped them, and they must survive
 	-- every layer change (a trainee's kart lives on layer "").
 	for _, kart in MatchScene.eachKart() do
@@ -322,11 +490,30 @@ local function pinToOwner(kart: Model)
 	end
 end
 
+-- The rider stamp lands AFTER the kart is parented (Lifecycle/Spawn seats and parks it on the next
+-- lines), and the park pivots the Body 150k studs out. Anyone who focused that Body in the refocus
+-- below is then streaming the parking lot, so re-ask the moment the stamp says the Body has stopped
+-- being honest.
+local riderConns: { [Model]: RBXScriptConnection } = {}
+
+local function refocusLayer(layer: string)
+	for _, p in Players:GetPlayers() do
+		if pinnedLayer[p] == layer then
+			refocus(p)
+		end
+	end
+end
+
 local function onKartAdded(kart: Model)
 	if not kart:IsA("Model") then
 		return
 	end
 	pinToOwner(kart)
+	if not riderConns[kart] then
+		riderConns[kart] = kart:GetAttributeChangedSignal(KartPlacement.RIDER_ATTR):Connect(function()
+			refocusLayer(MatchLayer.kartLayer(kart))
+		end)
+	end
 	local layer = MatchLayer.kartLayer(kart)
 	if layer == "" then
 		slog("kart %s spawned on layer '' -- PersistentPerPlayer; pinned to its owner only",
@@ -400,6 +587,11 @@ function MatchStreaming.dump(): string
 end
 
 local function onKartRemoved(kart: Model)
+	local conn = riderConns[kart]
+	if conn then
+		conn:Disconnect()
+		riderConns[kart] = nil
+	end
 	for _, set in pinnedKarts do
 		set[kart] = nil
 	end
@@ -414,6 +606,21 @@ local function bindPlayer(player: Player)
 		reconcile(player)
 	end))
 	PlayerConns.track(player, player:GetAttributeChangedSignal(MatchLayer.VIEW_KART_ATTR):Connect(function()
+		refocus(player)
+	end))
+	-- THE BODY LEAVING CHANGES THE ANSWER AS MUCH AS THE BODY ARRIVING, and only arriving was watched.
+	-- PlayerRider.stow does `player.Character = nil`, which fires no CharacterRemoving -- so a stowed
+	-- racer was left exactly as refocus had last decided FOR someone with a body: focus nil, meaning
+	-- "follow the character", of which there is now none. They streamed nothing until something else
+	-- happened to call refocus. The property signal covers both edges; CharacterAdded covered one.
+	PlayerConns.track(player, player:GetPropertyChangedSignal("Character"):Connect(function()
+		-- A body is ALWAYS a valid anchor, so hand streaming straight back to it -- that is what `nil`
+		-- means -- including a restore that lands while still on the layer, where a stale focus part would
+		-- otherwise hold streaming at the arena while the body stands in the lobby. refocus then re-takes
+		-- the slot only for a spectator, who asked to look somewhere other than their own feet.
+		if player.Character then
+			player.ReplicationFocus = nil
+		end
 		refocus(player)
 	end))
 end

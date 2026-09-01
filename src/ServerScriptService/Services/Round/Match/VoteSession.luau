@@ -43,9 +43,18 @@ local sessionByPlayer: { [Player]: any } = {}
 local voteRateLimit: any = nil
 local handlerConnected = false
 
-local function buildCandidatePayload(candidates: { string })
+local function buildCandidatePayload(ballot: { string })
 	local list = {}
-	for _, mapName in candidates do
+	for _, mapName in ballot do
+		if mapName == MapConfig.ShuffleId then
+			table.insert(list, {
+				name = mapName,
+				displayName = MapConfig.ShuffleDisplay,
+				imageId = "",
+				shuffle = true, -- the client draws this one on its authored Shuffle tile
+			})
+			continue
+		end
 		local config = MapConfig.Get(mapName)
 		table.insert(list, {
 			name = mapName,
@@ -100,11 +109,17 @@ function VoteSession.new(members: { Player }, candidates: { string }, duration: 
 	ensureHandler()
 
 	local self = {}
+	-- `candidates` stays the real maps (what a shuffle resolves INTO); `ballot` is what can be voted
+	-- for, which is those plus Random. Everything that counts, broadcasts or picks walks the ballot.
+	local ballot = table.clone(candidates)
+	if #candidates > 1 then
+		table.insert(ballot, MapConfig.ShuffleId) -- a one-map ballot has nothing to randomise
+	end
 	local candidateSet: { [string]: boolean } = {}
-	for _, name in candidates do
+	for _, name in ballot do
 		candidateSet[name] = true
 	end
-	local payload = buildCandidatePayload(candidates)
+	local payload = buildCandidatePayload(ballot)
 	local votes: { [Player]: string } = {}
 	-- AI voters, id -> the map they picked, or false while their pick is still pending. Kept apart from
 	-- `votes` because that one is keyed by Player and a bot has none: its id is the real account its
@@ -126,7 +141,7 @@ function VoteSession.new(members: { Player }, candidates: { string }, duration: 
 
 	local function tallies(): { [string]: number }
 		local t = {}
-		for _, name in candidates do
+		for _, name in ballot do
 			t[name] = 0
 		end
 		for _, name in votes do
@@ -145,7 +160,7 @@ function VoteSession.new(members: { Player }, candidates: { string }, duration: 
 	-- bare tallies.
 	local function votersByMap(): { [string]: { number } }
 		local byMap: { [string]: { number } } = {}
-		for _, name in candidates do
+		for _, name in ballot do
 			byMap[name] = {}
 		end
 		for p, name in votes do
@@ -220,13 +235,13 @@ function VoteSession.new(members: { Player }, candidates: { string }, duration: 
 		local window = math.max(math.min(duration * 0.5, BOT_VOTE_BY.Max) - BOT_VOTE_BY.Min, 0)
 		for _, voter in voters do
 			local uid = voter.userId
-			if botVotes[uid] == nil and #candidates > 0 then
+			if botVotes[uid] == nil and #ballot > 0 then
 				botVotes[uid] = false
 				task.delay(BOT_VOTE_BY.Min + math.random() * window, function()
 					if closed or botVotes[uid] ~= false then
 						return
 					end
-					botVotes[uid] = candidates[math.random(1, #candidates)]
+					botVotes[uid] = ballot[math.random(1, #ballot)]
 					broadcastTallies()
 				end)
 			end
@@ -296,6 +311,11 @@ function VoteSession.new(members: { Player }, candidates: { string }, duration: 
 			end
 		end
 		local winner = top[math.random(1, #top)]
+		-- Random winning is not a map, so it is rolled here rather than announced. The clients are told
+		-- the MAP: the winner tile lights on whatever came up, which is the whole point of voting for it.
+		if winner == MapConfig.ShuffleId then
+			winner = candidates[math.random(1, #candidates)]
+		end
 
 		for _, p in connected() do
 			Network:FireClient("VoteResolved", p, winner)

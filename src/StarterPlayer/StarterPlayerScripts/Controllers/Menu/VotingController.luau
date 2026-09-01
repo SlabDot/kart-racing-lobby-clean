@@ -2,7 +2,7 @@
 --@author: wharkk
 --@date: 06/19/26
 --[[@description: Client map-voting UI. Drives the authored MapVoting screen
-	(StarterGui.Match.MapVoting — a 2×2 map grid) from the OpenVote payload: fills each tile's
+	(StarterGui.Shared.ModalUI.MapVoting — a flat grid of map tiles plus a Random one) from the OpenVote payload: fills each tile's
 	image/name, lays a click button over it to fire CastVote, live-updates per-tile vote tallies as
 	badges, and highlights your pick. Registered {show=vote} in the central UI, so it shows only
 	while a vote is open. ]]
@@ -13,6 +13,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Shared = ReplicatedStorage.Scripts
 local Network = require(Shared.Network)
 local Enums = require(Shared.Enums)
+local Log = require(Shared.Log)
 
 local UI = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("UI"))
 local BootGate = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("BootGate"))
@@ -47,6 +48,7 @@ type Tile = {
 	shownVoters: { [number]: boolean }?, -- uids already on the tile, so only ARRIVALS animate
 	picTemplate: GuiObject?, -- the authored PlayerPic, cloned per voter
 	scatterYMax: number?, -- lowest avatar CENTRE that still clears the MapName strip
+	isShuffle: boolean?, -- the authored Random tile; takes the ballot's Random candidate, never a map
 }
 
 local mainFrame: GuiObject? = nil -- MapVoting.Main; animated out at the end of the winner hold
@@ -125,7 +127,7 @@ end
 local MAP_DIM = Color3.fromRGB(150, 150, 158)
 local MAP_LIT = Color3.fromRGB(255, 255, 255)
 
--- The map's name IS the tally now: "Studs (2)". The separate "2 votes" badge is gone -- it was a
+-- The map's name IS the tally now: "Studs (40%)". The separate "2 votes" badge is gone -- it was a
 -- second place to read the same number, on a card that already has a name on it.
 local function setTileTitle(t: Tile, suffix: string?)
 	local text = (t.displayName or "") .. (suffix or "")
@@ -305,18 +307,40 @@ end
 
 local function onOpenVote(payload: any)
 	-- Don't pop the vote grid under the join loading screen; BootGate.onRelease re-syncs so a vote
-	-- in progress opens then, with the server's remaining time.
+	-- in progress opens then, with the server's remaining time (Match.resync -> VoteSession.syncTo).
 	if BootGate.isActive() then
+		warn("[Voting] OpenVote arrived while STILL BOOTING — deferred to the BootGate resync")
 		return
 	end
+	warn(string.format("[Voting] grid OPENING: %d candidate(s), %.0fs left",
+		#(payload.candidates or {}), tonumber(payload.duration) or 0))
 
 	candidateIds = {}
-	for i, t in tiles do
-		local cand = payload.candidates[i]
+	-- Paired by KIND, not by index: Random is always last in the ballot but its authored tile sits mid
+	-- grid, so a positional pairing would draw "Random" on a map card and hide the real one.
+	local maps, shuffle = {}, nil
+	for _, cand in payload.candidates do
+		if cand.shuffle then
+			shuffle = cand
+		else
+			table.insert(maps, cand)
+		end
+	end
+	local nextMap = 0
+	for _, t in tiles do
+		local cand
+		if t.isShuffle then
+			cand = shuffle
+		else
+			nextMap += 1
+			cand = maps[nextMap]
+		end
 		if cand then
 			t.candidateId = cand.name
 			t.frame.Visible = true
-			if t.image then
+			-- The Random tile keeps its authored art; it stands for no one map, and the payload carries no
+			-- image for it.
+			if t.image and not t.isShuffle then
 				t.image.Image = cand.imageId or ""
 			end
 			t.displayName = cand.displayName
@@ -392,19 +416,33 @@ end
 -- payload per map is either a voter list { userId, ... } (VoteSession — drives avatars) or a bare count
 -- number (legacy VotingService). Handle both: count from the list length or the number; avatars only
 -- when we have the list.
+local function voteCountOf(v: any): number
+	if typeof(v) == "table" then
+		return #v
+	elseif typeof(v) == "number" then
+		return v
+	end
+	return 0
+end
+
 local function onVoteUpdated(payload: any)
+	local total = 0
+	for _, t in tiles do
+		if t.candidateId then
+			total += voteCountOf(payload[t.candidateId])
+		end
+	end
 	for _, t in tiles do
 		if t.candidateId then
 			local v = payload[t.candidateId]
 			local list: { number } = {}
-			local count = 0
 			if typeof(v) == "table" then
 				list = v
-				count = #v
-			elseif typeof(v) == "number" then
-				count = v
 			end
-			local suffix = if count > 0 then string.format(" (%d)", count) else nil
+			local count = voteCountOf(v)
+			local suffix = if count > 0 and total > 0
+				then string.format(" (%d%%)", math.floor(count / total * 100 + 0.5))
+				else nil
 			local before = t.title and t.title.Text
 			setTileTitle(t, suffix)
 			-- Punch the NAME when its number moves. The title sits inside MapName, which is absolutely
@@ -557,6 +595,28 @@ local function makeBadge(frame: Instance): TextLabel
 	return badge
 end
 
+-- The authored grid is a flat UIGridLayout of look-alike tiles (they ship as clones of one another, so
+-- most are named "Map1"), plus one named Shuffle — the Random option. Collected by SHAPE rather than by
+-- name for that reason, in the order the grid lays them out.
+local SHUFFLE_TILE = "Shuffle"
+local function ballotTiles(maps: Instance): { GuiObject }
+	local out: { GuiObject } = {}
+	local at: { [Instance]: number } = {}
+	for _, child in maps:GetChildren() do
+		if child:IsA("GuiObject") and child:FindFirstChild("MapImage") then
+			table.insert(out, child)
+			at[child] = #out -- child order is the tiebreak; every authored tile ships LayoutOrder 0
+		end
+	end
+	table.sort(out, function(a, b)
+		if a.LayoutOrder ~= b.LayoutOrder then
+			return a.LayoutOrder < b.LayoutOrder
+		end
+		return at[a] < at[b]
+	end)
+	return out
+end
+
 local function bind(): boolean
 	local screen = UI.wait("MapVoting", 10)
 	local main = screen and screen:FindFirstChild("Main")
@@ -573,17 +633,7 @@ local function bind(): boolean
 	titleLabel = (titleHolder and titleHolder:FindFirstChild("Title")) :: TextLabel?
 	titleShadow = (titleHolder and titleHolder:FindFirstChild("Shadow")) :: TextLabel?
 
-	-- Fixed display order across the 2×2 grid.
-	local order = {
-		maps:FindFirstChild("Row1") and maps.Row1:FindFirstChild("Map1"),
-		maps:FindFirstChild("Row1") and maps.Row1:FindFirstChild("Map2"),
-		maps:FindFirstChild("Row2") and maps.Row2:FindFirstChild("Map1"),
-		maps:FindFirstChild("Row2") and maps.Row2:FindFirstChild("Map2"),
-	}
-	for _, frame in order do
-		if not (frame and frame:IsA("GuiObject")) then
-			continue
-		end
+	for _, frame in ballotTiles(maps) do
 		local mapName = frame:FindFirstChild("MapName")
 		local stroke = Instance.new("UIStroke")
 		stroke.Thickness = 4
@@ -602,6 +652,7 @@ local function bind(): boolean
 			voterScatter = voterScatter,
 			picTemplate = picTemplate,
 			scatterYMax = scatterYMax,
+			isShuffle = frame.Name == SHUFFLE_TILE,
 		}
 		frame.Visible = false
 		overlayButton(frame, function()
@@ -644,8 +695,19 @@ function VotingController:Start()
 
 	-- Selection opening is what closes the vote now, so the winner stays up for the whole map load.
 	Network.onClient("RoundPhase", function(payload)
-		if type(payload) == "table" and payload.phase ~= Enums.Phase.Voting and isOpen then
+		if type(payload) ~= "table" then
+			return
+		end
+		if payload.phase ~= Enums.Phase.Voting and isOpen then
 			handoff()
+			return
+		end
+		-- The phase does NOT open the grid (OpenVote does), so this pairing is worth saying: the
+		-- match is in its ballot and this client has no grid up. Either the packet never came or it
+		-- landed under the boot screen and no resync followed.
+		if payload.phase == Enums.Phase.Voting and not isOpen then
+			warn(string.format("[Voting] phase is Voting but no grid is open (booting=%s) — waiting on"
+				.. " OpenVote", tostring(BootGate.isActive())))
 		end
 	end)
 
@@ -659,6 +721,11 @@ function VotingController:Start()
 		end,
 	})
 
+	-- Loud on purpose: this whole path only misbehaves on a live match server, where the gated Log
+	-- module prints nothing at all.
+	Network.onClient("VoteResolved", function(winner)
+		warn(string.format("[Voting] resolved -> %s", tostring(winner)))
+	end)
 	Network.onClient("OpenVote", onOpenVote)
 	Network.onClient("VoteUpdated", onVoteUpdated)
 	Network.onClient("VoteHurry", onVoteHurry)
@@ -667,6 +734,7 @@ function VotingController:Start()
 	-- Loading screen gone: ask the server to replay the current phase, so a vote opened while we
 	-- were loading shows now.
 	BootGate.onRelease(function()
+		warn("[Voting] boot screen gone — asking the server to replay the phase")
 		pcall(function()
 			Network:FireServer("RoundPhaseSyncRequest")
 		end)

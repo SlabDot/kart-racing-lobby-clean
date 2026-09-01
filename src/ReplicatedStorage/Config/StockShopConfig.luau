@@ -18,8 +18,26 @@
 
 local AbilityShopConfig = require(script.Parent.AbilityShopConfig)
 local PriceConfig = require(script.Parent.PriceConfig)
+local RankConfig = require(script.Parent.RankConfig)
 
 local StockShopConfig = {}
+
+-- WHERE A LOAN IS GOOD. The shelf lends what it carries (StockShopService.isLoaned), but only for
+-- CASUAL racing and TRAINING -- never ranked, never the tutorial.
+--
+-- Ranked is a ladder, and a ladder run on a rented ability is measuring the shop rather than the
+-- player; the trophies would be paid out for something that expires in ten minutes. The tutorial runs
+-- on a fixed three (TutorialConfig.AllowedAbilities), so a loan there is an offer the first race
+-- cannot take anyway.
+--
+-- `isRankedMode`, NOT `isRanked`: the latter answers no while the ranked feature is dark, which would
+-- quietly let loans into ranked modes the moment they were switched on.
+function StockShopConfig.lendsIn(modeId: string?, inTutorial: boolean?): boolean
+	if inTutorial == true then
+		return false
+	end
+	return not RankConfig.isRankedMode(modeId)
+end
 
 -- ─────────────────────────────────────────────────────────────────────────────
 -- 1. TIMING + SIZE
@@ -58,21 +76,29 @@ StockShopConfig.Pool = {
 	Only = nil :: { string }?,
 
 	-- Ids that take the front slots of EVERY shelf; the remaining slots are rolled as usual. The
-	-- tutorial sends a new player to buy MiniMode, so it can never be a cycle away.
-	Pinned = { "MiniMode" } :: { string },
+	-- tutorial sends a new player to buy MiniMode, so it can never be a cycle away; Magnetizer is
+	-- held the same way rather than weighted, because "often" still leaves cycles without it.
+	Pinned = { "MiniMode", "Magnetizer" } :: { string },
 }
 
--- Relative weights, not percentages: Rare at 15 against Mythic at 1 means a Rare is fifteen times
+-- Relative weights, not percentages: Rare at 15 against Mythic at 0.5 means a Rare is thirty times
 -- likelier to take a slot.
 StockShopConfig.Weights = {
 	Common = 20,
 	Rare = 15,
-	Epic = 8,
-	Legendary = 3,
-	Mythic = 1,
+	Epic = 4,
+	Legendary = 1.5,
+	Mythic = 0.5,
 } :: { [string]: number }
 
-StockShopConfig.WeightOverrides = {} :: { [string]: number }
+-- Per id, replacing its tier weight. SlimeThrow is deliberately far above its own tier; the three
+-- top-end casts sit below theirs, so the shelf's ceiling stays a rare sight.
+StockShopConfig.WeightOverrides = {
+	SlimeThrow = 45,
+	Rocket = 0.6,
+	UFO = 0.5,
+	BlackHole = 0.25,
+} :: { [string]: number }
 
 -- ═════════════════════════════════════════════════════════════════════════════
 -- Logic below. Editing above is enough for everyday changes.

@@ -515,6 +515,8 @@ register({
 		-- A float's speed floor would re-inflate the victim to its launch speed every tick, which is
 		-- exactly the cap this is here to enforce: abducted beats ballooning.
 		state.airSpeedFloor = nil
+		state.airSpeedFloorTarget = nil
+		state.airSpeedFloorRate = nil
 
 		-- Drag TOWARD the cap, never below it. Damping unconditionally is what stopped the victim dead;
 		-- under the cap the air thrust is left alone, so throttle still gets you moving.
@@ -955,7 +957,10 @@ register({
 -- when the swap fired to a target over a window, easing in-out — a "smooth teleport".
 -- Unlike Teleport it does NOT zero momentum, so the kart keeps its speed + heading and
 -- resumes cruising the instant it arrives. Order 1 so it lands before Pull/Vortex.
-local swapOrigin: { [Model]: { start: number, from: Vector3 } } = {}
+-- Weak-keyed: the row is only ever dropped by the expiry branch below, which needs the sim to still
+-- be ticking this kart. One destroyed mid-glide never reaches it, and Swap is held out of cleanse.
+local swapOrigin: { [Model]: { start: number, from: Vector3 } } =
+	setmetatable({}, { __mode = "k" }) :: any
 register({
 	name = "Swap",
 	order = 1,

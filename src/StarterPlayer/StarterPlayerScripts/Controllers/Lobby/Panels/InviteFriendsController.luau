@@ -34,6 +34,7 @@ local SharedUI = Controllers:WaitForChild("Shared")
 local UIAnim = require(SharedUI:WaitForChild("UIAnim"))
 local UI = require(SharedUI:WaitForChild("UI"))
 local MenuManager = require(SharedUI:WaitForChild("MenuManager"))
+local Conns = require(SharedUI:WaitForChild("Conns"))
 local Notice = require(SharedUI:WaitForChild("Notice"))
 local UiSound = require(SharedUI:WaitForChild("UiSound"))
 local PartyController = require(script.Parent:WaitForChild("PartyController"))
@@ -1092,10 +1093,10 @@ function InviteFriendsController:Start()
 	-- row reads Invite or Busy.
 	local function watch(p: Player)
 		for _, attr in { "DeviceType", Zones.ATTR } do
-			p:GetAttributeChangedSignal(attr):Connect(function()
+			Conns.player(p, p:GetAttributeChangedSignal(attr):Connect(function()
 				repaint()
 				paintParty()
-			end)
+			end))
 		end
 	end
 	for _, p in Players:GetPlayers() do

@@ -114,20 +114,26 @@ end
 -- Type a name instead of clicking round to it. Ids and display names both, case-insensitive, exact
 -- only -- no prefix rule, because "Rocket" and "RocketRain" would otherwise be a coin flip. Returns
 -- what it landed on so the caller can say, or nil when the word matches nothing.
+-- BOTH sides, not just the typed word: stripping only the input compared "supercar" against the
+-- label "super car" and missed every name of more than one word.
+local function nameKey(text: string): string
+	return string.lower((string.gsub(text, "%s", "")))
+end
+
 function AdminForcePick.setByWord(word: string): Option?
-	local needle = string.lower((string.gsub(word, "%s", "")))
+	local needle = nameKey(word)
 	if #needle == 0 then
 		return nil
 	end
 	for i, option in kartOptions() do
-		if option.id and (string.lower(option.id) == needle or string.lower(option.label) == needle) then
+		if option.id and (nameKey(option.id) == needle or nameKey(option.label) == needle) then
 			kartIndex = i
 			announce()
 			return option
 		end
 	end
 	for i, option in abilityOptions() do
-		if option.id and (string.lower(option.id) == needle or string.lower(option.label) == needle) then
+		if option.id and (nameKey(option.id) == needle or nameKey(option.label) == needle) then
 			abilityIndex = i
 			announce()
 			return option

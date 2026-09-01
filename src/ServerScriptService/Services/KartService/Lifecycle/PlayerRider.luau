@@ -6,9 +6,8 @@
 	published ONCE into ReplicatedStorage.BotRigs and the kart carries only the Rider* contract, so a
 	foreign match costs a name rather than a rig.
 
-	Behind `Kart_LocalRiders` (workspace attribute), OFF by default: with it off nothing here runs and
-	DriverMount welds the real character in as before. Turning it on stops the weld; unloading the
-	character itself is a separate step and is NOT done here.
+	Behind `Kart_LocalRiders` (workspace attribute), ON unless set false: with it off nothing here runs
+	and DriverMount welds the real character in as before.
 
 	Pure helper: no Init/Start. ]]
 
@@ -17,6 +16,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local MatchLayer = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("MatchLayer"))
 local Zones = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Zones"))
+local KartPlacement = require(ReplicatedStorage.Scripts.Kart.Util.KartPlacement)
 
 local Import = require(script:FindFirstAncestor("Services").Import)
 local DummyRider = Import("DummyRider")
@@ -39,7 +39,7 @@ local stowed: { [Player]: true } = {}
 local warming: { [number]: boolean } = {}
 
 function PlayerRider.enabled(): boolean
-	return workspace:GetAttribute(ENABLED_ATTR) == true
+	return workspace:GetAttribute(ENABLED_ATTR) ~= false
 end
 
 -- The Wingman route, same as BotIdentity.buildRig: CreateHumanoidModelFromDescription is the only
@@ -90,6 +90,14 @@ function PlayerRider.warm(player: Player)
 	end)
 end
 
+--- Will this player's rider be DRAWN when their kart spawns? Asked before the kart exists, by callers
+--- deciding whether the real body is still needed (Match claims its members a whole vote + selection
+--- before the grid). Answering wrong in the optimistic direction strands a racer with no body AND no
+--- seat weld, so this is the published avatar, not just the flag.
+function PlayerRider.canDraw(player: Player): boolean
+	return PlayerRider.enabled() and player.UserId > 0 and DummyRider.isPublished(player.UserId)
+end
+
 -- Stamp the kart so every client seats this player itself. False = not ours to draw (flag off, or the
 -- avatar never published), and the caller should mount the real character instead.
 function PlayerRider.seat(kart: Model, kartId: string, player: Player): boolean
@@ -108,11 +116,7 @@ end
 -- (an avatar that never published falls back to the real body) answers per kart. The seat watchdog
 -- asks: a drawn rider has no seat weld by design, and striking on its absence resets the player.
 function PlayerRider.isDrawn(kart: Model?): boolean
-	if not kart then
-		return false
-	end
-	local avatar = kart:GetAttribute("RiderAvatar")
-	return typeof(avatar) == "string" and #avatar > 0
+	return KartPlacement.isDrawn(kart)
 end
 
 -- Take the real character off the map. Only ever called once seat() has stamped the kart, so what
@@ -138,7 +142,16 @@ function PlayerRider.restore(player: Player)
 	end
 	stowed[player] = nil
 	if player.Parent == Players and not player.Character then
-		player:LoadCharacter()
+		-- Guarded: `Parent == Players` is still true THROUGHOUT PlayerRemoving, so a leaver reaches here
+		-- and LoadCharacter throws "player not in world" -- which would otherwise abort whatever exit
+		-- path called us. The leave route drops the stow record first (Main's PlayerRemoving) so this
+		-- normally never runs for a leaver at all; this is the belt.
+		local ok, err = pcall(function()
+			player:LoadCharacter()
+		end)
+		if not ok then
+			warn(`[PlayerRider] LoadCharacter refused for {player.Name}: {err}`)
+		end
 	end
 end
 

@@ -25,6 +25,7 @@ local Karts = require(Shared:WaitForChild("Abilities"):WaitForChild("Util"):Wait
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local PlayerState = Import("PlayerState")
 local DriftRepel = Import("DriftRepel")
+local Conns = Import("Conns")
 
 local BounceBallController = {}
 
@@ -429,8 +430,15 @@ function track(prop: Instance, profile: Profile)
 	local function syncOwner()
 		owned[prop] = if prop:GetAttribute(OWNER_ATTR) == player.UserId then profile else nil
 	end
-	ownerConn[prop] = prop:GetAttributeChangedSignal(OWNER_ATTR):Connect(syncOwner)
+	ownerConn[prop] = Conns.instance(prop, prop:GetAttributeChangedSignal(OWNER_ATTR):Connect(syncOwner))
 	syncOwner()
+	-- An arena the server drops reaches this client as Parent = nil with the tag still on: the
+	-- tag-removed signal never fires for it, so the ledgers only empty from here. Re-tracking parks
+	-- the prop back on the wait-for-Workspace watch in case the same instance returns.
+	Conns.onRelease(prop, function()
+		untrack(prop)
+		track(prop, profile)
+	end)
 	-- Replication does not promise the arena's MatchId has landed by the time the prop's tag does,
 	-- and a prop that resolved free-roam by a frame would never answer to its own match again.
 	task.defer(rebucket, prop)
@@ -471,6 +479,7 @@ local function step(dt: number)
 		end
 	else
 		lastKartPos = nil
+		reachKart = nil -- the cache pins a destroyed kart otherwise: nothing re-measures once it's gone
 	end
 
 	passiveAcc += dt
@@ -539,6 +548,7 @@ local function refreshActive()
 		heartbeat:Disconnect()
 		heartbeat = nil
 		lastKartPos = nil
+		reachKart = nil
 	end
 end
 

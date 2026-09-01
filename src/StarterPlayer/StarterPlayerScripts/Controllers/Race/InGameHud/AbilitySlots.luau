@@ -36,6 +36,9 @@ local Pointer = Import("Pointer")
 local VfxKit = Import("Scripts/Abilities/Util/VfxKit")
 local PressFx = require(script.Parent:WaitForChild("PressFx"))
 local AbilityPredict = Import("AbilityPredict")
+local StockAccess = Import("StockAccess")
+local GridSelector = Import("GridSelector")
+local StockShopConfig = Import("Config/StockShopConfig")
 local CastGate = Import("Scripts/Abilities/Util/CastGate")
 
 local AbilitySlots = {}
@@ -95,6 +98,17 @@ type Slot = {
 	keybindText: TextLabel?,
 	veil: Frame?,
 	veilText: TextLabel?,
+	-- THE LOAN CLOCK. A card holding an ability the stock shelf is only LENDING wears the picker's own
+	-- badge, counting down to the reset that takes it back. `loanUntil` is a server-clock stamp; nil means
+	-- the ability is owned outright and the card says nothing.
+	loanBadge: GuiObject?,
+	loanClock: TextLabel?,
+	loanUntil: number?,
+	expired: boolean, -- the loan ran out MID-RACE: the card keeps its slot and stops firing
+	-- This card HAS held a loan since the last time its ability changed. Kept because the shelf
+	-- stops answering for an ability it no longer carries, which is indistinguishable from
+	-- "never was a loan" -- see renderSlot.
+	wasLoan: boolean,
 	abilityId: string?,
 	cooling: boolean,
 	cdEndsAt: number,
@@ -320,6 +334,15 @@ local function fireSlot(rack: { Slot }, i: number)
 	-- squash a server refusal wears, instead of a round trip that ends in the identical verdict.
 	if castingBlocked() then
 		AbilitySlots.deny(id, nil)
+		return
+	end
+	-- The loan ran out with this ability still in the rack. Refused HERE as well as on the server: a
+	-- cast is client-predicted, so without this the player gets the VFX and the sound for something the
+	-- server has already thrown away.
+	if slot.expired then
+		AbilitySlots.deny(id, nil)
+		Notice.fail(NoticeConfig.fill(NoticeConfig.Say.StockExpired, { ability = AbilityIcon.name(id) or id }),
+			{ icon = IconConfig.ABILITY })
 		return
 	end
 	if os.clock() < slot.cdEndsAt then
@@ -549,6 +572,93 @@ end
 -- above, and writing it here would fight them.
 -- Restarted per repaint. NOT staggered per slot: the tier scroll runs on one shared clock, so two
 -- slots holding the same tier read as that tier rather than as two colours.
+-- mm:ss, the same shape the picker's tiles count down in -- one clock, spelled one way, wherever a
+-- loaned ability shows up.
+local function loanText(seconds: number): string
+	local left = math.max(0, math.floor(seconds))
+	return string.format("%02d:%02d", left // 60, left % 60)
+end
+
+-- The badge is the PICKER's authored art, cloned in rather than re-drawn here: a loan has to look the
+-- same on the card you picked and the card you race with, and there is only one copy of that art in
+-- the game (GridSelector clears the authored samples out of its grid at bind). Attached on first need
+-- and then reused -- most cards never hold a loan at all.
+--
+-- It is the one thing here that gets POSITIONED in code, because this card has no authored slot for
+-- it. TOP RIGHT: the authored badge hangs off the top LEFT of a picker tile, which on this card is
+-- where the keybind hint lives -- so the anchor is mirrored and the same overhang kept on the far
+-- side. Parented to the card, not to Main: it sits above the cooldown veil (so the clock stays
+-- readable on a recharging card) and holds still while a cast punches the art underneath it.
+local LOAN_POS = UDim2.fromScale(1.143, -0.135)
+local LOAN_ANCHOR = Vector2.new(1, 0)
+local LOAN_Z = 60 -- over Cooldown (50), under the Keybind hint (115)
+
+local function paintLoan(slot: Slot)
+	local on = slot.loanUntil ~= nil
+	if on and not slot.loanBadge then
+		local badge = GridSelector.loanBadge()
+		if badge then
+			badge.Name = "LoanBadge"
+			badge.AnchorPoint = LOAN_ANCHOR
+			badge.Position = LOAN_POS
+			badge.ZIndex = LOAN_Z
+			for _, d in badge:GetDescendants() do
+				if d:IsA("GuiObject") then
+					d.ZIndex = LOAN_Z + 1
+				end
+			end
+			badge.Parent = slot.frame
+			slot.loanBadge = badge
+			local clock = badge:FindFirstChild("Completed", true)
+			slot.loanClock = if clock and clock:IsA("TextLabel") then clock else nil
+		end
+	end
+	if slot.loanBadge then
+		slot.loanBadge.Visible = on
+	end
+	if on and slot.loanClock then
+		slot.loanClock.Text = loanText((slot.loanUntil :: number) - StockAccess.now())
+	end
+end
+
+-- IN A RACE, where a loan cannot be taken back. The shelf may turn over mid-match, but what a
+-- player started the race with is theirs until it ends (StockShopService freezes it), so nothing
+-- here may grey a card for an expiry the server is still honouring.
+local function racing(): boolean
+	return MatchLayer.isMatch(player:GetAttribute("MatchId"))
+end
+
+-- Bought outright, so no shelf has any say over it.
+local function ownsOutright(id: string?): boolean
+	local owned = DataController:Get("OwnedAbilities")
+	return id ~= nil and type(owned) == "table" and table.find(owned, id) ~= nil
+end
+
+-- Lent, and not already bought, and lent INTO THIS RACE. A shelved ability the player owns outright is
+-- theirs for good, so a countdown on it would say the opposite -- and the shelf does not lend into
+-- ranked or the tutorial at all (StockShopConfig.lendsIn, the same rule the server enforces), so a
+-- clock there would promise something no cast is going to honour.
+--
+-- Never while MIRRORING: the row is showing the watched racer's rack, and their loans are not ours to
+-- read. A clock off our own shelf on their card would be a made-up number.
+local function loanStampFor(id: string?): number?
+	if not id or mirrorUserId or not StockAccess.has(id) then
+		return nil
+	end
+	local owned = DataController:Get("OwnedAbilities")
+	if type(owned) == "table" and table.find(owned, id) then
+		return nil
+	end
+	local scene = MatchScene.scene(player:GetAttribute("MatchId"))
+	local mode = scene and scene:GetAttribute("Mode")
+	if not StockShopConfig.lendsIn(
+		if typeof(mode) == "string" then mode else nil,
+		player:GetAttribute("InTutorial") == true) then
+		return nil
+	end
+	return StockAccess.resetsAt()
+end
+
 local function paintRarity(slot: Slot)
 	if slot.shine then
 		slot.shine()
@@ -575,6 +685,25 @@ local function renderSlot(i: number)
 			slot.icon.ImageTransparency = 1
 		end
 	end
+	local stamp = loanStampFor(id)
+	-- Re-armed on every repaint: a card that changes ability is a fresh question, and the expiry the
+	-- old one may have hit says nothing about the new one.
+	--
+	-- AND THE STAMP GOING AWAY IS ITSELF AN EXPIRY. A reset does not just move the clock to zero --
+	-- it takes the ability off the shelf, and loanStampFor then answers nil, which reads exactly
+	-- like an ability the player owns. The card lost its badge, its clock and `expired` in one
+	-- repaint and went back to firing: predicted VFX on every press, no cooldown, and a server
+	-- refusal each time, which is the "unlimited use" it looked like. `wasLoan` is the memory that
+	-- closes it -- cleared only by the card changing ability, by the player buying it, or by
+	-- mirroring someone else's rack, which are the three ways nil honestly means "not a loan".
+	if changed or mirrorUserId ~= nil or ownsOutright(id) then
+		slot.wasLoan = false
+	end
+	slot.wasLoan = slot.wasLoan or stamp ~= nil
+	slot.loanUntil = stamp
+	slot.expired = not racing()
+		and (if stamp ~= nil then StockAccess.secondsLeft() <= 0 else slot.wasLoan)
+	paintLoan(slot)
 	paintRarity(slot)
 	setGlow(slot, not slot.cooling)
 	-- Swapping the equipped ability mid-session (loadout change, slot unlock) pops the new card in so the
@@ -875,6 +1004,8 @@ local function buildRack(frames: { Frame }, rack: { Slot })
 			cooling = false,
 			cdEndsAt = 0,
 			held = false,
+			expired = false,
+			wasLoan = false,
 		}
 	end
 end
@@ -968,6 +1099,29 @@ function AbilitySlots.mount(ctx: any)
 		renderAll()
 	end)
 
+	-- THE SHELF MOVED. `loanUntil` is read once per repaint, so without this a card whose ability the
+	-- new shelf still carries kept the OLD reset stamp, went `expired` at that instant and stayed
+	-- veiled and unfirable for a loan that had actually been renewed.
+	StockAccess.onChange(renderAll)
+
+	-- The rack repaired itself out from under the player (StockShopService.reclaim). Ambient, so it is
+	-- dropped mid-race and lands only where the swap can actually happen -- the lobby and training.
+	bindRemote("AbilityLoanSwapped", function(swaps)
+		if type(swaps) ~= "table" then return end
+		for _, swap in swaps do
+			if type(swap) == "table" and type(swap.lost) == "string" and type(swap.gained) == "string" then
+				Notice.toast(NoticeConfig.fill(NoticeConfig.Say.StockSwapped, {
+					lost = AbilityIcon.name(swap.lost) or swap.lost,
+					gained = AbilityIcon.name(swap.gained) or swap.gained,
+				}), {
+					ambient = true,
+					highlight = AbilityIcon.name(swap.gained),
+					highlightRarity = AbilityIcon.rarity(swap.gained),
+				})
+			end
+		end
+	end)
+
 	bindRemote("AbilityActivateResult", function(success, abilityId, reason, cdRemain, castId)
 		if type(abilityId) ~= "string" or #abilityId == 0 then return end
 		local wasPredicted = AbilityPredict.wasPredicted(castId)
@@ -1010,8 +1164,11 @@ function AbilitySlots.mount(ctx: any)
 			-- a press still in the air: the card must answer the tap on the frame it happened, and the
 			-- kart attribute it reads is a round trip behind. Held only until the verdict lands, so
 			-- this never argues with the ONE WRITER above — it covers the gap where there is no value.
+			-- An EXPIRED LOAN veils exactly like a hold: the card keeps its slot for the rest of the
+			-- race (the server does not repair a driver's rack mid-match) but nothing will fire, so it
+			-- has to look shut rather than ready.
 			local cooling = remain > 0 or (blocked and slot.abilityId ~= nil)
-				or AbilityPredict.inAir(slot.abilityId)
+				or AbilityPredict.inAir(slot.abilityId) or slot.expired
 			if cooling ~= slot.cooling then
 				slot.cooling = cooling
 				if cooling then onCoolStart(slot) else onCoolEnd(slot) end
@@ -1020,9 +1177,18 @@ function AbilitySlots.mount(ctx: any)
 			-- lock has no honest countdown — it lasts as long as the lesson does and is topped up
 			-- while it runs, so a number there would tick down and then jump back up.
 			if cooling and slot.veilText then
-				slot.veilText.Text = if slot.held or remain <= 0 then ""
+				slot.veilText.Text = if slot.held or slot.expired or remain <= 0 then ""
 					elseif remain >= 1 then string.format("%ds", math.ceil(remain))
 					else string.format("%.1fs", remain)
+			end
+			-- The loan's own clock, which is not the cooldown's: it runs whether or not the card is
+			-- veiled, and it is what turns the card off when it reaches zero.
+			if slot.loanUntil then
+				local left = slot.loanUntil - StockAccess.now()
+				if slot.loanClock then
+					slot.loanClock.Text = loanText(left)
+				end
+				slot.expired = left <= 0 and not racing()
 			end
 		end
 	end)

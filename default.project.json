@@ -26,7 +26,8 @@
         "CharacterBreakJointsOnDeath": false,
         "CharacterUseJumpPower": false,
         "CharacterWalkSpeed": 50,
-        "EnableMouseLockOption": false
+        "EnableMouseLockOption": false,
+        "NameDisplayDistance": 0
       },
       "StarterCharacterScripts": {
         "$path": "src/StarterPlayer/StarterCharacterScripts"

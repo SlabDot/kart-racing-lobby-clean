@@ -44,6 +44,7 @@ local KartFumes = Import("KartFumes")
 local TankSlam = Import("TankSlam")
 local EngineAudio = Import("EngineAudio")
 local PerfMode = Import("PerfMode")
+local Loop = Import("Loop")
 local RemoteKartNet = require(script.Parent:WaitForChild("RemoteKartNet"))
 local getLocalFocusPosition = require(script.Parent:WaitForChild("RemoteKartView_FocusPosition"))
 local KartPoseCache = require(script.Parent:WaitForChild("KartPoseCache"))
@@ -73,7 +74,12 @@ local VIEW_STEP_CEILING = 64
 -- it crosses back. A race grid is under a dozen karts, and 4 raycasts each at 30Hz is not the cost
 -- worth saving at the distance a teammate is still being watched.
 local FX_DIST = 200
-local TILT_DIST = 900
+-- 400, measured, not guessed: a race traced with Kart_LodLog had the field sitting at 250-900 studs for
+-- its whole length, so at 900 NOTHING was ever `far` and every kart ran ground-tilt raycasts at 30Hz +
+-- KartFX all race. Past ~400 studs a kart is a few pixels tall and the far tier's forced-flat attitude
+-- cannot be seen -- except under a teammate's through-the-map plate, which is exactly why teammates are
+-- exempted above rather than by raising this.
+local TILT_DIST = 400
 local LOD_CHECK_INTERVAL = 0.25
 -- Perf mode (phones by default) runs the same tiers on much shorter leashes. FX at 120 is about "the
 -- karts you are actually fighting"; the tilt/ground-sampling leash is what buys the 4 raycasts per
@@ -108,6 +114,53 @@ end
 function RemoteKartView.netEvents(): ({ RemoteKartNet.Event }, { [string]: number })
 	return RemoteKartNet.events()
 end
+
+-- LOD_LOG (Kart_LodLog). "The bots look laggy" has three different causes that look identical on
+-- screen -- wrong LOD tier (far forces flat attitude and drops the ground raycasts), late packets, or
+-- interpolation catching up -- and the only way to tell them apart is to read all three side by side.
+-- Written by each view's LOD pass, printed once a second against the net layer's own per-owner stats.
+type LodRow = { tier: string, dist: number, focused: boolean, name: string }
+local lodByOwner: { [number]: LodRow } = {}
+
+function RemoteKartView.lodRows(): { [number]: LodRow }
+	return lodByOwner
+end
+
+local LOD_LOG_ATTR = "Kart_LodLog"
+
+-- Parked unless the flag is on (docs/client-cpu-hybrid-job.md: no client loop runs for nothing).
+Loop.every(1, function()
+	local stats = RemoteKartNet.stats()
+	local now = os.clock()
+	local rows: { string } = {}
+	for owner, row in lodByOwner do
+		local s = stats[owner]
+		local last = RemoteKartNet.lastPoseAt(owner)
+		table.insert(rows, string.format(
+			"  owner=%-10d %-4s %-16s dist=%8.1f  since_pose=%6.0fms  lag=%.3f stale=%.3f extrap=%.3f depth=%d%s",
+			owner, row.tier, row.name, row.dist,
+			if last then (now - last) * 1000 else -1,
+			if s then s.lag else 0, if s then s.stale else 0,
+			if s then s.extrap else 0, if s then s.depth else 0,
+			if row.focused then "  <- followed" else ""))
+	end
+	if #rows == 0 then
+		return
+	end
+	table.sort(rows)
+	-- The focus the tiers are measured FROM, because "every kart says far" and "one kart says far" are
+	-- different bugs: the first means the focus itself is wrong.
+	local focus = getLocalFocusPosition()
+	-- The SENDER's cadence, before any of the per-kart numbers below mean anything: one batch carries
+	-- the whole layer, so a low rate here is every kart stuttering at once and no LOD tier can fix it.
+	local hz, worstGap = RemoteKartNet.batchRate()
+	print(string.format("[KartLOD] focus=%s  batch=%.1fHz worstGap=%.0fms  renderDelay=%.3f bufferDelay=%.3f\n%s",
+		if focus then string.format("%.0f, %.0f, %.0f", focus.X, focus.Y, focus.Z) else "nil",
+		hz, worstGap * 1000,
+		RemoteKartNet.renderDelay(), RemoteKartNet.lag(), table.concat(rows, "\n")))
+end, { active = function()
+	return workspace:GetAttribute(LOD_LOG_ATTR) == true
+end })
 
 function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 	nextHandleId = nextHandleId + 1
@@ -248,6 +301,12 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 		return true
 	end
 
+	local function noteLod(tier: string, dist: number)
+		if typeof(ownerUserId) == "number" then
+			lodByOwner[ownerUserId] = { tier = tier, dist = dist, focused = focused, name = kartModel.Name }
+		end
+	end
+
 	local function updateCosmeticLOD()
 		local lp = Players.LocalPlayer
 		focused = lp ~= nil and typeof(ownerUserId) == "number"
@@ -256,6 +315,7 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 		if not focus or not kartModel.Parent then
 			lodTier = "far"
 			setCosmeticsEnabled(false)
+			noteLod("far", -1)
 			return
 		end
 		local tiltDist = if PerfMode.on() then PERF_TILT_DIST else TILT_DIST
@@ -266,6 +326,7 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 		-- forced-flat attitude is exactly what makes them read as glitching under that plate.
 		if focused or isTeammate() then
 			lodTier = "near"
+			noteLod("near", (state.position - focus).Magnitude)
 			-- The teammate exemption is about ATTITUDE (the forced-flat far tier under a plate that
 			-- reads through the map), not about effects — so perf mode still gets to drop their
 			-- smoke while keeping them sitting on the road properly.
@@ -282,6 +343,7 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 		else
 			lodTier = "far"
 		end
+		noteLod(lodTier, d)
 		setCosmeticsEnabled(lodTier ~= "far" and rivalFxAllowed(d))
 	end
 
@@ -759,6 +821,9 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 	local function detach()
 		if detached then return end
 		detached = true
+		if typeof(ownerUserId) == "number" then
+			lodByOwner[ownerUserId] = nil
+		end
 		netHandle.detach()
 		-- The cache's weak keys cover a DESTROYED kart; a detach that leaves the model alive (skin
 		-- swap, LOD teardown) has to drop the pose itself or contact keeps resolving against it.

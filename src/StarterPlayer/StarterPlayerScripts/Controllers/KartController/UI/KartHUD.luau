@@ -25,6 +25,7 @@ local UI = Import("UI")
 local Log = Import("Scripts/Log")
 local NitroFlames = Import("NitroFlames")
 local TopSpeed = require(game:GetService("ReplicatedStorage").Scripts.Kart.TopSpeed)
+local DriftBoost = require(script.Parent.DriftBoost)
 
 local KartHUD = {}
 
@@ -155,7 +156,7 @@ local ATTEMPT_FRAC = 0.18
 local EDGE_THICK_MIN, EDGE_THICK_MAX = 0.16, 0.4
 local EDGE_BREATH_PERIOD = { 0.75, 0.6, 0.45 } -- faster at each tier: the pace is the urgency
 local EDGE_BREATH = 0.35
-local DEFAULT_TIER_CHARGE = { 110, 240, 400 } -- the Default kart's thresholds; a fallback only
+local DEFAULT_TIER_CHARGE = { 60, 240, 520 } -- the Default kart's thresholds; a fallback only
 
 local function rampColor(frac: number): Color3
 	local f = math.clamp(frac, 0, 1)
@@ -189,7 +190,9 @@ function KartHUD.attach(state: any, stats: any): Handle
 	-- The bar's colour scale. Optional: without one the fill still grows and carries the flat ramp, so
 	-- a KartHUD authored without a gradient keeps a working speedometer.
 	local barGradient = nil :: UIGradient?
-	local barNode = gui:FindFirstChild("Bar", true)
+	-- Scoped to SpeedBar: the drift readout ships a `Bar` of its own, and which of the two a
+	-- recursive search reaches first is child order, not a contract.
+	local barNode = (gui:FindFirstChild("SpeedBar", true) or gui):FindFirstChild("Bar", true)
 	if barNode then
 		barGradient = barNode:FindFirstChildOfClass("UIGradient")
 	end
@@ -394,6 +397,9 @@ function KartHUD.attach(state: any, stats: any): Handle
 	local tier1, tier3 = tierCharge(1), tierCharge(3)
 	local driftMinSpeed = (if type(stats) == "table" then tonumber(stats.DriftMinSpeed) else nil) or 4
 
+	-- The charge/tier readout is its own widget and its own module; this file owns the speedometer.
+	local drift = DriftBoost.attach(gui, tier3)
+
 	-- THE EDGE ITSELF: a ring frame laid over the bar's track, carrying a stroke of our own masked by a
 	-- gradient. The mask is opaque up to the charge and invisible past it, so the outline is DRAWN as
 	-- the drift builds rather than merely brightening.
@@ -494,12 +500,16 @@ function KartHUD.attach(state: any, stats: any): Handle
 		local paid = hadTier >= 1
 			and (state.bounceStunTicksRemaining or 0) == 0
 			and speed >= driftMinSpeed * 0.25
+		-- The readout says it in words and motion; the edge below says the same thing in one colour, and
+		-- is off. Both read the SAME verdict rather than each deciding what counts as a boost.
+		drift.release(paid, attempt, hadTier)
 		if paid then
 			verdictColor = select(2, NitroFlames.driftTint(hadTier))
 			releaseTier = hadTier -- non-zero = the boost about to land came from a drift, so it wears blue
 		elseif attempt then
 			verdictColor = DRIFT_FAIL
 		else
+			verdictUntil = 0 -- a tap says nothing, and must not leave the LAST drift's colour up
 			return
 		end
 		verdictUntil = os.clock() + VERDICT_TIME
@@ -660,6 +670,8 @@ function KartHUD.attach(state: any, stats: any): Handle
 			end
 		end
 
+		drift.set(charge, driftTier, drifting)
+
 		if USE_GRADIENT and barGradient then
 			-- THE SPEED, and the only thing that carries it: the bar keeps its full width and the gradient
 			-- slides through it.
@@ -774,6 +786,7 @@ function KartHUD.attach(state: any, stats: any): Handle
 		end
 		-- The drift edge is ours: the whole ring goes, and the fill's inner line comes back on.
 		edgeRest()
+		drift.detach()
 		if edgeRing then
 			(edgeRing :: Frame):Destroy() -- takes the stroke and its mask with it
 			edgeRing, edge, edgeMask = nil, nil, nil

@@ -21,7 +21,10 @@ export type Result = { xpGain: number, level: number, xp: number, levelsGained: 
 -- Accrue a match's worth of XP onto `kartId` for `player`. `won` adds the win bonus. Persists the
 -- kart's level/xp as WHOLE-TABLE Sets (so the client's OnChange on "KartLevels"/"KartXP" fires) and
 -- pays out level-up Volts. Returns the outcome for the win screen, or nil if nothing was granted.
-function KartProgress.accrue(DataService: any, player: Player, kartId: string, won: boolean): Result?
+--
+-- `budget` is what is left of the race's Volt ceiling (Rewards.MaxVoltsPerRace) once everything else
+-- has been paid; the LEVEL still lands, only its drop is trimmed. Absent = no ceiling.
+function KartProgress.accrue(DataService: any, player: Player, kartId: string, won: boolean, budget: number?): Result?
 	if type(kartId) ~= "string" or kartId == "" then
 		return nil
 	end
@@ -52,6 +55,9 @@ function KartProgress.accrue(DataService: any, player: Player, kartId: string, w
 		Analytics.levelUp(player, AnalyticsConfig.LevelScope.Kart, newLevel, kartId)
 		for reached = newLevel - gained + 1, newLevel do
 			volts += Rewards.kartLevelVolts(reached)
+		end
+		if budget then
+			volts = math.max(math.min(volts, budget), 0)
 		end
 		if volts > 0 then
 			DataService:Increment(player, "Coins", volts)

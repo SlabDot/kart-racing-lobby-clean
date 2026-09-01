@@ -17,6 +17,7 @@
 local Workspace = game:GetService("Workspace")
 
 local InputMode = require(script.Parent:WaitForChild("InputMode"))
+local Conns = require(script.Parent:WaitForChild("Conns"))
 
 local HudScale = {}
 
@@ -78,7 +79,7 @@ local function claim(target: GuiObject, binding: Binding)
 	end
 	members[target] = true
 	binding.update()
-	target.Destroying:Connect(function()
+	Conns.onRelease(target, function()
 		forget(target, binding)
 		if bound[target] == binding then
 			bound[target] = nil
@@ -288,12 +289,22 @@ function HudScale.attach(target: GuiObject, opts: Opts?): UIScale
 		update()
 	end
 	if boost ~= 1 then
-		InputMode.changed(update) -- the emulated finger's first touch is what makes the layout touch
+		-- the emulated finger's first touch is what makes the layout touch
+		local unsubscribe = InputMode.changed(update)
+		Conns.onRelease(target, unsubscribe)
 	end
 	binding = { update = update, scale = scale, applied = 1, group = group }
 	claim(target, binding)
 	bindCamera()
-	Workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(bindCamera)
+	-- Workspace outlives every HUD, so these two die with the target or not at all: `update` closes
+	-- over it and would pin the whole re-copied screen for the session.
+	Conns.instance(target, Workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(bindCamera))
+	Conns.onRelease(target, function()
+		if vpConn then
+			vpConn:Disconnect()
+			vpConn = nil
+		end
+	end)
 
 	return scale
 end

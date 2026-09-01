@@ -21,6 +21,7 @@ local Workspace = game:GetService("Workspace")
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local MatchLayer = Import("Scripts/MatchLayer")
 local PerfMode = Import("PerfMode")
+local Conns = Import("Conns")
 
 local PropAnimator = {}
 
@@ -232,20 +233,23 @@ local function bindFolder(folder: Instance, kind: Kind)
 	-- Scoped to this folder rather than to the whole Workspace: under StreamingEnabled a map's parts
 	-- arrive long after the folder does, and the alternative is testing the ancestry of every
 	-- instance that ever enters the world.
-	local added: RBXScriptConnection
-	added = folder.DescendantAdded:Connect(take)
-	folder.Destroying:Once(function()
+	Conns.instance(folder, folder.DescendantAdded:Connect(take))
+	-- An arena leaving takes its props with it, rather than leaving dead entries in a group that only
+	-- gets pruned the next time somebody races there. Conns, not Destroying: a server-side removal and
+	-- a stream-out both reach this client as Parent = nil.
+	Conns.onRelease(folder, function()
 		boundFolders[folder] = nil
 		folderEntries[folder] = nil
-		added:Disconnect()
-		-- An arena leaving takes its props with it, rather than leaving dead entries in a group that
-		-- only gets pruned the next time somebody races there.
 		for _, entry in mine do
 			local g = groups[entry.layer]
 			if g then
 				g[entry.inst] = nil
+				if next(g) == nil then
+					groups[entry.layer] = nil
+				end
 			end
 		end
+		table.clear(mine)
 		if myLayer ~= nil then
 			myLayer = nil -- force the next relayer() to rebuild live without them
 			relayer()

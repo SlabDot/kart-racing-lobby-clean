@@ -54,9 +54,13 @@ function Tick.initialState(rootCFrame: CFrame, coins: number?): Types.KartState
 		driftExitTicks = 0,
 		boostTimer = 0,
 		boostMagnitude = 0,
+		boostRamp = 1,
+		boostAttack = 0,
+		boostRampMag = 0,
 		coins = coins or 0,
 		surfaceName = nil,
 		lastBoostSurface = nil,
+		boostPads = false,
 		wallHitFlag = false,
 		wallBounceCooldown = 0,
 		steerSmoothed = 0,
@@ -153,9 +157,11 @@ function Tick.run(
 		then SurfaceFollow.sampleSuspension(state.position, state.yaw, state.velocity, state.velDirAngle, stats, world.rcParams, state.wheelY, state.wheelHoldTicks, sizeScale, state.lastGroundNormal, stats.SimRideUpObstacles)
 		else SurfaceFollow.sample(state.position, state.yaw, state.velocity, state.velDirAngle, stats, world.rcParams, sizeScale)
 
-	-- Boost panel rising-edge. Generic max-rule on boost magnitude / timer.
+	-- Boost panel rising-edge. Generic max-rule on boost magnitude / timer. state.boostPads is the
+	-- ranked gate: every match sharing an arena drives the same pads, and only a ranked one is paid.
 	if surface.onGround then
-		if surface.boostHit
+		if state.boostPads
+			and surface.boostHit
 			and surface.instance ~= nil
 			and surface.instance ~= state.lastBoostSurface
 		then
@@ -291,7 +297,16 @@ function Tick.run(
 			end
 		end
 		if mag > 0 and dur > 0 then
-			if mag > state.boostMagnitude then state.boostMagnitude = mag end
+			if mag > state.boostMagnitude then
+				-- Ease the new cap in rather than snapping it on. The ramp starts at whatever
+				-- fraction preserves the boost already live, so chaining drifts (or releasing
+				-- on top of a nitro) never dips -- it only climbs slower to a higher ceiling.
+				local live = state.boostMagnitude * (state.boostRamp or 1)
+				state.boostMagnitude = mag
+				state.boostAttack = stats.DriftReleaseBoostAttack or 0
+				state.boostRamp = if state.boostAttack > 0 then math.clamp(live / mag, 0, 1) else 1
+				state.boostRampMag = mag
+			end
 			if dur > state.boostTimer then state.boostTimer = dur end
 		end
 		state.driftDir = 0

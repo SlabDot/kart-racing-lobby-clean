@@ -27,6 +27,9 @@ local SEAT_OFFSET = Vector3.new(0, 1.5, 0)
 -- A tagged kart with no seat or template yet is a timing state, not an error: under Legacy model
 -- streaming a foreign kart can sit hollow for minutes. Slow-poll while the kart is one we can see.
 local SETTLE_WAIT = 0.5
+-- Registered server-side (KartService/Physics/Groups): non-collidable with everything, out of every
+-- raycast. Same group KartVisualGraft gives grafted bodywork.
+local KART_VISUAL_GROUP = "KartVisual"
 
 type Session = {
 	rig: Model?,
@@ -67,6 +70,14 @@ end
 -- poll below never terminated: one 2Hz thread per foreign bot, for the life of the session.
 local function perceives(layer: string): boolean
 	return MatchLayer.perceives(layer, MatchLayer.perceivedLayer(localPlayer))
+end
+
+--- Every locally drawn rider, or nil before the first one is built. For anyone who has to treat these
+--- as the DRIVERS they are rather than as scenery -- a camera occlusion filter being the case that
+--- bites: a Humanoid re-enables collision on its own limbs after makeInert, so the rig your own kart
+--- is carrying will happily block your lens.
+function BotRiderController.ridersFolder(): Folder?
+	return if riderFolder and riderFolder.Parent then riderFolder else nil
 end
 
 local function holder(): Folder
@@ -122,6 +133,13 @@ local function makeInert(rig: Model)
 			d.CanQuery = false
 			d.CanTouch = false
 			d.Massless = true
+			-- The flags above are not enough on their own: a Humanoid re-enables collision on its own
+			-- limbs after we set them, which is how the rig ended up occluding its own kart's camera and
+			-- standing in the ground probe's path. KartVisual is non-collidable with everything and out
+			-- of every cast, the same group grafted bodywork and the flag marshal wear.
+			pcall(function()
+				d.CollisionGroup = KART_VISUAL_GROUP
+			end)
 		elseif d:IsA("LuaSourceContainer") then
 			d:Destroy()
 		elseif d:IsA("IKControl") then
@@ -307,7 +325,10 @@ local function startBuild(kart: Model, session: Session)
 	session.building = true
 	task.spawn(function()
 		while session.alive and not session.rig and perceives(MatchLayer.kartLayer(kart)) do
-			if buildRider(kart, session) then
+			debug.profilebegin("BotRider build")
+			local built = buildRider(kart, session)
+			debug.profileend()
+			if built then
 				break
 			end
 			task.wait(SETTLE_WAIT)
@@ -338,13 +359,42 @@ local function watch(inst: Instance)
 	startBuild(kart, session)
 end
 
--- Entering a match or switching the spectated layer makes a parked kart's rider ours to draw.
+-- Entering a match or switching the spectated layer makes a parked kart's rider ours to draw. One
+-- build started per frame: a rig is an R15 clone plus a LoadAnimation, and a whole field becoming
+-- perceivable at once (spectate) started every one of them in the frame the transition landed on.
+-- Snapshotted because the loop yields and `sessions` grows on a kart arriving.
+local rescanning = false
+local rescanAgain = false
+
 local function rescan()
-	for kart, session in sessions do
-		if kart.Parent then
-			startBuild(kart, session)
-		end
+	if rescanning then
+		-- The layer moved while a pass was still walking; the karts it already visited answered for
+		-- the old one. Re-walk rather than drop it.
+		rescanAgain = true
+		return
 	end
+	rescanning = true
+	task.spawn(function()
+		repeat
+			rescanAgain = false
+			local queued: { Model } = {}
+			for kart in sessions do
+				if kart.Parent then
+					table.insert(queued, kart)
+				end
+			end
+			for _, kart in queued do
+				local session = sessions[kart]
+				-- Re-read per kart: startBuild asks perceives() again, so a layer that moved on while
+				-- this loop was yielding simply parks the rest.
+				if session and kart.Parent then
+					startBuild(kart, session)
+				end
+				task.wait()
+			end
+		until not rescanAgain
+		rescanning = false
+	end)
 end
 
 function BotRiderController:Init() end

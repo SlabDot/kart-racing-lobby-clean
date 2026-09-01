@@ -73,6 +73,15 @@ local declines: { [number]: { [number]: number } } = {} -- declines[targetId][fr
 -- A result owed to a player whose client was not listening yet. A LaunchData join is decided during
 -- PlayerAdded, long before their LocalScripts run, so firing at them then is firing into the void.
 local greeting: { [number]: any } = {}
+-- A party crossing a teleport. The roster only ever lived in this server's memory, so a match on a
+-- reserved server disbanded one: every member left, PlayerRemoving ran leave(), and they came home
+-- strangers. Each traveller carries the same roster out in their TeleportData and the far side
+-- rebuilds it from the copies that AGREE, so one player's data can never invent a party around
+-- someone whose own copy says otherwise. Kept past the rebuild for the member who lands late.
+local TRAVEL_FIELD = "parties"
+local TRAVEL_TTL = 120
+type Claim = { members: { number }, expires: number }
+local claims: { [number]: Claim } = {}
 
 local function nameOf(userId: number): string
 	local p = Players:GetPlayerByUserId(userId)
@@ -218,6 +227,116 @@ local function leave(userId: number)
 		rekey(party, party.members[1])
 	end
 	broadcast(party)
+end
+
+-- Every traveller carries the same table, leader first, so an exact compare is the strictest form of
+-- "both of you say the same thing".
+local function sameRoster(a: { number }, b: { number }): boolean
+	if #a ~= #b then
+		return false
+	end
+	for i, uid in a do
+		if b[i] ~= uid then
+			return false
+		end
+	end
+	return true
+end
+
+local function claimOf(userId: number): Claim?
+	local claim = claims[userId]
+	if claim and os.clock() > claim.expires then
+		claims[userId] = nil
+		return nil
+	end
+	return claim
+end
+
+-- Rebuild an arriving player's travelling party. Runs on every arrival, so whoever lands last is the
+-- one that completes it, and a straggler joins the party the others already formed.
+local function restoreTravelled(player: Player)
+	local claim = claimOf(player.UserId)
+	if not claim or partyOf[player.UserId] then
+		return
+	end
+	local landed: { number } = {}
+	local rejoin: number? = nil
+	for _, uid in claim.members do
+		local other = claimOf(uid)
+		if other and sameRoster(other.members, claim.members) and Players:GetPlayerByUserId(uid) then
+			local leaderId = partyOf[uid]
+			if leaderId then
+				rejoin = rejoin or leaderId
+			else
+				table.insert(landed, uid)
+			end
+		end
+	end
+	local joined = if rejoin then parties[rejoin] else nil
+	if joined then
+		if #joined.members < MAX_PARTY then
+			table.insert(joined.members, player.UserId)
+			partyOf[player.UserId] = joined.leaderId
+			broadcast(joined)
+		end
+		return
+	end
+	-- Alone so far: a later arrival re-runs this and finds them.
+	if #landed <= 1 then
+		return
+	end
+	-- landed[1] is the roster's own seat order, so the leader keeps the crown and, if they didn't make
+	-- the trip, the longest-standing member inherits it exactly as leave() would have.
+	local leaderId = landed[1]
+	local rebuilt: Party = { leaderId = leaderId, members = landed }
+	parties[leaderId] = rebuilt
+	for _, uid in landed do
+		partyOf[uid] = leaderId
+	end
+	broadcast(rebuilt)
+end
+
+local function readTravelled(player: Player, joinData: { [string]: any })
+	local data = joinData.TeleportData
+	local list = if typeof(data) == "table" then data[TRAVEL_FIELD] else nil
+	if typeof(list) ~= "table" then
+		return
+	end
+	for _, entry in list :: { any } do
+		local members = if typeof(entry) == "table" then entry.members else nil
+		if typeof(members) == "table" and table.find(members, player.UserId) then
+			claims[player.UserId] = { members = members, expires = os.clock() + TRAVEL_TTL }
+			return
+		end
+	end
+end
+
+-- The parties among `players`, for the TeleportData they are about to ride. Only members actually
+-- making the trip are listed: someone left behind is not in the party that lands.
+function PartyService.TravelSnapshot(players: { Player }): { { members: { number } } }?
+	local going: { [number]: boolean } = {}
+	for _, p in players do
+		going[p.UserId] = true
+	end
+	local out: { { members: { number } } } = {}
+	local seen: { [number]: boolean } = {}
+	for _, p in players do
+		local leaderId = partyOf[p.UserId]
+		local party = if leaderId then parties[leaderId] else nil
+		if party and leaderId and not seen[leaderId] then
+			seen[leaderId] = true
+			local members: { number } = {}
+			for _, uid in party.members do
+				if going[uid] then
+					table.insert(members, uid)
+				end
+			end
+			if #members > 1 then
+				table.insert(out, { members = members })
+			end
+		end
+	end
+	return if #out > 0 then out else nil
 end
 
 local function ensureParty(leaderId: number): Party
@@ -471,6 +590,8 @@ local function onJoin(player: Player)
 	if not ok or typeof(joinData) ~= "table" then
 		return
 	end
+	readTravelled(player, joinData)
+	restoreTravelled(player)
 	local launch = joinData.LaunchData
 	if typeof(launch) ~= "string" then
 		return
@@ -501,6 +622,7 @@ local function onJoin(player: Player)
 end
 
 local function forget(userId: number)
+	claims[userId] = nil
 	pending[userId] = nil
 	cooldown[userId] = nil
 	declines[userId] = nil

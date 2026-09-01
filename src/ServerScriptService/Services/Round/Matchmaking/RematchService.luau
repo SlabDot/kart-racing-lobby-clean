@@ -56,6 +56,10 @@ type Session = {
 	votes: { [number]: boolean },
 }
 
+-- Matches whose rematch was accepted and is on its way (the RELAUNCH_DELAY window plus the launch
+-- itself). Read by MatchHost, which otherwise cannot tell "nobody wanted one" from "the next one
+-- has not started" and holds a finished server open for the whole idle window either way.
+local relaunching: { [string]: boolean } = {}
 local sessions: { [string]: Session } = {}
 local sessionOf: { [number]: string } = {} -- userId -> matchId, so a vote needs no client-supplied id
 
@@ -343,20 +347,27 @@ function RematchService.close(matchId: string)
 	if not going then
 		return
 	end
+	relaunching[matchId] = true
 	task.delay(RELAUNCH_DELAY, function()
 		-- Re-decided rather than reusing the roster above: someone can quit inside this window, and a
 		-- 1v1 that lost half of itself has to fall through to the queue instead of launching a race
 		-- with one car on the grid.
 		local goingPlayers, goingTeams = accepted(session)
-		if #goingPlayers == 0 then
-			return
+		if #goingPlayers > 0 then
+			if viable(session, goingTeams) then
+				relaunch(session, goingPlayers, goingTeams)
+			else
+				requeue(session, goingPlayers)
+			end
 		end
-		if viable(session, goingTeams) then
-			relaunch(session, goingPlayers, goingTeams)
-		else
-			requeue(session, goingPlayers)
-		end
+		relaunching[matchId] = nil
 	end)
+end
+
+-- Is a rematch actually coming? True from the moment a finished match is found to have takers
+-- until the race they asked for has been launched or requeued.
+function RematchService.pending(): boolean
+	return next(relaunching) ~= nil
 end
 
 local function onVote(player: Player, payload: any)

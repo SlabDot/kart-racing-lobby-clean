@@ -69,21 +69,12 @@ local FAST_SPEED = 130
 local CRUISE_SPEED = 120
 local HIT_SECONDS = 2.5
 
-function KartFace.attach(kartModel: Model, state: Types.KartState): Handle
-	local noop: Handle = { hit = function() end, detach = function() end }
-
-	local faces = FACES[kartModel.Name]
-	if not faces then
-		return noop
-	end
-
+local function findDecal(kartModel: Model): Decal?
 	local plate = kartModel:FindFirstChild("Decal") :: BasePart?
-	local decal = if plate then plate:FindFirstChildOfClass("Decal") else nil
-	if not decal then
-		warn(string.format("[KartFace] %s has a face defined but no Decal part; face off", kartModel.Name))
-		return noop
-	end
+	return if plate then plate:FindFirstChildOfClass("Decal") else nil
+end
 
+local function run(kartModel: Model, state: Types.KartState, faces: FaceSet, decal: Decal): Handle
 	local leds: { BasePart } = {}
 	for _, d in kartModel:GetDescendants() do
 		if LED_PARTS[d.Name] and d:IsA("BasePart") then
@@ -128,6 +119,57 @@ function KartFace.attach(kartModel: Model, state: Types.KartState): Handle
 		end,
 		detach = function()
 			trove:Clean()
+		end,
+	}
+end
+
+function KartFace.attach(kartModel: Model, state: Types.KartState): Handle
+	local faces = FACES[kartModel.Name]
+	if not faces then
+		return { hit = function() end, detach = function() end }
+	end
+
+	local decal = findDecal(kartModel)
+	if decal then
+		return run(kartModel, state, faces, decal)
+	end
+
+	-- A thin kart replicates as Body + Seat and the client grafts its bodywork a frame or more later
+	-- (KartVisualGraft, one kart per frame), so the Decal is routinely absent at attach time. Giving up
+	-- here left the kart faceless for the whole race; wait for the plate instead. Only a kart that
+	-- arrived WHOLE and still has no Decal is an authoring gap worth saying out loud.
+	if kartModel:GetAttribute("ThinKart") ~= true then
+		warn(string.format("[KartFace] %s has a face defined but no Decal part; face off", kartModel.Name))
+		return { hit = function() end, detach = function() end }
+	end
+
+	local live: Handle? = nil
+	local detached = false
+	local conn: RBXScriptConnection
+	conn = kartModel.DescendantAdded:Connect(function(d)
+		if detached or not d:IsA("Decal") then
+			return
+		end
+		local found = findDecal(kartModel)
+		if not found then
+			return
+		end
+		conn:Disconnect()
+		live = run(kartModel, state, faces, found)
+	end)
+
+	return {
+		hit = function()
+			if live then
+				(live :: Handle).hit()
+			end
+		end,
+		detach = function()
+			detached = true
+			conn:Disconnect()
+			if live then
+				(live :: Handle).detach()
+			end
 		end,
 	}
 end

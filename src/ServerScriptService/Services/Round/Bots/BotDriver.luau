@@ -132,6 +132,10 @@ type Bot = {
 	locked: boolean,
 	-- Measured d(chassis Y)/dt from the last sim tick, for the pose stream's world velocity.
 	vertRate: number?,
+	-- The kart's rubber-band attributes (Round/Catchup), mirrored here off AttributeChanged. Read every
+	-- frame by stepBot and written quantized and rarely, which is the whole reason they are not polled.
+	catchupBonus: number,
+	catchupAccel: number,
 	-- The pose entry handed to PoseBatcher, reused. The batcher keys pending entries by slot and
 	-- overwrites (latest-wins), so the newest values in ONE table are exactly what it wants -- and the
 	-- alternative is a fresh table per bot per frame.
@@ -199,6 +203,9 @@ local profileByLayer: { [string]: BotConfig.Profile } = {}
 -- The 0..1 rating (BotSkill) the tiers on this layer are drawn around. nil = roll them flat, which is
 -- what a bot-only sim and a pinned roster get.
 local skillByLayer: { [string]: number? } = {}
+-- Abilities the ranked ban vote took out of this layer's race. Applied when a bot is built rather
+-- than when it is rolled: its persona may have been reserved a whole map vote before the ban existed.
+local bansByLayer: { [string]: { string }? } = {}
 -- Personas rolled BEFORE the grid exists, in spawn order — see BotDriver.reserveGrid. addBot takes
 -- from here first, so the names that voted on the map are the names that turn up to race it.
 local reservedByLayer: { [string]: { BotPersona.Persona } } = {}
@@ -206,6 +213,12 @@ local reservedByLayer: { [string]: { BotPersona.Persona } } = {}
 -- `overtime` band folded in. Built once when the band is raised, not per poll.
 local concededByLayer: { [string]: BotConfig.Profile } = {}
 local concedeStepByLayer: { [string]: number } = {}
+-- ...and the profile a layer paces off while the reference human is proving fast (BotGovernor's
+-- pressure read). Same shape, rebuilt only when the read moves a step, and always the mode's own
+-- profile with a bigger chase folded in -- never a softer one.
+local pressedByLayer: { [string]: BotConfig.Profile } = {}
+local pressureByLayer: { [string]: BotGovernor.Pressure } = {}
+local pressureStepByLayer: { [string]: number } = {}
 local lastPaceAt: { [string]: number } = {}
 local ownerCounter = 0
 -- Rolling cost of the whole bot loop, so "are the bots what's lagging?" is a measurement rather than
@@ -227,6 +240,11 @@ local gates = {
 	poseDummies = true,
 	poseBots = true,
 }
+
+local function readNumberAttr(inst: Instance, name: string): number
+	local v = inst:GetAttribute(name)
+	return if typeof(v) == "number" then v else 0
+end
 
 local function readGates()
 	gates.writeBody = workspace:GetAttribute("Kart_ServerWriteBody") == true
@@ -370,6 +388,20 @@ local function stampBotAbility(b: Bot)
 	Import("AbilityService").stampBotLoadout(model, ids, cds)
 end
 
+-- This bot's lane, from its spawn order: centre, then alternating sides one step further out each
+-- pair. Deterministic, so a tuning run of the tutorial is the same race twice.
+local function laneFor(racerIndex: number): number
+	local lanes = BotConfig.Lanes
+	local slots = math.max(math.floor(lanes.Max / lanes.Step) * 2 + 1, 1)
+	local i = racerIndex % slots
+	local rank = math.floor(i / 2) + (i % 2)
+	local sign = if i % 2 == 1 then 1 else -1
+	-- A grid wider than the road has lanes for starts the ladder over, offset by half a lane so the
+	-- second pass sits BETWEEN the first's rather than on top of it.
+	local wrap = math.floor(racerIndex / slots) * lanes.Step * 0.5
+	return math.clamp(sign * rank * lanes.Step + wrap, -lanes.Max, lanes.Max)
+end
+
 local function addBot(layer: string, cf: CFrame, locked: boolean, teamId: string?, home: CFrame?, kartIdOverride: string?): Bot?
 	ownerCounter += 1
 	local ownerId = -(100000 + ownerCounter) -- stable negative id, never a real UserId
@@ -381,16 +413,19 @@ local function addBot(layer: string, cf: CFrame, locked: boolean, teamId: string
 	if home == nil and not persona then
 		persona = BotPersona.roll(profile.tiers, profile.abilities, skillByLayer[layer])
 	end
-	-- A pinned roster (the tutorial's) overrides what the roll chose for anything that affects HOW
-	-- this bot races. Indexed by spawn order within this layer, which is pad order.
-	if persona and #profile.roster > 0 then
-		local index = 0
+	-- Spawn order within this layer (pad order): the pinned roster is indexed by it, and so is the lane.
+	local racerIndex = 0
+	if home == nil then
 		for _, other in bots do
 			if other.layer == layer and not other.home then
-				index += 1
+				racerIndex += 1
 			end
 		end
-		local spec = profile.roster[index + 1]
+	end
+	-- A pinned roster (the tutorial's) overrides what the roll chose for anything that affects HOW
+	-- this bot races.
+	if persona and #profile.roster > 0 then
+		local spec = profile.roster[racerIndex + 1]
 		if spec then
 			persona.kartId = spec.kartId or persona.kartId
 			-- A pinned rack, or the older single `ability` as a rack of one. Filtered like a rolled kit
@@ -478,8 +513,9 @@ local function addBot(layer: string, cf: CFrame, locked: boolean, teamId: string
 	-- turn into three casts in six seconds followed by a quiet minute.
 	local rackReady = os.clock() + BotConfig.CastGrace + castOffset
 	local rack: { { id: string, targeted: boolean, range: number, readyAt: number } } = {}
+	local banned = bansByLayer[layer] or {}
 	for _, id in (persona and persona.abilities or {}) do
-		local entryCfg = AbilityConfigs.get(id)
+		local entryCfg = if table.find(banned, id) then nil else AbilityConfigs.get(id)
 		if entryCfg then
 			table.insert(rack, {
 				id = id,
@@ -497,6 +533,8 @@ local function addBot(layer: string, cf: CFrame, locked: boolean, teamId: string
 		layer = layer,
 		ownerId = ownerId,
 		kartId = kartId,
+		catchupBonus = 0,
+		catchupAccel = 0,
 		teamId = teamId or "FFA",
 		abilities = rack,
 		abilityId = rack[1] and rack[1].id,
@@ -508,7 +546,8 @@ local function addBot(layer: string, cf: CFrame, locked: boolean, teamId: string
 				yaw,
 				sense,
 				if layerPath then RoadPath.nearestIndex(layerPath, cf.Position) else 0,
-				profile.bendEvery
+				profile.bendEvery,
+				laneFor(racerIndex)
 			)
 			else nil,
 		tick = 0,
@@ -570,7 +609,19 @@ local function addBot(layer: string, cf: CFrame, locked: boolean, teamId: string
 	-- Effects are stamped as `Effect_<Kind>_<field>` attributes. Track how many are live so the sim
 	-- can skip the whole pump while there are none; the count falls back to 0 as Effects.clear
 	-- removes them, which is what re-arms the skip.
+	bot.catchupBonus = readNumberAttr(inst.kartModel, "CatchupBonus")
+	bot.catchupAccel = readNumberAttr(inst.kartModel, "CatchupAccel")
 	bot.effectConn = inst.kartModel.AttributeChanged:Connect(function(name: string)
+		-- CACHED, not polled. stepBot read both of these off the model EVERY frame for every bot, and
+		-- Catchup writes them quantized (steps of 1 and 0.05) so they almost never move -- measured at
+		-- 5.8% of TOTAL server time in Instance.GetAttribute alone, on a 5-bot grid.
+		if name == "CatchupBonus" then
+			bot.catchupBonus = readNumberAttr(inst.kartModel, name)
+			return
+		elseif name == "CatchupAccel" then
+			bot.catchupAccel = readNumberAttr(inst.kartModel, name)
+			return
+		end
 		if string.sub(name, 1, 7) ~= "Effect_" then
 			return
 		end
@@ -814,7 +865,7 @@ local function stepBot(b: Bot)
 	elseif reversing then
 		input = BotPilot.unwedge(mind, b.tick)
 	else
-		input = BotPilot.step(mind, state, inst.stats, nodePathByLayer[b.layer], b.tick, b.locked)
+		input = BotPilot.step(mind, state, inst.stats, nodePathByLayer[b.layer], b.tick, b.locked, b.peers)
 	end
 
 	-- Kart-vs-kart contact, from the BOT's side. BotConfig.BotContact = "off" leaves the world without
@@ -827,7 +878,7 @@ local function stepBot(b: Bot)
 	else
 		local now = workspace:GetServerTimeNow()
 		BotContact.capture(inst, b.peers, b.contactHits, b.contactInfo, now,
-			BotContact.ghosting(inst.kartModel, now))
+			BotContact.ghosting(inst.kartModel, now), BotConfig.BotContact)
 		if #b.contactHits > 0 then
 			inst.world.preTickContacts = b.contactHits
 			inst.world.getKartContact = b.getContact
@@ -923,16 +974,15 @@ local function writeBot(b: Bot, simNow: number)
 	-- The CONCEDED profile while this layer is conceding, same as pace(): the chase is derived from
 	-- maxForm, and a bot still carrying form from before the band was raised would otherwise be handed
 	-- a straggler's assist on the one lap it is meant to be giving away.
-	local layerProfile = concededByLayer[b.layer or ""] or profileByLayer[b.layer or ""] or BotConfig.profileFor(nil)
+	local layerProfile = concededByLayer[b.layer or ""] or pressedByLayer[b.layer or ""]
+		or profileByLayer[b.layer or ""] or BotConfig.profileFor(nil)
 	if b.governed then
 		local chase = math.clamp(((b.mind and b.mind.form or 1) - 1) / math.max(layerProfile.maxForm - 1, 1e-3), 0, 1)
 		state.catchupBonus = (layerProfile.chaseBonus or 0) * chase
 		state.catchupAccel = (layerProfile.chaseAccel or 0) * chase
 	else
-		local bonus = model:GetAttribute("CatchupBonus")
-		state.catchupBonus = if typeof(bonus) == "number" then bonus else 0
-		local accel = model:GetAttribute("CatchupAccel")
-		state.catchupAccel = if typeof(accel) == "number" then accel else 0
+		state.catchupBonus = b.catchupBonus or 0
+		state.catchupAccel = b.catchupAccel or 0
 	end
 	if gates.writeBody then
 		inst.rootPart.CFrame = CFrame.new(state.position) * CFrame.fromOrientation(0, state.yaw, 0)
@@ -1084,19 +1134,16 @@ local function ensureRunning()
 		-- Ghost tier resolved once per Heartbeat (see ghostLayerSet): a nil set means the gate is off
 		-- and every bot runs full.
 		ghosts = ghostLayerSet()
-		-- Who each bot could touch this frame. Membership (not position) is what changes slowly, so the
-		-- list is rebuilt once per Heartbeat and the substeps read live state through it. Dummies are
+		-- Each bot's neighbours: what it steers around (BotConfig.Lanes) and what may push it. Built
+		-- whatever BotContact says, because the pilot reads the same list -- capture() decides per mode
+		-- which of them actually push. Membership (not position) is what changes slowly, so this is per
+		-- Heartbeat rather than per substep, and staggered across four frames on top of that. Dummies are
 		-- parked scenery and resolve contact on the RAMMING player's client, so they need none.
-		local contactMode = BotConfig.BotContact
-		if contactMode ~= "off" then
-			-- Membership changes slowly (the reason this was already per-Heartbeat, not per-substep);
-			-- every 4th frame, staggered per bot, is the same information for a quarter of the scans.
-			frameCount += 1
-			for i, b in bots do
-				if not b.home and not isGhost(b)
-					and (#b.peers == 0 or (frameCount + i) % PEERS_REBUILD_EVERY == 0) then
-					b.peers = BotContact.peers(b.layer, b.inst, contactMode == "players")
-				end
+		frameCount += 1
+		for i, b in bots do
+			if not b.home and not isGhost(b)
+				and (#b.peers == 0 or (frameCount + i) % PEERS_REBUILD_EVERY == 0) then
+				b.peers = BotContact.peers(b.layer, b.inst)
 			end
 		end
 		readGates()
@@ -1281,8 +1328,8 @@ end
 -- reference — the best HUMAN — and each bot is moved toward the form its own target gap asks for.
 -- Never a hard set: BotGovernor slews, so the band's result shows and the band itself doesn't.
 function BotDriver.pace(layer: string, standings: { BotGovernor.Standing })
-	local profile = concededByLayer[layer] or profileByLayer[layer]
-	if not profile then
+	local base = profileByLayer[layer]
+	if not (base or concededByLayer[layer]) then
 		return
 	end
 	local reference = BotGovernor.reference(standings)
@@ -1311,6 +1358,37 @@ function BotDriver.pace(layer: string, standings: { BotGovernor.Standing })
 	local now = os.clock()
 	local dt = now - (lastPaceAt[layer] or now)
 	lastPaceAt[layer] = now
+
+	-- HOW THE PLAYER IS ACTUALLY DOING, asked every poll: daylight opening on the best bot means the
+	-- rating this grid was rolled for was too low, and the chase is lifted for the rest of the race.
+	-- Quantised like the concession band is -- a derived profile rebuilt 20 times across a race, not
+	-- several times a second.
+	local pressure = pressureByLayer[layer]
+	if not pressure then
+		pressure = BotGovernor.newPressure()
+		pressureByLayer[layer] = pressure
+	end
+	local bestBot = BotGovernor.bestBot(standings)
+	if base ~= nil and bestBot ~= nil then
+		local gap = reference - bestBot
+		local step = math.round(BotGovernor.readPressure(pressure, gap, dt) * 20) / 20
+		if pressureStepByLayer[layer] ~= step then
+			pressureStepByLayer[layer] = step
+			if step > 0 then
+				pressedByLayer[layer] = BotGovernor.pressed(base, step)
+			else
+				pressedByLayer[layer] = nil
+			end
+			Log.printf("[BotDriver] %s pressure %.2f (human %.2f laps up on the best bot)", layer, step, gap)
+		end
+	end
+
+	-- The conceded profile still wins: a lesson-first mode handing the race over must not be pressed
+	-- back into chasing.
+	local profile = concededByLayer[layer] or pressedByLayer[layer] or base
+	if not profile then
+		return
+	end
 	for _, b in bots do
 		local mind = b.mind
 		if b.layer ~= layer or not mind or b.home then
@@ -1395,6 +1473,12 @@ end
 -- it at roll time and never revisited: a bot's skill is what it turned up with.
 function BotDriver.setSkill(layer: string, skill: number?)
 	skillByLayer[layer] = skill
+end
+
+-- The abilities this layer's bots may not carry. A bot whose whole rack is banned simply races
+-- without one, which is the same thing that happens to it in a mode with no abilities at all.
+function BotDriver.setBans(layer: string, ids: { string }?)
+	bansByLayer[layer] = ids
 end
 
 -- Roll this layer's field EARLY and hold it, returning one row per bot for whoever wants to show the
@@ -1768,6 +1852,9 @@ function BotDriver.clearLayer(layer: string)
 		end
 	end
 	bots = kept
+	-- The sim step points Wallcast at whichever bot kart it stepped last; that reference outlives the
+	-- kart it names. The next stepped bot re-claims it.
+	Wallcast.clearCurrentKart()
 	waypointsByLayer[layer] = nil
 	nodePathByLayer[layer] = nil
 	fallYByLayer[layer] = nil
@@ -1776,6 +1863,7 @@ function BotDriver.clearLayer(layer: string)
 	withheldByLayer[layer] = nil
 	profileByLayer[layer] = nil
 	skillByLayer[layer] = nil
+	bansByLayer[layer] = nil
 	-- Personas reserved for a grid that never spawned (a match called off during the vote) hold an
 	-- account out of the identity pool until they are handed back.
 	for _, persona in reservedByLayer[layer] or {} do
@@ -1784,6 +1872,9 @@ function BotDriver.clearLayer(layer: string)
 	reservedByLayer[layer] = nil
 	concededByLayer[layer] = nil
 	concedeStepByLayer[layer] = nil
+	pressedByLayer[layer] = nil
+	pressureByLayer[layer] = nil
+	pressureStepByLayer[layer] = nil
 	lastPaceAt[layer] = nil
 	stopIfEmpty()
 end
@@ -1814,6 +1905,7 @@ function BotDriver.clearAll()
 		KartService:DestroyBotKart(b.inst)
 	end
 	bots = {}
+	Wallcast.clearCurrentKart()
 	table.clear(waypointsByLayer)
 	table.clear(nodePathByLayer)
 	table.clear(fallYByLayer)
@@ -1822,6 +1914,7 @@ function BotDriver.clearAll()
 	table.clear(withheldByLayer)
 	table.clear(profileByLayer)
 	table.clear(skillByLayer)
+	table.clear(bansByLayer)
 	for _, queued in reservedByLayer do
 		for _, persona in queued do
 			BotPersona.release(persona)
@@ -1830,6 +1923,9 @@ function BotDriver.clearAll()
 	table.clear(reservedByLayer)
 	table.clear(concededByLayer)
 	table.clear(concedeStepByLayer)
+	table.clear(pressedByLayer)
+	table.clear(pressureByLayer)
+	table.clear(pressureStepByLayer)
 	table.clear(lastPaceAt)
 	accumulator = 0
 end

@@ -35,6 +35,7 @@ local GamepadNav = require(script.Parent.Parent:WaitForChild("System"):WaitForCh
 local InputGather = require(script.Parent.Parent:WaitForChild("KartController"):WaitForChild("Input"):WaitForChild("InputGather"))
 local Transitions = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("Transitions"))
 local AbilityIcon = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("AbilityIcon"))
+local StockAccess = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("StockAccess"))
 
 local AbilitySwitchPanel = {}
 
@@ -75,9 +76,28 @@ local function loadout(): { string }
 	return if type(l) == "table" then l else {}
 end
 
+-- Owned, plus what the stock shelf is LENDING this cycle. Training is where a loan is worth taking:
+-- the server allows the equip and the cast on the same shelf (AbilityService.hasAccess), so this is
+-- somewhere to actually try one before the timer on its tile runs out.
 local function owned(): { string }
 	local o = DataController:Get("OwnedAbilities")
-	return if type(o) == "table" then o else {}
+	local list = if type(o) == "table" then table.clone(o) else {}
+	for _, id in StockAccess.ids() do
+		if not table.find(list, id) then
+			table.insert(list, id)
+		end
+	end
+	return list
+end
+
+-- A tile's clock, or nil. Never on an ability the player owns outright: a shelved one they bought is
+-- theirs for good, and a countdown on it would say the opposite.
+local function loanStamp(id: string): number?
+	local o = DataController:Get("OwnedAbilities")
+	if type(o) == "table" and table.find(o, id) then
+		return nil
+	end
+	return if StockAccess.has(id) then StockAccess.resetsAt() else nil
 end
 
 -- The authored tab bar caps how many slots are editable; a player with more unlocked slots edits
@@ -140,6 +160,7 @@ local function renderSlot(slotIndex: number)
 			name = AbilityIcon.name(id) or cfg.Name or id,
 			image = AbilityIcon.image(id),
 			disabled = takenElsewhere,
+			loanUntil = loanStamp(id),
 		})
 	end
 	table.sort(items, byRarity)
@@ -189,7 +210,38 @@ local function firstEditableSlot(): number
 	return nextEditableSlot(0) or 1
 end
 
-local function onPick(id: string)
+local onPick: (id: string) -> ()
+
+-- The Random tile: one of the cards this slot could actually have taken. Drawn from the same roster
+-- the grid is showing, so it never lands on a disabled ability, one already in another slot, or
+-- anything at all while the slot is locked for football.
+local function onShuffle()
+	if activeSlot == lockedSlot() then
+		return
+	end
+	local equipped = loadout()
+	local choices: { string } = {}
+	for _, id in owned() do
+		if not AbilityConfigs.get(id) or AbilityConfigs.isDisabled(id) then
+			continue
+		end
+		local taken = false
+		for j = 1, slotCount() do
+			if j ~= activeSlot and equipped[j] == id then
+				taken = true
+				break
+			end
+		end
+		if not taken and id ~= equipped[activeSlot] then
+			table.insert(choices, id)
+		end
+	end
+	if #choices > 0 then
+		onPick(choices[math.random(1, #choices)])
+	end
+end
+
+function onPick(id: string)
 	Network:FireServer("AbilityEquipRequest", id, activeSlot)
 	GridSelector.setSelected(id) -- optimistic; the DataController change re-asserts
 	AssetPreload.warmAbility(id)
@@ -234,6 +286,7 @@ local function open()
 		tabs = labels,
 		onTab = selectTab,
 		onSelect = onPick,
+		onShuffle = onShuffle,
 		onClose = function() close() end, -- mobile has no T key; the match picker omits this
 	})
 	GridSelector.setTimer("")
@@ -283,6 +336,14 @@ function AbilitySwitchPanel:Init()
 end
 
 function AbilitySwitchPanel:Start()
+	-- Same as the match picker: a shelf reset while this is open takes the loaned tiles away and
+	-- re-reads the clocks on what is left.
+	StockAccess.onChange(function()
+		if isOpen then
+			renderSlot(activeSlot)
+		end
+	end)
+
 	Network.onClient("TrainingState", function(state)
 		local wasInTraining = inTraining
 		inTraining = state == true

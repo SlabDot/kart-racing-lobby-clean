@@ -23,6 +23,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Effects = require(ReplicatedStorage.Scripts.Abilities.Util.Effects)
 local Karts = require(ReplicatedStorage.Scripts.Abilities.Util.Karts)
+local Import = require(script:FindFirstAncestor("Services").Import)
 
 local AdminMothership = {}
 
@@ -322,7 +323,11 @@ local function mapCentre(fallback: Vector3?): Vector3
 end
 
 local function abductEveryone()
+	local RankGuard = Import("RankGuard")
 	for _, p in Players:GetPlayers() do
+		if RankGuard.protects(p) then
+			continue -- ranked is immune to the toys; being beamed off the track is the whole race
+		end
 		local kart = Karts.findByOwner(p.UserId)
 		if kart then
 			Effects.levitate(kart, CONFIG.Lift, CONFIG.HoldSeconds)

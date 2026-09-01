@@ -16,8 +16,9 @@
 	  • ARRIVAL. A teleport is not instant and not guaranteed. It holds for ArrivalTimeout, starts as
 	    soon as everyone expected is here, and races with whoever made it rather than stranding them.
 	  • THE TRIP HOME. Nothing else would ever move them off this server. The idle window before it
-	    fires is deliberately long enough for a REMATCH to relaunch here (MatchLaunch.destination
-	    returns Lobby on a match server precisely so it can).
+	    fires is long enough for a REMATCH to relaunch here (MatchLaunch.destination returns Lobby on
+	    a match server precisely so it can) — but only when one is actually coming, which
+	    RematchService.pending() answers. Nobody waits out a window for a rematch nobody asked for.
 	  • STRAGGLERS. Anyone who lands after the match is under way is on the wrong server; they go home.
 
 	MatchOnly: on the lobby place this module is loaded but never started. ]]
@@ -27,9 +28,12 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local TeleportService = game:GetService("TeleportService")
 
 local MatchmakingConfig = require(ReplicatedStorage.Config.MatchmakingConfig)
+local MatchModes = require(ReplicatedStorage.Config.MatchModes)
+local BotFill = require(script.Parent.BotFill)
 local TutorialConfig = require(ReplicatedStorage.Config.TutorialConfig)
 local Log = require(ReplicatedStorage.Scripts.Log)
 local Import = require(script:FindFirstAncestor("Services").Import)
+local TeleportGuard = require(script:FindFirstAncestor("Services").Core.TeleportGuard)
 local MatchService = Import("MatchService")
 local MatchManager = Import("MatchManager")
 local MatchLog = Import("MatchLog")
@@ -47,6 +51,11 @@ local RETURN_RETRY_GAP = 4
 -- poll below. The match has already ENDED by the time this is read — PostRace, the win screen and the
 -- teardown all ran inside `live > 0` — so this cuts dead time, never the end of the race.
 local TUTORIAL_IDLE_RETURN = 0
+-- And how long it waits when the match that just ended has NO rematch coming: the vote was taken
+-- on the win screen and RematchService.close settled it before this loop ever sees an idle
+-- server, so the full IdleReturnSeconds would be a party staring at a finished track waiting on
+-- a decision already made. Not zero: the snapshot empties a beat before a relaunch registers.
+local NO_REMATCH_IDLE_RETURN = 3
 
 local started = false -- the match has been handed to MatchManager; late arrivals go home from here
 local returning: { [number]: boolean } = {}
@@ -85,6 +94,13 @@ function MatchHost.sendHome(players: { Player }, data: { [string]: any }?)
 	if #pending == 0 then
 		return
 	end
+	-- The way home is a teleport too, so the party has to be carried over it exactly as it was carried
+	-- here — otherwise a group races together and arrives in the hub disbanded.
+	local travelling = Import("PartyService").TravelSnapshot(pending)
+	if travelling then
+		data = if data then table.clone(data) else {}
+		data.parties = travelling
+	end
 	local opts: TeleportOptions? = nil
 	if data then
 		local built = Instance.new("TeleportOptions")
@@ -109,14 +125,21 @@ function MatchHost.sendHome(players: { Player }, data: { [string]: any }?)
 			-- and without it the last thing a first race does is drop the player onto an emptying match
 			-- server for a few seconds before the screen changes under them.
 			Import("MatchLaunch").markPending(alive, true)
-			local ok, err = pcall(function()
-				TeleportService:TeleportAsync(homePlaceId(), alive, opts)
-			end)
+			if MatchmakingConfig.IsStudioSession() then
+				-- Studio cannot teleport anywhere. Under Kart_ForceMatchServer this path IS reached, and
+				-- three failed attempts per player would bury the thing being tested in warnings.
+				Log.printf("[MatchHost] (Studio) would send %d player(s) home to place %d", #alive, homePlaceId())
+				return
+			end
+			local ok, err = TeleportGuard.send(homePlaceId(), alive, opts, "MatchHost.sendHome (match server has no lobby)")
 			if ok then
 				return
 			end
 			warn(string.format("[MatchHost] return teleport attempt %d/%d failed for %d player(s): %s",
 				attempt, RETURN_RETRIES, #alive, tostring(err)))
+			if TeleportGuard.blocked() then
+				break
+			end
 			task.wait(RETURN_RETRY_GAP)
 		end
 		for _, p in pending do
@@ -126,6 +149,35 @@ function MatchHost.sendHome(players: { Player }, data: { [string]: any }?)
 		-- Nobody is travelling any more, so nothing may still be holding a screen over it.
 		Import("MatchLaunch").markPending(pending, false)
 	end)
+end
+
+-- ONE PLAYER PRESSING LEAVE on the win screen. There is nothing here for them once they are out of
+-- the match -- the lobby they can see is this reserved server's own copy of it, with no queue pads
+-- worth standing on and nobody arriving -- so they go home the moment they ask, instead of waiting
+-- out an idle window held open for a rematch they just declined. `started` is what makes this a
+-- no-op on a lobby server, where Leave already puts them back in the lobby they were standing in.
+function MatchHost.leave(player: Player)
+	if not started then
+		return
+	end
+	MatchHost.sendHome({ player })
+end
+
+-- A PLAYER OBJECT IS NOT A PLAYER WHO CAN SEE. `arrivals` counts the Player, which exists the
+-- instant the teleport lands -- their client is still behind the boot screen for seconds after
+-- that. Starting on the Player alone opened the map VOTE while half the grid was still loading:
+-- they missed the whole ballot and their screen lifted onto a map somebody else had picked.
+--
+-- HubRemotes owns the answer (ClientBootDone, fired by ClientInit once the overlay is actually
+-- gone) and Match reads the same one before the ballot. One definition of awake, not two.
+local function allBooted(party: { Player }): boolean
+	local HubRemotes = Import("HubRemotes")
+	for _, p in party do
+		if not HubRemotes.clientReady(p) then
+			return false
+		end
+	end
+	return true
 end
 
 -- Everyone here who the lobby said to expect. Returns the party and whether the roster is complete,
@@ -153,20 +205,79 @@ local function runHostedMatch()
 	-- ballot that then called itself off. The far side had the whole plan the entire time; this just
 	-- never looked at it again.
 	local plan = MatchService:GetTeleportPlan()
+	-- STUDIO PRETENCE (Kart_ForceMatchServer / `/matchserver`). MatchHost only starts in Studio when
+	-- that flag is set, so this IS the flag: nobody was teleported here, no plan is coming, and there is
+	-- nothing to hold the grid for.
+	local pretend = MatchmakingConfig.IsStudioSession()
 	local deadline = os.clock() + MatchmakingConfig.ArrivalTimeout
 	local party, complete = arrivals(plan.roster)
 	while not complete and os.clock() < deadline do
 		task.wait(POLL)
 		plan = MatchService:GetTeleportPlan()
 		party, complete = arrivals(plan.roster)
+		-- Studio pretence: this runs at server boot, BEFORE anyone has joined, and no roster is coming
+		-- to say who to wait for. Whoever is here is the party, the moment anyone is here at all —
+		-- without this the loop sat out the full ArrivalTimeout and then hosted nothing.
+		if pretend and #party > 0 then
+			break
+		end
+	end
+	-- ...and then for their CLIENTS, on the SAME deadline: a grid nobody can see yet is worth a few
+	-- seconds, but not a second more than the arrival budget already allows.
+	local bootWaitFrom = os.clock()
+	while os.clock() < deadline and not allBooted(party) do
+		task.wait(POLL)
+		party = (arrivals(plan.roster))
+	end
+	do
+		local waiting: { string } = {}
+		local HubRemotes = Import("HubRemotes")
+		for _, p in party do
+			if not HubRemotes.clientReady(p) then
+				table.insert(waiting, p.Name)
+			end
+		end
+		if #waiting == 0 then
+			-- warn, not Log: this is the line that says whether the wait did anything, and Log is muted
+			-- in a live server -- which is the only place a reserved match server ever runs.
+			warn(string.format("[MatchHost] all %d client(s) past their boot screen after %.1fs —"
+				.. " starting", #party, os.clock() - bootWaitFrom))
+		else
+			warn(string.format("[MatchHost] starting after %.1fs with %d of %d client(s) still LOADING"
+				.. " (%s) — they will miss the map vote unless the resync catches them",
+				os.clock() - bootWaitFrom, #waiting, #party, table.concat(waiting, ", ")))
+		end
 	end
 	plan = MatchService:GetTeleportPlan()
+	-- THE ONLY THING THAT PROVES WE ARE A MATCH SERVER. Every boot-time signal a reserved instance has,
+	-- a TEAM TEST server has too -- PrivateServerId set, no owner, IsStudio false, a real JobId and
+	-- PlaceVersion -- so IsMatchServer cannot tell them apart and says yes to both. A plan can: the
+	-- lobby that reserved us put one in the TeleportData, and nobody was teleported into a Team Test.
+	-- Without this the fallback in `arrivals` raced whoever was standing there and then spent the rest
+	-- of the session trying to teleport them "home".
+	-- PROOF, not inference. ReserveServer handed the lobby the id of the instance it created and the
+	-- plan carried it here; `owner == 0` only ever said SOMEBODY reserved this server, which a Team Test
+	-- also satisfies. Logged rather than enforced for now -- an older plan carries no serverId at all.
+	if plan.serverId then
+		local mine = game.PrivateServerId == plan.serverId
+		Log.printf("[MatchHost] reserved-server check: plan.serverId=%s ours=%s -> %s",
+			tostring(plan.serverId), tostring(game.PrivateServerId),
+			if mine then "MATCH (this is the server the lobby reserved)" else "MISMATCH")
+	else
+		Log.print("[MatchHost] reserved-server check: the plan carried no serverId — cannot prove this"
+			.. " instance is the one we reserved")
+	end
+	if not pretend and not plan.modeId then
+		warn("[MatchHost] no match plan arrived — nobody was teleported here, so this is not a match"
+			.. " server (a Team Test looks exactly like one). Hosting nothing.")
+		return
+	end
 	if #party == 0 then
 		-- Nobody made it. Nothing to host and nobody to tell; the empty server closes itself.
 		warn("[MatchHost] no player from the expected roster arrived — this server has nothing to run")
 		return
 	end
-	if not complete then
+	if not complete and not pretend then
 		warn(string.format("[MatchHost] starting with %d of %d expected — the rest never arrived",
 			#party, plan.roster and #plan.roster or #party))
 	end
@@ -181,6 +292,37 @@ local function runHostedMatch()
 	-- fall back on and must keep racing exactly the shape that was queued, short-handed or not.
 	local bots, botTeamIds = plan.bots, plan.botTeamIds
 	local mapName, mapBallot = plan.mapName, plan.mapBallot
+	local teams, modeId, teamSize = plan.teams, plan.modeId, plan.teamSize
+
+	-- The plan the lobby WOULD have sent, built here because there is no lobby: without it this asks
+	-- MatchManager for a match with no mode and gets refused, which tests nothing. Everything after this
+	-- point — Begin, the idle window, the trip home — is the real hosted path, which is the point of the
+	-- flag. Mode comes off Workspace.Kart_ForceMatchMode; the empty seats are dressed by the same bot
+	-- fill a short-handed queue uses.
+	if pretend and not modeId then
+		local wanted = workspace:GetAttribute("Kart_ForceMatchMode")
+		local mode = MatchModes.byId(if type(wanted) == "string" then wanted else "2v2")
+		if not mode then
+			warn(string.format("[MatchHost] Kart_ForceMatchMode %q is not a mode — nothing to host", tostring(wanted)))
+			return
+		end
+		modeId = mode.id
+		teams = { {} }
+		for _, p in party do
+			table.insert(teams[1], p.UserId)
+		end
+		local shape = BotFill.shape({ #party }, mode.teamCount, mode.teamSize)
+		teamSize = if shape then shape.teamSize else mode.teamSize
+		botTeamIds = if shape
+			then BotFill.teamIds(shape, function(i)
+				return if teams[i] then #teams[i] else 0
+			end)
+			else {}
+		bots = #(botTeamIds :: { string })
+		Log.printf("[MatchHost] (Studio) pretending to be a match server: hosting %s with %d human(s)"
+			.. " + %d bot(s). Set Workspace.Kart_ForceMatchMode to change the mode.",
+			modeId, #party, bots)
+	end
 	if plan.tutorial then
 		if (bots or 0) == 0 and #TutorialConfig.BotTeamIds > 0 then
 			bots, botTeamIds = #TutorialConfig.BotTeamIds, TutorialConfig.BotTeamIds
@@ -192,7 +334,7 @@ local function runHostedMatch()
 			warn("[MatchHost] tutorial arrived with no map — pinning TutorialConfig.MapName so a first"
 				.. " race doesn't open on a vote screen")
 		end
-	elseif (bots or 0) == 0 and #party < 2 then
+	elseif (bots or 0) == 0 and #party < 2 and not pretend then
 		-- Nothing to rebuild from, so all this can do is name it: a solo grid with no fill races nobody
 		-- and is called off a moment later, which reads as the match being broken rather than as the
 		-- party having arrived with an empty plan.
@@ -200,14 +342,14 @@ local function runHostedMatch()
 	end
 
 	Log.printf("[MatchHost] hosting: mode=%s party=%d teams=%d bots=%s map=%s ballot=%d tutorial=%s",
-		tostring(plan.modeId), #party, #(plan.teams or {}), tostring(bots), tostring(mapName),
+		tostring(modeId), #party, #(teams or {}), tostring(bots), tostring(mapName),
 		#(mapBallot or {}), tostring(plan.tutorial))
 
 	local id = MatchManager:Begin({
 		players = party,
-		teams = plan.teams,
-		modeId = plan.modeId,
-		teamSize = plan.teamSize,
+		teams = teams,
+		modeId = modeId,
+		teamSize = teamSize,
 		bots = bots,
 		botTeamIds = botTeamIds,
 		-- Carried through, or the pinned map is dropped on arrival and the hosted match builds its own
@@ -234,7 +376,13 @@ local function runHostedMatch()
 	-- to wait for — the win screen doesn't even offer it — so every second of that window is a
 	-- first-timer sitting on a finished track wondering what happens next. The win screen has already
 	-- played out by then; this is the wait AFTER it.
-	local idleWindow = if plan.tutorial then TUTORIAL_IDLE_RETURN else MatchmakingConfig.IdleReturnSeconds
+	local RematchService = Import("RematchService")
+	local function idleWindow(): number
+		if plan.tutorial then
+			return TUTORIAL_IDLE_RETURN
+		end
+		return if RematchService.pending() then MatchmakingConfig.IdleReturnSeconds else NO_REMATCH_IDLE_RETURN
+	end
 	local idleSince: number? = nil
 	while true do
 		task.wait(POLL)
@@ -243,7 +391,7 @@ local function runHostedMatch()
 			idleSince = nil
 		else
 			idleSince = idleSince or os.clock()
-			if os.clock() - (idleSince :: number) >= idleWindow then
+			if os.clock() - (idleSince :: number) >= idleWindow() then
 				-- THE FIRST RACE IS FINISHED, and this is the last moment anyone can say so: the profile
 				-- has to be stamped BEFORE the teleport, because the coach that normally notices (its
 				-- 0.5s poll watching the match layer clear) loses that race against an instant return —
@@ -271,6 +419,7 @@ function MatchHost:Start()
 		return
 	end
 
+
 	-- A player who lands after the grid is built is on the wrong server — a teleport that resolved
 	-- late, or someone who followed a friend into a reserved instance. There is no lobby here for
 	-- them to wait in.
@@ -284,6 +433,20 @@ function MatchHost:Start()
 	end)
 	Players.PlayerRemoving:Connect(function(player)
 		returning[player.UserId] = nil
+	end)
+
+	-- TELEPORTASYNC RETURNING CLEANLY IS NOT AN ARRIVAL. A trip that fails after the call comes back
+	-- here, asynchronously, instead of as an error — and `returning` is already stamped by then, so the
+	-- idle sweep skips that player for ever and they are left on a finished match server with nothing
+	-- to do and nothing that will ever move them. Un-stamping is what lets the next sweep try again.
+	TeleportService.TeleportInitFailed:Connect(function(player: Player, result, message)
+		if not returning[player.UserId] then
+			return -- somebody else's teleport; claiming it as a return sends a false trail
+		end
+		returning[player.UserId] = nil
+		Import("MatchLaunch").markPending({ player }, false)
+		warn(string.format("[MatchHost] return teleport failed for %s (%s): %s — the idle sweep retries",
+			player.Name, tostring(result), tostring(message)))
 	end)
 
 	task.spawn(function()

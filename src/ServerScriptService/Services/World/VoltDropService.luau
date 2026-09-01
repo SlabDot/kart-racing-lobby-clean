@@ -70,11 +70,12 @@ type Pickup = {
 -- A live global drop. `endsAt` is os.time (wall clock), not os.clock: it is compared against a
 -- record written by another server.
 type Event = {
-	place: string,
+	place: string?, -- nil only on a rush armed with no place: volt day, nothing scattered
 	count: number,
 	min: number,
 	max: number,
 	endsAt: number,
+	rush: boolean?, -- also flips the volt-day switch on every server for as long as it runs
 	by: string?,
 }
 
@@ -82,6 +83,7 @@ local pickups: { Pickup } = {}
 local byId: { [number]: Pickup } = {}
 local nextId = 0
 local event: Event? = nil
+local rushFromEvent = false
 -- Where each claimer was on the previous tick, so collection is a SWEPT test: at race speed a kart
 -- covers more than a pickup's radius between ticks and a point test would drive straight through.
 local lastSeen: { [string]: Vector3 } = {}
@@ -712,6 +714,15 @@ local function setEvent(rec: Event?)
 	event = rec
 	workspace:SetAttribute(Config.Event.Attr, if rec then rec.place else nil)
 	workspace:SetAttribute(Config.Event.EndsAttr, if rec then rec.endsAt else nil)
+	-- A /voltrush on this server alone is an override an event must not silently undo, so the flag is
+	-- only cleared when this server set it from the event in the first place.
+	if rec and rec.rush then
+		rushFromEvent = true
+		workspace:SetAttribute(Config.Rush.Attr, true)
+	elseif rushFromEvent then
+		rushFromEvent = false
+		workspace:SetAttribute(Config.Rush.Attr, nil)
+	end
 	if rec then
 		restock()
 	else
@@ -721,12 +732,19 @@ end
 
 -- Anything off the wire or out of the store, held to the same limits a command is.
 local function sanitize(raw: any): Event?
-	if type(raw) ~= "table" or type(raw.place) ~= "string" or type(raw.endsAt) ~= "number" then
+	if type(raw) ~= "table" or type(raw.endsAt) ~= "number" or raw.endsAt <= os.time() then
 		return nil
 	end
-	local key, spec = Config.place(raw.place)
-	if not (key and spec) or raw.endsAt <= os.time() then
-		return nil
+	local rush = raw.rush == true
+	local key: string? = nil
+	if type(raw.place) == "string" then
+		local resolved, spec = Config.place(raw.place)
+		if not (resolved and spec) then
+			return nil
+		end
+		key = resolved
+	elseif not rush then
+		return nil -- a drop with no place scatters nothing; only a rush is allowed to be placeless
 	end
 	local count = if type(raw.count) == "number" then raw.count else Config.Event.Count
 	local lo = if type(raw.min) == "number" then raw.min else Config.Event.MinVolts
@@ -734,6 +752,7 @@ local function sanitize(raw: any): Event?
 	lo = math.clamp(math.floor(lo), 1, Config.MaxVoltsPerPickup)
 	return {
 		place = key,
+		rush = if rush then true else nil,
 		count = math.clamp(math.floor(count), 1, Config.MaxCount),
 		min = lo,
 		max = math.clamp(math.floor(hi), lo, Config.MaxVoltsPerPickup),
@@ -814,6 +833,39 @@ function VoltDropService.startEvent(place: string, minutes: number?, count: numb
 	end
 	writeRecord(rec)
 	-- Dispatches locally before it leaves, so this server arms itself through the same subscriber.
+	Import("Broadcast").publish(Config.Event.Topic, rec :: any)
+	return rec
+end
+
+-- Volt day, everywhere: the same record as a global drop, with the rush flag set. A place is
+-- optional -- without one nothing is scattered and the rush is only the busier, double-paying
+-- finale; with one, that place is also kept stocked for the whole run.
+function VoltDropService.startRush(place: string?, minutes: number?, count: number?, min: number?, max: number?, by: string?): (Event?, string?)
+	local key: string? = nil
+	if place and place ~= "" then
+		local resolved, spec = Config.place(place)
+		if not (resolved and spec) then
+			return nil, `no such place '{place}'`
+		end
+		if Config.usesHere(spec) then
+			return nil, "'here' is a spot on THIS server; volt day needs a place every server has"
+		end
+		key = resolved
+	end
+	local mins = math.clamp(minutes or Config.Rush.DefaultMinutes, 1, Config.Event.MaxMinutes)
+	local rec = sanitize({
+		place = key,
+		rush = true,
+		count = count or Config.Rush.Count,
+		min = min or Config.Rush.MinVolts,
+		max = max or Config.Rush.MaxVolts,
+		endsAt = os.time() + math.floor(mins * 60),
+		by = by,
+	})
+	if not rec then
+		return nil, "bad rush"
+	end
+	writeRecord(rec)
 	Import("Broadcast").publish(Config.Event.Topic, rec :: any)
 	return rec
 end

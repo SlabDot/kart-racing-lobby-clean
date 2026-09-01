@@ -4,8 +4,8 @@
 	Sits the local player's avatar in the focused showroom kart, playing that kart's Idle clip.
 	Mirrors DriverAnimator's pack resolution (`DriverAnims` attribute, else kart id, else default)
 	AND its seating chain (DriverMount's mount offset + the root-motion lock), so the podium shows the
-	pose you actually race in. ONE rig is built and reused across switches — a clone of the player's
-	live character, because the avatar-builder APIs return a jointless body (see buildRig).
+	pose you actually race in. ONE rig is built and reused across switches, from the SAME published
+	avatar every other client draws for this player — there is often no live character to clone.
 ]]
 
 local Players = game:GetService("Players")
@@ -17,6 +17,9 @@ local Cfg = require(script.Parent:WaitForChild("KartShowcaseConfig"))
 local Log = require(ReplicatedStorage.Scripts.Log)
 
 local GarageDriver = {}
+
+-- Where PlayerRider publishes this account's avatar (Training/DummyRider owns the folder).
+local AVATAR_FOLDER = "BotRigs"
 
 -- A locked kart wears BOTH halves of GarageShowroom's silhouette: the tint baked into its parts
 -- (applyShadow) and an occluded Highlight over the top. The driver has to wear both too, or the two
@@ -254,15 +257,31 @@ local function jointCount(model: Model): number
 	return n
 end
 
--- The mannequin is a CLONE of the player's live character, NOT CreateHumanoidModelFromUserId. That API
--- (and CreateHumanoidModelFromDescription) hands back the 16 body parts and their 30 RigAttachments but
--- no Motor6Ds at all, and BuildRigFromAttachments does not fill them in -- so the idle track loaded,
--- played and advanced while posing nothing, which is exactly what the podium showed. The same clip
--- drives the real character in training/game, so the live character is the one rig known to be jointed.
--- Falls back to the old API if there is no character yet; the joint count is logged either way, because
--- a jointless rig is silent by nature.
+-- BotRigs FIRST. PlayerRider publishes this account's avatar there at join and stows the real body
+-- whenever it is drawn, so player.Character is nil for most of a session — and the published rig is
+-- also the exact body the rest of the world sees in the seat. It ships neutered (no Animate script, no
+-- IK aimed at another kart), so the clone needs no cleanup of its own.
+--
+-- The live character is the fallback, kept because it is the one rig proven jointed. Last is
+-- CreateHumanoidModelFromUserId, which hands back the 16 body parts and their 30 RigAttachments but no
+-- Motor6Ds at all, and BuildRigFromAttachments does not fill them in — so the idle track loaded,
+-- played and advanced while posing nothing, which is exactly what the podium showed. makeInert rebuilds
+-- the skeleton in that case; the joint count is logged either way, because a jointless rig is silent by
+-- nature.
 local function buildRig(): Model?
 	local player = Players.LocalPlayer
+	local published = ReplicatedStorage:FindFirstChild(AVATAR_FOLDER)
+	local avatar = published and published:FindFirstChild(`Avatar{player.UserId}`)
+	if avatar and avatar:IsA("Model") then
+		local ok, clone = pcall(function()
+			return (avatar :: Model):Clone()
+		end)
+		if ok and clone then
+			Log.print(`[GarageDriver] rig from the published avatar ({jointCount(avatar :: Model)} joints on the source)`)
+			return clone
+		end
+		warn(`[GarageDriver] published avatar clone failed ({tostring(clone)}); falling back to the live character`)
+	end
 	local char = player.Character
 	if char and char:FindFirstChildOfClass("Humanoid") then
 		char.Archivable = true
@@ -285,7 +304,7 @@ local function buildRig(): Model?
 		end
 		warn(`[GarageDriver] character clone failed ({tostring(clone)}); falling back to the avatar API`)
 	else
-		warn(`[GarageDriver] no live character (char={char ~= nil}); falling back to the avatar API, which ships no skeleton`)
+		warn(`[GarageDriver] no published avatar and no live character (char={char ~= nil}); falling back to the avatar API, which ships no skeleton`)
 	end
 	local ok, model = pcall(function()
 		return Players:CreateHumanoidModelFromUserId(player.UserId)

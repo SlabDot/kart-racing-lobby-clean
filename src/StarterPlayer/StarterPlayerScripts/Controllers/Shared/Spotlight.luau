@@ -170,6 +170,25 @@ local function hideAll()
 	end
 end
 
+-- THE BLUR FOLLOWS THE SCRIM. Held as its own flag rather than raised once in `on`, because the
+-- scrim can blank while the spotlight is still up -- the target's panel closed under a guide step,
+-- its ScreenGui switched off by an exclusive context -- and a blurred lobby with nothing lit is
+-- just a lobby somebody broke. Worse, that state has no fade-out to end it, so the blur outlived
+-- everything: refcounted, so nothing else could clear it either.
+local wantBlur = false
+
+local function setBlur(on: boolean)
+	if on == blurring then
+		return
+	end
+	blurring = on
+	if on then
+		Blur.show(BLUR_SIZE, IN_TIME)
+	else
+		Blur.hide(OUT_TIME)
+	end
+end
+
 local function step(dt: number)
 	local node, sg, r = target, screen, ring
 	if not (sg and r) then
@@ -216,6 +235,7 @@ local function step(dt: number)
 		setRect(rects[4], 0, 0, 0, 0)
 		r.Size = UDim2.fromOffset(0, 0)
 	end
+	setBlur(wantBlur and visible and not fadingOut)
 	paint(shown)
 
 	if envelope <= 0 and fadingOut then
@@ -264,10 +284,8 @@ function Spotlight.on(node: GuiObject?, opts: Opts?): () -> ()
 	sg.DisplayOrder = math.max(host.DisplayOrder + 1, ORDER_FLOOR)
 	sg.Enabled = true
 	target, hostScreen, fadingOut = node, host, false
-	if o.blur ~= false and not blurring then
-		blurring = true
-		Blur.show(BLUR_SIZE, IN_TIME)
-	end
+	wantBlur = o.blur ~= false
+	setBlur(wantBlur)
 	seq += 1
 	local mine = seq
 	ensureLoop()
@@ -286,10 +304,8 @@ function Spotlight.clear()
 	end
 	seq += 1
 	target, hostScreen, fadingOut = nil, nil, true
-	if blurring then
-		blurring = false
-		Blur.hide(OUT_TIME)
-	end
+	wantBlur = false
+	setBlur(false)
 	ensureLoop() -- the loop is what runs the fade out and switches the screen off at the end of it
 end
 

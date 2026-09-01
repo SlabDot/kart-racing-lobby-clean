@@ -1,8 +1,8 @@
 --@title: DuelService
 --[[@description:
 	Player-to-player 1v1 challenges from the profile card. One player challenges another in the same
-	lobby server; on accept both are handed straight to MatchLaunch as a two-team "1v1" party, with
-	no pad and no queue in between.
+	lobby server; on accept both are handed straight to MatchLaunch as a two-team "1v1" party that runs
+	in THIS server, with no pad, no queue and no teleport in between.
 
 	Eligibility is re-checked on ACCEPT, not just on send: an invite lives for CHALLENGE_TTL seconds,
 	and either side can walk into the garage, a queue ticket or a match in that time.
@@ -134,6 +134,9 @@ local function onResponse(player: Player, payload: any)
 		teams = { { fromId }, { player.UserId } },
 		modeId = MODE_ID,
 		teamSize = 1,
+		-- Never a reserved server: a 1v1 is two people who found each other HERE, and teleporting them
+		-- out costs both a loading screen and empties the lobby they were standing in.
+		runHere = true,
 	}, function(ok, reason)
 		if ok then
 			return

@@ -4,7 +4,7 @@
 	The "You lost your win streak" offer: the authored StarterGui.ModalUI.RecoverStreak modal, opened
 	once when the player lands back in the lobby with a `LostStreak` on their profile. The button
 	charges the Volts rung PriceConfig.StreakRecover says the server will ask (StreakRecoverService);
-	closing it declines — the offer does not come back until the next lost streak.
+	closing it declines, but the offer itself stands until it is bought or the streak is rebuilt.
 
 	The LobbyHUD.Main.Streak badge is the way BACK to that offer, which otherwise has none — close the
 	modal and the streak was gone for good. It shows ONLY while a recovery is really on the table,
@@ -106,7 +106,7 @@ local function refresh()
 		streakLabel.Text = tostring(lostStreak())
 	end
 	if priceLabel then
-		local done = tonumber(DataController:Get("StreakRecoveries")) or 0
+		local done = tonumber(DataController:Get("StreakRecoverRung")) or 0
 		priceLabel.Text = Money.comma(PriceConfig.streakRecoverCost(done))
 	end
 end
@@ -331,10 +331,18 @@ function StreakRecoverController:Start()
 				refresh()
 			end
 		end)
-		DataController:OnChange("StreakRecoveries", refresh)
+		DataController:OnChange("StreakRecoverRung", refresh)
+		-- A fresh loss with an older, bigger streak still parked leaves LostStreak untouched, so the
+		-- offer has to be re-armed off the streak that just died instead.
+		DataController:OnChange("WinStreak", function(new)
+			if (tonumber(new) or 0) == 0 and lostStreak() > 0 then
+				armed = true
+			end
+		end)
 		-- A rejoin can land with the offer already on the profile; the Lobby enter below never fires
-		-- for the zone we boot into.
-		if lostStreak() > 0 then
+		-- for the zone we boot into. Only while the loss is still the last thing that happened, though:
+		-- the offer now outlives the race that made it, and popping it on every join would be nagging.
+		if lostStreak() > 0 and (tonumber(DataController:Get("WinStreak")) or 0) == 0 then
 			armed = true
 			offer()
 		end

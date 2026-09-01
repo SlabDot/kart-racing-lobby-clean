@@ -6,18 +6,28 @@
 	Rank (staff), one of Main.Streak / Main.Level, Main.Platform (device icon) and Main.Plus
 	(Premium). Nothing here sets a position or a size; move the pieces in Studio.
 
+	The Search row rides the same plate while its wearer holds a MENU queue ticket -- a pad seat is
+	stood next to in the lobby and needs no plate to say so: one big loop centred over the head,
+	wiggling in place, zooming, and crossfading between its plain and shiny cells. It takes the Rank
+	band while it is up -- a staff tag and a search are never read in the same instant.
+
 	Every value replicates as a player attribute, so there are no remotes: `Role` (RoleService),
-	`DeviceType` (DeviceService), `Level` + `WinStreak` (DataService PUBLIC_ATTRS). Hidden the moment a player
+	`DeviceType` (DeviceService), `Level` + `WinStreak` (DataService PUBLIC_ATTRS), `QueueMode` +
+	`QueueCount` + `QueueNeeded` (MatchmakingService), `BoardStat` +
+	`BoardPlace` (LeaderboardService — the Rank slot falls back to a top-100 world rank). Hidden the moment a player
 	is karting — a driver already wears the kart nameplate, and two plates on one head is a mess.
 ]]
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
+local TextChatService = game:GetService("TextChatService")
 
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local DisplayName = Import("Scripts/DisplayName")
 local IconConfig = Import("Config/IconConfig")
+local LeaderboardConfig = Import("Config/LeaderboardConfig")
+local RankConfig = Import("Config/RankConfig")
 local RoleConfig = Import("Config/RoleConfig")
 local SafeWait = Import("SafeWait")
 local UIAnim = Import("UIAnim")
@@ -34,6 +44,19 @@ local FOLDER_NAME = "RoleNameTags"
 -- MatchLaunch's reserved-server handoff: the body is hidden for the whole round trip, so no plate.
 local TELEPORT_ATTR = "TeleportPending"
 local TEMPLATE_PATH = { "Assets", "Templates", "PlayerNameplate" }
+local MODE_ATTR, COUNT_ATTR, NEEDED_ATTR = "QueueMode", "QueueCount", "QueueNeeded"
+-- The loop WIGGLES in place: it never travels and never spins a full turn -- it rocks between
+-- +/- WIGGLE degrees and zooms. The zoom runs at half the rock's rate so the two never land in
+-- lockstep and the motion reads as searching rather than as one looping tween.
+local WIGGLE = 14 -- degrees either side of upright
+local WIGGLE_PERIOD = 1.5
+local ZOOM = 1.22
+-- The shiny cell is a second label stacked on the plain one and CROSSFADED, never cut to: one label
+-- swapping its rect can only blink. Its own period again, for the same reason the zoom has one.
+-- SHINE_BIAS below 1 skews the curve toward lit, so the loop spends most of the cycle shiny and only
+-- dips through plain.
+local SHINE_PERIOD = 2.6
+local SHINE_BIAS = 0.55
 
 -- TextScaled is hard-capped at 100px by the engine, so once the plate is drawn taller than ~125px the
 -- name stops growing while every badge around it (all pure scale) keeps going: the star/flame, Plus and
@@ -54,6 +77,10 @@ type Entry = {
 	plus: ImageLabel?,
 	rankShine: (() -> ())?,
 	pinned: boolean?,
+	search: GuiObject?,
+	loop: ImageLabel?,
+	shine: ImageLabel?,
+	pulse: (() -> ())?,
 }
 
 local entries: { [Player]: Entry } = {}
@@ -77,6 +104,14 @@ local function tagFolder(): Instance?
 		folder = f
 	end
 	return folder
+end
+
+-- Top of a world board and no staff tag: the plate wears the rank instead. LeaderboardService stamps
+-- the best of the four boards.
+local function boardTag(player: Player): string?
+	local stat = player:GetAttribute("BoardStat")
+	return LeaderboardConfig.tagText(if type(stat) == "string" then stat else nil,
+		tonumber(player:GetAttribute("BoardPlace")))
 end
 
 local function build(player: Player, head: BasePart): Entry?
@@ -106,6 +141,16 @@ local function build(player: Player, head: BasePart): Entry?
 	gui.Parent = tagFolder() or head
 
 	local main = gui:FindFirstChild("Main")
+	local search = gui:FindFirstChild("Search") :: GuiObject?
+	local spinner = search and search:FindFirstChild("Loop") :: ImageLabel?
+	local shine = spinner and spinner:FindFirstChild("Shine") :: ImageLabel?
+	if spinner then
+		RankConfig.dressLoop(spinner)
+	end
+	if shine then
+		RankConfig.dressLoop(shine, true)
+		shine.ImageTransparency = 1
+	end
 	local levelBadge = main and main:FindFirstChild("Level")
 	-- The streak badge's number label is authored as "Level" too — same plate art, flame Icon instead
 	-- of the star.
@@ -125,6 +170,10 @@ local function build(player: Player, head: BasePart): Entry?
 		plus = main and main:FindFirstChild("Plus") :: ImageLabel?,
 		rankShine = nil,
 		pinned = nil,
+		search = search,
+		loop = spinner,
+		shine = shine,
+		pulse = nil,
 	}
 end
 
@@ -153,7 +202,78 @@ local function clampPlates()
 	end
 end
 
+-- One connection for every plate that is searching, and none at all when nobody is: the loop is the
+-- only thing on this plate that moves per frame, and a lobby with no queue must not pay for it.
+local wiggling: { [Player]: Entry } = {}
+local wiggleConn: RBXScriptConnection? = nil
+-- 0 = plain only, 1 = fully shiny. One clock drives every plate, so it is computed once a frame.
+local function shineAlpha(): number
+	local raw = (math.sin(os.clock() * math.pi * 2 / SHINE_PERIOD) + 1) * 0.5
+	return raw ^ SHINE_BIAS
+end
+
+local function driveWiggle()
+	if next(wiggling) == nil then
+		if wiggleConn then
+			wiggleConn:Disconnect()
+			wiggleConn = nil
+		end
+		return
+	end
+	if wiggleConn then
+		return
+	end
+	-- Off a clock rather than accumulated per frame: every plate in the lobby rocks together, and a
+	-- dropped frame cannot leave one parked at an angle.
+	wiggleConn = RunService.RenderStepped:Connect(function()
+		local tilt = math.sin(os.clock() * math.pi * 2 / WIGGLE_PERIOD) * WIGGLE
+		local lit = 1 - shineAlpha()
+		for _, entry in wiggling do
+			if entry.loop then
+				entry.loop.Rotation = tilt
+			end
+			if entry.shine then
+				entry.shine.ImageTransparency = lit
+			end
+		end
+	end)
+end
+
+-- The queue is a public attribute rather than MatchmakeStatus, which only ever reaches the player it
+-- is about -- a plate every OTHER client draws needs a channel they can all read. The headcount rides
+-- along on QueueCount/QueueNeeded for anything that wants it; the plate deliberately shows only the
+-- loop, because a number read at head height across a lobby is noise.
+local function paintSearch(player: Player, entry: Entry)
+	local row = entry.search
+	if not row then
+		return
+	end
+	local searching = type(player:GetAttribute(MODE_ATTR)) == "string"
+	if row.Visible == searching then
+		return
+	end
+	row.Visible = searching
+	if searching then
+		wiggling[player] = entry
+		entry.pulse = UIAnim.pulse(row, ZOOM, WIGGLE_PERIOD * 2)
+	else
+		wiggling[player] = nil
+		if entry.pulse then
+			entry.pulse()
+			entry.pulse = nil
+		end
+		if entry.loop then
+			entry.loop.Rotation = 0
+		end
+		if entry.shine then
+			entry.shine.ImageTransparency = 1
+		end
+	end
+	driveWiggle()
+end
+
 local function paint(player: Player, entry: Entry)
+	paintSearch(player, entry)
 	if entry.name then
 		entry.name.Text = player.DisplayName
 	end
@@ -168,11 +288,15 @@ local function paint(player: Player, entry: Entry)
 	-- so OWNER reads as a live tag rather than a printed one. Started once per plate and left alone --
 	-- every role shares the one ramp, so a rank change has nothing to restart.
 	if entry.rank then
-		local roleId = player:GetAttribute("Role")
+		-- The Search row owns this band while it is up.
+		local roleId = if type(player:GetAttribute(MODE_ATTR)) == "string" then nil else player:GetAttribute("Role")
 		local role = RoleConfig.get(if type(roleId) == "string" then roleId else nil)
-		entry.rank.Visible = role ~= nil
-		if role then
-			entry.rank.Text = string.upper(role.label or "")
+		local text = if role then string.upper(role.label or "") else boardTag(player)
+		-- The Search row takes this band while it is up, so the tag steps aside rather than being drawn
+		-- through the loop.
+		entry.rank.Visible = text ~= nil and not (entry.search and entry.search.Visible)
+		if text then
+			entry.rank.Text = text
 			if not entry.rankShine then
 				local gradient = entry.rank:FindFirstChildOfClass("UIGradient")
 				entry.rankShine = if gradient then UIAnim.scroll({ gradient }) else nil
@@ -224,6 +348,11 @@ local function clear(player: Player)
 	if entry.rankShine then
 		entry.rankShine()
 	end
+	wiggling[player] = nil
+	if entry.pulse then
+		entry.pulse()
+	end
+	driveWiggle()
 	entry.gui:Destroy()
 	entries[player] = nil
 end
@@ -332,6 +461,11 @@ local function track(player: Player)
 		player:GetAttributeChangedSignal("Role"):Connect(function() repaint(player) end),
 		player:GetAttributeChangedSignal("DeviceType"):Connect(function() repaint(player) end),
 		player:GetAttributeChangedSignal("Level"):Connect(function() repaint(player) end),
+		player:GetAttributeChangedSignal("BoardStat"):Connect(function() repaint(player) end),
+		player:GetAttributeChangedSignal("BoardPlace"):Connect(function() repaint(player) end),
+		player:GetAttributeChangedSignal(MODE_ATTR):Connect(function() repaint(player) end),
+		player:GetAttributeChangedSignal(COUNT_ATTR):Connect(function() repaint(player) end),
+		player:GetAttributeChangedSignal(NEEDED_ATTR):Connect(function() repaint(player) end),
 		-- Premium can resolve a beat after the player joins; without this the badge would just never
 		-- appear for them that session.
 		player:GetPropertyChangedSignal("MembershipType"):Connect(function() repaint(player) end),
@@ -351,9 +485,23 @@ local function forget(player: Player)
 	clear(player)
 end
 
+-- Chat bubbles adorn the HumanoidRootPart and default to head height, which is exactly where the
+-- plate is: every line came up behind it. Lifted clear of the plate's top edge rather than of the
+-- head.
+local BUBBLE_LIFT = 2
+
+local function liftBubbles()
+	local config = TextChatService:FindFirstChildOfClass("BubbleChatConfiguration")
+	if config then
+		config.VerticalStudsOffset = BUBBLE_LIFT
+	end
+end
+
 function NameTagController:Init() end
 
 function NameTagController:Start()
+	liftBubbles()
+
 	task.spawn(function()
 		local node: Instance? = ReplicatedStorage
 		for _, name in TEMPLATE_PATH do

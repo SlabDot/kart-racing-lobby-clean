@@ -578,9 +578,7 @@ end
 -- Their controllers are skipped, but the art is authored in StarterGui and arrives anyway, so
 -- something has to hold them down: nothing may hand one back, ever.
 -- Never enabled, whatever Studio authored on them.
-local retired: { [string]: boolean } = {
-	Ranked = true, -- no ranked backend yet
-}
+local retired: { [string]: boolean } = {}
 
 -- A managed node is a whole ScreenGui or a Frame inside a container; the two spell "show" differently.
 local function setShown(node: Instance, on: boolean)

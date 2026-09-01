@@ -83,6 +83,8 @@ function Integrator.step(
 	if state.airSpeedFloorUntil and os.clock() > state.airSpeedFloorUntil then
 		state.airSpeedFloor = nil
 		state.airSpeedFloorUntil = nil
+		state.airSpeedFloorTarget = nil
+		state.airSpeedFloorRate = nil
 	end
 	if state.cameraFollowAirUntil and os.clock() > state.cameraFollowAirUntil then
 		state.cameraFollowAirUntil = nil
@@ -219,10 +221,24 @@ function Integrator.step(
 	local kartZPre = state.position.Z
 	local vYPre = state.verticalVel or 0
 
+	if (state.boostAttack or 0) > 0 then
+		if state.boostMagnitude ~= state.boostRampMag then
+			state.boostAttack = 0
+			state.boostRamp = 1
+		else
+			state.boostRamp = math.min(1, (state.boostRamp or 1) + dt / state.boostAttack)
+			if state.boostRamp >= 1 then
+				state.boostAttack = 0
+			end
+		end
+	end
 	if state.boostTimer > 0 then
 		state.boostTimer = math.max(0, state.boostTimer - dt)
 		if state.boostTimer == 0 then
 			state.boostMagnitude = 0
+			state.boostRamp = 1
+			state.boostAttack = 0
+			state.boostRampMag = 0
 		end
 	end
 
@@ -422,6 +438,8 @@ function Integrator.step(
 			state.airControlUntil = nil
 			state.airSpeedFloor = nil
 			state.airSpeedFloorUntil = nil
+			state.airSpeedFloorTarget = nil
+			state.airSpeedFloorRate = nil
 			state.balloonTiltUntil = nil
 			state.cameraFollowAirUntil = nil
 			state.fallGravityScale = nil

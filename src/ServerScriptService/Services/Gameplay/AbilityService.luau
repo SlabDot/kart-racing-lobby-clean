@@ -38,6 +38,8 @@ local KartAnim = require(ReplicatedStorage.Scripts.Kart.KartAnim)
 local MatchLayer = require(ReplicatedStorage.Scripts.MatchLayer)
 local MatchScene = require(ReplicatedStorage.Scripts.MatchScene)
 local Zones = require(ReplicatedStorage.Scripts.Zones)
+local StockShopConfig = require(ReplicatedStorage.Config.StockShopConfig)
+local PlayerConns = require(script:FindFirstAncestor("Services").Core.PlayerConns)
 local Karts = require(ReplicatedStorage.Scripts.Abilities.Util.Karts)
 local ActionFeed = require(ReplicatedStorage.Scripts.ActionFeed)
 local KartRegistry = require(ServerScriptService.Services.KartService.Registry)
@@ -88,6 +90,30 @@ local animRelayLast: { [Player]: number } = {}
 -- KEYED, because there is more than one locker and they overlap: a football match running during a
 -- Force event had whichever registered last silently replace the other, so one of the two pinned
 -- slots became editable again. A slot is locked if ANY holder claims it.
+-- Abilities the ranked ban vote took out of the match this player is in, by userId. Set by Match for
+-- the length of one race; an empty table here is the normal state of the whole game.
+local bannedFor: { [number]: { [string]: boolean } } = {}
+
+-- `ids` nil clears. Repairs the rack on the spot: the ban lands between the vote and the picker, and a
+-- player who never opens the picker would otherwise race with what the last match left equipped.
+function AbilityService.setBans(player: Player, ids: { string }?)
+	if not ids or #ids == 0 then
+		bannedFor[player.UserId] = nil
+		return
+	end
+	local set: { [string]: boolean } = {}
+	for _, id in ids do
+		set[id] = true
+	end
+	bannedFor[player.UserId] = set
+	AbilityService.normalizeLoadout(player)
+end
+
+function AbilityService.isBanned(player: Player, abilityId: string): boolean
+	local set = bannedFor[player.UserId]
+	return set ~= nil and set[abilityId] == true
+end
+
 local slotLockHooks: { [string]: (Player) -> number? } = {}
 function AbilityService.setSlotLockHook(key: string, fn: ((Player) -> number?)?)
 	slotLockHooks[key] = fn
@@ -541,7 +567,9 @@ function AbilityService.tryActivate(player: Player, abilityId: string, act: any?
 	if cfg.AdminOnly and not ownsIt and not AdminAuth.isAdmin(player) then
 		return refuse(player, abilityId, "admin-only", 0)
 	end
-	if not ownsIt then
+	-- The stock shelf lends what it carries, so casting is gated on ACCESS rather than ownership. The
+	-- AdminOnly bar above stays on ownership: nothing admin-only ever reaches the shelf's pool.
+	if not (ownsIt or AbilityService.hasAccess(player, abilityId)) then
 		return refuse(player, abilityId, "not-owned", 0)
 	end
 	-- The ability must be in the player's 3-slot loadout (EquippedAbilities). The legacy single
@@ -854,6 +882,24 @@ local function castableId(id: any): boolean
 	return type(id) == "string" and #id > 0 and AbilityConfigs.get(id) ~= nil and not AbilityConfigs.isDisabled(id)
 end
 
+-- Which mode this player is standing in, for the rules that differ between them. Empty for the lobby
+-- and for training, neither of which is a mode.
+local function modeOf(player: Player): string?
+	local matchId = player:GetAttribute("MatchId")
+	if not MatchLayer.isMatch(matchId) then
+		return nil
+	end
+	local scene = MatchScene.scene(matchId :: string)
+	local mode = scene and scene:GetAttribute("Mode")
+	return if typeof(mode) == "string" then mode else nil
+end
+
+-- Does a loan count where this player is right now? Casual racing and training, yes; ranked and the
+-- tutorial, no -- StockShopConfig.lendsIn is the one place that rule is written.
+local function loanCounts(player: Player): boolean
+	return StockShopConfig.lendsIn(modeOf(player), player:GetAttribute("InTutorial") == true)
+end
+
 -- THE LOADOUT INVARIANT. It is a fixed-width rack, never a list: every slot holds a castable ability,
 -- and no two slots hold the same one while the player owns something else to put there. Breaking it
 -- doesn't error anywhere — it renders as cards that refuse to fire, which is what "I only have one
@@ -863,9 +909,13 @@ end
 -- array (an admin trim, a legacy profile), a hole (a lost ability), or a duplicate (the football
 -- pitch's slot lock backfilling with the ability it just displaced). Every one of them collapses to
 -- the same symptom, so they get the same repair. Returns the loadout as it stands afterwards.
-function AbilityService.normalizeLoadout(player: Player): { string }
+--
+-- The second return names what was TAKEN AWAY and what went in its place, one entry per slot, so the
+-- caller that caused the loss can say so. Only a slot the player no longer has any claim to counts --
+-- a duplicate moved between slots is bookkeeping, not something to be told about.
+function AbilityService.normalizeLoadout(player: Player): ({ string }, { { lost: string, gained: string } })
 	if not DataService:GetProfile(player) then
-		return {}
+		return {}, {}
 	end
 	local current = DataService:Get(player, "EquippedAbilities")
 	current = if type(current) == "table" then current else {}
@@ -875,8 +925,25 @@ function AbilityService.normalizeLoadout(player: Player): { string }
 	local pool: { string } = {}
 	local ownsIt: { [string]: boolean } = {}
 	local owned = DataService:Get(player, "OwnedAbilities")
-	for _, id in (if type(owned) == "table" then owned else {}) do
-		if castableId(id) then
+	local reachable = if type(owned) == "table" then table.clone(owned) else {}
+	-- What the stock shelf is LENDING right now counts as reachable, so a loaned ability the player
+	-- slotted survives this repair. It stops being reachable the moment the shelf turns over, which is
+	-- what takes it back out of the rack (StockShopService.refresh calls this for everyone then).
+	local okLoan, loaned = pcall(function()
+		return Import("StockShopService").loanedIds(player)
+	end)
+	if not loanCounts(player) then
+		okLoan = false -- ranked / tutorial racks are repaired from what the player OWNS, nothing else
+	end
+	if okLoan and type(loaned) == "table" then
+		for _, id in loaned do
+			if not table.find(reachable, id) then
+				table.insert(reachable, id)
+			end
+		end
+	end
+	for _, id in reachable do
+		if castableId(id) and not AbilityService.isBanned(player, id) then
 			ownsIt[id] = true
 			if not AbilityConfigs.isAdminOnly(id) and not table.find(pool, id) then
 				table.insert(pool, id)
@@ -884,7 +951,7 @@ function AbilityService.normalizeLoadout(player: Player): { string }
 		end
 	end
 	for _, id in STARTER_ABILITIES do
-		if castableId(id) and not table.find(pool, id) then
+		if castableId(id) and not AbilityService.isBanned(player, id) and not table.find(pool, id) then
 			ownsIt[id] = true
 			table.insert(pool, id) -- grantStarters means these are owned; belt and braces for a torn profile
 		end
@@ -893,6 +960,8 @@ function AbilityService.normalizeLoadout(player: Player): { string }
 	local width = AbilitySlotConfig.clampCount(#current)
 	local built: { string } = {}
 	local taken: { [string]: boolean } = {}
+	local lost: { [number]: string } = {}
+	local swaps: { { lost: string, gained: string } } = {}
 	for i = 1, width do
 		local id = current[i]
 		-- Ownership, not just castability: a revoked ability left in its slot renders as a card that
@@ -900,6 +969,8 @@ function AbilityService.normalizeLoadout(player: Player): { string }
 		if castableId(id) and ownsIt[id] and not taken[id] then
 			built[i] = id
 			taken[id] = true
+		elseif type(id) == "string" and #id > 0 and not ownsIt[id] then
+			lost[i] = id
 		end
 	end
 	local cursor = 1
@@ -915,6 +986,9 @@ function AbilityService.normalizeLoadout(player: Player): { string }
 		local pick = pool[cursor] or pool[1] or STARTER_ABILITIES[1]
 		built[i] = pick
 		taken[pick] = true
+		if lost[i] and lost[i] ~= pick then
+			table.insert(swaps, { lost = lost[i], gained = pick })
+		end
 	end
 
 	local changed = #built ~= #current
@@ -928,7 +1002,7 @@ function AbilityService.normalizeLoadout(player: Player): { string }
 	if DataService:Get(player, "EquippedAbility") ~= built[1] then
 		DataService:Set(player, "EquippedAbility", built[1])
 	end
-	return built
+	return built, swaps
 end
 
 -- One-time reset: the old build granted every ability free. Strip a legacy profile back to the
@@ -990,6 +1064,26 @@ function AbilityService.ownsAbility(player: Player, abilityId: string): boolean
 	return type(owned) == "table" and table.find(owned, abilityId) ~= nil
 end
 
+-- MAY USE, which is not the same question as owns. The rotating stock shelf LENDS what it carries for
+-- the length of its cycle, so an ability on it can be slotted and cast by anyone; nothing is written to
+-- the profile, so it stays fully priced and buyable while it is on loan and simply stops working when
+-- the shelf turns over (StockShopService.refresh repairs the rack then).
+--
+-- Every gate that asks "can this player put this ability on a kart" goes through here. Ownership
+-- itself -- what a buy path, the catalogue or an analytics grant asks -- stays ownsAbility.
+function AbilityService.hasAccess(player: Player, abilityId: string): boolean
+	if AbilityService.ownsAbility(player, abilityId) then
+		return true
+	end
+	if not loanCounts(player) then
+		return false -- ranked / tutorial: a rented ability is not a loadout here
+	end
+	local ok, loaned = pcall(function()
+		return Import("StockShopService").isLoaned(player, abilityId)
+	end)
+	return ok and loaned == true
+end
+
 -- Grant an ability outright, for the paths that don't spend Volts (a Robux product, a bundle, an
 -- admin grant). True if it was newly granted. Deliberately does NOT touch the loadout: the Volts buy
 -- doesn't either, and slotting is the loadout panel's call.
@@ -1037,6 +1131,7 @@ function AbilityService.RevokeAbility(player: Player, abilityId: string): boolea
 		return false
 	end
 	DataService:Set(player, "OwnedAbilities", kept)
+	Analytics.resource(player, AnalyticsConfig.RewardKind.Ability, abilityId, -1, AnalyticsConfig.RewardSource.Admin)
 	AbilityService.normalizeLoadout(player)
 	return true
 end
@@ -1109,6 +1204,23 @@ function AbilityService:Start()
 		scrubLoadout(player)
 		AbilityService.normalizeLoadout(player) -- repairs a profile already saved with a collapsed rack
 	end)
+	-- LEAVING A MATCH is when a rack held together by a loan gets settled up. The stock shelf can
+	-- expire an ability mid-race, and StockShopService deliberately does NOT repair a driver's rack
+	-- then -- the card keeps its slot and stops firing rather than being swapped between corners. This
+	-- is the other half: the moment the race is behind them, the dead slot is filled from what they
+	-- actually own, so the next start line is not where they find out.
+	local function watchZone(player: Player)
+		PlayerConns.track(player, player:GetAttributeChangedSignal(Zones.ATTR):Connect(function()
+			if player:GetAttribute(Zones.ATTR) ~= Zones.Zone.Match then
+				AbilityService.normalizeLoadout(player)
+			end
+		end))
+	end
+	Players.PlayerAdded:Connect(watchZone)
+	for _, player in Players:GetPlayers() do
+		watchZone(player)
+	end
+
 	-- Catch-up: profiles that finished loading before this service started.
 	for _, player in Players:GetPlayers() do
 		if DataService:GetProfile(player) then
@@ -1269,8 +1381,7 @@ function AbilityService:Start()
 		-- No separate admin-only bar: the ownership check below IS it. Only an admin gift can put one of
 		-- those in a profile, and refusing to slot what was deliberately handed over would make the gift
 		-- visible in the garage and uncastable everywhere else. Same rule as tryActivate.
-		local owned = DataService:Get(player, "OwnedAbilities")
-		if type(owned) ~= "table" or not table.find(owned, abilityId) then
+		if not AbilityService.hasAccess(player, abilityId) then
 			return shopReply(player, "equip", false, abilityId, "not-owned")
 		end
 		-- A tutorial race runs on a fixed three (TutorialConfig.AllowedAbilities). The picker already
@@ -1279,6 +1390,9 @@ function AbilityService:Start()
 		if player:GetAttribute("InTutorial") == true
 			and not table.find(TutorialConfig.AllowedAbilities, abilityId) then
 			return shopReply(player, "equip", false, abilityId, "tutorial-locked")
+		end
+		if AbilityService.isBanned(player, abilityId) then
+			return shopReply(player, "equip", false, abilityId, "banned")
 		end
 		-- Preserve the player's current loadout WIDTH (admins can widen past 3);
 		-- clamp the requested slot into it and backfill any holes with slot 1's id.
@@ -1369,6 +1483,7 @@ function AbilityService:Start()
 		holds[player] = nil
 		cooldownScale[player] = nil
 		animRelayLast[player] = nil
+		bannedFor[player.UserId] = nil
 	end)
 end
 

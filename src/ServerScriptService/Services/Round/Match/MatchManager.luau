@@ -57,7 +57,7 @@ local counter = 0
 local SLOT_SPACING = 20000
 local SLOT_HALF_SPAN = 4 -- columns run -4..4 * spacing, so x stays inside +/-80000
 local SLOT_ROWS_Z = { 50000, 70000, 90000, -50000, -70000, -90000 }
-local VOTE_CANDIDATES = 4 -- ballot size (matches the authored 2x2 vote grid)
+local VOTE_CANDIDATES = 5 -- ballot size (matches the authored vote grid; Random is added by VoteSession)
 local usedSlots: { [number]: boolean } = {}
 
 local slotPositions: { Vector3 } = {}
@@ -130,7 +130,7 @@ function MatchManager:AcquireArena(mapName: string, slotOffset: Vector3?, matchI
 		handle = MapService:LoadInstance(mapName, slotOffset, matchId)
 		if not handle then
 			return nil
-		end
+	end
 	end
 	heldBy[matchId] = handle
 	if handle.root then
@@ -166,14 +166,21 @@ function MatchManager:ReleaseArena(matchId: string)
 	pcall(handle.destroy)
 end
 
--- A shuffled ballot of up to VOTE_CANDIDATES loadable maps for one match's vote.
-local function pickCandidates(): { string }
+-- Every configured map the library can actually build. Its own function so the ballot log can
+-- report the count without repeating the filter.
+local function loadableNames(): { string }
 	local loadable: { string } = {}
 	for _, name in MapConfig.GetAll() do
 		if MapService:Exists(name) then
 			table.insert(loadable, name)
 		end
 	end
+	return loadable
+end
+
+-- A shuffled ballot of up to VOTE_CANDIDATES loadable maps for one match's vote.
+local function pickCandidates(): { string }
+	local loadable = loadableNames()
 	for i = #loadable, 2, -1 do
 		local j = math.random(1, i)
 		loadable[i], loadable[j] = loadable[j], loadable[i]
@@ -341,16 +348,35 @@ function MatchManager:Begin(party: { players: { Player }, teams: { { number } }?
 			table.insert(candidates, name)
 		end
 	end
-	if #candidates == 0 and typeof(party.mapName) == "string" and MapConfig.Get(party.mapName) then
-		candidates = { party.mapName }
+	local ballotSource = if #candidates > 0 then "caller ballot" else nil
+	if #candidates == 0 and typeof(party.mapName) == "string" then
+		if MapConfig.Get(party.mapName) then
+			candidates = { party.mapName }
+			ballotSource = "caller mapName"
+		else
+			ballotSource = `caller mapName {party.mapName} is not a known map`
+		end
 	end
 	if #candidates == 0 then
 		candidates = pickCandidates()
+		ballotSource = "picked from the library"
 	end
 	if #candidates == 0 then
 		warn("[MatchManager] no loadable maps — match request dropped")
 		return nil
 	end
+	-- WHY THIS BALLOT. A one-candidate ballot skips the vote outright (Match), which from the outside
+	-- is indistinguishable from a vote that broke -- so the reason is said out loud, with the count
+	-- of maps the library could actually load behind it.
+	--
+	-- WARN, not Log, when nobody asked for a single map: Log is muted in a live server (it is a
+	-- Studio switch), and "the vote never opened" is a LIVE symptom -- a line that only prints in
+	-- Studio cannot explain a match server nobody can attach to.
+	local ballotLine = string.format("[MatchManager] ballot (%s): {%s} | %d of %d configured map(s) loadable",
+		tostring(ballotSource), table.concat(candidates, ", "), #loadableNames(), #MapConfig.GetAll())
+	warn(ballotLine .. (if #candidates <= 1
+		then "  <-- SINGLE CANDIDATE: the vote is SKIPPED"
+		else ""))
 	local slotIndex, slotOffset = allocSlot()
 
 	counter += 1
@@ -385,6 +411,9 @@ function MatchManager:Begin(party: { players: { Player }, teams: { { number } }?
 	-- Debug isolation runs (MatchDebug.startSplit) are one player per match on purpose; everything
 	-- else has to have someone to race, or Match calls itself off.
 	match.soloOk = party.solo == true
+	-- An admin sweeping the lobby into a race nobody asked for must not cost them a streak they earned
+	-- in matches they chose. Losing is still recorded everywhere else; only the reset is skipped.
+	match.keepStreak = party.keepStreak == true
 	active[id] = match
 	activeCount += 1
 	-- NO REMATCH FOR THE TUTORIAL. "Play that again" is the wrong offer at the end of a first race:
@@ -483,6 +512,7 @@ function MatchManager:Start()
 		local match = self:MatchOf(player)
 		if match and match.releasePlayer and match.releasePlayer(player) then
 			RematchService.drop(player)
+			Import("MatchHost").leave(player) -- no-op unless this is the reserved server hosting the match
 		end
 	end)
 end

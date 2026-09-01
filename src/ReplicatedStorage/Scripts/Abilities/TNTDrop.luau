@@ -85,14 +85,13 @@ local CONFIG = {
 	ExplosionPeakStuds = 54,
 	BoomColor = Color3.fromRGB(255, 140, 30),
 	BoomCore = Color3.fromRGB(255, 90, 30),
-	BlastFlingOutStudsSec = 48,
-	BlastFlingUpStudsSec = 58,
-	-- A LURCH, NOT A SPIN CYCLE. This was 540 deg/s for 1.5s -- two and a quarter full rotations, on top
-	-- of the fling, with no control the whole way down. Being hit has to read as being hit, then hand the
-	-- kart straight back; 220 for 0.75s is ~165 degrees, so the kart is knocked well off line without the
-	-- player watching the horizon go round.
-	TumbleSpinRate = math.rad(220),
-	TumbleSeconds = 0.75,
+	-- A POP, NOT A LAUNCH. The blast lifts the kart off the road and drops the pace for a moment; it
+	-- never spins the heading. Any rotation at all costs the victim their line for the whole landing,
+	-- which read as far more punishing than the hit was worth.
+	BlastFlingOutStudsSec = 16,
+	BlastFlingUpStudsSec = 34,
+	BlastSlowFactor = 0.55,
+	BlastSlowSeconds = 1.2,
 	-- CONTACT FUSE. It goes off ON the kart it clips, that frame. It used to stick and ride the victim
 	-- for a burning second and a half before detonating, which put the bang somewhere down the road
 	-- from the throw that earned it -- the hit did not read as a hit.
@@ -211,7 +210,7 @@ local function blastKart(kart: Model, detonationPos: Vector3)
 	local flat = Vector3.new(away.X, 0, away.Z)
 	if flat.Magnitude < 1e-3 then flat = -(Karts.getCFrame(kart) or body.CFrame).RightVector end
 	Effects.fling(kart, flat, CONFIG.BlastFlingOutStudsSec, CONFIG.BlastFlingUpStudsSec)
-	Effects.tumble(kart, CONFIG.TumbleSpinRate, CONFIG.TumbleSeconds)
+	Effects.slow(kart, CONFIG.BlastSlowFactor, CONFIG.BlastSlowSeconds)
 end
 
 -- Kart forward is body-local -X (-RightVector); LookVector is its SIDE. Flattened, so a throw off a

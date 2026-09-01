@@ -41,6 +41,8 @@ local ICON_HOVER, ICON_PRESS, ICON_LIFT = 1.1, 0.94, 3
 local panel: Frame? -- LobbyUI.BackpackPanel; the shared ScreenGui stays Enabled, this drives Visible
 local holder: Frame?
 local grid: ScrollingFrame?
+local emptyLabel: TextLabel?
+local emptyHome: string? = nil
 local slotTemplate: Frame?
 local searchBox: TextBox?
 local filter = ""
@@ -161,13 +163,19 @@ local function paint()
 		end
 	end
 
-	for i, e in entries() do
+	local list = entries()
+	for i, e in list do
 		local tile = (slotTemplate :: Frame):Clone()
 		tile.Name = "Slot"
 		tile.LayoutOrder = i
 		tile.Visible = true
 		fillSlot(tile, e.id, e.item, e.qty)
 		tile.Parent = grid
+	end
+
+	if emptyLabel then
+		emptyLabel.Visible = #list == 0
+		emptyLabel.Text = if filter ~= "" then "No items match your search" else emptyHome or ""
 	end
 end
 
@@ -256,6 +264,8 @@ function BackpackController:Init()
 
 	holder = pathTo(panel, "Holder")
 	grid = pathTo(holder, "ScrollHolder", "ScrollingFrame")
+	emptyLabel = pathTo(holder, "ScrollHolder", "NoItems")
+	emptyHome = if emptyLabel then (emptyLabel :: TextLabel).Text else nil
 	local template = pathTo(grid, "ItemTemplate")
 	if not (holder and grid and template) then
 		warn("[Backpack] BackpackPanel layout incomplete (Holder/ScrollingFrame/ItemTemplate); panel disabled")

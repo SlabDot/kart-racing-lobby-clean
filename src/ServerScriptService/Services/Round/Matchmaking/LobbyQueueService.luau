@@ -6,6 +6,9 @@
 	which decides between a reserved match server and running it here. This module owns
 	occupancy and the countdown; it does not know how a match starts.
 
+	A pad only ever sees THIS server. A station that does not fill spends its wait and then dresses its
+	empty seats with bots and races here — it never looks for an opponent on another server.
+
 	A short-handed station can also be started by hand: ONE press of Start on the queue card runs the
 	same countdown early. It needs two occupied pads —
 	uneven shapes (3v1, 1v2) are startable, an empty other side is not — and it stays closed
@@ -552,13 +555,10 @@ local function launch(station: QueueLayout.Station)
 		teamSize = teamSize,
 		bots = if #botTeamIds > 0 then #botTeamIds else nil,
 		botTeamIds = if #botTeamIds > 0 then botTeamIds else nil,
-		-- A station that FILLED with humans races on an arena here: the pads are the thing you walk up
-		-- to in this server with the people stood next to you. One that timed out and dressed its empty
-		-- seats with AI is a different match — nobody in this lobby is waiting to watch it — so it takes
-		-- its own reserved server, where the party is alone behind an access code and the arena it would
-		-- have eaten stays free (MatchmakingConfig.PadBotMatchesGoPrivate; 1v1 is exempt). Falls back to
-		-- an in-lobby arena on its own when no match place is armed or in Studio.
-		runHere = #botTeamIds == 0 or MatchmakingConfig.PadBotMatchRunsHere(station.mode),
+		-- A pad race never travels, bot-filled or not: the pads are the thing you walk up to in this
+		-- server with the people stood next to you, and teleporting them out empties the room they came
+		-- for.
+		runHere = true,
 	}, function(ok, reason)
 		if not ok then
 			warn(string.format("[LobbyQueueService] station %q could not launch (%d player(s)): %s — the countdown restarts",

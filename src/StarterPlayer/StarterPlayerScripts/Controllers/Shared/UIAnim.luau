@@ -31,6 +31,18 @@ local liveLoops: { [() -> ()]: string } = {}
 -- changing. `reduced` is the rung above it and still takes everything.
 local gradientsOff = false
 
+-- Names a per-frame driver in the MicroProfiler. A WRAPPER rather than a begin/end pair inside the
+-- body: an annotation has to close on every path and these bodies return early all over. The body must
+-- not yield -- an annotation lives on the current frame's stack, which is why remote handlers are
+-- deliberately unlabelled (see Scripts/Network.luau).
+local function profiled<T...>(label: string, fn: (T...) -> ()): (T...) -> ()
+	return function(...: T...)
+		debug.profilebegin(label)
+		fn(...)
+		debug.profileend()
+	end
+end
+
 local function registerLoop(stop: () -> (), kind: string?): () -> ()
 	liveLoops[stop] = kind or "motion"
 	return function()
@@ -150,6 +162,10 @@ local fadeConns: { [Instance]: RBXScriptConnection } = {}
 -- already takes the gradient with it. CanvasGroup falls through to BackgroundTransparency on
 -- purpose -- we fade its children individually, so also driving GroupTransparency would fade that
 -- subtree twice as fast as the rest of the panel.
+-- A node that must stay at full strength while its tree fades: the ban stamp over a dimmed card is
+-- the message, and dimming it with the card says the opposite. Set by UIAnim.noFade.
+local NO_FADE_ATTR = "_uiNoFade"
+
 local function fadeProps(inst: Instance): { string }?
 	if inst:IsA("UIStroke") or inst.ClassName == "UIShadow" then
 		return { "Transparency" }
@@ -198,7 +214,35 @@ local function baseOfProp(inst: Instance, prop: string): number?
 	return v
 end
 
-type FadeEntry = { inst: Instance, prop: string, base: number }
+-- STROKES LEAD THE FADE, and this is the whole reason the entry carries a flag.
+--
+-- A text OUTLINE -- the legacy TextStrokeTransparency, or a UIStroke on a text label -- is drawn as
+-- offset copies of the glyph UNDERNEATH its fill. At rest the opaque fill covers them and all you see
+-- is a rim. Half way through a fade it does not: the dark copies show through the translucent letters
+-- and read as a hollow, see-through middle. Everything that fades out through here wore it -- every
+-- toast and notification, the ability cooldown notice, the drift readout.
+--
+-- Fading them in step cannot fix it (that IS in step -- both at 0.5 still composites fill-over-rim).
+-- The outline has to be GONE while the fill is still solid enough to hide it, so it runs at this
+-- multiple of the tree's alpha and is fully out by the time the fill reaches 1/LEAD. At alpha 0 it is
+-- still exactly as authored, so nothing about the resting look changes.
+local STROKE_LEAD = 2.5
+
+local function isTextOutline(inst: Instance, prop: string): boolean
+	if prop == "TextStrokeTransparency" then
+		return true
+	end
+	if prop ~= "Transparency" then
+		return false
+	end
+	if not (inst:IsA("UIStroke") or inst.ClassName == "UIShadow") then
+		return false
+	end
+	local host = inst.Parent
+	return host ~= nil and (host:IsA("TextLabel") or host:IsA("TextButton") or host:IsA("TextBox"))
+end
+
+type FadeEntry = { inst: Instance, prop: string, base: number, lead: boolean? }
 
 -- Rebuilt per transition rather than cached: panels add and destroy children between opens (shop
 -- grid, settings rows, backpack slots), and a stale list would leave the new ones un-faded.
@@ -206,13 +250,13 @@ local function fadeList(root: GuiObject): { FadeEntry }
 	local list: { FadeEntry } = {}
 	local function add(inst: Instance)
 		local props = fadeProps(inst)
-		if not props then
+		if not props or inst:GetAttribute(NO_FADE_ATTR) then
 			return
 		end
 		for _, p in props do
 			local b = baseOfProp(inst, p)
 			if b then
-				table.insert(list, { inst = inst, prop = p, base = b })
+				table.insert(list, { inst = inst, prop = p, base = b, lead = isTextOutline(inst, p) or nil })
 			end
 		end
 	end
@@ -225,8 +269,10 @@ end
 
 -- alpha 0 = exactly as authored, 1 = fully invisible.
 local function applyFade(root: GuiObject, list: { FadeEntry }, alpha: number)
+	local outline = math.min(alpha * STROKE_LEAD, 1)
 	for _, e in list do
-		(e.inst :: any)[e.prop] = e.base + (1 - e.base) * alpha
+		local a = if e.lead then outline else alpha;
+		(e.inst :: any)[e.prop] = e.base + (1 - e.base) * a
 	end
 	fadeAlpha[root] = alpha
 end
@@ -272,7 +318,7 @@ local function runFade(root: GuiObject, to: number, duration: number, gen: numbe
 	end
 	applyFade(root, list, from)
 	local t0 = os.clock()
-	fadeConns[root] = RunService.RenderStepped:Connect(function()
+	fadeConns[root] = RunService.RenderStepped:Connect(profiled("UIAnim fade", function()
 		if root:GetAttribute("_uiAnimGen") ~= gen then
 			stopFade(root) -- superseded; the newer animation owns the tree now
 			return
@@ -285,7 +331,7 @@ local function runFade(root: GuiObject, to: number, duration: number, gen: numbe
 				onDone()
 			end
 		end
-	end)
+	end))
 end
 
 -- Spring presets: {dampingRatio, frequencyHz}. Lower damping = more overshoot; higher freq = snappier.
@@ -372,6 +418,11 @@ end
 -- Put a tree back to its authored transparency once it is HIDDEN. sinkOut does this for you; call it
 -- by hand after any close that ends on fadeTree(root, 1) instead, so the panel is never left parked
 -- invisible between uses. See resetFade.
+-- Keep `inst` at its authored transparency through every fade of the tree it sits in.
+function UIAnim.noFade(inst: Instance)
+	inst:SetAttribute(NO_FADE_ATTR, true)
+end
+
 function UIAnim.clearFade(root: GuiObject)
 	resetFade(root)
 end
@@ -562,7 +613,7 @@ function UIAnim.bindButton(button: GuiButton, opts: { hover: number?, press: num
 	local stopSpin: () -> ()
 	local function startSpin()
 		if not spin or spinConn or reduced then return end
-		spinConn = RunService.RenderStepped:Connect(function(dt)
+		spinConn = RunService.RenderStepped:Connect(profiled("UIAnim spin", function(dt: number)
 			-- Self-terminate if the button was hidden/covered while hovered — MouseLeave won't fire
 			-- there, so without this the emblem keeps spinning behind whatever panel opened over it.
 			if not isHoverable(button) then
@@ -571,7 +622,7 @@ function UIAnim.bindButton(button: GuiButton, opts: { hover: number?, press: num
 				return
 			end
 			spin.Rotation += 36 * dt
-		end)
+		end))
 	end
 	function stopSpin()
 		if spinConn then
@@ -832,13 +883,13 @@ function UIAnim.pulse(gui: GuiObject, mult: number?, period: number?, floor: num
 	local lo = floor or 1
 	local t0 = os.clock()
 	local conn: RBXScriptConnection?
-	conn = RunService.RenderStepped:Connect(function()
+	conn = RunService.RenderStepped:Connect(profiled("UIAnim pulse", function()
 		if not isHoverable(gui) then
 			return
 		end
 		local a = (math.sin((os.clock() - t0) * math.pi * 2 / period_) + 1) / 2
 		scale.Scale = baseOf(scale) * (lo + (peak - lo) * a)
-	end)
+	end))
 	return registerLoop(function()
 		if conn then
 			conn:Disconnect()
@@ -908,7 +959,7 @@ function UIAnim.dots(root: GuiObject, on: boolean)
 	end
 
 	local t0 = os.clock()
-	local conn: RBXScriptConnection? = RunService.RenderStepped:Connect(function()
+	local conn: RBXScriptConnection? = RunService.RenderStepped:Connect(profiled("UIAnim breathe", function()
 		if not isHoverable(root) then
 			return
 		end
@@ -922,7 +973,7 @@ function UIAnim.dots(root: GuiObject, on: boolean)
 				(e.inst :: any)[e.prop] = e.base + (1 - e.base) * alpha
 			end
 		end
-	end)
+	end))
 	local gone: RBXScriptConnection?
 	local stop = registerLoop(function()
 		if conn then
@@ -1082,6 +1133,12 @@ end
 -- always agree. That is why this can run one way forever where shine's slide has to oscillate -- there
 -- is no end of the ramp to drag into view.
 local CYCLE_PERIOD = 3
+-- Distinct frames of the scroll per cycle. At 60 fps a 3 s cycle is 180 of them, and a ramp cannot be
+-- seen moving in 1/180th of its travel: the profiler showed this rail writing ~39 ColorSequences EVERY
+-- frame for a motion 60 steps describes exactly as well. Quantising the clock is what lets a tick that
+-- would draw the same thing cost nothing at all.
+local CYCLE_STEPS = 60
+local cycleStep = -1
 -- Two stops of the same tier can land nearer than a ColorSequence allows keypoints to be, and equal
 -- times are a hard error, so a stop this close to the seam yields to it.
 local CYCLE_EDGE = 1e-3
@@ -1089,7 +1146,35 @@ local CYCLE_EDGE = 1e-3
 -- `key` identifies the PALETTE, not the table holding it: scroll() samples a ramp per gradient, so
 -- twenty Legendary cards arrive as twenty distinct lists of the same six colours and would otherwise
 -- each rebuild an identical ColorSequence every frame.
-local cycling: { [UIGradient]: { colors: { Color3 }, base: ColorSequence, key: string } } = {}
+local cycling: { [UIGradient]: {
+	colors: { Color3 },
+	base: ColorSequence,
+	key: string,
+	shown: boolean?, -- last visibility answer; nil until the first check
+	checked: number?, -- the tick it was answered on
+} } = {}
+-- Ticks between visibility re-checks. Visible does NOT cascade, so the only truthful answer is a walk
+-- up to the ScreenGui -- affordable a few times a second, not sixty. A panel that opens is repainted
+-- within this many ticks, which at 20 ticks/s is under a quarter second and behind its own open fade.
+local VIS_EVERY = 4
+local cycleTick = 0
+
+-- Is this gradient actually on screen? A card in a closed panel keeps its gradient registered, and its
+-- own Visible is true -- it is an ANCESTOR that is off. Stops at the LayerCollector and answers its
+-- Enabled; a chain that reaches nil without one is not being rendered by anything.
+local function onScreen(g: UIGradient): boolean
+	local node: Instance? = g.Parent
+	while node do
+		if node:IsA("LayerCollector") then
+			return node.Enabled
+		end
+		if node:IsA("GuiObject") and not node.Visible then
+			return false
+		end
+		node = node.Parent
+	end
+	return false
+end
 local cycleConn: RBXScriptConnection? = nil
 local cycleStop: (() -> ())? = nil
 
@@ -1131,7 +1216,18 @@ local function startCycling()
 		return
 	end
 	cycleConn = RunService.RenderStepped:Connect(function()
-		local progress = (os.clock() % CYCLE_PERIOD) / CYCLE_PERIOD
+		-- Every per-frame driver in this file is annotated for the MicroProfiler. Safe here and nowhere
+		-- near a remote handler: these bodies never yield, and an annotation whose end sits past a yield
+		-- never closes (Scripts/Network.luau documents the same rule from the other side).
+		debug.profilebegin("UIAnim gradients")
+		local step = math.floor((os.clock() % CYCLE_PERIOD) / CYCLE_PERIOD * CYCLE_STEPS)
+		if step == cycleStep then
+			debug.profileend()
+			return -- the ramp has not moved far enough to look different; writing it again is free cost
+		end
+		cycleStep = step
+		cycleTick += 1
+		local progress = step / CYCLE_STEPS
 		-- One sequence per PALETTE, not per gradient: six tiers can be on screen at once and every
 		-- label of a tier gets the identical ramp, so building it once is the whole per-frame cost.
 		local built: { [string]: ColorSequence } = {}
@@ -1142,6 +1238,13 @@ local function startCycling()
 				continue
 			end
 			live = true
+			if entry.shown == nil or cycleTick - (entry.checked or 0) >= VIS_EVERY then
+				entry.shown = onScreen(g)
+				entry.checked = cycleTick
+			end
+			if not entry.shown then
+				continue -- off screen; its colour is nobody's news
+			end
 			local seq = built[entry.key]
 			if not seq then
 				seq = scrolled(entry.colors, progress)
@@ -1152,6 +1255,7 @@ local function startCycling()
 		if not live and cycleStop then
 			cycleStop()
 		end
+		debug.profileend()
 	end)
 	cycleStop = registerLoop(stopCycling, "gradient")
 end
@@ -1289,7 +1393,7 @@ function UIAnim.bob(
 	local homePos, homeRot = gui.Position, banked.Rotation
 	local t0 = os.clock() - (o.phase or 0) * (o.period or 2.1)
 	local conn: RBXScriptConnection?
-	conn = RunService.RenderStepped:Connect(function()
+	conn = RunService.RenderStepped:Connect(profiled("UIAnim drift", function()
 		if not isHoverable(gui) then
 			return
 		end
@@ -1298,7 +1402,7 @@ function UIAnim.bob(
 		-- sin, not cos: cos is at full deflection when t is 0, so the art would snap to one extreme the
 		-- instant the panel opened instead of setting off from where it was drawn.
 		banked.Rotation = homeRot + math.sin(t * rate * 0.5) * tilt
-	end)
+	end))
 	return registerLoop(function()
 		if conn then
 			conn:Disconnect()
@@ -1376,6 +1480,9 @@ function UIAnim.gleam(
 	streak.TextTransparency = 0
 	streak.TextStrokeTransparency = 1
 	streak.Size = UDim2.fromScale(1, 1)
+	-- It has to FILL the host, not hug its own text: an AutomaticSize twin sizes itself and parks at the
+	-- host's top-left, so the gleam misses a word the host is centring.
+	streak.AutomaticSize = Enum.AutomaticSize.None
 	streak.Position = UDim2.new()
 	streak.AnchorPoint = Vector2.zero
 	streak.ZIndex = label.ZIndex + 1
@@ -1636,16 +1743,32 @@ end
 
 -- Only the WIDTH is progress. The vertical half stays as authored: the quests panel draws its fill at
 -- 0.64 of the bar's height, and writing 1 there stretched it over the frame it sits in.
-function UIAnim.fillBar(fill: GuiObject, alpha: number)
+-- The horizontal half follows the ANCHOR. A centre-anchored fill has to walk its position out as it
+-- grows; a left-anchored one already grows from the left edge, and a position write there slides it
+-- along the track -- at full it hangs half outside the bar. Nearly every bar in the place is authored
+-- left-anchored, which is why call sites kept reaching past this for a bare Size write.
+-- `instant` seats the bar with no travel, for a panel's first paint: the art ships part-filled, so
+-- springing out of that reads as progress the player did not just earn.
+function UIAnim.fillBar(fill: GuiObject, alpha: number, instant: boolean?)
 	alpha = math.clamp(alpha, 0, 1)
 	local size = UDim2.new(alpha, 0, fill.Size.Y.Scale, fill.Size.Y.Offset)
-	local pos = UDim2.new(alpha / 2, 0, fill.Position.Y.Scale, fill.Position.Y.Offset)
-	if reduced then
+	local pos = if fill.AnchorPoint.X > 0
+		then UDim2.new(alpha * fill.AnchorPoint.X, 0, fill.Position.Y.Scale, fill.Position.Y.Offset)
+		else nil
+	if reduced or instant then
 		fill.Size = size
-		fill.Position = pos
+		if pos then
+			fill.Position = pos
+		end
+		spr.stop(fill, "Size")
+		spr.stop(fill, "Position")
 		return
 	end
-	spr.target(fill, FILL[1], FILL[2], { Size = size, Position = pos })
+	if pos then
+		spr.target(fill, FILL[1], FILL[2], { Size = size, Position = pos })
+	else
+		spr.target(fill, FILL[1], FILL[2], { Size = size })
+	end
 end
 
 function UIAnim.springTo(inst: Instance, props: { [string]: any }, preset: { number }?)
@@ -1776,6 +1899,29 @@ function UIAnim.flash(gui: GuiObject, color: Color3?)
 		if owned and stroke then stroke:Destroy() end
 	end)
 	out:Play()
+end
+
+-- Live per-frame drivers this module owns, for _FrameProbe: a count that climbs while the screen
+-- count does not is a driver whose stop was never called.
+function UIAnim.census(): { [string]: number }
+	local out: { [string]: number } = {}
+	for _, kind in liveLoops do
+		out[kind] = (out[kind] or 0) + 1
+	end
+	local fades = 0
+	for _ in fadeConns do
+		fades += 1
+	end
+	local dots = 0
+	for _ in dotLoops do
+		dots += 1
+	end
+	local grads = 0
+	for _ in cycling do
+		grads += 1
+	end
+	out.fade, out.dots, out.gradient = fades, dots, grads
+	return out
 end
 
 return UIAnim

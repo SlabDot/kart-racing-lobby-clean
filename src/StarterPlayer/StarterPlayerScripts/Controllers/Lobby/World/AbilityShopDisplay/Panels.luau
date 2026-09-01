@@ -21,6 +21,7 @@ local Money = require(Shared:WaitForChild("Money"))
 local UIAnim = require(Shared:WaitForChild("UIAnim"))
 local UiSound = require(Shared:WaitForChild("UiSound"))
 local WorldPanelInput = require(Shared:WaitForChild("WorldPanelInput"))
+local Conns = require(Shared:WaitForChild("Conns"))
 local Telemetry = require(Shared:WaitForChild("Telemetry"))
 
 local Panels = {}
@@ -212,27 +213,31 @@ function Panels.bind(panel: BasePart)
 	local function repaint()
 		paint(panel, slots)
 	end
-	-- Per-instance signals only: these die with the part when it streams out.
+	-- `repaint` closes over the panel AND its slots, so a stream-out (Parent = nil, never Destroy)
+	-- would keep this generation of the wall alive for the session. Conns owns every one of them.
 	for _, attr in { "AbilityId", "PriceRobux", "Rarity", "Stock" } do
-		panel:GetAttributeChangedSignal(attr):Connect(repaint)
+		Conns.instance(panel, panel:GetAttributeChangedSignal(attr):Connect(repaint))
 	end
+	Conns.onRelease(panel, function()
+		live[panel] = nil
+	end)
 
 	if slots.buy then
 		-- Motion goes on the ART under the transparent overlay (opts.target); scaling the overlay would
 		-- animate nothing. Shine is deliberately NOT a bindButton light -- those rest DIMMER than
 		-- authored, and the tier sheen has to read from across the lobby. It flares past authored instead.
 		UIAnim.bindButton(slots.buy, { target = slots.holder, hover = 1.06 })
-		slots.buy.MouseEnter:Connect(function()
+		Conns.instance(panel, slots.buy.MouseEnter:Connect(function()
 			if not WorldPanelInput.blocked() then
 				flareShine(slots.shine, true)
 			end
-		end)
-		slots.buy.MouseLeave:Connect(function()
+		end))
+		Conns.instance(panel, slots.buy.MouseLeave:Connect(function()
 			flareShine(slots.shine, false)
-		end)
-		slots.buy.Activated:Connect(function()
+		end))
+		Conns.instance(panel, slots.buy.Activated:Connect(function()
 			onPressed(panel)
-		end)
+		end))
 	end
 	repaint()
 end

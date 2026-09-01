@@ -44,7 +44,8 @@ local WHEEL_TAG = "Wheel"
 
 -- Legacy fallback: the four drive-wheel joints; their Part1 is the visible wheel
 -- mesh. Used only when a kart has no "Wheel"-tagged parts.
-local WHEEL_JOINTS = { "Motor6D_WheelFL", "Motor6D_WheelFR", "Motor6D_WheelRL", "Motor6D_WheelRR" }
+local WHEEL_JOINTS = { "Motor6D_WheelFL", "Motor6D_WheelFR", "Motor6D_WheelRL", "Motor6D_WheelRR",
+	"Motor6D_WheelBL", "Motor6D_WheelBR" }
 
 -- Marker so addWheels knows which parts WE hid (vs. parts already invisible by
 -- design — e.g. probes/hitbox viz) and the transparency to put back. Per-part.

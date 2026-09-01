@@ -274,7 +274,20 @@ end
 
 -- Panel entry: one gift payload against an already-resolved target set. Returns the
 -- (summary, landed) pair AdminActions relays back to the admin's status line.
-function AdminGifts.request(payload: any, uids: { number }): (string, boolean?)
+-- Volts are the one kind left silent: the currency pill animates the change on its own, and the Gift
+-- line would read "gave you x1000 1000 Volts" -- the count and the name are the same number.
+local function announceGift(target: Player, kind: string, id: string?, qty: number?, by: string?)
+	if not (by and id) or kind == "Volts" then
+		return
+	end
+	Import("Notify").gifted(target, { { kind = kind, id = id, qty = qty } }, by)
+end
+
+-- `by` is the giver's DISPLAY name, and it is what the toast on the far end is built around: without
+-- it a gift arrives out of nowhere, which reads as a bug rather than as news. The chat command has
+-- always sent one; the panel's Gift screen did not, so a wheel handed over from the panel landed with
+-- nothing on screen to say so.
+function AdminGifts.request(payload: any, uids: { number }, by: string?): (string, boolean?)
 	local kind = payload.kind
 	if type(kind) ~= "string" then
 		return "gift needs a kind", false
@@ -312,6 +325,7 @@ function AdminGifts.request(payload: any, uids: { number }): (string, boolean?)
 			if ok then
 				hits += 1
 				reason = why
+				announceGift(p, kind, id, qty, by)
 			elseif reason == "" or hits == 0 then
 				reason = why
 			end

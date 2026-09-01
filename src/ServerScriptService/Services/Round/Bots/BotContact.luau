@@ -49,9 +49,9 @@ export type Peer = { inst: any, model: Model, probe: BasePart }
 
 -- Every registered kart on `layer` except `exclude`, with the probe part KartContact keys contact
 -- info by. Rebuilt on the Heartbeat, not per tick: this walks a folder and hits the registry.
--- `humansOnly` drops other bots from the list, so a grid of AI never shoves itself around while a
--- player's hits still land (BotConfig.BotContact = "players").
-function BotContact.peers(layer: string, exclude: any?, humansOnly: boolean?): { Peer }
+-- Deliberately UNFILTERED: BotPilot steers around this same list whatever BotConfig.BotContact says,
+-- so who may PUSH is decided in capture() rather than by leaving a kart out of the list entirely.
+function BotContact.peers(layer: string, exclude: any?): { Peer }
 	local out: { Peer } = {}
 	local kf = MatchScene.kartsFolder(layer)
 	if not kf then
@@ -63,9 +63,6 @@ function BotContact.peers(layer: string, exclude: any?, humansOnly: boolean?): {
 		end
 		local inst = KartRegistry.instByModel(m)
 		if not inst or inst == exclude or not inst.state or not inst.stats then
-			continue
-		end
-		if humansOnly and (inst.ownerUserId or 0) < 0 then
 			continue
 		end
 		local probe = inst.overlapProbe
@@ -117,7 +114,8 @@ function BotContact.capture(
 	hits: { BasePart },
 	infoByProbe: { [BasePart]: any },
 	now: number,
-	selfGhosting: boolean
+	selfGhosting: boolean,
+	mode: string
 )
 	table.clear(hits)
 	table.clear(infoByProbe)
@@ -128,9 +126,18 @@ function BotContact.capture(
 	local selfLevUntil = selfInst.kartModel and selfInst.kartModel:GetAttribute("Effect_Levitate_Until")
 	local selfLevitating = typeof(selfLevUntil) == "number" and now <= selfLevUntil
 	local vScale = selfStats.KartHitboxScale or 1.0
+	local selfIsBot = (selfInst.ownerUserId or 0) < 0
 	for _, peer in peers do
 		local model = peer.model
 		if not (model.Parent and peer.probe.Parent) then
+			continue
+		end
+		-- Who is allowed to push THIS kart, per BotConfig.BotContact. The list itself carries everyone
+		-- because the pilot's avoidance reads it too.
+		local peerIsBot = (peer.inst.ownerUserId or 0) < 0
+		if mode == "players" and peerIsBot then
+			continue
+		elseif mode == "bots" and not (selfIsBot and peerIsBot) then
 			continue
 		end
 		-- Held on the start line: don't push off it, or a packed grid jitters itself apart during the

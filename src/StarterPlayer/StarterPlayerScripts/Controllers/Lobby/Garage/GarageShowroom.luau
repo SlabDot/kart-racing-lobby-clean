@@ -297,8 +297,10 @@ local function resolvePads(): boolean
 	table.clear(lightGroups)
 	local garage = Workspace:FindFirstChild("Garage", true)
 	local podiumFolder = garage and garage:FindFirstChild("Podium")
+	-- SILENT on an empty room. This runs from ensureResolved, which awaitResolved polls ten times a
+	-- second while the ring streams in, so "not here yet" spoke forty times per visit for a room that
+	-- then opened fine. A ring that never completes is reported once, on the timeout below.
 	if not podiumFolder then
-		warn("[KartShowcase] Garage.Podium not found — needs the podium ring (Podium1..N + Podium Legendary)")
 		return false
 	end
 	-- Ring podiums (Podium1..Podium10) ordered by number; the legendary sits at the ring centre.
@@ -317,7 +319,6 @@ local function resolvePads(): boolean
 		return (tonumber(a.Name:match("(%d+)")) or 0) < (tonumber(b.Name:match("(%d+)")) or 0)
 	end)
 	if #ringModels == 0 then
-		warn("[KartShowcase] Garage.Podium has no numbered ring podiums")
 		return false
 	end
 	-- Ring centre: the legendary piece if present, else the mean of the ring positions.

@@ -60,6 +60,13 @@ local BALLOON_FADE_TIME = 0.35
 local CAMERA_RETURN_DELAY = 0.6
 -- 1.0 = full air control so the kart stays pilotable mid-float.
 local AIR_CONTROL = 1.0
+-- Overspeed bleed. Studs/s reads 1:1 as km/h on the speedometer, so a kart that leaves the ground
+-- above OVERSPEED_ENTRY loses the excess smoothly across OVERSPEED_BLEED_TIME instead of parking a
+-- boosted top speed in the air where nothing can contest it. Rate is derived per cast so the bleed
+-- always lands on the target inside the float, whatever speed it started from.
+local OVERSPEED_ENTRY = 200
+local OVERSPEED_TARGET = 166
+local OVERSPEED_BLEED_TIME = 4.5
 local LAUNCH_COLOR = Color3.fromRGB(255, 200, 120)
 
 -- Authored VFX nodes under AbilityAssets/BalloonBoost/VFX. Any missing one falls back to procedural.
@@ -718,13 +725,20 @@ function BalloonRig.apply(state: Types.KartState)
 		-- landing. Braking still slows you.
 		state.airSpeedFloor = launchSpeed
 		state.airSpeedFloorUntil = os.clock() + FLOAT_DURATION
+		if launchSpeed > OVERSPEED_ENTRY then
+			state.airSpeedFloorTarget = OVERSPEED_TARGET
+			state.airSpeedFloorRate = (launchSpeed - OVERSPEED_TARGET) / OVERSPEED_BLEED_TIME
+		else
+			state.airSpeedFloorTarget = nil
+			state.airSpeedFloorRate = nil
+		end
 		-- Camera tracks altitude for the float (held past it so the balloons fade first).
 		state.cameraFollowAirUntil = os.clock() + FLOAT_DURATION + CAMERA_RETURN_DELAY
 		-- Rear-mounted balloons -> nose-down cosmetic tilt (ChassisTilt reads this).
 		KartAnim.stage(state, { name = "BalloonTilt", duration = FLOAT_DURATION })
 end
 
--- One balloon rig per owner. Cooldown (10) > FLOAT_DURATION (6) already prevents overlap, but
+-- One balloon rig per owner. Cooldown (14.5) > FLOAT_DURATION (6) already prevents overlap, but
 -- ending the owner's prior float before building a new one makes "replace, don't stack" hold by
 -- construction — so a cooldown change or force-cast can't leave two bunches + two sway loops.
 local activeByOwner: { [number]: () -> () } = {}

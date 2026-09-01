@@ -372,11 +372,14 @@ end
 -- someone opened). YIELDS on a DataStore round-trip, and starts no session — the owning server keeps
 -- writing underneath it, so treat the result as a stale copy and never write it back. nil = no such
 -- profile, or the read failed.
-function DataService:PeekAsync(userId: number): any?
+-- Returns (data, reachable). The SECOND value separates "this account has never played" from "the
+-- DataStore did not answer" -- both of which come back as nil data, and only one of which means a
+-- zeroed card is the truth. Callers that only take the first return are unaffected.
+function DataService:PeekAsync(userId: number): (any?, boolean)
 	local ok, profile = pcall(function()
 		return playerStore:GetAsync(`Player_{userId}`)
 	end)
-	return if ok and profile then profile.Data else nil
+	return (if ok and profile then profile.Data else nil), ok
 end
 
 -- Walks a profile's saved versions NEWEST-FIRST (DataStore keeps 30 days) and overwrites the live

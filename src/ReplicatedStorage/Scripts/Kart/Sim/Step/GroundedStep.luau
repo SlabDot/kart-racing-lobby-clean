@@ -140,7 +140,7 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 	state.surfaceSpeedMult = speedMult
 	local accelMult = surface.accelMult
 	local coinFactor = 1 + state.coins * stats.CoinTopSpeedBonusPerCoin
-	local boostBonus = if state.boostTimer > 0 then state.boostMagnitude else 0
+	local boostBonus = if state.boostTimer > 0 then state.boostMagnitude * (state.boostRamp or 1) else 0
 	-- A live boost propels the kart forward on its own (routed through the throttle
 	-- accelerate branch toward the boosted topSpeed), not just raising the cap.
 	local boosting = state.boostTimer > 0

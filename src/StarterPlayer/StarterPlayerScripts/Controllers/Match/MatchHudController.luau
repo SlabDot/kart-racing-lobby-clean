@@ -150,8 +150,9 @@ function MatchHudController:Init() end
 
 function MatchHudController:Start()
 	-- Reserved match servers run the full authored RaceHUD; this minimal HUD is only for the
-	-- instanced lobby.
-	if MatchmakingConfig.IsMatchPlace() then
+	-- instanced lobby. Per SERVER: once MatchPlaceId is this place's own id, IsMatchPlace is true in
+	-- the lobby too and this stand-in would be switched off exactly where it is needed.
+	if MatchmakingConfig.IsMatchServer() then
 		return
 	end
 	-- Fallback only: if an authored race HUD ships in THIS place — the legacy RaceTopHud (driven by

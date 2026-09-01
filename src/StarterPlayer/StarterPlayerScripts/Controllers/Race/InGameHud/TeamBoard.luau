@@ -115,7 +115,11 @@ local function sides(order: { any }): { Side }
 			side = { id = id, laps = 0, best = math.huge, members = {} }
 			byId[id], list[#list + 1] = side, side
 		end
-		local laps = LapDisplay.count(entry.lap)
+		-- `score`, not `lap`: an outnumbered side banks each lap at a multiplier (Match.teamMultiplier),
+		-- and the win goes to the most CREDIT. Summing raw laps had a solo racer's row read 4 against a
+		-- pair's 6 in a race the server had them leading 8-6. Falls back to the raw count for an even
+		-- field and for FFA, where the two are the same number anyway.
+		local laps = LapDisplay.count(if entry.score ~= nil then entry.score else entry.lap)
 		side.laps += laps
 		side.best = math.min(side.best, rank)
 		table.insert(side.members, { userId = userId, rank = rank, laps = laps })

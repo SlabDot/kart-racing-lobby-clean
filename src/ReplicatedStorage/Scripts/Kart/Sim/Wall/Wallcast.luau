@@ -68,6 +68,19 @@ function Wallcast.setCurrentKart(body: BasePart, probe: BasePart)
 	CURRENT_PROBE_LOCAL = body.CFrame:ToObjectSpace(probe.CFrame).Position
 end
 
+-- The three CURRENT_* refs pin a whole kart -- Model, Body and probe -- so the view that set them
+-- has to hand them back when it detaches, or the last kart raced survives the whole lobby session.
+-- Passing the probe makes this a no-op when a newer kart has already claimed the slot.
+function Wallcast.clearCurrentKart(probe: BasePart?)
+	if probe and CURRENT_PROBE ~= probe then
+		return
+	end
+	CURRENT_BODY = nil
+	CURRENT_MODEL = nil
+	CURRENT_PROBE = nil
+	CURRENT_PROBE_LOCAL = Vector3.zero
+end
+
 -- Rotation that maps world +Y onto `up`, for tilting the swept volume to the
 -- ground plane. Near-vertical or degenerate ups fall back to identity.
 local function tiltFromUp(up: Vector3): CFrame

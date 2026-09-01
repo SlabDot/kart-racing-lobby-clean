@@ -99,6 +99,71 @@ function BotGovernor.targetForm(profile: BotConfig.Profile, gap: number, target:
 	return 1 + (profile.maxForm - 1) * t
 end
 
+-- The best BOT progress in the field, for the pressure read below. nil until one is on the board.
+function BotGovernor.bestBot(standings: { Standing }): number?
+	local best: number? = nil
+	for _, s in standings do
+		if s.userId < 0 and s.lapsDone then
+			if not best or s.lapsDone > best then
+				best = s.lapsDone
+			end
+		end
+	end
+	return best
+end
+
+export type Pressure = { value: number, smooth: number? }
+
+function BotGovernor.newPressure(): Pressure
+	return { value = 0, smooth = nil }
+end
+
+-- Seconds of smoothing on the gap before its rate is read. Lap progress arrives quantised to the
+-- road's node spacing at 12Hz, so a raw poll-to-poll difference is a square wave between zero and
+-- three nodes -- it is either far over the threshold or far under it, and never the truth.
+local GAP_SMOOTH_SECONDS = 1.5
+
+-- HOW GOOD THIS PLAYER IS TURNING OUT TO BE, 0..1, read from one thing only: how fast the best human
+-- is pulling away from the best bot. Gaining daylight for `RiseSeconds` is what "good" means here --
+-- a lead alone is not, because a lead the field is already closing needs no help from us.
+-- Falls whenever the gap is not growing, so the read follows the race rather than latching on it.
+function BotGovernor.readPressure(state: Pressure, gap: number, dt: number): number
+	local cfg = BotConfig.Pressure
+	if not cfg.Enabled or dt <= 0 then
+		return state.value
+	end
+	local last = state.smooth
+	if not last then
+		state.smooth = gap
+		return state.value
+	end
+	local smooth = last + (gap - last) * math.min(dt / GAP_SMOOTH_SECONDS, 1)
+	state.smooth = smooth
+	local rate = (smooth - last) / dt
+	if rate >= cfg.GainPerSec then
+		state.value = math.min(1, state.value + dt / cfg.RiseSeconds)
+	else
+		state.value = math.max(0, state.value - dt / cfg.FallSeconds)
+	end
+	return state.value
+end
+
+-- The profile this layer is actually governed by at `pressure`. Only the chase side moves: minForm,
+-- `full` and the gaps are the profile's own whatever the player is doing, because a field that gets
+-- harder when you are already behind is the one thing this system must never be.
+function BotGovernor.pressed(profile: BotConfig.Profile, pressure: number): BotConfig.Profile
+	local cfg = BotConfig.Pressure
+	local t = math.clamp(pressure, 0, 1)
+	-- Only ever a lift: a mode already tuned harder than these numbers (the tutorial's band) keeps its
+	-- own, so pressure can add a chase but never soften one.
+	local out = table.clone(profile)
+	out.maxForm = math.max(profile.maxForm, profile.maxForm + (cfg.MaxForm - profile.maxForm) * t)
+	out.fullBehind = math.min(profile.fullBehind, profile.fullBehind + (cfg.FullBehind - profile.fullBehind) * t)
+	out.chaseBonus = math.max(profile.chaseBonus, profile.chaseBonus + (cfg.ChaseBonus - profile.chaseBonus) * t)
+	out.chaseAccel = math.max(profile.chaseAccel, profile.chaseAccel + (cfg.ChaseAccel - profile.chaseAccel) * t)
+	return out
+end
+
 -- One step toward `target`, capped by the profile's slew. The cap is the point: the result of the
 -- band should be visible, the band itself never.
 function BotGovernor.approach(current: number, target: number, profile: BotConfig.Profile, dt: number): number

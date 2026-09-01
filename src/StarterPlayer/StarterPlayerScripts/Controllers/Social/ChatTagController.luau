@@ -1,10 +1,13 @@
 --!strict
 --@title: ChatTagController
 --[[@description:
-	Prefixes staff chat lines with their role tag. TextChatService.OnIncomingMessage is a
-	client-side render hook, so this only decorates what the local player sees — the rank itself
-	comes from the sender's replicated `Role` attribute (RoleService owns it), never from the
-	message text.
+	Prefixes a chat line with the sender's tags: their staff role AND their world-rank tag
+	(BoardStat / BoardPlace, LeaderboardService), in that order. BOTH, unlike the overhead plate,
+	which has one authored slot to spend — a rank earned on a board is not something a staff role
+	should cost you.
+
+	OnIncomingMessage is a client-side render hook, so this only decorates what the local player sees;
+	every tag comes from the sender's replicated attributes, never from the message text.
 ]]
 
 local Players = game:GetService("Players")
@@ -12,6 +15,7 @@ local TextChatService = game:GetService("TextChatService")
 
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local RoleConfig = Import("Config/RoleConfig")
+local LeaderboardConfig = Import("Config/LeaderboardConfig")
 
 local ChatTagController = {}
 
@@ -33,12 +37,22 @@ function ChatTagController:Start()
 		local player = senderOf(message)
 		if not player then return nil end
 		local role = player:GetAttribute("Role")
-		local prefix = RoleConfig.chatPrefix(if type(role) == "string" then role else nil)
-		if not prefix then return nil end
+		local stat = player:GetAttribute("BoardStat")
+		local tags: { string } = {}
+		local rolePrefix = RoleConfig.chatPrefix(if type(role) == "string" then role else nil)
+		if rolePrefix then
+			table.insert(tags, rolePrefix)
+		end
+		local boardPrefix = LeaderboardConfig.chatPrefix(
+			if type(stat) == "string" then stat else nil, tonumber(player:GetAttribute("BoardPlace")))
+		if boardPrefix then
+			table.insert(tags, boardPrefix)
+		end
+		if #tags == 0 then return nil end
 
 		local props = Instance.new("TextChatMessageProperties")
 		-- PrefixText already carries the name (and any Roblox decoration); we only lead it.
-		props.PrefixText = prefix .. " " .. message.PrefixText
+		props.PrefixText = table.concat(tags, " ") .. " " .. message.PrefixText
 		return props
 	end
 end

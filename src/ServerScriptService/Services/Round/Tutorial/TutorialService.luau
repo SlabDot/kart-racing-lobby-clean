@@ -1651,6 +1651,25 @@ function TutorialService.coach(player: Player)
 	end)
 end
 
+-- HOW THE FIRST RACE WENT. Called by Match.payout for every tutorial racer, win or lose, and it is
+-- the only place that knows: `Completed` is true for a player who came last as well, and the funnel
+-- deliberately has no step for this -- a result is not a gate, and an optional step reports 100%
+-- through it (see docs/analytics.md).
+function TutorialService.recordResult(player: Player, won: boolean, position: number?)
+	if not DataService:GetProfile(player) then
+		return
+	end
+	setProfile(player, "Result", if won then "won" else "lost")
+	if won then
+		setProfile(player, "Wins", (tonumber(profile(player, "Wins")) or 0) + 1)
+	end
+	Log.printf("[Tutorial] RESULT %s | %s%s | attempt %d", who(player), if won then "WON" else "LOST",
+		if position then string.format(" (P%d)", position) else "",
+		tonumber(profile(player, "Attempts")) or 0)
+	Analytics.custom(player, "TutorialResult", if won then 1 else 0,
+		{ if won then "won" else "lost", tostring(position or 0) })
+end
+
 -- They finished (or the race let them go). Only the FIRST completion is worth reporting.
 function TutorialService.complete(player: Player)
 	if profile(player, "Completed") == true then

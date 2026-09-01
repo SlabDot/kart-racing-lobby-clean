@@ -15,6 +15,7 @@ local Workspace = game:GetService("Workspace")
 
 local Controllers = script:FindFirstAncestor("Controllers")
 local MotionTuning = require(Controllers.Shared.MotionTuning)
+local Conns = require(Controllers.Shared.Conns)
 
 local KartStandKarts = {}
 
@@ -187,6 +188,8 @@ type Turntable = {
 	bottom: number,
 	grounded: boolean,
 }
+-- Strong on purpose (a weak Instance key is collectable while the stand is alive); Conns.onRelease
+-- in `watch` is what empties it. `spin`'s prune only fires when the KART dies, not when the stand does.
 local turning: { [Instance]: Turntable } = {}
 
 local function capture(stand: Instance)
@@ -327,19 +330,19 @@ end
 
 function KartStandKarts.watch(stand: Instance)
 	-- The rate is read once into the turntable, so a live edit needs a re-capture to land.
-	stand:GetAttributeChangedSignal(SPIN_ATTR):Connect(function()
+	Conns.instance(stand, stand:GetAttributeChangedSignal(SPIN_ATTR):Connect(function()
 		capture(stand)
-	end)
+	end))
 	-- Anything arriving means the plinth may have grown under the kart standing on it.
-	stand.DescendantAdded:Connect(function()
+	Conns.instance(stand, stand.DescendantAdded:Connect(function()
 		local t = turning[stand]
 		if t then
 			t.grounded = false
 		end
-	end)
+	end))
 	-- The placeholder does not only arrive BEFORE we replace it: every re-entry hands the server's copy
 	-- back, landing a second DisplayKart on a pedestal that was already correct.
-	stand.ChildAdded:Connect(function(child)
+	Conns.instance(stand, stand.ChildAdded:Connect(function(child)
 		if child.Name ~= KART_NAME then
 			return
 		end
@@ -349,6 +352,9 @@ function KartStandKarts.watch(stand: Instance)
 		else
 			capture(stand)
 		end
+	end))
+	Conns.onRelease(stand, function()
+		turning[stand] = nil
 	end)
 	KartStandKarts.rebuild(stand)
 	capture(stand) -- spin the authored placeholder until the first KartId lands

@@ -17,6 +17,11 @@
 	simply carries more speed through the bend) rather than in a mini-turbo. The kart sim's drift is
 	untouched; only the AI never asks for it.
 
+	EVERY BOT SOLVES THE SAME LINE, so the field is spread by giving each one a LANE it holds for the
+	race (BotConfig.Lanes, assigned by BotDriver in spawn order) and a local avoidance term that slides
+	its aim point around whoever is in the box ahead. Without both, a grid converges onto one ribbon and
+	occupies the same studs -- which is what it looks like, since bots are not pushed by players.
+
 	Maps with no RoadNodes fall back to road-sensing (feel for drivable ground ahead) -- slower and
 	blinder, but it keeps a kart on an unauthored track.
 
@@ -28,6 +33,7 @@ local TopSpeed = require(ReplicatedStorage.Scripts.Kart.TopSpeed)
 
 local MathUtil = require(ReplicatedStorage.Scripts.Kart.Util.MathUtil)
 local BotConfig = require(ReplicatedStorage.Config.BotConfig)
+local LANES = BotConfig.Lanes
 local Import = require(script:FindFirstAncestor("Services").Import)
 local RoadPath = Import("Scripts/RoadPath")
 
@@ -68,7 +74,7 @@ local CORNER_DISTANCE = BEND_STUDS * 0.5
 -- little early rather than sailing through the apex — the margin a human leaves.
 local BRAKE_USE = 0.72
 
--- How far the personal line offset wanders and how often it resamples.
+-- How often the wander on top of the lane resamples.
 local LINE_RESAMPLE = NumberRange.new(2.5, 6)
 local MISTAKE_SECONDS = 0.6
 local MISTAKE_STEER_BIAS = 0.45
@@ -105,6 +111,11 @@ export type Mind = {
 	nodeIdx: number,
 	bend: number, -- last solved corner ahead (radians over BEND_STUDS)
 	bendTick: number,
+	-- This bot's own lane, studs off the road centre, held for the race. See BotConfig.Lanes.
+	lane: number,
+	-- Lateral aim shift away from whoever is in the way, slewed toward avoidTarget.
+	avoid: number,
+	avoidTarget: number,
 	steer: number, -- lagged steering output, the thing reaction time acts on
 	lineOffset: number,
 	lineNextAt: number,
@@ -181,7 +192,7 @@ local function applyForm(mind: Mind, form: number): BotConfig.Tier
 	return out
 end
 
-function BotPilot.newMind(tier: BotConfig.Tier, yaw: number, sense: RaycastParams?, nodeIdx: number, bendEvery: number?): Mind
+function BotPilot.newMind(tier: BotConfig.Tier, yaw: number, sense: RaycastParams?, nodeIdx: number, bendEvery: number?, lane: number?): Mind
 	local now = os.clock()
 	return {
 		tier = tier,
@@ -190,8 +201,11 @@ function BotPilot.newMind(tier: BotConfig.Tier, yaw: number, sense: RaycastParam
 		nodeIdx = nodeIdx,
 		bend = 0,
 		bendTick = -math.huge,
+		lane = math.clamp(lane or 0, -LANES.Max, LANES.Max),
+		avoid = 0,
+		avoidTarget = 0,
 		steer = 0,
-		lineOffset = (math.random() * 2 - 1) * tier.lineOffset,
+		lineOffset = (math.random() * 2 - 1) * tier.lineOffset * LANES.Wander,
 		lineNextAt = now + randIn(LINE_RESAMPLE),
 		mistakeUntil = 0,
 		mistakeBias = 0,
@@ -243,9 +257,46 @@ local function senseSteer(mind: Mind, state: any): (number, number)
 	return (if mind.steer >= 0 then 1 else -1), 0
 end
 
+-- Studs sideways this bot wants to move to clear whoever is in its box. Karts ahead push hardest;
+-- one alongside pushes at half weight, because the move that unsticks two karts running level is a
+-- lift, not a swerve into them. Solved on the same cadence as the corner (a few times a second) and
+-- slewed in, so what comes out is a line change rather than a flinch.
+local function avoidTarget(mind: Mind, pos: Vector3, fwd: Vector3, side: Vector3, peers: { any }?): number
+	if not peers then
+		return 0
+	end
+	local push = 0
+	for _, peer in peers do
+		local st = peer.inst and peer.inst.state
+		if not st then
+			continue
+		end
+		local d = st.position - pos
+		local along = d.X * fwd.X + d.Z * fwd.Z
+		if along > LANES.AvoidLead or along < -LANES.AvoidBack then
+			continue
+		end
+		local lat = d.X * side.X + d.Z * side.Z
+		if math.abs(lat) > LANES.AvoidWidth then
+			continue
+		end
+		-- Dead level and dead centre gives no direction to go; break the tie toward this bot's own lane
+		-- so two bots in that state peel apart instead of both picking the same side.
+		if math.abs(lat) < 0.5 then
+			lat = if mind.lane >= 0 then -0.5 else 0.5
+		end
+		local weight = 1 - math.abs(along) / LANES.AvoidLead
+		if along < 0 then
+			weight *= 0.5
+		end
+		push -= (if lat >= 0 then 1 else -1) * LANES.AvoidPush * weight
+	end
+	return math.clamp(push, -LANES.AvoidMax, LANES.AvoidMax)
+end
+
 -- Pure pursuit along the racing line, offset by this bot's personal line. Returns the raw steer and
 -- the bend (radians) of the corner it is entering.
-local function lineSteer(mind: Mind, state: any, path: RoadPath.Path, tick: number): (number, number)
+local function lineSteer(mind: Mind, state: any, path: RoadPath.Path, tick: number, dt: number, peers: { any }?): (number, number)
 	local pos = state.position
 	mind.nodeIdx = RoadPath.track(path, pos, mind.nodeIdx, 10)
 	local aim = RoadPath.lookahead(path, mind.nodeIdx, AIM_BASE_STUDS + math.abs(state.velocity) * AIM_SPEED_SECONDS)
@@ -254,20 +305,26 @@ local function lineSteer(mind: Mind, state: any, path: RoadPath.Path, tick: numb
 		return mind.steer, 0
 	end
 	dir = dir.Unit
-	-- The personal line: shift the aim point sideways so the bot runs its own few studs off centre.
 	local side = Vector3.new(-dir.Z, 0, dir.X)
-	local target = aim + side * mind.lineOffset
+	-- The corner solve walks the node chain twice and a corner does not change shape between frames;
+	-- neither does a neighbour move far in the same window. Both are held between solves, and the
+	-- STEERING that uses them still runs every tick.
+	if tick - mind.bendTick >= mind.bendEvery then
+		mind.bendTick = tick
+		mind.bend = RoadPath.bendAhead(path, mind.nodeIdx, BEND_STUDS)
+		mind.avoidTarget = avoidTarget(mind, pos, dir, side, peers)
+	end
+	local slew = LANES.AvoidSlew * dt
+	mind.avoid += math.clamp(mind.avoidTarget - mind.avoid, -slew, slew)
+	-- WHERE THIS BOT DRIVES: its own lane, plus a few studs of wander, plus whatever it takes to miss
+	-- the kart in front. Clamped so the sum can never lane a bot off the road.
+	local offset = math.clamp(mind.lane + mind.lineOffset + mind.avoid, -LANES.Max, LANES.Max)
+	local target = aim + side * offset
 	local toTarget = Vector3.new(target.X - pos.X, 0, target.Z - pos.Z)
 	if toTarget.Magnitude > 1e-3 then
 		dir = toTarget.Unit
 	end
 	mind.lastDir = dir
-	-- The corner solve walks the node chain twice, and a corner does not change shape between frames.
-	-- Resolved a few times a second and held; the STEERING still updates every tick.
-	if tick - mind.bendTick >= mind.bendEvery then
-		mind.bendTick = tick
-		mind.bend = RoadPath.bendAhead(path, mind.nodeIdx, BEND_STUDS)
-	end
 	local err = MathUtil.shortestArcDelta(state.yaw, math.atan2(dir.Z, -dir.X))
 	return math.clamp(err * mind.tier.steerGain, -1, 1), mind.bend
 end
@@ -292,7 +349,7 @@ end
 -- racing line (nil = sense-drive). `locked` holds it on the grid; `launching` is the window between
 -- GO and this bot's own reaction, where it still holds the brake with the throttle on (a burnout,
 -- which the sim pays out as a launch kick the moment the brake comes off).
-function BotPilot.step(mind: Mind, state: any, stats: any, path: RoadPath.Path?, tick: number, locked: boolean): any
+function BotPilot.step(mind: Mind, state: any, stats: any, path: RoadPath.Path?, tick: number, locked: boolean, peers: { any }?): any
 	local now = os.clock()
 
 	if locked then
@@ -313,7 +370,7 @@ function BotPilot.step(mind: Mind, state: any, stats: any, path: RoadPath.Path?,
 
 	if now >= mind.lineNextAt then
 		mind.lineNextAt = now + randIn(LINE_RESAMPLE)
-		mind.lineOffset = (math.random() * 2 - 1) * tier.lineOffset
+		mind.lineOffset = (math.random() * 2 - 1) * tier.lineOffset * LANES.Wander
 	end
 
 	-- Mistakes: a held steering bias, which reads as a wide entry or a late correction rather than a
@@ -328,7 +385,7 @@ function BotPilot.step(mind: Mind, state: any, stats: any, path: RoadPath.Path?,
 
 	local rawSteer, bend
 	if path then
-		rawSteer, bend = lineSteer(mind, state, path, tick)
+		rawSteer, bend = lineSteer(mind, state, path, tick, stats.FixedDt or 1 / 60, peers)
 	else
 		rawSteer, bend = senseSteer(mind, state)
 	end

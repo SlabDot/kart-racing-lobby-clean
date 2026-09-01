@@ -34,11 +34,26 @@ Log.print(`[ServerInit] build {BUILD} | place={game.PlaceId} reserved={game.Priv
 -- auto-placed into a match; matches are tested in-lobby via /matchmaking, and the reserved-server flow
 -- only runs on a published live place (Studio can't ReserveServer).
 local reservedMatch = not RunService:IsStudio() and game.PrivateServerId ~= "" and game.PrivateServerOwnerId == 0
-local isMatchServer = MatchmakingConfig.IsMatchPlace() and reservedMatch
+-- One question, one answer: IsMatchServer is the same test, plus the Studio Kart_ForceMatchServer
+-- pretence. Asking it here is what makes that flag reach the MatchOnly gate — without it the flag
+-- would flip every reader EXCEPT the one that decides which services exist.
+local isMatchServer = MatchmakingConfig.IsMatchServer()
+if workspace:GetAttribute("Kart_ForceHub") == true then
+	warn("[ServerRole] Kart_ForceHub is SET — this server is a hub whatever it looks like. Clear it"
+		.. " before publishing, or a real reserved match server will refuse to run its match.")
+end
+warn(string.format(
+	"[ServerRole] %s | IsStudio=%s IsStudioSession=%s PrivateServerId=%s owner=%d JobId=%s PlaceVersion=%d"
+		.. " -> IsMatchServer=%s. A match server sends everyone home when it is done; a hub never teleports.",
+	if isMatchServer then "MATCH SERVER" else "HUB (lobby)",
+	tostring(RunService:IsStudio()), tostring(MatchmakingConfig.IsStudioSession()),
+	if game.PrivateServerId == "" then "<empty>" else "<set>", game.PrivateServerOwnerId,
+	if game.JobId == "" then "<empty>" else "<set>", game.PlaceVersion,
+	tostring(isMatchServer)))
 -- A reserved server we DIDN'T recognise as the match place is a PlaceId misconfiguration: a party was
 -- teleported here, every MatchOnly service is about to be skipped, and the round loop will never
 -- start. Without this the players just arrive in an empty world and nothing is logged on either end.
-if reservedMatch and not MatchmakingConfig.IsMatchPlace() then
+if reservedMatch and not isMatchServer then
 	warn(string.format("[ServerInit] reserved server on place %d, but MatchmakingConfig.MatchPlaceId is %s — the round loop will NOT run here. Point MatchPlaceId at this place.",
 		game.PlaceId, tostring(MatchmakingConfig.MatchPlaceId)))
 end
@@ -65,7 +80,10 @@ workspace:SetAttribute("RaceServer", (isMatchServer or forcedTutorial) or nil)
 local isTutorialPlace = MatchmakingConfig.IsTutorialPlace() or forcedTutorial
 workspace:SetAttribute("TutorialPlace", isTutorialPlace or nil)
 
-if not isMatchServer then
+-- NOT `not isMatchServer`: a hub hosts every match that does not travel, and ranked does not travel
+-- today. Stripped, MapService:Init never ran, workspace.CurrentMap never existed, and an in-lobby match
+-- opened on the bare road with the karts already on it -- the static arena renders either way.
+if not isMatchServer and not MatchmakingConfig.RunsLocalMatches() then
 	for _, m in ServerScriptService.Services:GetDescendants() do
 		if m:IsA("ModuleScript") and m:GetAttribute("MatchOnly") then
 			m:SetAttribute("IgnoreLoader", true)

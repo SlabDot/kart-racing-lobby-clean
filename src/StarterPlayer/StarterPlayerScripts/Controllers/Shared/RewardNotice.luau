@@ -178,10 +178,15 @@ function RewardNotice.granted(rewards: { Reward }, opts: Opts?)
 	else
 		verb = if tier then UNLOCK_TITLE else BOUGHT_TITLE
 	end
-	-- The verb LEADS the sentence rather than heading it: "Bought Nitro Wheel ×3" is one message, where
-	-- the "Bought: ..." it replaced spent a colon announcing the half that mattered.
-	Notice.ok(NoticeConfig.fill(NoticeConfig.Reward.Line, { verb = o.title or verb, what = what }),
-		{ icon = iconFor(hero), duration = o.duration })
+	-- A receipt is the one notice with two halves: WHAT happened heads the card ("Bought!", or the tier
+	-- shout on a rare pull) and what it happened to sits under it. The line stays composed either way --
+	-- it is what a client with no card art falls back to, and it is the shape every other toast keeps.
+	local head = o.title or verb
+	Notice.panel(head, what, {
+		icon = iconFor(hero),
+		duration = o.duration,
+		line = NoticeConfig.fill(NoticeConfig.Reward.Line, { verb = head, what = what }),
+	})
 end
 
 -- SOMEONE HANDED IT TO YOU. Same grant, different news: nobody bought this and nothing was unlocked by
@@ -199,8 +204,13 @@ function RewardNotice.gifted(by: string, rewards: { Reward }, opts: Opts?)
 	end
 	local o = opts or {}
 	local name = nameOf(hero)
-	Notice.ok(NoticeConfig.fill(NoticeConfig.Reward.Gift,
-		{ by = by, count = hero.qty or 1, name = name }), {
+	-- Only a stackable ITEM carries a count. A kart or an ability is one thing you either own or do
+	-- not, and "x1 ATV" counts something that has no count. Volts already read as a number in the name.
+	local counted = hero.kind == "Items"
+	local line = if counted
+		then NoticeConfig.fill(NoticeConfig.Reward.Gift, { by = by, count = hero.qty or 1, name = name })
+		else NoticeConfig.fill(NoticeConfig.Reward.GiftOne, { by = by, name = name })
+	Notice.ok(line, {
 		icon = iconFor(hero),
 		duration = o.duration,
 		highlight = name,

@@ -43,6 +43,12 @@ end
 
 local function step(dt: number)
 	for inst, s in spinning do
+		-- A streamed-out or server-destroyed instance keeps its tag on this client, so the tag-removed
+		-- signal is not what drops it -- losing the world is.
+		if not inst:IsDescendantOf(workspace) then
+			spinning[inst] = nil
+			continue
+		end
 		local speed = math.rad(inst:GetAttribute("SpinSpeed") or DEFAULT_SPEED)
 		s.angle = (s.angle + speed * dt) % (math.pi * 2)
 		local cf = CFrame.new(s.pos) * CFrame.Angles(0, s.angle, 0) * s.rotation

@@ -14,8 +14,10 @@ local MatchScene = require(script.Parent.Parent:WaitForChild("MatchScene"))
 local BOOST_MAGNITUDE = 52
 local BOOST_DURATION = 3.0 -- matches the Turbo sound length so flames + boost + sound end together
 
-local DRIFT_NITRO_MAG_BASE = 66
-local DRIFT_NITRO_MAG_PER_TIER = 18
+-- The drift combo already rides the drift top-speed bonus and keeps its earned sustain, so its
+-- magnitude stacks on top of both, and stays UNDER a plain nitro to pay for that.
+local DRIFT_NITRO_MAG_BASE = 40
+local DRIFT_NITRO_MAG_PER_TIER = 5
 local DRIFT_NITRO_DURATION = 2.6
 -- Kept just under DRIFT_NITRO_DURATION so the pirouette lands before the boost/ram window
 -- closes. Turns scale with it, so a longer spin is MORE rotation, not slower rotation.

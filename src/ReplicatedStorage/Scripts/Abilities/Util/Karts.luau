@@ -319,9 +319,11 @@ function Karts.getMount(kart: Model?, abilityId: string, direction: MountDirecti
 		local found = kart:FindFirstChild(n, true)
 		if found and found:IsA("Attachment") then return found end
 	end
+	-- The body-local offset below is a supported placement, not a failure, so this is opt-in:
+	-- workspace:SetAttribute("Kart_MountWarn", true) when auditing mounts (docs/kart-mount-audit.md).
 	-- One-shot warn per kart (flag stamped as an attribute) so it doesn't spam.
 	local warnFlag = "MountWarned_" .. abilityId .. "_" .. (direction or "front")
-	if not kart:GetAttribute(warnFlag) then
+	if workspace:GetAttribute("Kart_MountWarn") == true and not kart:GetAttribute(warnFlag) then
 		kart:SetAttribute(warnFlag, true)
 		warn(string.format(
 			"[Karts.getMount] no %s mount found on kart %q for ability %q — tried: %s. Falling back to body-local offset.",

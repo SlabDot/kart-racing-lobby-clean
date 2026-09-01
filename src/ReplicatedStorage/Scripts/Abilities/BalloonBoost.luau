@@ -23,7 +23,7 @@ return Runtime.compile({
 	Icon = "🎈",
 	Image = "rbxassetid://93172920526541",
 	Description = "Lifts the kart high for a short float.",
-	Cooldown = 11.0,
+	Cooldown = 14.5,
 
 	-- Worn on the podium kart at rest, so the roster shows the balloons (or the Paraglider's wing —
 	-- `asset` resolves through the skin chain, so the equipped skin swaps it for free) before you

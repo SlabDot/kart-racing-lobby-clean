@@ -42,6 +42,7 @@ local Lifecycle = require(script.Parent.Lifecycle.Spawn)
 local Unstuck = require(script.Parent.Lifecycle.Unstuck)
 local Network = require(script.Parent.Net.Inbound)
 local KartRegistry = require(script.Parent.Registry)
+local KartPlacement = require(Shared.Kart.Util.KartPlacement)
 local PoseBatcher = require(script.Parent.Net.PoseBatcher)
 local PlayerConns = require(script:FindFirstAncestor("Services").Core.PlayerConns)
 
@@ -416,7 +417,44 @@ end
 -- lap per player. A rescue that could place them nowhere still speaks whatever caused it.
 local QUIET_REASONS = { drowned = true }
 
+-- A RESCUE STORM IS NOT A FALL. One rescue is a player who drove off the road; several in a few
+-- seconds, from the same place, means the kart is being put back somewhere its OWNER cannot stand --
+-- and the usual cause is that the track never streamed to that client, so their integrator finds no
+-- floor. The per-rescue lines alone never said this: each one looks reasonable on its own.
+local RESCUE_STORM_COUNT = 3
+local RESCUE_STORM_WINDOW = 20
+local rescueTimes: { [Player]: { number } } = {}
+local rescueStormed: { [Player]: boolean } = {}
+
+local function noteRescue(player: Player)
+	local now = os.clock()
+	local times = rescueTimes[player]
+	if not times then
+		times = {}
+		rescueTimes[player] = times
+	end
+	for i = #times, 1, -1 do
+		if now - times[i] > RESCUE_STORM_WINDOW then
+			table.remove(times, i)
+		end
+	end
+	table.insert(times, now)
+	if #times < RESCUE_STORM_COUNT then
+		rescueStormed[player] = nil
+		return
+	end
+	if rescueStormed[player] then
+		return
+	end
+	rescueStormed[player] = true
+	warn(string.format("[KartService] %s has been rescued %d times in %.0fs - this is not a fall."
+		.. " Their client is most likely missing the track (no floor under the kart): check"
+		.. " MatchStreaming.dump() for their ReplicationFocus.",
+		player.Name, #times, RESCUE_STORM_WINDOW))
+end
+
 local function rescueLog(player: Player, why: string?, from: Vector3, to: Vector3?, how: string, failed: boolean?)
+	noteRescue(player)
 	if not failed and QUIET_REASONS[why or ""] then
 		return
 	end
@@ -425,7 +463,7 @@ local function rescueLog(player: Player, why: string?, from: Vector3, to: Vector
 		if to then string.format("(%.0f, %.0f, %.0f)", to.X, to.Y, to.Z) else "no placement", how))
 end
 
-local function respawnNearestTrack(player: Player, fallbackPos: Vector3, why: string?)
+local function respawnNearestTrack(player: Player, fallbackPos: Vector3?, why: string?)
 	-- TRAINING HAS NO RACING LINE, so "nearest road node" is meaningless there -- the nearest one is
 	-- always some race map's, which is how a training kart ended up on the Underwater map's Node59.
 	-- Their own area is the answer, and if that cannot be done they belong in the lobby rather than
@@ -437,7 +475,7 @@ local function respawnNearestTrack(player: Player, fallbackPos: Vector3, why: st
 			return Import("TrainingService").respawnInPlace(player)
 		end)
 		if ok and placed then
-			rescueLog(player, why, fallbackPos, nil, "rebuilt in the training area")
+			rescueLog(player, why, fallbackPos or Vector3.zero, nil, "rebuilt in the training area")
 			return
 		end
 		warn(string.format("[KartService] %s could not be recovered inside training (%s); returning them to the lobby",
@@ -448,14 +486,18 @@ local function respawnNearestTrack(player: Player, fallbackPos: Vector3, why: st
 		return
 	end
 	local grounded = lastRoadCFrame[player]
-	local searchPos = if grounded then grounded.Position else fallbackPos
-	local node = nearestTrackNode(player, searchPos)
+	-- The MAP's start, never the world origin, when we have nothing better: callers reach here with no
+	-- position at all for a racer whose kart is parked and whose rider is drawn, and the origin is
+	-- ~100k studs from every arena -- so "nearest road node to (0,0,0)" answered with whichever map
+	-- happens to sit closest to nothing.
+	local searchPos = if grounded then grounded.Position else (fallbackPos or KartPlacement.matchStart(player))
+	local node = if searchPos then nearestTrackNode(player, searchPos) else nil
 	if node and respawnAt(player, node) then
-		rescueLog(player, why, fallbackPos, node.Position, "nearest road node")
+		rescueLog(player, why, searchPos or Vector3.zero, node.Position, "nearest road node")
 		return
 	end
 	if respawnOnRoad(player) then
-		rescueLog(player, why, fallbackPos, if grounded then grounded.Position else nil, "last grounded pose")
+		rescueLog(player, why, searchPos or Vector3.zero, if grounded then grounded.Position else nil, "last grounded pose")
 		return
 	end
 	-- The kart's own spawn point (its grid slot) before a full respawn: respawnKart resolves a LOBBY
@@ -465,11 +507,11 @@ local function respawnNearestTrack(player: Player, fallbackPos: Vector3, why: st
 	local origin = inst and inst.poseOrigin
 	if typeof(origin) == "Vector3" and origin.Y > rescueYFor(inst) then
 		if respawnAt(player, CFrame.new(origin) * CFrame.fromOrientation(0, inst.state.yaw or 0, 0)) then
-			rescueLog(player, why, fallbackPos, origin, "their own spawn point")
+			rescueLog(player, why, searchPos or Vector3.zero, origin, "their own spawn point")
 			return
 		end
 	end
-	rescueLog(player, why, fallbackPos, nil, "full respawn -- every placement above failed", true)
+	rescueLog(player, why, searchPos or Vector3.zero, nil, "full respawn -- every placement above failed", true)
 	lifecycle.respawnKart(player)
 end
 
@@ -484,7 +526,7 @@ end
 function KartService:RecoverToTrack(player: Player, why: string?): boolean
 	local inst = karts[player]
 	if not inst then return false end
-	respawnNearestTrack(player, (inst.state and inst.state.position) or Vector3.zero, why or "off-track guard")
+	respawnNearestTrack(player, inst.state and inst.state.position, why or "off-track guard")
 	return true
 end
 
@@ -700,11 +742,16 @@ function KartService:Start()
 		-- Despawn the leaver's kart NOW instead of letting it (and its Effect_* attributes / welded
 		-- ability props) sit in the scene until match teardown. Idempotent — teardown's DespawnAll
 		-- just finds nothing left.
-		KartService:DespawnFor(player)
+		-- BEFORE the despawn: destroyKart hands a stowed body back, and LoadCharacter THROWS for a player
+		-- already on their way out ("player not in world") -- taking the rest of this handler, and every
+		-- per-player table below, with it. release() drops the stow record, so the restore no-ops.
 		PlayerRider.release(player)
+		KartService:DespawnFor(player)
 		lastRoadCFrame[player] = nil
 		lastRecoveryAt[player] = nil
 		drowning[player] = nil
+		rescueTimes[player] = nil
+		rescueStormed[player] = nil
 	end)
 
 	-- Road-pose sampler: records each kart's grounded pose so the fall watchdog
@@ -762,12 +809,18 @@ function KartService:Start()
 			for player, why in fallen do
 				local character = player.Character
 				local hum: Humanoid? = if character then character:FindFirstChildOfClass("Humanoid") else nil
-				if character and hum and hum.Health > 0 then
+				-- "No character" stopped meaning "died in the void" the day Kart_LocalRiders shipped: a
+				-- racer whose rider is DRAWN never has one, all race long. Without this every fall and
+				-- every kill volume took the death branch below -- kart destroyed, LoadCharacter, race
+				-- over -- where a welded driver would simply have been put back on the track.
+				local fallenInst = karts[player]
+				local drawn = fallenInst ~= nil and PlayerRider.isDrawn(fallenInst.kartModel)
+				if drawn or (character and hum and hum.Health > 0) then
 					-- Alive: drop back on the track at the nearest road node (else last on-road
 					-- pose, else a full respawn).
 					local inst = karts[player]
 					local pos = inst and inst.state and inst.state.position
-					respawnNearestTrack(player, pos or Vector3.zero, why)
+					respawnNearestTrack(player, pos, why)
 				else
 					-- Character already void-destroyed: drop the orphaned kart, then reload.
 					lifecycle.destroyKart(player)

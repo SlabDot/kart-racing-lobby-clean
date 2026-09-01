@@ -33,6 +33,11 @@ local LeaderboardService = {}
 
 local SPECTATE_GUI = "Spectate Display"
 
+-- The overhead plate's global-rank tag: best board + place, stamped on the player so NameTagController
+-- reads it like every other plate value. Nil on anyone the cached top N doesn't hold.
+local BOARD_STAT_ATTR = "BoardStat"
+local BOARD_PLACE_ATTR = "BoardPlace"
+
 local BG = Color3.fromRGB(13, 16, 28)
 local ROW = Color3.fromRGB(26, 32, 52)
 local SUBTLE = Color3.fromRGB(150, 158, 185)
@@ -88,13 +93,13 @@ local function durationText(seconds: number): string
 	return string.format("%ds", s)
 end
 
--- `withUnit` is the slot badge, which appends the board's unit; the pill shows the bare number.
-local function valueText(board, value: number, withUnit: boolean?): string
+-- Bare value, no unit word after it: the tab title already says which board you are reading, and a
+-- row is read from across the lobby where "132" lands and "132 Streak" is a smear.
+local function valueText(board, value: number): string
 	if board.format == "duration" then
 		return durationText(value)
 	end
-	local unit = if withUnit then board.unit else nil
-	return comma(value) .. (if unit and unit ~= "" then " " .. unit else "")
+	return comma(value)
 end
 
 local function infoFor(userId: number): { display: string, user: string }
@@ -242,7 +247,7 @@ local function buildState(loading: boolean): StatState
 				userId = entry.userId,
 				display = info.display,
 				user = info.user,
-				text = valueText(board, entry.value, true),
+				text = valueText(board, entry.value),
 			})
 		end
 	end
@@ -789,6 +794,45 @@ local function pushFor(player: Player)
 	end
 end
 
+-- Their best standing across the boards: lowest place wins, and a tie goes to the earlier board.
+local function bestPlacement(userId: number): (string?, number?)
+	local bestStat: string?, bestPlace: number? = nil, nil
+	for _, board in Config.Boards do
+		for place, entry in cachedRows[board.stat] or {} do
+			if entry.userId == userId then
+				if not bestPlace or place < bestPlace then
+					bestStat, bestPlace = board.stat, place
+				end
+				break
+			end
+		end
+	end
+	return bestStat, bestPlace
+end
+
+-- A placement pinned by an admin (/boardtag) so the plate and the chat tag can be looked at without
+-- being top 100. Held here rather than written straight onto the attributes because the next fetch
+-- re-stamps everyone off the real cache and would wipe it a minute later.
+local previewed: { [number]: { stat: string, place: number } } = {}
+
+local function stampPlacement(player: Player)
+	local pin = previewed[player.UserId]
+	if pin then
+		player:SetAttribute(BOARD_STAT_ATTR, pin.stat)
+		player:SetAttribute(BOARD_PLACE_ATTR, pin.place)
+		return
+	end
+	local stat, place = bestPlacement(player.UserId)
+	player:SetAttribute(BOARD_STAT_ATTR, stat)
+	player:SetAttribute(BOARD_PLACE_ATTR, place)
+end
+
+-- stat = nil clears the pin and puts the player's real standing back.
+function LeaderboardService.preview(player: Player, stat: string?, place: number?)
+	previewed[player.UserId] = if stat then { stat = stat, place = place or 1 } else nil
+	stampPlacement(player)
+end
+
 local function fetchAll()
 	for _, board in Config.Boards do
 		local store = stores[board.store]
@@ -820,6 +864,9 @@ local function fetchAll()
 			end
 			cacheNames(ids)
 		end
+	end
+	for _, p in Players:GetPlayers() do
+		stampPlacement(p)
 	end
 	-- The shown tab is holding whatever the last fetch gave it (or "Loading…" on the first pass), and
 	-- with the rotation now deadline-driven nothing else repaints it until it changes.
@@ -894,6 +941,11 @@ function LeaderboardService:Start()
 	-- the session before a PlayerRemoving listener here can run and pushFor finds no profile to read --
 	-- which left a leaver's final numbers unranked until they next came back. OnSave fires before every
 	-- save, autosave and closing alike, so what ranks is what persists.
+	Players.PlayerAdded:Connect(stampPlacement) -- from cache; the next fetch re-stamps everyone
+	for _, p in Players:GetPlayers() do
+		stampPlacement(p)
+	end
+
 	DataService.ProfileLoaded:Connect(function(player: Player, profile)
 		pushFor(player)
 		profile.OnSave:Connect(function()

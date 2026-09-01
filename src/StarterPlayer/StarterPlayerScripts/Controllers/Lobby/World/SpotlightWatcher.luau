@@ -232,6 +232,19 @@ end
 
 local bind: (Instance) -> ()
 
+-- Stand down until the next part of this model actually arrives. Both give-up paths take it: a fixture
+-- that is not deliverable YET must stay re-armed, or it never animates again for the session.
+local function rearm(model: Model)
+	pending[model] = nil
+	local conn: RBXScriptConnection
+	conn = model.DescendantAdded:Connect(function(d)
+		if d:IsA("BasePart") then
+			conn:Disconnect()
+			bind(model)
+		end
+	end)
+end
+
 -- The fixtures sit far from spawn, so streaming hands their meshes over well after Start, and a
 -- half-delivered one would bake a wrong hinge forever. Wait for the part count to stop growing.
 function bind(inst: Instance)
@@ -249,7 +262,12 @@ function bind(inst: Instance)
 				return
 			end
 			local n = partCount(model)
-			settled = if n >= MIN_PARTS and n == last then settled + 1 else 0
+			-- A STILL COUNT IS NOT A COMPLETE MODEL. Streaming delivers a fixture's meshes in bursts,
+			-- and a gap longer than SETTLE_POLLS between two of them reads as settled — live, that fired
+			-- build() on models whose Handle had simply not landed yet, which warned and gave up for
+			-- good. The bracket is the one part build() cannot do without, so it settles nothing.
+			local ready = n >= MIN_PARTS and model:FindFirstChild(HANDLE_NAME, true) ~= nil
+			settled = if ready and n == last then settled + 1 else 0
 			last = n
 			if settled < SETTLE_POLLS and os.clock() > deadline then
 				-- NOT A FAULT, and no longer warned. Under Legacy model streaming a Model container
@@ -258,14 +276,7 @@ function bind(inst: Instance)
 				-- straight into the garage or a match may not see for minutes. The old give-up called
 				-- that a broken fixture and then never looked again, so it stayed unanimated for the
 				-- session. Stand down and re-arm on the parts actually arriving.
-				pending[model] = nil
-				local conn: RBXScriptConnection
-				conn = model.DescendantAdded:Connect(function(d)
-					if d:IsA("BasePart") then
-						conn:Disconnect()
-						bind(model)
-					end
-				end)
+				rearm(model)
 				return
 			end
 			task.wait(POLL)
@@ -274,6 +285,7 @@ function bind(inst: Instance)
 		pending[model] = nil
 		local lamp = build(model)
 		if not lamp then
+			rearm(model)
 			return
 		end
 		lamps[model] = lamp

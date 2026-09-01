@@ -9,13 +9,12 @@
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local RunService = game:GetService("RunService")
-local TeleportService = game:GetService("TeleportService")
 
 local Shared = ReplicatedStorage.Scripts
 local MatchLayer = require(Shared.MatchLayer)
 local MatchmakingConfig = require(ReplicatedStorage.Config.MatchmakingConfig)
 local Import = require(script:FindFirstAncestor("Services").Import)
+local TeleportGuard = require(script:FindFirstAncestor("Services").Core.TeleportGuard)
 local PlayerConns = require(script:FindFirstAncestor("Services").Core.PlayerConns)
 
 local AfkService = {}
@@ -52,14 +51,15 @@ local function recycle(player: Player)
 				return
 			end
 			Import("Analytics").markTeleport(player) -- a recycle is not a quit
-			local ok, err = pcall(function()
-				TeleportService:TeleportAsync(MatchmakingConfig.HomePlaceId(), { player })
-			end)
+			local ok, err = TeleportGuard.send(MatchmakingConfig.HomePlaceId(), { player }, nil, "AfkService.recycle (idle player)")
 			if ok then
 				return
 			end
 			warn(string.format("[AfkService] recycle attempt %d/%d failed for %s: %s",
 				attempt, RETRIES, player.Name, tostring(err)))
+			if TeleportGuard.blocked() then
+				break
+			end
 			task.wait(RETRY_GAP)
 		end
 		Import("Analytics").clearTeleport(player)
@@ -86,8 +86,11 @@ end
 function AfkService:Init() end
 
 function AfkService:Start()
-	-- Studio has no teleports, and match servers hand their own players back to the lobby.
-	if RunService:IsStudio() or MatchmakingConfig.IsMatchPlace() then
+	-- Studio has no teleports, and match servers hand their own players back to the lobby. Asked of the
+	-- SERVER, not the place: with MatchPlaceId set to this place's own id (the recommended setting)
+	-- IsMatchPlace is true in the hub as well, which would take AFK recycling off the only server that
+	-- has anyone standing around long enough to need it.
+	if MatchmakingConfig.IsStudioSession() or MatchmakingConfig.IsMatchServer() then
 		return
 	end
 

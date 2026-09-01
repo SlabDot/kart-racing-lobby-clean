@@ -4,6 +4,10 @@ local plr = Players.LocalPlayer
 
 local db = true
 local function TeleportAFK()
+	-- Studio can never teleport, and `Idled` keeps firing once a session is idle: without this the
+	-- output fills with "Cannot Teleport in the Roblox Studio" every 30 seconds for as long as it is
+	-- left running. The server's AfkService is gated the same way.
+	if game:GetService("RunService"):IsStudio() then return end
 	if not db then return end
 	db = false 
 	task.delay(10,function() db = true end)

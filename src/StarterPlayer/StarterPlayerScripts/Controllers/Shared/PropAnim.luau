@@ -16,6 +16,7 @@ local UIAnim = require(Shared:WaitForChild("UIAnim"))
 local PlayerState = require(Shared:WaitForChild("PlayerState"))
 local PerfMode = require(Shared:WaitForChild("PerfMode"))
 local MotionTuning = require(Shared:WaitForChild("MotionTuning"))
+local Conns = require(Shared:WaitForChild("Conns"))
 
 local PropAnim = {}
 
@@ -105,28 +106,38 @@ function PropAnim.due(prop: Lod, center: Vector3, at: Vector3?, dt: number): (nu
 end
 
 -- Binds every model wearing `tag`, now and later, and runs `step` on RenderStepped while the player is
--- lobby-side, the lobby motion rung allows `system`, and `ready()` says there is something to move.
--- refresh() re-asks that for a reason only the caller knows about.
+-- somewhere the prop can be seen, the lobby motion rung allows `system`, and `ready()` says there is
+-- something to move. refresh() re-asks that for a reason only the caller knows about.
 function PropAnim.rig(opts: {
 	tag: string,
 	system: string,
+	-- Which zones the prop moves in, when lobby-side is not the answer: the training room's golden
+	-- wheels are the first props standing outside the lobby. Re-asked on every zone change.
+	active: (() -> boolean)?,
 	bind: (Model) -> (),
 	unbind: (Model) -> (),
 	ready: () -> boolean,
 	step: (dt: number, at: Vector3?, clock: number) -> (),
 }): Rig
 	local conn: RBXScriptConnection? = nil
-	local inLobby = false
+	local inZone = false
+
+	-- Named for the MicroProfiler. Safe to annotate because `step` is a per-frame writer that never
+	-- yields: an annotation lives on the current frame's stack, so a begin whose end is on the far side
+	-- of a yield never closes (see Scripts/Network.luau, which is why remote handlers are unlabelled).
+	local label = `Prop {opts.system}`
 
 	local function frame(dt: number)
 		-- No changed signal to hang off, so this one is asked per frame rather than gating the connect.
 		if not UIAnim.isReduced() then
+			debug.profilebegin(label)
 			opts.step(dt, PropAnim.eye(), os.clock())
+			debug.profileend()
 		end
 	end
 
 	local function refresh()
-		local on = inLobby and not MotionTuning.lobbyStops(opts.system) and opts.ready()
+		local on = inZone and not MotionTuning.lobbyStops(opts.system) and opts.ready()
 		if on == (conn ~= nil) then
 			return
 		end
@@ -138,16 +149,25 @@ function PropAnim.rig(opts: {
 		end
 	end
 
+	local unbind: (Instance) -> ()
+
 	local function bind(inst: Instance)
 		if inst:IsA("Model") and inst:IsDescendantOf(Workspace) then
 			opts.bind(inst :: Model)
 			refresh()
+			-- The tag survives a replicated removal, so GetInstanceRemovedSignal is not what fires for a
+			-- model the server drops or streaming takes -- leaving the world is.
+			Conns.instance(inst, inst.AncestryChanged:Connect(function(_, parent)
+				if not parent then
+					unbind(inst)
+				end
+			end))
 		end
 	end
 
 	-- No Workspace test here: the usual way a tag is dropped is the model leaving, and refusing to unbind
 	-- one that has already gone is how a ledger leaks.
-	local function unbind(inst: Instance)
+	function unbind(inst: Instance)
 		if inst:IsA("Model") then
 			opts.unbind(inst :: Model)
 			refresh()
@@ -155,7 +175,7 @@ function PropAnim.rig(opts: {
 	end
 
 	PlayerState.observe(function()
-		inLobby = PlayerState.isLobby()
+		inZone = if opts.active then opts.active() else PlayerState.isLobby()
 		refresh()
 	end)
 	MotionTuning.onChanged(refresh)

@@ -26,6 +26,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Effects = require(ReplicatedStorage.Scripts.Abilities.Util.Effects)
 local Karts = require(ReplicatedStorage.Scripts.Abilities.Util.Karts)
+local Import = require(script:FindFirstAncestor("Services").Import)
 
 local AdminRocketRain = {}
 
@@ -123,7 +124,8 @@ local function fireRocket(center: Vector3, i: number, skipUid: number)
 
 			-- AoE fling with radial falloff — identical shape to doBomb.
 			for _, p in Players:GetPlayers() do
-				if p.UserId == skipUid then continue end
+				-- A ranked racer is not in this: the blast is the admin's, the lap is theirs.
+				if p.UserId == skipUid or Import("RankGuard").protects(p) then continue end
 				local kart = Karts.findByOwner(p.UserId)
 				local pos = Karts.getPos(kart)
 				if kart and pos then

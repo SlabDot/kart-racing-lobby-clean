@@ -37,6 +37,9 @@ IconConfig.ABILITY = "rbxassetid://137193378703612"
 -- keep passing them against a template that may grow the slot back.
 IconConfig.CHECK = "rbxassetid://94689538790836"
 IconConfig.LOCK = "rbxassetid://90600435489947"
+-- The crossed-out sign the ban vote stamps over an ability. Distinct from LOCK, which says "buy this
+-- and it opens": a banned card is not for sale, it is out of THIS race for everyone.
+IconConfig.DENY = "rbxassetid://70566721411778"
 
 -- Volts. Named for the CURRENCY, not the art, so a re-skin is one line here rather than a hunt for
 -- every place a bolt happens to be drawn. NOT the LIGHTNING glyph above: this is the bolt the stock
