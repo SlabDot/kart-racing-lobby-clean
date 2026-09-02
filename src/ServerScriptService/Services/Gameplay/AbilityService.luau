@@ -61,9 +61,13 @@ local AbilityService = {}
 -- press, and what gates a press (and what the bar draws) is whichever runs longer — readyAt.
 local cooldowns: { [Player]: { [string]: number } } = {}
 local holds: { [Player]: { [string]: number } } = {}
+-- PAUSED READOUT, not a third gate. While an ability is in use its recharge is booked from the far end
+-- of that window, so the bar would spend the window draining the part it hasn't started yet. This says
+-- "hold the digits still until here"; the number under it never changes.
+local frozen: { [Player]: { [string]: number } } = {}
 -- Casts still IN USE (cfg.ActiveSeconds), keyed by ability: { endsAt, cd }. The recharge is already
 -- booked from `endsAt`; this is only what reportFinished needs to rebook it from an earlier ending.
-local active: { [Player]: { [string]: { castAt: number, endsAt: number, cd: number } } } = {}
+local active: { [Player]: { [string]: { castAt: number, endsAt: number, cd: number, share: number } } } = {}
 local cooldownScale: { [Player]: number } = {} -- admin cooldown%: 1 = normal, 0 = instant
 
 -- Fired for a REAL player cast only — past every gate in tryActivate, so bots and admin force-casts
@@ -165,15 +169,22 @@ local ACTIVE_SHARE = 0.5
 -- How long this cast stays IN USE before its recharge starts. Scaled with the cooldown so the admin
 -- 0% knob still means "castable again immediately", and skipped outright in the tutorial, where the
 -- coach's whole pacing assumes the bar comes back on the cooldown it was told.
-local function chargeableActive(seconds: number): number
-	return math.round(seconds * ACTIVE_SHARE)
+local function chargeableActive(seconds: number, share: number?): number
+	return math.round(seconds * (share or ACTIVE_SHARE))
+end
+
+-- An ability may charge its whole in-use window (ActiveShare = 1) where that window IS the ability:
+-- BalloonBoost's float is the cast, so its recharge must not run underneath it.
+local function activeShareOf(cfg: any): number
+	local share = cfg.ActiveShare
+	return if type(share) == "number" then math.clamp(share, 0, 1) else ACTIVE_SHARE
 end
 
 local function activeSecondsFor(player: Player, cfg: any): number
 	local secs = cfg.ActiveSeconds
 	if type(secs) ~= "number" or secs <= 0 then return 0 end
 	if player:GetAttribute("InTutorial") == true then return 0 end
-	return chargeableActive(secs) * getCooldownScale(player)
+	return chargeableActive(secs, activeShareOf(cfg)) * getCooldownScale(player)
 end
 
 local function getCooldown(player: Player, id: string): number
@@ -186,6 +197,12 @@ local function getHold(player: Player, id: string): number
 	local ph = holds[player]
 	if not ph then return 0 end
 	return ph[id] or 0
+end
+
+local function getFrozen(player: Player, id: string): number
+	local pf = frozen[player]
+	if not pf then return 0 end
+	return pf[id] or 0
 end
 
 -- When this ability can next be cast, in os.clock. The ONE answer the gate, the mirror and the HUD
@@ -216,6 +233,9 @@ local SLOT_CD_ATTR = { "Cd1Until", "Cd2Until", "Cd3Until" }
 -- nil on every ordinary race: only a tutorial hold ever sets these, so no replication is paid for a
 -- flag nothing outside the first race uses.
 local SLOT_HOLD_ATTR = { "Cd1Held", "Cd2Held", "Cd3Held" }
+-- Server time until which the slot's countdown stands still. A STAMP, not a flag, so it expires on the
+-- reader's own clock -- the mirror is written on change, and nothing would be there to re-publish it.
+local SLOT_FROZEN_ATTR = { "Cd1Frozen", "Cd2Frozen", "Cd3Frozen" }
 
 local function kartOf(player: Player): Instance?
 	return Karts.findByOwner(player.UserId)
@@ -240,6 +260,8 @@ function AbilityService.stampLoadout(player: Player, kart: Instance?)
 		local remain = if id then readyAt(player, id) - now else 0
 		model:SetAttribute(SLOT_CD_ATTR[i], if remain > 0 then workspace:GetServerTimeNow() + remain else nil)
 		model:SetAttribute(SLOT_HOLD_ATTR[i], if id and isHeld(player, id) then true else nil)
+		local freeze = if id then getFrozen(player, id) - now else 0
+		model:SetAttribute(SLOT_FROZEN_ATTR[i], if freeze > 0 then workspace:GetServerTimeNow() + freeze else nil)
 	end
 end
 
@@ -257,6 +279,7 @@ function AbilityService.stampBotLoadout(kart: Instance, ids: { string }, cdSecon
 			if remain and remain > 0 then serverNow + remain else nil)
 		-- Bots are never lesson-held; clear the flag rather than leave a stale one on a reused kart.
 		kart:SetAttribute(SLOT_HOLD_ATTR[i], nil)
+		kart:SetAttribute(SLOT_FROZEN_ATTR[i], nil)
 	end
 end
 
@@ -270,11 +293,14 @@ local function publish(player: Player, id: string)
 	local remain = readyAt(player, id) - os.clock()
 	local endsAt = if remain > 0 then workspace:GetServerTimeNow() + remain else nil
 	local held = if isHeld(player, id) then true else nil
+	local freeze = getFrozen(player, id) - os.clock()
+	local frozenUntil = if freeze > 0 then workspace:GetServerTimeNow() + freeze else nil
 	local wrote = false
 	for i, attrName in SLOT_ATTR do
 		if model:GetAttribute(attrName) == id then
 			model:SetAttribute(SLOT_CD_ATTR[i], endsAt)
 			model:SetAttribute(SLOT_HOLD_ATTR[i], held)
+			model:SetAttribute(SLOT_FROZEN_ATTR[i], frozenUntil)
 			wrote = true
 		end
 	end
@@ -297,6 +323,24 @@ local function setCooldown(player: Player, id: string, untilTime: number)
 	pc[id] = untilTime
 	-- Every path that starts a cooldown comes through here (cast, race-start prime, admin scale), so
 	-- the mirror can't drift out of step with the real gate.
+	publish(player, id)
+end
+
+-- Park the slot's readout until `untilTime` (0 clears it). Display only: the recharge underneath keeps
+-- running, and every gate still reads readyAt.
+local function setFrozen(player: Player, id: string, untilTime: number)
+	local pf = frozen[player]
+	if untilTime <= os.clock() then
+		if pf then
+			pf[id] = nil
+		end
+	else
+		if not pf then
+			pf = {}
+			frozen[player] = pf
+		end
+		pf[id] = untilTime
+	end
 	publish(player, id)
 end
 
@@ -361,6 +405,10 @@ function AbilityService.readyAbility(player: Player, abilityId: string)
 	local pa = active[player]
 	if pa then
 		pa[abilityId] = nil
+	end
+	local pf = frozen[player]
+	if pf then
+		pf[abilityId] = nil
 	end
 	publish(player, abilityId)
 	ensureRemote("AbilityCooldownSet"):FireClient(player, abilityId, 0, false)
@@ -620,13 +668,19 @@ function AbilityService.tryActivate(player: Player, abilityId: string, act: any?
 	-- ends early rebooks it forward (reportFinished).
 	local activeDur = activeSecondsFor(player, cfg)
 	setCooldown(player, abilityId, now + activeDur + cdDuration)
+	-- A window charged in FULL is the ability itself, not a recharge ticking underneath it, so the
+	-- readout PARKS on the recharge for as long as it runs: a balloon float that showed 20.5 draining
+	-- from the press read as "the cooldown started when I took off".
+	if activeDur > 0 and activeShareOf(cfg) >= 1 then
+		setFrozen(player, abilityId, now + activeDur)
+	end
 	if activeDur > 0 and cfg.ReportsFinish then
 		local pa = active[player]
 		if not pa then
 			pa = {}
 			active[player] = pa
 		end
-		pa[abilityId] = { castAt = now, endsAt = now + activeDur, cd = cdDuration }
+		pa[abilityId] = { castAt = now, endsAt = now + activeDur, cd = cdDuration, share = activeShareOf(cfg) }
 	end
 	local useAct = act or NEUTRAL_ACT
 	local activatedRemote = ensureRemote("AbilityActivated")
@@ -665,7 +719,8 @@ function AbilityService.reportFinished(player: Player, abilityId: string)
 	if now >= entry.endsAt then return end -- the window already ran out; the booked recharge stands
 	-- The cast really ran (now - castAt); charge the same share of it the booking charged of the worst
 	-- case, so a launcher spent in 4s waits out 2, not the 12 a timeout would have cost.
-	local startAt = entry.castAt + chargeableActive(now - entry.castAt) * getCooldownScale(player)
+	local startAt = entry.castAt + chargeableActive(now - entry.castAt, entry.share) * getCooldownScale(player)
+	setFrozen(player, abilityId, 0) -- the window ended early; the recharge is running from here, so let it count
 	setCooldown(player, abilityId, startAt + entry.cd)
 	ensureRemote("AbilityCooldownSet"):FireClient(player, abilityId,
 		math.max(readyAt(player, abilityId) - now, 0), isHeld(player, abilityId))
@@ -714,6 +769,7 @@ function AbilityService.clearCooldowns(player: Player)
 	-- Lesson locks go with them. A hold that outlived the race that placed it would follow the player
 	-- into the lobby with no coach left to release it.
 	holds[player] = nil
+	frozen[player] = nil
 end
 
 -- Put every equipped ability on cooldown the instant the race starts (GO), so nobody dumps their
@@ -1189,7 +1245,6 @@ function AbilityService.BuyWithVolts(player: Player, abilityId: string): (boolea
 	Analytics.funnel(player, "Purchase", "PaymentFinished")
 	Analytics.funnel(player, "Purchase", "ItemGranted")
 	Analytics.reward(player, AnalyticsConfig.RewardKind.Ability, abilityId, AnalyticsConfig.RewardSource.Purchase)
-	Import("ChatAnnounce").bought(player, "Abilities", abilityId)
 	return true, "ok"
 end
 
@@ -1481,6 +1536,7 @@ function AbilityService:Start()
 		cooldowns[player] = nil
 		active[player] = nil
 		holds[player] = nil
+		frozen[player] = nil
 		cooldownScale[player] = nil
 		animRelayLast[player] = nil
 		bannedFor[player.UserId] = nil

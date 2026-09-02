@@ -49,6 +49,9 @@ local ABILITY_ATTR = { "Ability1", "Ability2", "Ability3" }
 -- the abilities are an OPENING: up through the 3-2-1 and long enough to read three cards afterwards,
 -- gone before the first corner.
 local REVEAL_SECONDS = 5
+-- The rack hangs off the bottom of the plate, which at rest is right on the kart's roof. Lift the
+-- whole plate while it is up so the cards read against sky instead of bodywork.
+local REVEAL_LIFT_STUDS = 2.5
 local STREAK_ATTR = "WinStreak" -- DataService publishes it on the Player; every client can read it
 
 local localPlayer = Players.LocalPlayer
@@ -70,6 +73,7 @@ type Entry = {
 	streakLabel: TextLabel?,
 	baseSize: UDim2,
 	growth: number,
+	lift: number,
 	teamConn: RBXScriptConnection,
 	conns: { RBXScriptConnection },
 }
@@ -245,6 +249,12 @@ end
 
 -- Keeping the plate's BOTTOM edge where it sits at native size, so a grown plate rises off the kart
 -- instead of swallowing it.
+local function applyOffset(entry: Entry)
+	local halfHeight = entry.baseSize.Y.Scale * 0.5
+	entry.gui.StudsOffsetWorldSpace =
+		Vector3.new(0, STUDS_OFFSET_Y + entry.lift - halfHeight + halfHeight * entry.growth, 0)
+end
+
 local function resize(entry: Entry, growth: number)
 	if math.abs(growth - entry.growth) < 0.02 then
 		return
@@ -255,8 +265,7 @@ local function resize(entry: Entry, growth: number)
 		base.X.Scale * growth, base.X.Offset * growth,
 		base.Y.Scale * growth, base.Y.Offset * growth
 	)
-	local halfHeight = base.Y.Scale * 0.5
-	entry.gui.StudsOffsetWorldSpace = Vector3.new(0, STUDS_OFFSET_Y - halfHeight + halfHeight * growth, 0)
+	applyOffset(entry)
 end
 
 local function attach(kart: Model)
@@ -289,6 +298,7 @@ local function attach(kart: Model)
 		streakLabel = plate.streakLabel,
 		baseSize = plate.gui.Size,
 		growth = 1,
+		lift = 0,
 		conns = {},
 		teamConn = kart:GetAttributeChangedSignal("TeamId"):Connect(function()
 			local e = entries[kart]
@@ -382,8 +392,14 @@ local function updateVisibility()
 		-- Range is BillboardGui.MaxDistance's job (see paint), not this loop's.
 		e.gui.Enabled = MatchLayer.perceives(MatchLayer.kartLayer(e.kart), viewLayer)
 			and not Karts.isCloaked(e.kart)
+		local showRack = racks and not e.isDummy
 		if e.bar then
-			e.bar.Visible = racks and not e.isDummy
+			e.bar.Visible = showRack
+		end
+		local lift = if showRack then REVEAL_LIFT_STUDS else 0
+		if e.lift ~= lift then
+			e.lift = lift
+			applyOffset(e)
 		end
 		if e.gui.Enabled and eye and not e.isDummy then
 			resize(e, math.clamp((e.body.Position - eye).Magnitude / FULL_SIZE_STUDS, 1, MAX_PLATE_GROWTH))

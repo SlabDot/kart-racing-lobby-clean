@@ -59,7 +59,9 @@ local PROMPT_HEIGHT = 52
 local SENT_TINT = Color3.fromRGB(120, 235, 160)
 local FAILED_TINT = Color3.fromRGB(255, 120, 120)
 local RECEIPT_TIME = 2 -- how long a row wears its answer before returning to its resting look
-local SENT_GREY = Color3.fromRGB(122, 126, 136)
+-- A request is locked until it is answered. Neither side is guaranteed to answer -- a party invite
+-- that is simply ignored produces no event at all -- so the wait unlocks itself.
+local PENDING_TIME = 15
 -- Shown for a player who has never finished a race, so the card is never backdrop-less.
 local FALLBACK_MAP = "Underwater"
 local MAP_FADE = TweenInfo.new(0.35, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
@@ -119,8 +121,8 @@ local actionConns: { RBXScriptConnection } = {}
 local rowBusy: { [Instance]: boolean } = {}
 local rowRest: { [Instance]: string } = {} -- authored Title text, captured before the first swap
 local rowToken: { [Instance]: number } = {} -- newest receipt wins; a late one can't restore over it
-local colorRest: { [Instance]: Color3 } = {} -- authored colour, captured before the first grey-out
 local challengeRow: Frame?
+local inviteRow: Frame?
 
 local function isGamepadMode(): boolean
 	return InputMode.isGamepad()
@@ -379,18 +381,9 @@ local function watchViewed(other: Player?)
 end
 
 -- The button's own label IS the receipt; neither request answers instantly (the party invite has no
--- ack at all), so without it a press looks like nothing happened. The Invite row ships the authored
--- Equip/Equipped pair, so its "sent" look is the designer's rather than a tint from here.
-local function greyOut(gui: Instance?, sent: boolean)
-	if gui and (gui:IsA("ImageLabel") or gui:IsA("ImageButton")) then
-		colorRest[gui] = colorRest[gui] or gui.ImageColor3
-		gui.ImageColor3 = if sent then SENT_GREY else colorRest[gui]
-	elseif gui and gui:IsA("GuiObject") then
-		colorRest[gui] = colorRest[gui] or gui.BackgroundColor3
-		gui.BackgroundColor3 = if sent then SENT_GREY else colorRest[gui]
-	end
-end
-
+-- ack at all), so without it a press looks like nothing happened. The grey is the authored
+-- Equip/Equipped pair, the same two-state art the garage equip button wears -- so nothing here writes
+-- a colour and both looks stay editable in the design.
 local function dressRow(row: Instance, text: string?, sent: boolean)
 	local title = row:FindFirstChild("Title")
 	if title and title:IsA("TextLabel") then
@@ -399,12 +392,12 @@ local function dressRow(row: Instance, text: string?, sent: boolean)
 		UIAnim.punch(title, 1.12)
 	end
 	StateArt.toggle(row, sent, "Equipped", "Equip")
-	greyOut(row:FindFirstChild("Main"), sent)
 end
 
--- Both the press and any later answer land here, so a decline replaces the "Sent!" it arrives on top
--- of and restarts the window rather than being restored away by it.
-local function receipt(row: Instance, text: string, tint: Color3)
+-- Both the press and any later answer land here, so a decline replaces the wait it arrives on top of
+-- and restarts the window rather than being restored away by it. `hold` is what separates the two: a
+-- press waits out PENDING_TIME with the row locked, an answer only lingers long enough to be read.
+local function receipt(row: Instance, text: string, tint: Color3, hold: number?)
 	rowBusy[row] = true
 	dressRow(row, text, true)
 	UIAnim.punch(row :: GuiObject, 1.06)
@@ -414,7 +407,7 @@ local function receipt(row: Instance, text: string, tint: Color3)
 	UIAnim.flash((if fill and fill:IsA("GuiObject") then fill else row) :: GuiObject, tint)
 	local token = (rowToken[row] or 0) + 1
 	rowToken[row] = token
-	task.delay(RECEIPT_TIME, function()
+	task.delay(hold or RECEIPT_TIME, function()
 		if rowToken[row] ~= token then
 			return
 		end
@@ -438,7 +431,7 @@ local function bindAction(row: Instance?, remote: string, sentText: string)
 		end
 		Network:FireServer(remote, { targetUserId = (other :: Player).UserId })
 		UiSound.play(UiSound.TICK, 0.5)
-		receipt(row, sentText, SENT_TINT)
+		receipt(row, sentText, SENT_TINT, PENDING_TIME)
 	end)
 end
 
@@ -451,15 +444,46 @@ local DUEL_RECEIPTS = {
 	failed = { "Failed", FAILED_TINT },
 }
 
-local function onDuelResult(payload: any)
-	local row = challengeRow
-	if not (row and cardOpen and rowBusy[row]) then
+-- The same for a party invite, which the card used to send blind. Its states are PartyService's, and
+-- most of them are refusals the sender is owed on the button rather than only as a PartyController
+-- toast. `joined` can land a minute later, by which point the row has let go and drops it.
+local PARTY_RECEIPTS = {
+	joined = { "Joined!", SENT_TINT },
+	declined = { "Declined", FAILED_TINT },
+	ignored = { "No Answer", FAILED_TINT },
+	gone = { "Left", FAILED_TINT },
+	full = { "Party Full", FAILED_TINT },
+	lost = { "Party Full", FAILED_TINT },
+	already = { "In Party", FAILED_TINT },
+	theirs = { "In Party", FAILED_TINT },
+	busy = { "Busy", FAILED_TINT },
+	youBusy = { "Busy", FAILED_TINT },
+	blocked = { "Invites Off", FAILED_TINT },
+	pending = { "Pending", FAILED_TINT },
+	cooldown = { "Too Soon", FAILED_TINT },
+	toomany = { "Too Many", FAILED_TINT },
+}
+
+-- Not gated on the card being open: the row stays locked until it hears back, so an answer that
+-- arrives while the card is shut has to be the thing that releases it.
+local function onResult(row: Instance?, answers: { [string]: { any } }, payload: any)
+	if not (row and rowBusy[row]) then
 		return
 	end
-	local answer = if type(payload) == "table" and type(payload.state) == "string" then DUEL_RECEIPTS[payload.state] else nil
+	local state = if type(payload) == "table" and type(payload.state) == "string" then payload.state else nil
+	-- `sent` is the send being acknowledged, not an answer: the row keeps its word and its lock.
+	local answer = if state then answers[state] else nil
 	if answer then
 		receipt(row, answer[1], answer[2])
 	end
+end
+
+local function onDuelResult(payload: any)
+	onResult(challengeRow, DUEL_RECEIPTS, payload)
+end
+
+local function onPartyResult(payload: any)
+	onResult(inviteRow, PARTY_RECEIPTS, payload)
 end
 
 -- Not every ability ships art, so each tile gets a glyph label behind its authored icon. Built ONCE
@@ -534,8 +558,9 @@ local function findCard(pg: Instance): boolean
 	actionsRow = cardGui:FindFirstChild("Buttons", true) :: Frame?
 	if actionsRow then
 		challengeRow = actionsRow:FindFirstChild("Challenge") :: Frame?
-		bindAction(actionsRow:FindFirstChild("Invite"), "PartyInviteRequest", "Invited!")
-		bindAction(challengeRow, "DuelChallengeRequest", "Sent!")
+		inviteRow = actionsRow:FindFirstChild("Invite") :: Frame?
+		bindAction(inviteRow, "PartyInviteRequest", "Invited")
+		bindAction(challengeRow, "DuelChallengeRequest", "Sent")
 		actionsRow.Visible = false
 	end
 
@@ -868,6 +893,7 @@ function PlayerProfileController:Start()
 	dprint("Start: hover/click listeners active")
 
 	Network.onClient("DuelChallengeResult", onDuelResult)
+	Network.onClient("PartyInviteResult", onPartyResult)
 
 	local acc = 0
 	RunService.RenderStepped:Connect(function(dt)

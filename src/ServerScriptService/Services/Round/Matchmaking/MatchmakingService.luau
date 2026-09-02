@@ -89,6 +89,12 @@ type Ticket = { channel: string, modeId: string }
 -- queues[channel.."|"..modeId] = ordered groups (parties or solos); ticket[userId] = one ticket.
 local queues: { [string]: { Group } } = {}
 local ticket: { [number]: Ticket } = {}
+-- WHEN EACH PLAYER PRESSED PLAY, for the launch line only. A queue that sits for a minute and then
+-- launches something is indistinguishable in the log from one that launched at once, and "how long was
+-- I waiting" is the first question every report about matchmaking asks.
+local queuedSince: { [number]: number } = {}
+-- Queue keys already told once that their bot fill can form nothing; cleared by a fill that works.
+local warnedNoFill: { [string]: boolean } = {}
 
 -- The searching plate every OTHER client draws over a queued player's head reads these three, and
 -- they are the whole of that channel -- MatchmakeStatus stays private to the player it is about.
@@ -400,6 +406,21 @@ end
 local function startMatch(party: { number }, teams: { { number } }, mode: MatchModes.Mode, channel: string, botTeamIds: { string }?, onboarding: boolean?, teamSize: number?)
 	notifyStarting(party, mode, channel)
 	local bots = if botTeamIds then #botTeamIds else 0
+	-- THE LAUNCH LINE. One warn per match with everything a report needs: what formed, how long the
+	-- longest wait was, and whether the grid can hold a race at all. Every queue path lands here.
+	local waited = 0
+	local now = workspace:GetServerTimeNow()
+	for _, uid in party do
+		local since = queuedSince[uid]
+		if since then
+			waited = math.max(waited, now - since)
+		end
+		queuedSince[uid] = nil
+	end
+	warn(string.format("[Matchmaking] LAUNCH %s/%s%s: %d human(s) + %d bot(s) in %d team(s) after"
+		.. " %.1fs queued%s", channel, mode.id, if onboarding then " (onboarding)" else "",
+		#party, bots, #teams, waited,
+		if #party + bots < 2 then " — NOTHING TO RACE, this grid will be called off" else ""))
 	-- Spends one of this player's onboarding matches. Counted on the LAUNCH rather than on the finish:
 	-- the window is about not being made to wait for a queue, and they have stopped waiting here.
 	for _, uid in party do
@@ -615,6 +636,18 @@ local function fillWithBots(channel: string, modeId: string)
 		end)
 		else {}
 	if #botTeamIds == 0 then
+		-- ONCE PER QUEUE, not once per tick: the groups go back with their original join time, so the
+		-- fill deadline is still in the past and this whole path runs again a second later — and each
+		-- pass yields on MemoryStore. A fill that can produce nothing is a config answer (a cap of 0, a
+		-- mode with no room), so saying it every second only buries it.
+		local k = keyOf(channel, modeId)
+		if not warnedNoFill[k] then
+			warnedNoFill[k] = true
+			warn(string.format("[Matchmaking] %s %s bot fill produced NO bots for %d human(s) (shape=%s,"
+				.. " MaxBotsPerHuman=%s) — the queue keeps waiting for humans and retries every tick",
+				channel, modeId, #party, if shape then BotFill.label(shape) else "none",
+				tostring(MatchmakingConfig.MaxBotsPerHuman)))
+		end
 		-- Nothing to fill (a full lobby that raced the ticker): let the normal path have it back, shared
 		-- queue included — these groups are still waiting and must stay visible to the other servers.
 		for _, g in picked do
@@ -630,12 +663,17 @@ local function fillWithBots(channel: string, modeId: string)
 	end
 
 	local formed = shape :: BotFill.Shape
+	warnedNoFill[keyOf(channel, modeId)] = nil
 	Log.printf("[MatchmakingService] %s %s filling%s — starting as %s with %d human(s) + %d bot(s)",
 		channel, modeId, if onboarding then " (onboarding)" else "",
 		BotFill.label(formed), #party, #botTeamIds)
 	startMatch(party, teams, mode, channel, botTeamIds, onboarding, formed.teamSize)
 	broadcastQueue(channel, modeId)
 end
+
+-- How often the ticker says a queue is still waiting. Long enough that a busy server's log stays
+-- readable, short enough to place a stall in the minute it happened.
+local HEARTBEAT = 10
 
 -- One ticker for every queue. Started on the first enqueue and left running: it costs a table scan a
 -- second, and stopping/restarting it is a race against the next player pressing Play.
@@ -646,9 +684,32 @@ local function ensureTicker()
 	end
 	ticking = true
 	task.spawn(function()
+		local nextHeartbeat = 0
 		while true do
 			task.wait(1)
 			local now = workspace:GetServerTimeNow()
+			-- A QUEUE THAT IS STILL THERE, every HEARTBEAT seconds. The gap between pressing Play and a
+			-- match forming is the one stretch of matchmaking that produced no log at all, so a report of
+			-- "it hung for a minute" had nothing to read. Silent while nobody is queued.
+			if now >= nextHeartbeat then
+				nextHeartbeat = now + HEARTBEAT
+				for key, q in queues do
+					if #q > 0 then
+						local modeId = key:match("^.-|(.+)$")
+						local mode = modeId and MatchModes.byId(modeId)
+						local deadline = botFillAt(q)
+						local oldest = 0
+						for _, g in q do
+							oldest = math.max(oldest, now - g.since)
+						end
+						warn(string.format("[Matchmaking] WAITING %s: %d/%d player(s) in %d group(s),"
+							.. " longest %.0fs, %s", key, playerCount(q),
+							if mode then MatchModes.needed(mode) else 0, #q, oldest,
+							if deadline then string.format("bot fill in %.0fs", math.max(deadline - now, 0))
+							else "no bot fill — humans only"))
+					end
+				end
+			end
 			for key, q in queues do
 				local deadline = botFillAt(q)
 				if deadline and now >= deadline then
@@ -704,7 +765,15 @@ local function enqueue(roster: { number }, seen: { [number]: boolean }, channel:
 	publishGlobal(group, channel, mode.id)
 	for _, uid in roster do
 		setTicket(uid, { channel = channel, modeId = mode.id })
+		queuedSince[uid] = group.since
 	end
+	-- The other end of the LAUNCH line: what was asked for, and what the queue promised to do about it
+	-- if nobody else turns up. Without the fill deadline printed here, a launch 52s later has no
+	-- explanation in the log at all.
+	warn(string.format("[Matchmaking] QUEUED %s/%s: %d player(s), %d needed, ranked=%s, bot fill %s%s",
+		channel, mode.id, #roster, MatchModes.needed(mode), tostring(RankConfig.isRanked(mode.id)),
+		if fillAfter >= 0 then string.format("in %.0fs", fillAfter) else "OFF (humans only)",
+		if onboarding then " (onboarding)" else ""))
 	ensureTicker() -- from here the wait is on a clock: bot fill takes over if nobody else shows
 
 	-- Refresh any queues we pulled members out of, then evaluate the one we just joined.
@@ -996,6 +1065,7 @@ function MatchmakingService:Start()
 			end
 			broadcastQueue(t.channel, t.modeId)
 		end
+		queuedSince[player.UserId] = nil
 	end)
 end
 

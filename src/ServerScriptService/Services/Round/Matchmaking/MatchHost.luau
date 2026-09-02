@@ -163,13 +163,14 @@ function MatchHost.leave(player: Player)
 	MatchHost.sendHome({ player })
 end
 
--- A PLAYER OBJECT IS NOT A PLAYER WHO CAN SEE. `arrivals` counts the Player, which exists the
--- instant the teleport lands -- their client is still behind the boot screen for seconds after
--- that. Starting on the Player alone opened the map VOTE while half the grid was still loading:
--- they missed the whole ballot and their screen lifted onto a map somebody else had picked.
+-- A PLAYER OBJECT IS NOT A CLIENT THAT CAN ACT. `arrivals` counts the Player, which exists the
+-- instant the teleport lands -- their controllers are still loading for seconds after that. Starting
+-- on the Player alone opened the map VOTE at a client with nothing running to receive it.
 --
--- HubRemotes owns the answer (ClientBootDone, fired by ClientInit once the overlay is actually
--- gone) and Match reads the same one before the ballot. One definition of awake, not two.
+-- HubRemotes owns the answer (ClientBootDone, fired by ClientInit) and Match reads the same one
+-- before the ballot. One definition of awake, not two. Their boot SCREEN may well still be up: on a
+-- match server it holds until this ballot lands, which is what makes the arrival read as one load
+-- into the vote rather than a blink through a lobby nobody can use.
 local function allBooted(party: { Player }): boolean
 	local HubRemotes = Import("HubRemotes")
 	for _, p in party do
@@ -178,6 +179,20 @@ local function allBooted(party: { Player }): boolean
 		end
 	end
 	return true
+end
+
+-- Anyone still inside their own dress ceiling (HubRemotes, counted from their join). What ends the
+-- boot hold below, instead of what is left of the arrival budget: a player who lands late deserves
+-- the same few seconds as one who landed first, and the ceiling is shared with the two holds Match
+-- runs after this one so the three cannot add up.
+local function anyAwaitingDress(party: { Player }): boolean
+	local HubRemotes = Import("HubRemotes")
+	for _, p in party do
+		if HubRemotes.awaitingDress(p) then
+			return true
+		end
+	end
+	return false
 end
 
 -- Everyone here who the lobby said to expect. Returns the party and whether the roster is complete,
@@ -222,10 +237,12 @@ local function runHostedMatch()
 			break
 		end
 	end
-	-- ...and then for their CLIENTS, on the SAME deadline: a grid nobody can see yet is worth a few
-	-- seconds, but not a second more than the arrival budget already allows.
+	-- ...and then for their CLIENTS, on each player's own ceiling rather than on what is left of the
+	-- arrival deadline. A grid nobody can see yet is worth a few seconds; a party that landed at the
+	-- end of the arrival budget used to get none of them here and spend them in Match's holds instead,
+	-- with the players standing in this server's lobby for the whole of it.
 	local bootWaitFrom = os.clock()
-	while os.clock() < deadline and not allBooted(party) do
+	while not allBooted(party) and anyAwaitingDress(party) do
 		task.wait(POLL)
 		party = (arrivals(plan.roster))
 	end
@@ -240,11 +257,11 @@ local function runHostedMatch()
 		if #waiting == 0 then
 			-- warn, not Log: this is the line that says whether the wait did anything, and Log is muted
 			-- in a live server -- which is the only place a reserved match server ever runs.
-			warn(string.format("[MatchHost] all %d client(s) past their boot screen after %.1fs —"
-				.. " starting", #party, os.clock() - bootWaitFrom))
+			warn(string.format("[MatchHost] all %d client(s) reported ready after %.1fs — starting",
+				#party, os.clock() - bootWaitFrom))
 		else
-			warn(string.format("[MatchHost] starting after %.1fs with %d of %d client(s) still LOADING"
-				.. " (%s) — they will miss the map vote unless the resync catches them",
+			warn(string.format("[MatchHost] starting after %.1fs with %d of %d client(s) that never"
+				.. " reported in (%s) — they get the map vote from the resync or not at all",
 				os.clock() - bootWaitFrom, #waiting, #party, table.concat(waiting, ", ")))
 		end
 	end

@@ -1,7 +1,7 @@
 --!strict
 --@title: ChatAnnounceController
 --[[@description:
-	Prints the server's economy news (unboxes, buys, gifts) into the chat window. The line arrives
+	Prints the server's economy news (unboxes, gifts) into the chat window. The line arrives
 	already composed, rich text and all, so the wording lives on the server where the grant happened
 	and this only picks a channel.
 

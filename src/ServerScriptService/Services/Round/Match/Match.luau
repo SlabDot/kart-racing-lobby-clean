@@ -233,13 +233,34 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 		BotDriver.setSkill(id, fieldSkill)
 	end
 	local botTeamIndex: { number } = {}
+	-- HOW MANY BOTS EACH SIDE IS OWED, before any of them exists. Their owner ids are only handed out
+	-- at spawnGrid, so until then teamRoster holds nothing for a side made only of AI — and every head
+	-- count read that as a side that had gone quiet. contestLost saw one live side out of two and
+	-- called the match off inside the first poll of the vote, which is every bot-filled match dying
+	-- before it ever reached a grid. Counted here, spent by teamSizeNow as the roster fills.
+	local botSeats: { [number]: number } = {}
 	for i, tag in (botTeamIds or {}) do
 		local ti = tonumber(tag:match("^T(%d+)$"))
 		botTeamIndex[i] = ti or 0
 		if ti then
 			teamRoster[ti] = teamRoster[ti] or {}
 			teamStartSize[ti] = (teamStartSize[ti] or 0) + 1
+			botSeats[ti] = (botSeats[ti] or 0) + 1
 		end
+	end
+
+	-- WHAT THIS MATCH IS MADE OF, counted over the sides the bots have joined. A grid that cannot hold
+	-- a race calls itself off inside the first poll of the vote, and the only trace used to be a ballot
+	-- that resolved in a few milliseconds — which reads as a broken vote, not as a match launched dead.
+	local sideCount = 0
+	for _ in teamRoster do
+		sideCount += 1
+	end
+	MatchLog.event(id, "grid: %d human(s) + %d bot(s) across %d side(s), mode=%s",
+		#players, fillBots, sideCount, tostring(modeId))
+	if #players + fillBots < 2 then
+		MatchLog.warn(id, "this grid has nothing to race — it will be called off at the first phase."
+			.. " Whoever launched it sent no AI fill")
 	end
 
 	-- A lap is worth (biggest rival side / your side) to its team, so one racer against two counts every
@@ -257,8 +278,10 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 	-- would pay its teammate the outnumbered multiplier for a partner sitting right there on the track.
 	local function teamSizeNow(teamId: number): number
 		local n = 0
+		local seated = 0
 		for _, uid in teamRoster[teamId] or {} do
 			if uid < 0 then
+				seated += 1
 				n += 1
 			else
 				local p = Players:GetPlayerByUserId(uid)
@@ -267,7 +290,9 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 				end
 			end
 		end
-		return n
+		-- The bots this side is owed but has not been handed yet (pre-grid). Netted against the ones
+		-- already in the roster, so a side is never counted twice once spawnGrid seats them.
+		return n + math.max((botSeats[teamId] or 0) - seated, 0)
 	end
 
 	-- How outnumbered this side is, measured against the BIGGEST rival side (a three-way mode is
@@ -552,6 +577,12 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 				else nil)
 			scene:SetAttribute("Overtime", nil) -- sudden death is raised inside Racing; any edge ends it
 		end
+		-- THE SAME NEWS FOR A CLIENT THAT HAS NO REMOTES. ReplicatedFirst's loading screen holds an
+		-- arrival on a reserved server until the race actually starts, and it runs before
+		-- ReplicatedStorage has replicated -- so an attribute is the only channel it can hear this on.
+		for _, p in members() do
+			p:SetAttribute("MatchPhase", name)
+		end
 		local payload = { phase = name, duration = duration, data = data }
 		if includeWatchers then
 			sendViewers("RoundPhase", payload)
@@ -560,38 +591,48 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 		end
 	end
 
-	-- Hold until every member's client has reported in (HubRemotes.clientReady), or until the ceiling.
-	-- Bounded and never fatal: a client that never reports still gets its race, a beat late, which
-	-- beats the rest of the party waiting on it. Polled rather than signalled — the fact arrives on a
-	-- remote this module does not own, and one poll a quarter-second costs nothing next to a race.
-	local DRESS_WAIT = 25
-
+	-- Hold until every member's client has reported in (HubRemotes.clientReady), or until each of them
+	-- is past the ceiling HubRemotes counts from their OWN join. Bounded and never fatal: a client that
+	-- never reports still gets its race, a beat late, which beats the rest of the party waiting on it.
+	-- Polled rather than signalled — the fact arrives on a remote this module does not own, and one
+	-- poll a quarter-second costs nothing next to a race.
+	--
+	-- THE CEILING IS PER PLAYER, not per hold. This runs twice (the ballot, then Selection) and on a
+	-- reserved server MatchHost has already run it once: a fresh 25s each time meant one slow client
+	-- could be waited out three times over, which is a 1v1 standing in a lobby for a minute and a
+	-- quarter before the vote opens.
 	local function awaitDressedClients(what: string?)
 		local startedAt = os.clock()
 		local announced = false
-		while os.clock() - startedAt < DRESS_WAIT do
+		while true do
 			local waiting: { string } = {}
+			local holding = false
 			for _, p in members() do
 				if not HubRemotes.clientReady(p) then
 					table.insert(waiting, p.Name)
+					holding = holding or HubRemotes.awaitingDress(p)
 				end
 			end
 			if #waiting == 0 then
 				if os.clock() - startedAt > 0.3 then
-					MatchLog.warn(id, "held %s %.1fs for the party's clients — all ready now",
+					MatchLog.event(id, "held %s %.1fs for the party's clients — all ready now",
 						tostring(what or "the grid"), os.clock() - startedAt)
 				end
 				return
 			end
+			if not holding then
+				MatchLog.warn(id, "gave up after %.1fs — starting %s with %d client(s) past their dress"
+					.. " ceiling and still loading (%s); they get the resync instead",
+					os.clock() - startedAt, tostring(what or "the grid"), #waiting, table.concat(waiting, ", "))
+				return
+			end
 			if not announced then
 				announced = true
-				MatchLog.warn(id, "holding %s for %d client(s) still on their boot screen: %s",
+				MatchLog.event(id, "holding %s for %d client(s) still on their boot screen: %s",
 					tostring(what or "the grid"), #waiting, table.concat(waiting, ", "))
 			end
 			task.wait(0.25)
 		end
-		MatchLog.warn(id, "gave up after %ds — starting %s with client(s) still loading; they get the"
-			.. " resync instead", DRESS_WAIT, tostring(what or "the grid"))
 	end
 
 	-- Replay the live phase to ONE player, on their request (RoundPhaseSyncRequest). Fired by every
@@ -663,6 +704,7 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 				if p:GetAttribute(MatchLayer.KART_ATTR) == id then
 					p:SetAttribute(MatchLayer.KART_ATTR, "")
 					p:SetAttribute("MatchGridPos", nil) -- a grid this match no longer owns; see the stamp in run()
+					p:SetAttribute("MatchPhase", nil)
 				end
 			end
 		end)
@@ -1512,8 +1554,9 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			return false
 		end
 		dead = true
-		MatchLog.event(id, "called off during %s — %d player(s), %d racer(s) on track",
-			where, #members(), racersOnTrack())
+		-- warn, not event: a match ending itself is never routine, and Log is muted where it matters.
+		MatchLog.warn(id, "called off during %s — %d player(s), %d racer(s) on track (grid spawned=%s)",
+			where, #members(), racersOnTrack(), tostring(gridSpawned))
 		return true
 	end
 
@@ -1777,7 +1820,7 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 				-- those players have been in the lobby for minutes and pass on the first poll.
 				awaitDressedClients("the map vote")
 				phase(Enums.Phase.Voting, RoundConfig.VoteTime, { candidates = candidates })
-				MatchLog.warn(id, "VOTE OPEN for %ds — ballot {%s}, %d voter(s)", RoundConfig.VoteTime,
+				MatchLog.event(id, "VOTE OPEN for %ds — ballot {%s}, %d voter(s)", RoundConfig.VoteTime,
 					table.concat(candidates, ", "), #members())
 				local vote = VoteSession.new(members(), candidates, RoundConfig.VoteTime, fillBots)
 				liveVote = vote
@@ -1803,7 +1846,7 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 				return -- nothing has been built yet; teardown just puts whoever is left back in the lobby
 			end
 			self.mapName = winner
-			MatchLog.warn(id, "vote CLOSED → %s", winner)
+			MatchLog.event(id, "vote CLOSED → %s", winner)
 			-- Both branches above land here -- the ballot that was voted on and the one that was skipped
 			-- for having a single candidate -- which is what makes this a step every match passes.
 			for _, p in members() do

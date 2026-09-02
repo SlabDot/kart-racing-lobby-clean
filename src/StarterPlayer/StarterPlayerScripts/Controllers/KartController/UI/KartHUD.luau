@@ -398,7 +398,7 @@ function KartHUD.attach(state: any, stats: any): Handle
 	local driftMinSpeed = (if type(stats) == "table" then tonumber(stats.DriftMinSpeed) else nil) or 4
 
 	-- The charge/tier readout is its own widget and its own module; this file owns the speedometer.
-	local drift = DriftBoost.attach(gui, tier3)
+	local drift = DriftBoost.attach(gui, { tier1, tierCharge(2), tier3 })
 
 	-- THE EDGE ITSELF: a ring frame laid over the bar's track, carrying a stroke of our own masked by a
 	-- gradient. The mask is opaque up to the charge and invisible past it, so the outline is DRAWN as
@@ -597,7 +597,10 @@ function KartHUD.attach(state: any, stats: any): Handle
 
 		-- THE DRIFT. `driftDir` is the honest "in a slide" flag: it is what the charge accumulates
 		-- under, so the bar and the sim start and stop together.
-		local driftDir = state.driftDir or 0
+		-- A REVERSE slide reads as no slide at all here, not merely a hidden one: Tick gates the charge on
+		-- forward motion, so the widget would rise on every pivot to sit empty at x1 -- and leaving driftDir
+		-- live would let the pivot END carry the LAST forward drift's snapshot into a verdict it never earned.
+		local driftDir = if (state.velocity or 0) < 0 then 0 else (state.driftDir or 0)
 		if hadDir ~= 0 and driftDir == 0 then
 			driftEnded(speed)
 		end

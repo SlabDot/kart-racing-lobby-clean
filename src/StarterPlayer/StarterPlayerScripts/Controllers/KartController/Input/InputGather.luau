@@ -266,7 +266,7 @@ function InputGather.snapshot(): Types.Input
 	-- throttle read live so W winds the rocket-start rev; drift/brake suppressed.
 	if not InputGather.driveEnabled then
 		local throttleHeld = Keybinds.isDown("throttle")
-			or (InputGather.touch.active and InputGather.touch.throttle)
+			or (InputGather.touch.active and (InputGather.touch.throttle or InputGather.touch.throttleBtn))
 		return {
 			tick = 0,
 			steer = 0,

@@ -32,6 +32,9 @@ BoostPadConfig.DURATION_ATTR = "BoostDuration"
 BoostPadConfig.Power = 24
 BoostPadConfig.Duration = 2.0
 
+BoostPadConfig.SoundId = "rbxassetid://133726759518766"
+BoostPadConfig.SoundVolume = 0.7
+
 -- The kart Model attribute carrying the verdict below to the sim. Server-written, so the client
 -- reads whether it gets pad boosts rather than deciding it.
 BoostPadConfig.KART_ATTR = "BoostPads"

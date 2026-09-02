@@ -56,6 +56,16 @@ local BOARD_MIN_GAP = 2
 local screen: ScreenGui?
 local mainPage: Frame?
 local boardPage: Frame?
+-- The close button's label. The button does two jobs (setCloseGuard backs the board out rather than
+-- closing the screen), and until it SAID so the only way to find out was to press it.
+local closeTitle: Instance?
+-- WHICH MENU OPENED THIS SCREEN, if any. Back belongs to the player's own trail: being handed the
+-- rewards ladder because that is this screen's first page is not going back, it is being put somewhere
+-- they have never been. nil = nobody sent them, so the button closes.
+local origin: (() -> ())? = nil
+-- ...and whether they walked from the ladder to the board INSIDE this screen, which is the one Back
+-- that stays here. Spent the moment they walk it in reverse.
+local innerTrail = false
 local tierTemplate: Frame?
 local rewardTemplate: Frame?
 local slotTemplate: ImageButton?
@@ -1137,6 +1147,13 @@ end
 
 -- PAGES ──────────────────────────────────────────────────────────────────────
 
+-- The one button, saying which of its two jobs it is about to do. Anywhere the player can be sent
+-- somewhere they have already been it reads Back; only a dead end reads Close.
+local function paintCloseLabel()
+	local goesBack = origin ~= nil or (innerTrail and boardPage ~= nil and boardPage.Visible)
+	ShadowText.set(closeTitle, if goesBack then "Back" else "Close")
+end
+
 local function showPage(board: boolean)
 	if mainPage then
 		mainPage.Visible = not board
@@ -1144,6 +1161,10 @@ local function showPage(board: boolean)
 	if boardPage then
 		boardPage.Visible = board
 	end
+	if not board then
+		innerTrail = false -- walked back to the ladder themselves; that half of the trail is spent
+	end
+	paintCloseLabel()
 	if board then
 		releaseHover()
 		boardTries = 0
@@ -1194,6 +1215,8 @@ local function bindPageButtons(page: Frame, toBoard: boolean)
 		require(script.Parent.RankedQueueController).Open()
 	end)
 	bind(buttons:FindFirstChild("Leaderboard"), function()
+		-- Walking to the board from the ladder is a step Back can undo without leaving the screen.
+		innerTrail = toBoard
 		showPage(toBoard)
 	end)
 end
@@ -1234,14 +1257,24 @@ local function hide()
 	end
 end
 
-function RankedController.Open()
+-- `back` is what this screen's Back button does, for a caller that closed its OWN panel to get here:
+-- the player returns to the menu they pressed instead of being dropped in the lobby. Omit it and the
+-- button is a plain Close, which is what opening the ladder from the lobby means.
+function RankedController.Open(back: (() -> ())?)
+	origin = back
+	innerTrail = false
 	MenuManager.open(MENU_ID)
 end
 
 -- Straight to the board, for a caller that asked for the leaderboard rather than the ladder. A flag
 -- rather than an argument: MenuManager drives setOpen itself and has nothing to pass through.
-function RankedController.OpenBoard()
+--
+-- Same trail as Open: `back` is the menu that sent them, and without one Back means this screen's
+-- ladder, which is the page the board's own toggle came from.
+function RankedController.OpenBoard(back: (() -> ())?)
 	openToBoard = true
+	origin = back
+	innerTrail = back == nil -- no outside trail: the ladder behind the board is the only Back there is
 	MenuManager.open(MENU_ID)
 end
 
@@ -1267,6 +1300,8 @@ function RankedController:Init()
 		return
 	end
 	mainPage, boardPage = main, board
+	local closeButton = gui:FindFirstChild("CloseButton")
+	closeTitle = if closeButton then closeButton:FindFirstChild("Title") else nil
 
 	local list = main:FindFirstChild("ScrollingFrame")
 	if not (list and list:IsA("ScrollingFrame")) then
@@ -1319,15 +1354,27 @@ function RankedController:Start()
 	bindPageButtons(mainPage :: Frame, true)
 	bindPageButtons(boardPage :: Frame, false)
 
-	-- The board is a PAGE of this screen, so X / the close key / pad B back out to the ladder rather
-	-- than to the lobby; only the ladder closes the screen. Never on a silent close -- that is a peer
-	-- swapping this panel out, and refusing it would leave two panels up.
+	-- X / the close key / pad B all walk the player's own trail backwards. Never on a silent close --
+	-- that is a peer swapping this panel out, and refusing it would leave two panels up.
 	MenuManager.setCloseGuard(MENU_ID, function(silent: boolean): boolean
-		if silent or not (boardPage and boardPage.Visible) then
+		if silent then
 			return true
 		end
-		showPage(false)
-		return false
+		-- Inside the screen first: the board is a PAGE, so it backs out to the ladder without closing
+		-- anything -- but only for a player who reached it from there.
+		if boardPage and boardPage.Visible and innerTrail then
+			showPage(false)
+			return false
+		end
+		local back = origin
+		if not back then
+			return true -- nobody sent them here; this really is a close
+		end
+		origin = nil
+		-- ALLOWED to close: the menu they are going back to is a different panel, so this one has to be
+		-- down before it comes up. Deferred, or a menu opens inside another's close.
+		task.defer(back)
+		return true
 	end)
 
 	-- Backing out of a profile opened from the board hands the board back rather than the bare lobby.
@@ -1339,7 +1386,12 @@ function RankedController:Start()
 		end
 		profileFromBoard = false
 		if not silent then
-			RankedController.OpenBoard()
+			-- Both halves carried through, or a detour into a profile costs the board its Back: the
+			-- trail that led here survives the card, because the card is not where they came from.
+			local trail = innerTrail
+			RankedController.OpenBoard(origin)
+			innerTrail = trail
+			paintCloseLabel()
 		end
 	end)
 

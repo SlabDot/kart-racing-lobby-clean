@@ -90,7 +90,6 @@ local function ensureScrim(under: Instance): Frame
 	f.BackgroundColor3 = SCRIM_COLOR
 	f.BackgroundTransparency = SCRIM_ALPHA
 	f.BorderSizePixel = 0
-	f.Active = true
 	f.Visible = false
 	f.ZIndex = SCRIM_Z
 	f.Parent = under

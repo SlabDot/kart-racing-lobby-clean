@@ -22,7 +22,7 @@ local QuestsController = {}
 -- The authored card in StarterGui.Shared.Notice.Toasts: the quest's own row, drawn part-filled, with a
 -- COMPLETED cover stacked on top of it. Both states ship in the one frame (docs: two-state authored
 -- art) and this only decides which is up.
-local CARD = "QuestCompleted"
+local CARD = "QuestDone" -- the authored Notice.ToastTemplates card, not the remote of the same idea
 
 -- The card lands, THEN the bar runs: a fill that starts on the same frame as the fade reads as the
 -- card's own entrance rather than as progress being earned.

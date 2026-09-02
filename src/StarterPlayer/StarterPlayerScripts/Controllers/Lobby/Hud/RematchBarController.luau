@@ -36,6 +36,7 @@ local PadHint = require(SharedUI:WaitForChild("PadHint"))
 local UiSound = require(SharedUI:WaitForChild("UiSound"))
 local Notice = require(SharedUI:WaitForChild("Notice"))
 local ShadowText = require(SharedUI:WaitForChild("ShadowText"))
+local StateArt = require(SharedUI:WaitForChild("StateArt"))
 local Transitions = require(SharedUI:WaitForChild("Transitions"))
 local PlayMenuController = require(Controllers:WaitForChild("Lobby"):WaitForChild("Panels"):WaitForChild("PlayMenuController"))
 local GamepadNav = require(Controllers:WaitForChild("System"):WaitForChild("GamepadNavController"))
@@ -200,6 +201,26 @@ local function applyPlayButton()
 	if playFrame then
 		playFrame.Visible = playWanted and not UI.exclusiveActive()
 	end
+end
+
+-- ONE BUTTON, TWO JOBS. PLAY is the piece of lobby chrome that stays up under a search (see
+-- applyPlayButton), so during one it is the biggest thing on screen still offering to do what you have
+-- already done. It becomes the way OUT instead: the art ships both looks as same-named gradients on the
+-- button and on its label (Back = play, Cancel = the red one lifted off the invite's Decline), so this
+-- only picks which pair is live -- no colour is written here.
+--
+-- Only for whoever can actually cancel. A party member's press can do nothing but earn a refusal, so
+-- their button keeps saying PLAY and keeps opening the picker.
+local PLAY_LABEL, CANCEL_LABEL = "Play", "Cancel"
+
+local function applyPlayLook()
+	local frame = playFrame
+	if not frame then
+		return
+	end
+	local cancelling = PlayMenuController.CanCancel()
+	StateArt.toggle(frame, cancelling, "Cancel", "Back")
+	ShadowText.set(frame:FindFirstChild("Title"), if cancelling then CANCEL_LABEL else PLAY_LABEL)
 end
 
 local function setPlayWanted(want: boolean)
@@ -687,6 +708,8 @@ end
 
 function RematchBarController:Start()
 	UI.onChanged(applyPlayButton)
+	-- Fires once with the current state, so the button is painted on boot rather than on the first search.
+	PlayMenuController.observeSearch(applyPlayLook)
 
 	-- Both shapes, same as buttonIn() above: the current art authors Play AS the button, the older
 	-- one wrapped it in a frame whose `Main` child was the hit target.
@@ -697,7 +720,13 @@ function RematchBarController:Start()
 	if playBtn then
 		UIAnim.bindButton(playBtn)
 		playBtn.Activated:Connect(function()
-			PlayMenuController.Open()
+			-- Asked again on the press rather than trusted from the last paint: the crown can move, and a
+			-- button that cancels a search we no longer hold the ticket for only earns a refusal.
+			if PlayMenuController.CanCancel() then
+				PlayMenuController.Cancel()
+			else
+				PlayMenuController.Open()
+			end
 		end)
 		-- Badge only: GamepadNavController already opens the picker on this button. On the FRAME, not
 		-- `Main`, so the glyph isn't parented to the thing the pointer has to hit.

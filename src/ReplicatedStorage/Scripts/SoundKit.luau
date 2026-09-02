@@ -98,6 +98,34 @@ function SoundKit.has(name: string): boolean
 	return s ~= nil and s:IsA("Sound")
 end
 
+-- A dead or private id never fires Loaded, so the reap cannot wait on it forever.
+local LOAD_GRACE = 10
+
+-- Destroy a one-shot once it has actually FINISHED. TimeLength reads 0 until the asset streams in, so
+-- a lifetime measured on a cold clone is always the floor: a clip longer than that was cut off mid-cue,
+-- and every short one sat parented for the whole floor rather than its own length. So the clock starts
+-- when the sound is ready. `speed` is the PlaybackSpeed it will run at, which is what decides how long
+-- the clip takes.
+function SoundKit.reap(sound: Sound, speed: number?)
+	local function drop()
+		Debris:AddItem(sound, math.max(sound.TimeLength / (speed or 1) + 0.25, 3))
+	end
+	if sound.IsLoaded then
+		drop()
+		return
+	end
+	local done = false
+	local function once()
+		if done then
+			return
+		end
+		done = true
+		drop()
+	end
+	sound.Loaded:Once(once)
+	task.delay(LOAD_GRACE, once)
+end
+
 -- Clone <name>, parent + play it, auto-clean when it finishes. Nil if missing (the
 -- caller can then fall back). `volume` overrides the authored default if given.
 function SoundKit.play(name: string, parent: Instance, volume: number?): Sound?
@@ -110,7 +138,7 @@ function SoundKit.play(name: string, parent: Instance, volume: number?): Sound?
 	end
 	s.Parent = parent
 	s:Play()
-	Debris:AddItem(s, math.max(s.TimeLength + 0.25, 5))
+	SoundKit.reap(s)
 	return s
 end
 

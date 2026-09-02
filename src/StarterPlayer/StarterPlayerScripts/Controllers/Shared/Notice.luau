@@ -11,10 +11,10 @@
 	  Notice.banner(heading, body, dur?)   -- top slide-in card (code-placed; kept for its old callers)
 	  Notice.setWarning(on, text?, color?) -- persistent flashing centre warning (wrong way)
 	  Notice.card(templateName, opts?)     -- mount an authored card into the toast stack, caller-dismissed
-	  Notice.panel(title, body, opts?)     -- the authored GreenNoti / RedNoti receipt: headline + line
+	  Notice.panel(title, body, opts?)     -- the authored green / red receipt card: headline + line
 
-	The TOASTS are the everyday one. A toast is now ONE TEXT LABEL — the authored Notice.Toasts
-	`Notifcation` (that spelling is the art's; the correct one is accepted too) — cloned into
+	The TOASTS are the everyday one. A toast is now ONE TEXT LABEL — the authored
+	Notice.ToastTemplates.Line — cloned into
 	Notice.Toasts, a full-screen frame with a UIListLayout. No card, no badge, no second line: the
 	green and red panels are gone and the WORDS carry the colour. They STACK rather than replace: two
 	results landing together (a gift sent and a gift received) are two separate answers, and coalescing
@@ -37,12 +37,12 @@
 	tier ramp while the rest goes white. For news about a THING (an admin gift) rather than a verdict --
 	nothing worked or failed, so there is no green to write. See docs/notifications.md.
 
-	`opts.icon` is accepted and ignored — the label has no badge slot. Left in the type because ~50 call
-	sites pass one and would rather keep saying what their news is about than be swept.
+	`opts.icon` is accepted and ignored on a LINE — the label has no badge slot. The receipt card has
+	one, and there it is honoured: see `panel`.
 
 	THE RECEIPT IS THE EXCEPTION (`panel`). A till hands over a thing, and that answer has two halves
 	the composer already knows -- what happened ("Bought!") and what it happened to ("Nitro Wheel ×3").
-	The authored GreenNoti / RedNoti cards have a slot for each, so a purchase is shown on the card and
+	The authored green and red cards have a slot for each, so a purchase is shown on the card and
 	the panel carries the colour again; everything else stays a line, where a second half has nowhere to
 	go. Missing art falls back to the line, so the receipt is never lost to a renamed template.
 
@@ -185,9 +185,49 @@ export type ToastOpts = {
 local TEXT_COLOR = { good = Color3.fromRGB(0, 255, 0), bad = Color3.fromRGB(255, 0, 0) }
 local WHITE = Color3.new(1, 1, 1)
 
--- The art's spelling first. Both are accepted so renaming it in Studio cannot silently kill every
--- toast in the game -- there is no other symptom than nothing ever appearing.
-local TEMPLATE_NAMES = { "Notifcation", "Notification" }
+-- ONE NAME PER PIECE OF ART, ONE HOME. Notice.ToastTemplates holds every template; Notice.Toasts is
+-- the stack and holds nothing but its layout. A lookup is therefore a child access, and every slot
+-- below is an exact path down from its card -- nothing in this file searches descendants.
+--
+-- That is a rule rather than a preference, and the art is why: each receipt card ships TWO UIStrokes
+-- named `Inner`, and `Notification` is the unread badge on every hotbar button in the game. A
+-- recursive FindFirstChild for either has more than one right answer and no symptom when it takes the
+-- wrong one -- the same trap that had a UIGradient answering for a button in the garage.
+local TEMPLATE_HOME = "ToastTemplates"
+local TEMPLATE = {
+	line = "Line",
+	good = "Good",
+	bad = "Bad",
+}
+
+-- The writable slots inside a receipt card. Both cards ship the same shape; `IconHolder` is authored
+-- empty and the badge hangs off the card itself.
+local SLOT = {
+	headline = { "TextHolder", "MainTxt" },
+	body = { "TextHolder", "Description" },
+	badge = { "Icon" },
+}
+
+local function slot(card: GuiObject, path: { string }): Instance?
+	local node: Instance? = card
+	for _, step in path do
+		node = node and node:FindFirstChild(step)
+	end
+	if not node and RunService:IsStudio() then
+		warn(`[Notice] {card.Name} has no {table.concat(path, ".")}; that slot goes unwritten`)
+	end
+	return node
+end
+
+local function slotText(card: GuiObject, path: { string }): TextLabel?
+	local node = slot(card, path)
+	return if node and node:IsA("TextLabel") then node else nil
+end
+
+local function slotImage(card: GuiObject, path: { string }): ImageLabel?
+	local node = slot(card, path)
+	return if node and node:IsA("ImageLabel") then node else nil
+end
 
 local TOAST_TIME = 3
 local MAX_TOASTS = 4 -- past this the oldest is retired early; a burst must not paper the screen
@@ -206,6 +246,7 @@ local SOUND_GAP = 0.6
 local lastSoundAt, lastSoundKind = 0, "good"
 
 local toastHolder: Frame? = nil
+local toastTemplates: Instance? = nil
 local toastTemplate: TextLabel? = nil
 local liveToasts: { GuiObject } = {}
 local toastSeq = 0
@@ -284,29 +325,24 @@ local function resolveToasts(): Frame?
 	-- false (and re-imported false again), which hides every toast in the game with no other symptom —
 	-- the clone lands, fades in, expires, and nobody ever sees it. Owned here so Studio cannot take it.
 	holder.Visible = true
-	-- The authored label IS the template and is never the one on screen, the same way the GlobalMessages
-	-- row is. Never one of our own clones: those are named Toast<n>, so a re-resolve after a toast has
-	-- landed still adopts the art rather than a copy carrying the last message's words and colour.
-	local tpl: TextLabel? = nil
-	for _, name in TEMPLATE_NAMES do
-		local node = holder:FindFirstChild(name)
-		if node and node:IsA("TextLabel") then
-			tpl = node
-			break
-		end
-	end
-	if not tpl then
-		warn(`[Notice] Toasts has no {TEMPLATE_NAMES[1]} TextLabel to clone; toasts have nowhere to go`)
+	local templates = gui and gui:FindFirstChild(TEMPLATE_HOME)
+	if not templates then
+		warn(`[Notice] Notice has no {TEMPLATE_HOME}; no toast has art to clone`)
 		return nil
 	end
-	tpl.Visible = false
+	local tpl = templates:FindFirstChild(TEMPLATE.line)
+	if not (tpl and tpl:IsA("TextLabel")) then
+		warn(`[Notice] {TEMPLATE_HOME} has no {TEMPLATE.line} TextLabel to clone; toasts have nowhere to go`)
+		return nil
+	end
 	toastTemplate = tpl
+	toastTemplates = templates
 	toastHolder = holder
-	-- Every OTHER authored child is a template as well. The art ships the quest card Visible (and a
-	-- second copy of it), which parks a permanent card in the stack with nothing to expire it; nothing
-	-- authored is ever the thing on screen here, only our own clones are.
-	for _, node in holder:GetChildren() do
-		if node:IsA("GuiObject") and node ~= tpl and not table.find(liveToasts, node) then
+	-- A template is never the thing on screen -- only our clones are, and they land in the stack, not
+	-- here. The art has shipped one Visible more than once, and in the stack that parked a permanent
+	-- card with nothing to expire it. Owned here so a re-import cannot bring it back.
+	for _, node in templates:GetChildren() do
+		if node:IsA("GuiObject") then
 			node.Visible = false
 		end
 	end
@@ -484,8 +520,8 @@ function Notice.toast(text: string, opts: ToastOpts?)
 	end)
 end
 
--- A toast that is a WHOLE WIDGET rather than a line: the caller's own art, authored as a child of
--- Notice.Toasts, mounted into the same stack. It exists so a card with its own animation (the quest
+-- A toast that is a WHOLE WIDGET rather than a line: the caller's own art, authored in
+-- Notice.ToastTemplates, mounted into the same stack. It exists so a card with its own animation (the quest
 -- card fills a bar, then stamps COMPLETED over it) does not grow a second ScreenGui — the stack, the
 -- cap, the park, the fade and the cue stay with the one owner and the caller only drives what is
 -- inside its clone.
@@ -501,15 +537,15 @@ function Notice.card(templateName: string, opts: { ambient: boolean?, silent: bo
 		return nil, noop
 	end
 	local holder = resolveToasts()
-	if not holder then
+	local templates = toastTemplates
+	if not (holder and templates) then
 		return nil, noop
 	end
-	local template = holder:FindFirstChild(templateName)
+	local template = templates:FindFirstChild(templateName)
 	if not (template and template:IsA("GuiObject")) then
-		warn(`[Notice] Toasts has no {templateName} to clone; that card has nowhere to go`)
+		warn(`[Notice] {TEMPLATE_HOME} has no {templateName} to clone; that card has nowhere to go`)
 		return nil, noop
 	end
-	template.Visible = false
 	syncToastTop()
 	if not o.silent then
 		cue("good")
@@ -548,20 +584,28 @@ function Notice.fail(text: string, opts: ToastOpts?)
 end
 
 -- THE RECEIPT CARD. Same stack, same cap, same cue and the same expiry as a line toast -- only the art
--- differs: the authored GreenNoti / RedNoti, whose `MainTxt` takes the headline and `Description` the
--- half it is about.
+-- differs: the authored green / red cards named in TEMPLATE, whose `MainTxt` takes the headline and
+-- `Description` the half it is about.
 --
--- Nothing here writes a colour. On a line the text IS the verdict, but these cards ARE green and red,
--- so tinting their labels on top would be the art saying it twice. The icon is the card's own check or
--- cross for the same reason: `opts.icon` names the thing the news is about, and overwriting the badge
--- with a wheel's art takes the verdict off the card to say something the line underneath already says.
-local PANEL_TEMPLATE = { good = "GreenNoti", bad = "RedNoti" }
+-- THE TITLE CARRIES THE COLOUR, and the card does not: both templates are a BLACK slab at 50%
+-- transparency, and the green and the red live in MainTxt's authored UIGradient. So `kind` picking the
+-- template IS the verdict being written -- green headline on Good, red on Bad, exactly the channel a
+-- line toast uses. The gradient is asserted below rather than trusted: it is one Studio checkbox away
+-- from leaving every receipt white, and that has no other symptom. Nothing else may paint that label
+-- (a rarity ramp on it would take the verdict off the only thing wearing it), and the body stays grey.
+--
+-- THE BADGE is the one slot a caller owns. Authored as a check or a cross -- which on a card whose
+-- headline is already green says the verdict twice -- so `opts.icon` replaces it with the SURFACE the news
+-- is about: a wheel receipt wears the Backpack mark, a skin wears the Garage one, and the toast is
+-- then drawn the same as the hotbar button it sends you to. Not the item's own art: at badge size that
+-- is an unreadable second copy of the card it was just bought from. See IconConfig's surface marks.
+local PANEL_TEMPLATE = { good = TEMPLATE.good, bad = TEMPLATE.bad }
 
 export type PanelOpts = {
 	kind: ("good" | "bad")?,
 	duration: number?,
 	ambient: boolean?,
-	icon: string?, -- accepted and ignored, as on a line: the card ships its own verdict badge
+	icon: string?, -- the surface mark for the badge; nil keeps the card's authored check / cross
 	-- What to say when the card's art is missing, since a headline and a body have to become one line.
 	-- Defaults to the two joined by a space.
 	line: string?,
@@ -585,14 +629,24 @@ function Notice.panel(title: string, body: string?, opts: PanelOpts?)
 	-- slides the card half its own height out of the row it was given. The line toast is authored at
 	-- Y 0 for the same reason; X is the list's own centring and is left alone.
 	card.AnchorPoint = Vector2.new(card.AnchorPoint.X, 0)
-	local main = card:FindFirstChild("MainTxt", true)
-	if main and main:IsA("TextLabel") then
+	local main = slotText(card, SLOT.headline)
+	if main then
 		main.Text = title
+		local verdict = main:FindFirstChildOfClass("UIGradient")
+		if verdict then
+			verdict.Enabled = true
+		end
 	end
-	local desc = card:FindFirstChild("Description", true)
-	if desc and desc:IsA("TextLabel") then
+	local desc = slotText(card, SLOT.body)
+	if desc then
 		desc.Text = body or ""
 		desc.Visible = body ~= nil and #body > 0
+	end
+	if o.icon and #o.icon > 0 then
+		local badge = slotImage(card, SLOT.badge)
+		if badge then
+			badge.Image = o.icon
+		end
 	end
 	cue(kind)
 	task.delay(o.duration or TOAST_TIME, function()

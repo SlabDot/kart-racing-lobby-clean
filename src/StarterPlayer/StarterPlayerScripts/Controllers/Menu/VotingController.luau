@@ -61,6 +61,9 @@ local titleLabel: TextLabel? = nil
 local titleShadow: TextLabel? = nil
 local lastShownSecond: number? = nil
 local tiles: { Tile } = {}
+-- Defined near bind(), which is where the tile builders it needs live — declared up here because
+-- onOpenVote calls it, and a local declared below is a global read (nil) from above.
+local growTiles: (needed: number) -> ()
 -- Attention pulse on ONE map tile (the tutorial's). Same rule as the ability picker: point at the
 -- authored tile the player is about to click rather than drawing anything over it. Gentle, because
 -- the headline countdown beside it is already applying pressure.
@@ -76,6 +79,9 @@ local candidateIds: { string } = {}
 local currentVote: string? = nil
 local voteEndsAt: number? = nil
 local isOpen = false
+
+local GRID_MISSING_GRACE = 6
+local missingGridToken: any = nil
 
 -- HANDOFF STATE. Declared up here with the rest of the module state, not down beside onVoteResolved:
 -- onOpenVote touches resolvedToken and runs EARLIER in the file, so a local declared below it is a nil
@@ -309,13 +315,14 @@ local function onOpenVote(payload: any)
 	-- Don't pop the vote grid under the join loading screen; BootGate.onRelease re-syncs so a vote
 	-- in progress opens then, with the server's remaining time (Match.resync -> VoteSession.syncTo).
 	if BootGate.isActive() then
-		warn("[Voting] OpenVote arrived while STILL BOOTING — deferred to the BootGate resync")
+		Log.print("[Voting] OpenVote arrived while STILL BOOTING — deferred to the BootGate resync")
 		return
 	end
-	warn(string.format("[Voting] grid OPENING: %d candidate(s), %.0fs left",
-		#(payload.candidates or {}), tonumber(payload.duration) or 0))
+	Log.printf("[Voting] grid OPENING: %d candidate(s), %.0fs left",
+		#(payload.candidates or {}), tonumber(payload.duration) or 0)
 
 	candidateIds = {}
+	growTiles(#(payload.candidates or {}))
 	-- Paired by KIND, not by index: Random is always last in the ballot but its authored tile sits mid
 	-- grid, so a positional pairing would draw "Random" on a map card and hide the real one.
 	local maps, shuffle = {}, nil
@@ -519,6 +526,10 @@ local function onVoteResolved(winner: string)
 	task.delay(HANDOFF_FALLBACK, function()
 		if isOpen and resolvedToken == token then
 			warn("[VotingController] Selection never arrived; releasing the vote grid on the fallback")
+			-- ASK before letting go. The grid coming down is the last thing on this screen -- behind it
+			-- is MatchView's blurred sky, which has no exit of its own -- so a Selection that was simply
+			-- lost must get one more chance to arrive rather than leaving the player looking at nothing.
+			pcall(function() Network:FireServer("RoundPhaseSyncRequest") end)
 			handoff()
 		end
 	end)
@@ -617,6 +628,73 @@ local function ballotTiles(maps: Instance): { GuiObject }
 	return out
 end
 
+-- The grid the tiles live in, and a pristine copy of a map tile taken before any of them is wired up.
+-- What lets the ballot decide how many tiles there are; see growTiles.
+local mapsHolder: Instance? = nil
+local tileTemplate: GuiObject? = nil
+
+local function adoptTile(frame: GuiObject)
+	local mapName = frame:FindFirstChild("MapName")
+	local stroke = Instance.new("UIStroke")
+	stroke.Thickness = 4
+	stroke.Color = ACCENT
+	stroke.Enabled = false
+	stroke.Parent = frame
+	local voterScatter, picTemplate, scatterYMax = setupVoterScatter(frame)
+	local tile: Tile = {
+		frame = frame,
+		image = frame:FindFirstChild("MapImage") :: ImageLabel?,
+		title = (mapName and mapName:FindFirstChild("Title")) :: TextLabel?,
+		shadow = (mapName and mapName:FindFirstChild("Shadow")) :: TextLabel?,
+		badge = makeBadge(frame),
+		stroke = stroke,
+		candidateId = nil,
+		voterScatter = voterScatter,
+		picTemplate = picTemplate,
+		scatterYMax = scatterYMax,
+		isShuffle = frame.Name == SHUFFLE_TILE,
+	}
+	frame.Visible = false
+	overlayButton(frame, function()
+		if isOpen and tile.candidateId and tile.candidateId ~= currentVote then
+			Network:FireServer("CastVote", tile.candidateId)
+			UiSound.play(UiSound.TICK, 0.35, 1.3)
+			setSelected(tile.candidateId) -- optimistic; VoteUpdated re-asserts from the server
+		end
+	end)
+	-- Light on hover; deliberately NOT UIAnim.bindButton, which scales.
+	local hit = frame:FindFirstChild("ClickCapture") :: GuiButton?
+	if hit then
+		hit.MouseEnter:Connect(function()
+			tile.hovered = true
+			paintTileLight(tile)
+		end)
+		hit.MouseLeave:Connect(function()
+			tile.hovered = false
+			paintTileLight(tile)
+		end)
+	end
+	table.insert(tiles, tile)
+end
+
+-- ONE TILE PER CANDIDATE, decided by the ballot rather than by the place file. The grid is authored
+-- as ONE map tile plus Shuffle and grown from there: a five-candidate ballot used to draw two of its
+-- five, with nothing on screen saying so. The UIGridLayout places whatever this adds.
+growTiles = function(needed: number)
+	local template, holder = tileTemplate, mapsHolder
+	if not template or not holder or #tiles >= needed then
+		return
+	end
+	local had = #tiles
+	while #tiles < needed do
+		local clone = template:Clone()
+		clone.Name = "Map" .. tostring(#tiles + 1)
+		clone.Parent = holder
+		adoptTile(clone)
+	end
+	Log.printf("[Voting] grid grown from %d authored tile(s) to %d for this ballot", had, #tiles)
+end
+
 local function bind(): boolean
 	local screen = UI.wait("MapVoting", 10)
 	local main = screen and screen:FindFirstChild("Main")
@@ -633,48 +711,15 @@ local function bind(): boolean
 	titleLabel = (titleHolder and titleHolder:FindFirstChild("Title")) :: TextLabel?
 	titleShadow = (titleHolder and titleHolder:FindFirstChild("Shadow")) :: TextLabel?
 
-	for _, frame in ballotTiles(maps) do
-		local mapName = frame:FindFirstChild("MapName")
-		local stroke = Instance.new("UIStroke")
-		stroke.Thickness = 4
-		stroke.Color = ACCENT
-		stroke.Enabled = false
-		stroke.Parent = frame
-		local voterScatter, picTemplate, scatterYMax = setupVoterScatter(frame :: GuiObject)
-		local tile: Tile = {
-			frame = frame :: GuiObject,
-			image = frame:FindFirstChild("MapImage") :: ImageLabel?,
-			title = (mapName and mapName:FindFirstChild("Title")) :: TextLabel?,
-			shadow = (mapName and mapName:FindFirstChild("Shadow")) :: TextLabel?,
-			badge = makeBadge(frame),
-			stroke = stroke,
-			candidateId = nil,
-			voterScatter = voterScatter,
-			picTemplate = picTemplate,
-			scatterYMax = scatterYMax,
-			isShuffle = frame.Name == SHUFFLE_TILE,
-		}
-		frame.Visible = false
-		overlayButton(frame, function()
-			if isOpen and tile.candidateId and tile.candidateId ~= currentVote then
-				Network:FireServer("CastVote", tile.candidateId)
-				UiSound.play(UiSound.TICK, 0.35, 1.3)
-				setSelected(tile.candidateId) -- optimistic; VoteUpdated re-asserts from the server
-			end
-		end)
-		-- Light on hover; deliberately NOT UIAnim.bindButton, which scales.
-		local hit = frame:FindFirstChild("ClickCapture") :: GuiButton?
-		if hit then
-			hit.MouseEnter:Connect(function()
-				tile.hovered = true
-				paintTileLight(tile)
-			end)
-			hit.MouseLeave:Connect(function()
-				tile.hovered = false
-				paintTileLight(tile)
-			end)
+	mapsHolder = maps
+	local authored = ballotTiles(maps)
+	for _, frame in authored do
+		-- The template is taken BEFORE anything is wired onto a tile: cloning an adopted one would ship
+		-- a second stroke and a second badge with every copy.
+		if not tileTemplate and frame.Name ~= SHUFFLE_TILE then
+			tileTemplate = frame:Clone()
 		end
-		table.insert(tiles, tile)
+		adoptTile(frame)
 	end
 	return #tiles > 0
 end
@@ -702,12 +747,21 @@ function VotingController:Start()
 			handoff()
 			return
 		end
-		-- The phase does NOT open the grid (OpenVote does), so this pairing is worth saying: the
-		-- match is in its ballot and this client has no grid up. Either the packet never came or it
-		-- landed under the boot screen and no resync followed.
+		-- The phase does NOT open the grid (OpenVote does), and the two packets land in either order,
+		-- so the pairing only means something once it has STAYED broken: the match is in its ballot and
+		-- this client still has no grid. Either OpenVote never came or it landed under the boot screen
+		-- and no resync followed.
 		if payload.phase == Enums.Phase.Voting and not isOpen then
-			warn(string.format("[Voting] phase is Voting but no grid is open (booting=%s) — waiting on"
-				.. " OpenVote", tostring(BootGate.isActive())))
+			local token = {}
+			missingGridToken = token
+			task.delay(GRID_MISSING_GRACE, function()
+				if missingGridToken == token and not isOpen then
+					warn(string.format("[Voting] phase is Voting but no grid opened in %.0fs (booting=%s)"
+						.. " — OpenVote never landed", GRID_MISSING_GRACE, tostring(BootGate.isActive())))
+				end
+			end)
+		else
+			missingGridToken = nil
 		end
 	end)
 
@@ -721,10 +775,8 @@ function VotingController:Start()
 		end,
 	})
 
-	-- Loud on purpose: this whole path only misbehaves on a live match server, where the gated Log
-	-- module prints nothing at all.
 	Network.onClient("VoteResolved", function(winner)
-		warn(string.format("[Voting] resolved -> %s", tostring(winner)))
+		Log.printf("[Voting] resolved -> %s", tostring(winner))
 	end)
 	Network.onClient("OpenVote", onOpenVote)
 	Network.onClient("VoteUpdated", onVoteUpdated)
@@ -734,7 +786,10 @@ function VotingController:Start()
 	-- Loading screen gone: ask the server to replay the current phase, so a vote opened while we
 	-- were loading shows now.
 	BootGate.onRelease(function()
-		warn("[Voting] boot screen gone — asking the server to replay the phase")
+		-- EVERY client asks, on every join: someone can land inside a live match (a reserved server, or
+		-- a rejoin mid-race) and would otherwise sit out the phase that is already running. On a hub
+		-- there is nothing to replay and the answer is silence — which is why this is not a warn.
+		Log.print("[Voting] boot screen gone — asking the server to replay the phase")
 		pcall(function()
 			Network:FireServer("RoundPhaseSyncRequest")
 		end)

@@ -25,6 +25,13 @@ return Runtime.compile({
 	Description = "Lifts the kart high for a short float.",
 	Cooldown = 14.5,
 
+	-- The float IS the cast, so the recharge waits it out in FULL (ActiveShare 1) instead of running
+	-- down while you hang in the air -- landing with the bar already half back made a 14.5s cooldown
+	-- read as 8. The rig reports touchdown, so a short float pays only what it flew.
+	ActiveSeconds = BalloonRig.floatSeconds(),
+	ActiveShare = 1,
+	ReportsFinish = true,
+
 	-- Worn on the podium kart at rest, so the roster shows the balloons (or the Paraglider's wing —
 	-- `asset` resolves through the skin chain, so the equipped skin swaps it for free) before you
 	-- play anything.

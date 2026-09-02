@@ -25,6 +25,7 @@ local ModuleUtils = require(Utilities:WaitForChild("ModuleUtils"))
 local MatchScene = require(Shared:WaitForChild("MatchScene"))
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local getLocalFocusPosition = Import("RemoteKartView_FocusPosition")
+local BotRiderController = Import("BotRiderController")
 
 local ThrusterAnimator = {}
 
@@ -185,6 +186,11 @@ function ThrusterAnimator.attach(
 		end
 		for _, kart in MatchScene.eachKart() do
 			table.insert(exclude, kart)
+		end
+		-- The drawn riders are not Characters (Kart_LocalRiders), so the loop above misses them.
+		local riders = BotRiderController.ridersFolder()
+		if riders then
+			table.insert(exclude, riders)
 		end
 		hoverParams.FilterDescendantsInstances = exclude
 	end

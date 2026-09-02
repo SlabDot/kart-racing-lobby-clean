@@ -1,7 +1,7 @@
 --@title: StockShopController
 --[[@description:
-	Drives the authored StarterGui.ModalUI.StockShop: the ability wall. There is a card for EVERY
-	purchasable ability, cloned from one authored template PER TIER (UnitRare..UnitMythic) -- the tier
+	Drives the authored StarterGui.Shared.ModalUI.AbilitiesShop: the ability wall. There is a card for
+	EVERY purchasable ability, cloned from one authored template PER TIER (UnitRare..UnitMythic) -- the tier
 	art is drawn, not re-hued from RarityConfig, so nothing here paints a card's ramp, halo or rim.
 	Registered with MenuManager as "StockShop" in the "panel" group. Layout lives in Studio.
 
@@ -56,6 +56,9 @@ local IconBadge = require(SharedUI:WaitForChild("IconBadge"))
 local StockShopController = {}
 
 local TOGGLE_KEY = Enum.KeyCode.U
+-- The authored frame, which is NOT the MenuManager key: the menu, the profile record and every call
+-- site still say StockShop, and the art was re-drawn under a new name.
+local PANEL_NAME = "AbilitiesShop"
 
 local BUY_CUE = "Purchase"
 local DENY_CUE = "Ability Denied"
@@ -82,11 +85,14 @@ local ICON_GLOSS = { mult = 1.05, period = 5.5 }
 -- life, which reads as decoration rather than as a warning.
 local URGENT_RESET = 60
 
--- An owned card's body wears this over its tier art: the ramp, the rim and the halo all stay, just
--- dimmed, so the wall still reads as a rarity ladder while what you own steps back from what you
--- don't. The authored colour is pinned per card at clone time (BODY_BASE) and put back on the flip.
+-- An owned card's body wears this over its tier art: the rim and the halo stay, just dimmed, so the
+-- wall still reads as a rarity ladder while what you own steps back from what you don't. Both of the
+-- body's channels take it: the card's fill is a BACKGROUND with a near-transparent texture over it, so
+-- tinting the image alone dimmed nothing anyone could see. Authored colours pinned per card at clone
+-- time (BODY_BASE / BODY_BASE_BG) and put back on the flip.
 local OWNED_TINT = Color3.fromRGB(122, 123, 123)
 local BODY_BASE = "BodyBaseColor"
+local BODY_BASE_BG = "BodyBaseBackground"
 
 -- Why the server refused, in words. A repaint alone made a refusal look like a success minus the
 -- balance change.
@@ -278,8 +284,13 @@ local function paintCard(offer: any)
 	local tier = offer.rarity
 
 	if body:IsA("ImageLabel") then
-		local base = card:GetAttribute(BODY_BASE)
-		body.ImageColor3 = if owned then OWNED_TINT else (if typeof(base) == "Color3" then base else Color3.new(1, 1, 1))
+		local fill = body :: ImageLabel
+		local function pinned(attr: string, fallback: Color3): Color3
+			local base = card:GetAttribute(attr)
+			return if typeof(base) == "Color3" then base else fallback
+		end
+		fill.BackgroundColor3 = if owned then OWNED_TINT else pinned(BODY_BASE_BG, fill.BackgroundColor3)
+		fill.ImageColor3 = if owned then OWNED_TINT else pinned(BODY_BASE, Color3.new(1, 1, 1))
 	end
 	StateArt.toggle(card:FindFirstChild("Glow"), owned, "Owned", "Normal")
 
@@ -323,19 +334,25 @@ local function paintCard(offer: any)
 		end
 		local phase = AbilityCard.phaseFor(card.LayoutOrder)
 		local stops: { () -> () } = {}
-		local function light(gradients: { UIGradient })
-			if #gradients > 0 then
-				table.insert(stops, UIAnim.scroll(gradients))
+
+		-- The card's own ramp, wherever this design keeps it: a fill gradient on older art, and on the
+		-- current card the RIM -- a gradient inside one of the body's UIStrokes. Direct children only,
+		-- so a button's or a stamp's own gradient stays out of the tier's clock.
+		local tierLit: { UIGradient } = {}
+		for _, child in body:GetChildren() do
+			if child:IsA("UIGradient") then
+				table.insert(tierLit, child)
+			elseif child:IsA("UIStroke") then
+				local rim = child:FindFirstChildOfClass("UIGradient")
+				if rim then
+					table.insert(tierLit, rim)
+				end
 			end
 		end
-
-		local bodyGradient = body:FindFirstChildOfClass("UIGradient")
-		light(if bodyGradient then { bodyGradient } else {})
 
 		-- The halo behind the card and the white flash drawn into the rarity word: where the movement
 		-- actually reads. The Glow ships two (Owned/Normal) and only one is ever enabled -- both are
 		-- driven so the shine survives the ownership flip without being restarted.
-		local tierLit: { UIGradient } = {}
 		local wordGradient = rarityLabel and rarityLabel:FindFirstChildOfClass("UIGradient")
 		if wordGradient then
 			table.insert(tierLit, wordGradient)
@@ -346,7 +363,9 @@ local function paintCard(offer: any)
 				table.insert(tierLit, g)
 			end
 		end
-		light(tierLit)
+		if #tierLit > 0 then
+			table.insert(stops, UIAnim.scroll(tierLit))
+		end
 
 		-- Each button's own FILL only. Its strokes and price label carry gradients too, and moving those
 		-- alongside made the button look like it was melting rather than catching light.
@@ -617,7 +636,10 @@ local function build(ordered: { any })
 		card.LayoutOrder = rank
 		local body = card:FindFirstChild("Body")
 		if body and body:IsA("ImageLabel") then
-			card:SetAttribute(BODY_BASE, body.ImageColor3) -- what OWNED_TINT is put back to
+			-- What OWNED_TINT is put back to, both channels: the fill is a background now, with the
+			-- texture over it.
+			card:SetAttribute(BODY_BASE_BG, (body :: ImageLabel).BackgroundColor3)
+			card:SetAttribute(BODY_BASE, (body :: ImageLabel).ImageColor3)
 		end
 		local buttons = body and body:FindFirstChild("ButtonsHolder")
 		local volts = buttons and buttons:FindFirstChild("BuyButton")
@@ -979,9 +1001,9 @@ function StockShopController.close()
 end
 
 function StockShopController:Init()
-	local found = UI.wait("StockShop", 10)
+	local found = UI.wait(PANEL_NAME, 10)
 	if not (found and found:IsA("Frame")) then
-		warn("[StockShop] ModalUI.StockShop missing; the stock shop is disabled")
+		warn(`[StockShop] ModalUI.{PANEL_NAME} missing; the stock shop is disabled`)
 		return
 	end
 	panel = found :: Frame

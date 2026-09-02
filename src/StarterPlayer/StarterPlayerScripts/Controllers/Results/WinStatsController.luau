@@ -22,6 +22,7 @@ local Shared = ReplicatedStorage.Scripts
 local Network = require(Shared.Network)
 local Enums = require(Shared.Enums)
 local DisplayName = require(Shared.DisplayName)
+local RankConfig = require(ReplicatedStorage.Config.RankConfig)
 
 local Controllers = script:FindFirstAncestor("Controllers")
 local SharedUI = Controllers:WaitForChild("Shared")
@@ -29,6 +30,7 @@ local UI = require(SharedUI:WaitForChild("UI"))
 local UIAnim = require(SharedUI:WaitForChild("UIAnim"))
 local UiSound = require(SharedUI:WaitForChild("UiSound"))
 local Money = require(SharedUI:WaitForChild("Money"))
+local IconBadge = require(SharedUI:WaitForChild("IconBadge"))
 local CountUp = require(SharedUI:WaitForChild("CountUp"))
 local Haptics = require(SharedUI:WaitForChild("Haptics"))
 local PlayerData = require(Controllers:WaitForChild("DataController"):WaitForChild("PlayerData"))
@@ -259,7 +261,13 @@ local function fillCard(entry: any)
 		end
 		local value = statValue(stat.key, entry)
 		if value then
-			stat.value.Text = value
+			-- The ladder number says nothing about WHAT moved, so it wears the trophy the ranked panel
+			-- and the profile badge already use. Casual passes no image, which clears the mark.
+			if stat.key == "PLACE" then
+				IconBadge.suffix(stat.value, if ranked then RankConfig.Art.Trophy else nil, nil, value)
+			else
+				stat.value.Text = value
+			end
 		end
 	end
 end

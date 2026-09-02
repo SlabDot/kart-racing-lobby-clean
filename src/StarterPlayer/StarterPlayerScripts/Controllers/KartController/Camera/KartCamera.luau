@@ -119,6 +119,8 @@ local TUNE = table.freeze({
 	ACCEL_PUNCH_TAU = 0.18,
 
 	DRIFT_LATERAL = 3.0,
+	-- Speed band the drift swing/bank mirrors across as travel flips forward-to-back.
+	SLIP_DIR_BAND = 8,
 	STEER_LATERAL = 0.6,
 	STEER_LOOK_AHEAD_BIAS = 3.0,
 
@@ -175,6 +177,19 @@ local TUNE = table.freeze({
 	-- gate needs real backward speed so a momentary brake-through-zero doesn't flip.
 	LOOK_BEHIND_TAU = 0.16,
 	REVERSE_LOOK_THRESHOLD = -4,
+	-- Release far nearer zero than it engages: a reverse that dips back through one shared
+	-- threshold (braking, a pivot, a kerb) whips the rig 180deg and straight back again.
+	REVERSE_LOOK_RELEASE = -1.5,
+	-- ...and it has to be EARNED, not taken the frame the speed crosses over. Braking through
+	-- zero, a kerb, and the exit of a reverse pivot all dip past the gate for a few frames, and
+	-- each one orbited the whole rig 180deg and back.
+	REVERSE_LOOK_DWELL = 0.35,
+
+	-- A reverse drift is a pivot, not a reversing manoeuvre. Its yaw is drift-amplified, so the
+	-- normal lock spins the whole world; slackening it lets the kart sweep onto its new heading
+	-- in frame instead. Blended in, since switching taus on the raw bit snaps.
+	REV_SPIN_YAW_TAU = 0.34,
+	REV_SPIN_BLEND_TAU = 0.18,
 
 	TELEPORT_THRESHOLD = 30,
 	-- ...plus whatever the kart could honestly have covered since the last frame. A stud count alone
@@ -344,6 +359,7 @@ local Sm = {
 	pitch = 0,
 	landDip = 0,
 	lookBehind = 0, -- 0 = chase, 1 = swept to front looking back
+	revSpin = 0, -- 0..1 reverse-drift pivot blend; slackens the yaw lock
 	vvel = 0,
 	accelPunch = 0, -- 0..1 "gaining speed" signal for the elastic pull
 	airBlend = 0, -- 0 = grounded follow, 1 = loose air follow
@@ -445,6 +461,8 @@ local revCount = 0
 local prevAirborne = false
 local prevBoosting = false
 local prevSpectacle = false
+local autoRearLatched = false
+local autoRearDwell = 0
 local lastPos = Vector3.zero
 local primed = false
 local lastAnchor: Vector3? = nil -- last kart pivot we framed; persists across stop/start for switch handover
@@ -644,7 +662,21 @@ local function step(rawDt: number)
 	-- reverse-view still stands down mid-drag — that one is the camera guessing, and a guess has no
 	-- business overriding a deliberate drag.
 	local orbiting = freeLook ~= nil and freeLook.blend() > 0
-	local autoRear = s.velocity < TUNE.REVERSE_LOOK_THRESHOLD and not orbiting
+	-- A reverse DRIFT is exempt: the move exists to swing the nose onto a new heading, and
+	-- flipping the rig while the kart also spins reads as two rotations at once.
+	local revDrift = drifting and s.velocity < 0
+	local rearGate = if autoRearLatched then TUNE.REVERSE_LOOK_RELEASE else TUNE.REVERSE_LOOK_THRESHOLD
+	-- The dwell integrates both ways and the latch only turns over at its ends, so a single frame
+	-- either side of the gate never costs the view: the flip needs a sustained reverse, and the
+	-- flip BACK needs a sustained forward.
+	if s.velocity < rearGate and not orbiting and not revDrift then
+		autoRearDwell = math.min(autoRearDwell + dt, TUNE.REVERSE_LOOK_DWELL)
+		if autoRearDwell >= TUNE.REVERSE_LOOK_DWELL then autoRearLatched = true end
+	else
+		autoRearDwell = math.max(0, autoRearDwell - dt)
+		if autoRearDwell <= 0 then autoRearLatched = false end
+	end
+	local autoRear = autoRearLatched
 	local lookBehindOn = (InputGather.isLookBehindHeld() or autoRear) and not spectacle
 	local lookBehindTarget = if lookBehindOn then 1 else 0
 
@@ -704,9 +736,13 @@ local function step(rawDt: number)
 	-- Lateral: swing to the outside of a drift (toward the slide), else a small
 	-- speed-scaled peek into the steer direction.
 	local slip = MathUtil.shortestArcDelta(s.yaw, s.velDirAngle)
+	-- velDirAngle is an axis, not a heading: travelling backwards puts the slide on the other
+	-- side of the kart, so the swing and the bank mirror with it. Eased across a speed band
+	-- rather than flipped on the sign, or passing through a standstill snaps both channels.
+	local travelSign = math.clamp(s.velocity / TUNE.SLIP_DIR_BAND, -1, 1)
 	local lateralTarget
 	if drifting then
-		lateralTarget = -math.clamp(slip / stats.DriftMaxSlipAngle, -1, 1) * TUNE.DRIFT_LATERAL
+		lateralTarget = -math.clamp(slip / stats.DriftMaxSlipAngle, -1, 1) * TUNE.DRIFT_LATERAL * travelSign
 	else
 		lateralTarget = steerIn * TUNE.STEER_LATERAL * speedNorm
 	end
@@ -716,7 +752,7 @@ local function step(rawDt: number)
 	if spectacle then
 		rollTarget = math.sin(now * TUNE.SPECTACLE_ROLL_FREQ) * TUNE.SPECTACLE_ROLL
 	elseif drifting then
-		rollTarget = -math.sign(slip) * TUNE.DRIFT_ROLL
+		rollTarget = -math.sign(slip) * TUNE.DRIFT_ROLL * travelSign
 	else
 		rollTarget = -steerIn * TUNE.STEER_ROLL * speedNorm
 	end
@@ -752,6 +788,7 @@ local function step(rawDt: number)
 		Sm.vvel = s.verticalVel
 		Sm.up = upTarget
 		Sm.lookBehind = lookBehindTarget
+		Sm.revSpin = if revDrift then 1 else 0
 		Sm.accelPunch = 0
 		Sm.speedLag = speed
 		Sm.airBlend = if airborne and not followAir then 1 else 0
@@ -773,7 +810,8 @@ local function step(rawDt: number)
 		if spectacle then
 			Sm.yaw += TUNE.SPECTACLE_ORBIT_RATE * dt -- lazy showcase orbit, not the spin
 		else
-			Sm.yaw += MathUtil.shortestArcDelta(yaw, Sm.yaw) * alpha(dt, TUNE.YAW_TAU / cameraSpeed)
+			local yawTau = TUNE.YAW_TAU + (TUNE.REV_SPIN_YAW_TAU - TUNE.YAW_TAU) * Sm.revSpin
+			Sm.yaw += MathUtil.shortestArcDelta(yaw, Sm.yaw) * alpha(dt, yawTau / cameraSpeed)
 		end
 		Sm.yawFast += MathUtil.shortestArcDelta(yaw, Sm.yawFast) * alpha(dt, FIRST_YAW_TAU / cameraSpeed)
 		Sm.dist += (distTarget - Sm.dist) * alpha(dt, TUNE.DIST_TAU)
@@ -788,6 +826,7 @@ local function step(rawDt: number)
 		Sm.up = Sm.up:Lerp(upTarget, alpha(dt, TUNE.WALL_UP_TAU))
 		Sm.accelPunch += (punchTarget - Sm.accelPunch) * alpha(dt, TUNE.ACCEL_PUNCH_TAU)
 		Sm.lookBehind += (lookBehindTarget - Sm.lookBehind) * alpha(dt, TUNE.LOOK_BEHIND_TAU / cameraSpeed)
+		Sm.revSpin += ((if revDrift then 1 else 0) - Sm.revSpin) * alpha(dt, TUNE.REV_SPIN_BLEND_TAU)
 		if landed then Sm.landDip = TUNE.LAND_DIP * stats.CameraLandDipScale end
 		Sm.landDip += (0 - Sm.landDip) * alpha(dt, TUNE.HEIGHT_TAU)
 	end

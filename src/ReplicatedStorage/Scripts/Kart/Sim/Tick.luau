@@ -16,6 +16,7 @@ local SurfaceFollow = require(script.Parent.Surface.SurfaceFollow)
 local Integrator = require(script.Parent.Step.Integrator)
 local MathUtil = require(script.Parent.Parent.Util.MathUtil)
 local LiveAttr = require(script.Parent.Parent.Util.LiveAttr)
+local DriftTune = require(script.Parent.Parent.Config.DriftTune)
 local SimViz = require(script.Parent.Wall.SimViz)
 
 local Tick = {}
@@ -61,6 +62,7 @@ function Tick.initialState(rootCFrame: CFrame, coins: number?): Types.KartState
 		surfaceName = nil,
 		lastBoostSurface = nil,
 		boostPads = false,
+		padBoostFlag = false,
 		wallHitFlag = false,
 		wallBounceCooldown = 0,
 		steerSmoothed = 0,
@@ -170,6 +172,7 @@ function Tick.run(
 			if mag > 0 and dur > 0 then
 				if mag > state.boostMagnitude then state.boostMagnitude = mag end
 				if dur > state.boostTimer then state.boostTimer = dur end
+				state.padBoostFlag = true
 			end
 		end
 		state.lastBoostSurface = surface.instance
@@ -188,7 +191,7 @@ function Tick.run(
 	if risingEdge
 		and surface.onGround
 		and state.bounceStunTicksRemaining == 0
-		and state.velocity > stats.DriftMinSpeed
+		and math.abs(state.velocity) > DriftTune.num(stats, "DriftMinSpeed")
 	then
 		state.driftCharge = 0
 		state.driftTier = 0
@@ -220,9 +223,9 @@ function Tick.run(
 			-- of a turn, so the bare sign test flipped a locked slide on a wobble and threw
 			-- the kart across the corner. Keyboard steer is ±1 and never sees it, which is
 			-- why this only ever felt broken on a phone. A flip is now a held, committed push.
-			if math.abs(input.steer) >= stats.DriftFlipSteerThreshold then
+			if math.abs(input.steer) >= DriftTune.num(stats, "DriftFlipSteerThreshold") then
 				state.driftFlipTicks += 1
-				if state.driftFlipTicks * stats.FixedDt >= stats.DriftFlipHoldTime then
+				if state.driftFlipTicks * stats.FixedDt >= DriftTune.num(stats, "DriftFlipHoldTime") then
 					state.driftDir = steerSign
 					state.driftFlipTicks = 0
 				end
@@ -246,12 +249,14 @@ function Tick.run(
 		and surface.onGround
 		and not stunned
 	then
-		local speedGate = if state.drift then stats.DriftMinSpeed * 0.8 else stats.DriftMinSpeed
-		powerslideActive = state.velocity > speedGate
+		local speedGate = if state.drift then DriftTune.num(stats, "DriftMinSpeed") * 0.8 else DriftTune.num(stats, "DriftMinSpeed")
+		powerslideActive = math.abs(state.velocity) > speedGate
 	end
 	state.drift = powerslideActive
 
-	if state.drift then
+	-- A reverse slide is a turning aid only: no charge, so it can never pay out a
+	-- release boost that would fire while the kart points the wrong way.
+	if state.drift and state.velocity > 0 then
 		-- Continuous in the steer axis rather than a 3-way step: a touch stick almost never
 		-- sits exactly neutral, and the step dropped a hair of counter-steer straight to the
 		-- outward rate, so a phone player charged far slower than the same line on keyboard.
@@ -259,18 +264,27 @@ function Tick.run(
 		local aligned = input.steer * state.driftDir
 		local alignment = if aligned >= 0
 			then 1.0
-			else 1.0 + aligned * (1.0 - stats.DriftChargeOutwardScale)
-		state.driftCharge = state.driftCharge + stats.DriftChargeRate * alignment * dt
+			else 1.0 + aligned * (1.0 - DriftTune.num(stats, "DriftChargeOutwardScale"))
+		state.driftCharge = state.driftCharge + DriftTune.num(stats, "DriftChargeRate") * alignment * dt
 		-- Latch tier from charge thresholds.
-		if state.driftCharge >= stats.DriftTier3Charge then
+		if state.driftCharge >= DriftTune.num(stats, "DriftTier3Charge") then
 			state.driftTier = 3
-		elseif state.driftCharge >= stats.DriftTier2Charge then
+		elseif state.driftCharge >= DriftTune.num(stats, "DriftTier2Charge") then
 			state.driftTier = 2
-		elseif state.driftCharge >= stats.DriftTier1Charge then
+		elseif state.driftCharge >= DriftTune.num(stats, "DriftTier1Charge") then
 			state.driftTier = 1
 		else
 			state.driftTier = 0
 		end
+	end
+
+	-- Arm the pivot exit while a reverse slide is live, and for a beat after it ends: inside the
+	-- window the throttle drags the kart back through zero hard (GroundedStep) instead of braking
+	-- at the ordinary rate, which parked the player at a standstill for most of a second. The kart
+	-- still crosses zero under its own accel -- handing the speed over as a signed flip read as a
+	-- teleport forwards.
+	if state.velocity < 0 and (state.drift or (fallingEdge and state.driftDir ~= 0)) then
+		state.revPivotUntil = os.clock() + DriftTune.num(stats, "ReversePivotExitTime")
 	end
 
 	-- End-of-drift detection. Disarm (clear driftDir) on: drift released (falling
@@ -279,7 +293,7 @@ function Tick.run(
 	-- is < 25% of DriftMinSpeed so the slide survives tight slow corners. Release
 	-- boost is awarded via the boost max-rule so it composes with panel/sustain.
 	local groundedTooSlow = surface.onGround
-		and state.velocity < stats.DriftMinSpeed * 0.25
+		and math.abs(state.velocity) < DriftTune.num(stats, "DriftMinSpeed") * 0.25
 	local hadDriftDir = state.driftDir ~= 0
 	local driftEnded = hadDriftDir and (fallingEdge or stunned or groundedTooSlow)
 	if driftEnded then
@@ -289,11 +303,11 @@ function Tick.run(
 		local mag, dur = 0, 0
 		if awardBoost then
 			if state.driftTier == 1 then
-				mag, dur = stats.DriftReleaseBoost1Magnitude, stats.DriftReleaseBoost1Duration
+				mag, dur = DriftTune.num(stats, "DriftReleaseBoost1Magnitude"), DriftTune.num(stats, "DriftReleaseBoost1Duration")
 			elseif state.driftTier == 2 then
-				mag, dur = stats.DriftReleaseBoost2Magnitude, stats.DriftReleaseBoost2Duration
+				mag, dur = DriftTune.num(stats, "DriftReleaseBoost2Magnitude"), DriftTune.num(stats, "DriftReleaseBoost2Duration")
 			elseif state.driftTier == 3 then
-				mag, dur = stats.DriftReleaseBoost3Magnitude, stats.DriftReleaseBoost3Duration
+				mag, dur = DriftTune.num(stats, "DriftReleaseBoost3Magnitude"), DriftTune.num(stats, "DriftReleaseBoost3Duration")
 			end
 		end
 		if mag > 0 and dur > 0 then
@@ -303,7 +317,7 @@ function Tick.run(
 				-- on top of a nitro) never dips -- it only climbs slower to a higher ceiling.
 				local live = state.boostMagnitude * (state.boostRamp or 1)
 				state.boostMagnitude = mag
-				state.boostAttack = stats.DriftReleaseBoostAttack or 0
+				state.boostAttack = DriftTune.num(stats, "DriftReleaseBoostAttack") or 0
 				state.boostRamp = if state.boostAttack > 0 then math.clamp(live / mag, 0, 1) else 1
 				state.boostRampMag = mag
 			end
@@ -312,7 +326,7 @@ function Tick.run(
 		state.driftDir = 0
 		state.driftCharge = 0
 		state.driftTier = 0
-		state.driftExitTicks = math.max(1, math.round(stats.DriftExitAlignTime / stats.FixedDt))
+		state.driftExitTicks = math.max(1, math.round(DriftTune.num(stats, "DriftExitAlignTime") / stats.FixedDt))
 	end
 
 	state.prevDriftInput = input.drift
@@ -333,7 +347,7 @@ function Tick.run(
 		-- I am going", so a body-heavy exit gets reported as the boost firing off at random.
 		-- DriftExitTau, not bias, is what softens the landing.
 		local exiting = state.driftExitTicks > 0
-		local tau = if exiting then stats.DriftExitTau else stats.DriftReleaseTau
+		local tau = if exiting then DriftTune.num(stats, "DriftExitTau") else DriftTune.num(stats, "DriftReleaseTau")
 		local bias = if exiting
 			then math.clamp(LiveAttr.num("Kart_DriftExitBias", stats.DriftExitAlignBias), 0, 1)
 			else 0

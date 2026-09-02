@@ -94,19 +94,20 @@ local MARK_SCALE = 1
 -- UIPadding cascades to children, so the inner inherits the identical shift for free -- padding it as
 -- well would shift it twice, and marking it as well would put a second white bolt a few px off the
 -- first, which is a smear rather than a shadow.
-function IconBadge.prefix(label: TextLabel?, image: string?, glyph: string?, text: string)
+local function mark(label: TextLabel?, image: string?, glyph: string?, text: string, after: boolean)
 	if not label then
 		return
 	end
 	local pad = label:FindFirstChildOfClass("UIPadding")
 	if not (image and image ~= "") then
-		setText(label, if glyph and glyph ~= "" then `{glyph} {text}` else text)
+		setText(label, if glyph and glyph ~= "" then (if after then `{text} {glyph}` else `{glyph} {text}`) else text)
 		local existing = label:FindFirstChild("IconMark")
 		if existing then
 			(existing :: ImageLabel).Visible = false
 		end
 		if pad then
 			pad.PaddingLeft = UDim.new(0, 0)
+			pad.PaddingRight = UDim.new(0, 0)
 		end
 		return
 	end
@@ -117,12 +118,12 @@ function IconBadge.prefix(label: TextLabel?, image: string?, glyph: string?, tex
 		p.Parent = label
 		pad = p
 	end
-	local mark = label:FindFirstChild("IconMark") :: ImageLabel?
-	if not mark then
+	local badge = label:FindFirstChild("IconMark") :: ImageLabel?
+	if not badge then
 		local img = Instance.new("ImageLabel")
 		img.Name = "IconMark"
 		img.BackgroundTransparency = 1
-		img.AnchorPoint = Vector2.new(1, 0.5)
+		img.AnchorPoint = Vector2.new(if after then 0 else 1, 0.5)
 		-- BOTH axes carry a real scale even though the mark is square. A UIAspectRatioConstraint does not
 		-- DERIVE a zero axis from the other -- it clamps what is there, so a width of 0 collapses the
 		-- whole icon to 0x0 whatever DominantAxis says (measured, not assumed). Height is dominant, so
@@ -135,7 +136,7 @@ function IconBadge.prefix(label: TextLabel?, image: string?, glyph: string?, tex
 		ratio.DominantAxis = Enum.DominantAxis.Height
 		ratio.Parent = img
 		img.Parent = label
-		mark = img
+		badge = img
 	end
 
 	-- Both the reserved room and the mark's spot come from the CURRENT bounds, so this runs again on
@@ -150,35 +151,56 @@ function IconBadge.prefix(label: TextLabel?, image: string?, glyph: string?, tex
 		end
 		local block = label.AbsoluteSize.Y * MARK_SCALE + GAP
 		local align = label.TextXAlignment
-		room.PaddingLeft = UDim.new(0, if align == Enum.TextXAlignment.Right then 0 else block)
-		if not (mark and mark.Parent) then
+		-- The room goes on the side the mark sits, and only where the text is free to move: an
+		-- edge-aligned label is already parked against that edge on the mark's own side.
+		local edge = if after then Enum.TextXAlignment.Left else Enum.TextXAlignment.Right
+		local room_ = if align == edge then 0 else block
+		room.PaddingLeft = UDim.new(0, if after then 0 else room_)
+		room.PaddingRight = UDim.new(0, if after then room_ else 0)
+		if not (badge and badge.Parent) then
 			return
 		end
 		-- The mark is a CHILD of the padded label, so its scale offsets are already measured inside the
 		-- padding -- compensating for that again here would shift the whole block by it a second time.
 		if align == Enum.TextXAlignment.Right then
-			mark.Position = UDim2.new(1, -label.TextBounds.X - GAP, 0.5, 0)
+			badge.Position = if after
+				then UDim2.new(1, GAP, 0.5, 0)
+				else UDim2.new(1, -label.TextBounds.X - GAP, 0.5, 0)
 		elseif align == Enum.TextXAlignment.Left then
-			mark.Position = UDim2.new(0, -GAP, 0.5, 0)
+			badge.Position = if after
+				then UDim2.new(0, label.TextBounds.X + GAP, 0.5, 0)
+				else UDim2.new(0, -GAP, 0.5, 0)
 		else
-			-- 0.5 is the padded centre, the same point the text centres on, so parking the mark's right
-			-- edge one GAP left of the text from there leaves the pair centred as one block.
-			mark.Position = UDim2.new(0.5, -label.TextBounds.X / 2 - GAP, 0.5, 0)
+			-- 0.5 is the padded centre, the same point the text centres on, so parking the mark one GAP
+			-- past the text from there leaves the pair centred as one block.
+			badge.Position = if after
+				then UDim2.new(0.5, label.TextBounds.X / 2 + GAP, 0.5, 0)
+				else UDim2.new(0.5, -label.TextBounds.X / 2 - GAP, 0.5, 0)
 		end
 	end
 	if not label:GetAttribute("IconMarkBound") then
 		label:SetAttribute("IconMarkBound", true)
 		label:GetPropertyChangedSignal("TextBounds"):Connect(reflow)
 	end
-	if mark then
-		mark.Image = image
-		mark.Visible = true
+	if badge then
+		badge.Image = image
+		badge.Visible = true
 	end
 	reflow()
 	-- A card painted before its first render has AbsoluteSize 0 and TextBounds 0, so the pass above
 	-- lays out against nothing. One deferred re-run catches the real numbers without waiting on a
 	-- TextBounds change that may already have happened.
 	task.defer(reflow)
+end
+
+function IconBadge.prefix(label: TextLabel?, image: string?, glyph: string?, text: string)
+	mark(label, image, glyph, text, false)
+end
+
+-- The same block, mark LAST: "+3 🏆". The win card's volt row is authored this way round, so a
+-- number the player reads as earned wears its currency on the right.
+function IconBadge.suffix(label: TextLabel?, image: string?, glyph: string?, text: string)
+	mark(label, image, glyph, text, true)
 end
 
 return IconBadge

@@ -225,6 +225,13 @@ function MatchManager:ActiveCount(): number
 	return activeCount
 end
 
+-- Is this layer id still a running match? A player carrying an id that answers false here is held by
+-- nobody: `active` is written before the match claims anyone and dropped only once its teardown has
+-- returned them, so anything outside it is a dead match's leftovers.
+function MatchManager:IsLive(id: string?): boolean
+	return typeof(id) == "string" and active[id] ~= nil
+end
+
 -- Live snapshot of every running match (for the world "Matches" board / debug). One entry per match:
 -- its id, the shared map, current phase, the connected players' display names, and AI-racer count.
 function MatchManager:GetActiveSnapshot(): { { id: string, mapName: string?, phase: string?, players: { string }, botCount: number } }
@@ -365,18 +372,21 @@ function MatchManager:Begin(party: { players: { Player }, teams: { { number } }?
 		warn("[MatchManager] no loadable maps — match request dropped")
 		return nil
 	end
-	-- WHY THIS BALLOT. A one-candidate ballot skips the vote outright (Match), which from the outside
-	-- is indistinguishable from a vote that broke -- so the reason is said out loud, with the count
-	-- of maps the library could actually load behind it.
-	--
-	-- WARN, not Log, when nobody asked for a single map: Log is muted in a live server (it is a
-	-- Studio switch), and "the vote never opened" is a LIVE symptom -- a line that only prints in
-	-- Studio cannot explain a match server nobody can attach to.
+	-- WHY THIS BALLOT. A healthy ballot is the common case and says nothing in a live server. The two
+	-- ways it goes wrong stay loud, because both are indistinguishable from a broken vote from the
+	-- outside and only ever show up on a server nobody can attach a Studio session to: a
+	-- one-candidate ballot skips the vote outright (Match), and a library that could not load every
+	-- configured map silently shrinks the pool.
+	local loadable, configured = #loadableNames(), #MapConfig.GetAll()
 	local ballotLine = string.format("[MatchManager] ballot (%s): {%s} | %d of %d configured map(s) loadable",
-		tostring(ballotSource), table.concat(candidates, ", "), #loadableNames(), #MapConfig.GetAll())
-	warn(ballotLine .. (if #candidates <= 1
-		then "  <-- SINGLE CANDIDATE: the vote is SKIPPED"
-		else ""))
+		tostring(ballotSource), table.concat(candidates, ", "), loadable, configured)
+	if #candidates <= 1 then
+		warn(ballotLine .. "  <-- SINGLE CANDIDATE: the vote is SKIPPED")
+	elseif loadable < configured then
+		warn(ballotLine .. "  <-- MAPS MISSING from the library")
+	else
+		Log.print(ballotLine)
+	end
 	local slotIndex, slotOffset = allocSlot()
 
 	counter += 1

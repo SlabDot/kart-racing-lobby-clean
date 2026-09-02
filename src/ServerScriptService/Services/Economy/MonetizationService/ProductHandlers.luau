@@ -73,10 +73,8 @@ for _, entry in Catalog.entries() do
 		local mine = receipt.PlayerId == player.UserId
 		if Catalog.grant(player, entry.kind, entry.id) then
 			-- A gift routes the RECIPIENT through as `player` while the receipt still names the payer, so
-			-- that case is announced by the gift callback instead -- it is the only one that knows both
-			-- names, and "you bought it" is the wrong sentence for a present.
+			-- the gift callback is what announces that one: it is the only one knowing both names.
 			if mine then
-				Import("ChatAnnounce").bought(player, entry.kind, entry.id)
 				Notify.granted(player, { { kind = entry.kind, id = entry.id } })
 			end
 			return

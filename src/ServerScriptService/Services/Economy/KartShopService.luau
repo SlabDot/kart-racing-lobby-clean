@@ -449,7 +449,6 @@ local function buyKart(player: Player, kartId: string)
 	if not DataService:GetProfile(player) then
 		return
 	end
-	Import("ChatAnnounce").bought(player, "Karts", kartId)
 	reply(player, "buyKart", true, kartId)
 end
 
@@ -513,7 +512,6 @@ local function buySkin(player: Player, kartId: string, skinId: string)
 		return list
 	end)
 	logPurchase(player, AnalyticsConfig.RewardKind.KartSkin, skinId, price, AnalyticsConfig.Transaction.SkinPurchase)
-	Import("ChatAnnounce").bought(player, "Paints", skinId)
 	reply(player, "buySkin", true, skinId)
 end
 
@@ -640,7 +638,6 @@ local function buyModelSkin(player: Player, kartId: string, skinId: string)
 		return list
 	end)
 	logPurchase(player, AnalyticsConfig.RewardKind.KartModelSkin, skinId, price, AnalyticsConfig.Transaction.SkinPurchase)
-	Import("ChatAnnounce").bought(player, "ModelSkins", skinId)
 	reply(player, "buyModelSkin", true, skinId)
 end
 

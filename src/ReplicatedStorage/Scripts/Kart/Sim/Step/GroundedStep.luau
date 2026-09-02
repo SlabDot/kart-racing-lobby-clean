@@ -12,6 +12,7 @@ local WallProbe = S.WallProbe
 local Steering = S.Steering
 local DebugFlags = S.DebugFlags
 local LiveAttr = S.LiveAttr
+local DriftTune = S.DriftTune
 local SPIN_STEER_MULT = S.SPIN_STEER_MULT
 local ACCEL_LAUNCH_MULT = S.ACCEL_LAUNCH_MULT
 local ACCEL_TOP_MULT = S.ACCEL_TOP_MULT
@@ -172,7 +173,7 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 	-- (frozen above, like airtime) and stacks a tier-scaled bonus on top. Mirrored in
 	-- Kart/TopSpeed for the speedometer and the bots.
 	local driftBonus = if state.drift
-		then stats.DriftTopSpeedBonus + stats.DriftTopSpeedBonusPerTier * state.driftTier
+		then DriftTune.num(stats, "DriftTopSpeedBonus") + DriftTune.num(stats, "DriftTopSpeedBonusPerTier") * state.driftTier
 		else 0
 	local topSpeed = (stats.BaseTopSpeed + boostBonus + driftBonus + state.sustainBonus + state.catchupBonus) * coinFactor * speedMult
 	local v = state.velocity
@@ -192,7 +193,7 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 	end
 	local accel = stats.BaseAccel * accelMult * accelCurve * (1 + state.catchupAccel)
 	if state.drift then
-		accel = accel * stats.DriftAccelMult
+		accel = accel * DriftTune.num(stats, "DriftAccelMult")
 	end
 
 	-- CutTheBrakes: while brakesCut is set, brake input is dead -- the kart only
@@ -217,13 +218,22 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 			v = math.min(0, v + stats.BrakeAccel * surfFric * dt)
 		end
 	elseif (input.throttle or boosting) and not braking then
-		if v < 1e-3 then
+		if math.abs(v) < 1e-3 then
 			state.velDirAngle = state.yaw
 		end
 		local fwdYaw = forwardFromYaw(state.yaw)
 		local fwdMotion = forwardFromYaw(state.velDirAngle)
 		local cosSlip = fwdYaw.X * fwdMotion.X + fwdYaw.Z * fwdMotion.Z
-		if v > 1e-3 and cosSlip < 0 then
+		if v < -1e-3 then
+			-- Throttle out of a reverse is a turn-around, not engine accel: at BaseAccel the kart
+			-- keeps travelling backwards for the best part of two seconds with W held. Coming out
+			-- of a reverse pivot (revPivotUntil) it bites far harder still. v crosses zero on its
+			-- own from here -- no clamp, no snap -- so the kart rolls through the reversal.
+			local turnAround = if state.revPivotUntil ~= nil and os.clock() < (state.revPivotUntil :: number)
+				then DriftTune.num(stats, "ReversePivotExitAccel")
+				else stats.BrakeAccel * surfFric
+			v = v + turnAround * dt
+		elseif v > 1e-3 and cosSlip < 0 then
 			-- Motion is backward of yaw (post-bounce): throttle decelerates v toward 0
 			-- instead of adding speed in the bounce direction. At v=0 the block above
 			-- snaps velDirAngle to yaw so the next tick accelerates forward.
@@ -237,7 +247,7 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 		if v > 0 then
 			v = math.max(0, v - stats.BrakeAccel * surfFric * dt)
 		else
-			v = math.max(-stats.ReverseTopSpeed, v - stats.ReverseAccel * dt)
+			v = math.max(-DriftTune.num(stats, "ReverseTopSpeed"), v - stats.ReverseAccel * dt)
 		end
 	elseif input.throttle and braking then
 		if v > 0 then
@@ -414,20 +424,23 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 		-- Drift yaw: rate sign is driftDir (locked at hop), not input.steer. Live
 		-- steer modulates magnitude via DriftSteer{Inward,Neutral,Outward}Mul to
 		-- tighten/widen/straighten the arc without flipping the drift direction.
-		local mag = Steering.yawRateMagAt(state.velocity, stats) * stats.DriftYawMultiplier
+		local mag = Steering.yawRateMagAt(state.velocity, stats) * DriftTune.num(stats, "DriftYawMultiplier")
 		-- Blend scales with steer MAGNITUDE, not just its sign: an analog stick (touch
 		-- joystick, gamepad) held part-way has to land between neutral and full lock or
 		-- a 10% tilt rotates as hard as a keyboard's ±1 and the slide is uncontrollable
 		-- on a phone. Digital steer is already ±1, so desktop feel is unchanged.
 		local amount = math.min(math.abs(input.steer), 1)
-		local blend = stats.DriftSteerNeutralMul
+		local blend = DriftTune.num(stats, "DriftSteerNeutralMul")
 		if amount >= 0.1 then
 			local target = if input.steer * state.driftDir > 0
-				then stats.DriftSteerInwardMul
-				else stats.DriftSteerOutwardMul
+				then DriftTune.num(stats, "DriftSteerInwardMul")
+				else DriftTune.num(stats, "DriftSteerOutwardMul")
 			blend = blend + (target - blend) * amount
 		end
-		yawRate = state.driftDir * mag * blend
+		-- Reversing swaps which way the nose swings for a given key (Steering applies the
+		-- same inversion outside drift), so a reverse slide has to follow it.
+		local reverseSign = if state.velocity < -0.01 then -1 else 1
+		yawRate = state.driftDir * mag * blend * reverseSign
 	end
 	-- Wall-pinned steer override. Head-on contact collapses velocity to ~0, which
 	-- would zero Steering.yawRateMagAt's speed gate and leave no yaw authority, so
@@ -452,9 +465,9 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 	-- keeps velDirAngle locked to yaw.)
 	if state.drift then
 		local slip = MathUtil.shortestArcDelta(state.yaw, state.velDirAngle)
-		if math.abs(slip) > stats.DriftMaxSlipAngle then
+		if math.abs(slip) > DriftTune.num(stats, "DriftMaxSlipAngle") then
 			local sign = if slip > 0 then 1 else -1
-			state.velDirAngle = state.yaw - sign * stats.DriftMaxSlipAngle
+			state.velDirAngle = state.yaw - sign * DriftTune.num(stats, "DriftMaxSlipAngle")
 		end
 	end
 

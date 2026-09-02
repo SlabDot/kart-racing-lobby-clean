@@ -8,6 +8,8 @@
 	    Both are optional, so a missing v2 just leaves the v1 kick. Gated on the boost
 	    actually being granted (boostTimer rising) so a slow / stunned drift cancel
 	    that earns no boost stays silent.
+	  * Pad WHOOSH — a one-shot the tick a speed panel is claimed, off the sim's
+	    padBoostFlag pulse so it fires even when a boost is already running.
 	  * Boost LOOP — a sustained "Boost Loop" that rises while ANY boost is active
 	    (drift-nitro, speed panels, the NitroBoost ability) and fades on release.
 	Pulls from Shared.SoundLibrary via SoundKit; a missing sound just leaves that
@@ -16,10 +18,12 @@
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
+local ContentProvider = game:GetService("ContentProvider")
 
 local Shared = ReplicatedStorage:WaitForChild("Scripts")
 local MathUtil = require(Shared:WaitForChild("Kart"):WaitForChild("Util"):WaitForChild("MathUtil"))
 local SoundKit = require(Shared:WaitForChild("SoundKit"))
+local BoostPadConfig = require(ReplicatedStorage:WaitForChild("Config"):WaitForChild("BoostPadConfig"))
 
 local BoostAudio = {}
 
@@ -31,6 +35,7 @@ local KICK_V2_SUFFIX = " v2" -- layered on top: "Turbo 1 v2" etc. (fuller NOS fw
 local LOOP_MAX_VOLUME = 0.5
 local KICK_VOLUME = 0.6 -- primary (v1) kick
 local KICK_V2_VOLUME = 0.42 -- layered v2 kick, quieter so the stacked pair doesn't clip
+local PAD_VOLUME = BoostPadConfig.SoundVolume
 local POP_VOLUME = 0.55 -- per-kart exhaust crackle / backfire on boost (stats.Sounds.BoostPop)
 local VOLUME_TAU = 0.06
 
@@ -58,6 +63,22 @@ function BoostAudio.attach(kartModel: Model, state: any, stats: any): Handle
 		loop:Play()
 	end
 
+	-- The pad whoosh is built ONCE and replayed, never built per hit: a fresh Sound has to fetch and
+	-- decode its asset before Play() makes any noise, and that fetch is the pad you have already driven
+	-- off by the time you hear it. Two voices so pads taken back to back overlap instead of cutting.
+	local padVoices: { Sound } = {}
+	for _ = 1, 2 do
+		local pad = SoundKit.fromId(BoostPadConfig.SoundId)
+		pad.Volume = PAD_VOLUME
+		pad.RollOffMinDistance = 60
+		pad.RollOffMaxDistance = 90
+		pad.Parent = body
+		table.insert(padVoices, pad)
+	end
+	-- On a thread of its own: PreloadAsync yields per asset, and this runs on the mount.
+	task.spawn(pcall, ContentProvider.PreloadAsync, ContentProvider, padVoices)
+	local padNext = 1
+
 	local lastTier = 0 -- peak drift tier seen during the current slide
 	local prevBoosting = false
 	local lVol = 0
@@ -75,6 +96,14 @@ function BoostAudio.attach(kartModel: Model, state: any, stats: any): Handle
 			if t > lastTier then
 				lastTier = t
 			end
+		end
+
+		if state.padBoostFlag then
+			state.padBoostFlag = false
+			local pad = padVoices[padNext]
+			padNext = padNext % #padVoices + 1
+			pad.TimePosition = 0
+			pad:Play()
 		end
 
 		local boosting = (if typeof(state.boostTimer) == "number" then state.boostTimer else 0) > 0
@@ -123,6 +152,9 @@ function BoostAudio.attach(kartModel: Model, state: any, stats: any): Handle
 		conn:Disconnect()
 		if loop then
 			loop:Destroy()
+		end
+		for _, pad in padVoices do
+			pad:Destroy()
 		end
 	end
 

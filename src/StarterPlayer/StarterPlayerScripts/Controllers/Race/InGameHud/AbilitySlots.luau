@@ -31,6 +31,7 @@ local UIAnim = Import("UIAnim")
 local UiSound = Import("UiSound")
 local Notice = Import("Notice")
 local MatchScene = Import("Scripts/MatchScene")
+local Log = Import("Scripts/Log")
 local MatchLayer = Import("Scripts/MatchLayer")
 local Pointer = Import("Pointer")
 local VfxKit = Import("Scripts/Abilities/Util/VfxKit")
@@ -113,6 +114,9 @@ type Slot = {
 	cooling: boolean,
 	cdEndsAt: number,
 	held: boolean, -- a tutorial lock rather than a recharge: veiled, but with no countdown to show
+	-- os.clock stamp: the ability is still RUNNING, so its recharge hasn't started. The card shows the
+	-- number it will count from, standing still, until this passes.
+	frozenUntil: number,
 }
 
 -- TWO authored racks, one live. `bar` is the bottom-centre row; `pad` is the cards drawn INTO the touch
@@ -133,6 +137,8 @@ local SLOT_ATTR = { "Ability1", "Ability2", "Ability3" }
 local SLOT_CD_ATTR = { "Cd1Until", "Cd2Until", "Cd3Until" }
 -- Set only by a tutorial hold: this slot is LOCKED, not recharging, so the veil shows no countdown.
 local SLOT_HOLD_ATTR = { "Cd1Held", "Cd2Held", "Cd3Held" }
+-- Set while an ability is in use (a balloon float): the countdown parks until this passes.
+local SLOT_FROZEN_ATTR = { "Cd1Frozen", "Cd2Frozen", "Cd3Frozen" }
 -- Held as a userId, not a Model: streaming can swap the kart model out from under us mid-race, and a
 -- captured reference would leave the row stuck empty until the spectator cycled away and back.
 local mirrorUserId: number? = nil
@@ -767,7 +773,7 @@ local DEAL_SPRING = { 0.5, 2.6 } -- matches the bar's own settle; loose enough t
 -- rebuilt, so a race left mid-cooldown would otherwise deal its cards in still veiled and counting.
 function AbilitySlots.reset()
 	for _, slot in slots do
-		slot.cdEndsAt, slot.cooling, slot.held = 0, false, false
+		slot.cdEndsAt, slot.cooling, slot.held, slot.frozenUntil = 0, false, false, 0
 		if slot.veil then
 			slot.veil.Visible = false
 			UIAnim.clearFade(slot.veil) -- park the authored sheet back at its own transparency
@@ -787,7 +793,7 @@ function AbilitySlots.setMirror(userId: number?)
 	end
 	mirrorUserId = userId
 	for _, slot in slots do
-		slot.cdEndsAt, slot.held = 0, false
+		slot.cdEndsAt, slot.held, slot.frozenUntil = 0, false, 0
 	end
 	applyActive()
 	renderAll()
@@ -809,6 +815,9 @@ local function pollMirror()
 		local remain = if type(endsAt) == "number" then endsAt - now else 0
 		slot.cdEndsAt = if remain > 0 then os.clock() + remain else 0
 		slot.held = remain > 0 and kart ~= nil and kart:GetAttribute(SLOT_HOLD_ATTR[i]) == true
+		local freezeAt = kart and kart:GetAttribute(SLOT_FROZEN_ATTR[i])
+		local freeze = if type(freezeAt) == "number" then freezeAt - now else 0
+		slot.frozenUntil = if freeze > 0 then os.clock() + freeze else 0
 	end
 	if changed then
 		applyActive()
@@ -876,7 +885,9 @@ local function syncOwn()
 			missingSince = missingSince or os.clock()
 			if not warnedNoKart and os.clock() - missingSince > KART_GAP_WARN then
 				warnedNoKart = true
-				warn("[InGameHud.AbilitySlots] no local kart in the scene index; ability cooldowns are stale")
+				-- Gated: this is the client-visible shadow of a streaming/respawn gap that MatchStreaming
+				-- already names on the server, where it can actually be acted on.
+				Log.print("[InGameHud.AbilitySlots] no local kart in the scene index; ability cooldowns are stale")
 			end
 		end
 		return
@@ -889,6 +900,9 @@ local function syncOwn()
 		local remain = if type(endsAt) == "number" then endsAt - serverNow else 0
 		slot.cdEndsAt = if remain > 0 then now + remain else 0
 		slot.held = remain > 0 and kart:GetAttribute(SLOT_HOLD_ATTR[i]) == true
+		local freezeAt = kart:GetAttribute(SLOT_FROZEN_ATTR[i])
+		local freeze = if type(freezeAt) == "number" then freezeAt - serverNow else 0
+		slot.frozenUntil = if freeze > 0 then now + freeze else 0
 	end
 end
 
@@ -1004,6 +1018,7 @@ local function buildRack(frames: { Frame }, rack: { Slot })
 			cooling = false,
 			cdEndsAt = 0,
 			held = false,
+			frozenUntil = 0,
 			expired = false,
 			wasLoan = false,
 		}
@@ -1176,10 +1191,15 @@ function AbilitySlots.mount(ctx: any)
 			-- Seconds, spelled the way the card spells them ("30s"). A HELD slot shows none: a lesson
 			-- lock has no honest countdown — it lasts as long as the lesson does and is topped up
 			-- while it runs, so a number there would tick down and then jump back up.
+			--
+			-- A FROZEN slot shows its recharge STANDING STILL. The ability is still running (you are up
+			-- on the balloons), and its recharge is booked from the far end of that: draining the number
+			-- through the float is the bar promising time the player is not actually being charged.
 			if cooling and slot.veilText then
-				slot.veilText.Text = if slot.held or slot.expired or remain <= 0 then ""
-					elseif remain >= 1 then string.format("%ds", math.ceil(remain))
-					else string.format("%.1fs", remain)
+				local shown = remain - math.max(slot.frozenUntil - now, 0)
+				slot.veilText.Text = if slot.held or slot.expired or shown <= 0 then ""
+					elseif shown >= 1 then string.format("%ds", math.ceil(shown))
+					else string.format("%.1fs", shown)
 			end
 			-- The loan's own clock, which is not the cooldown's: it runs whether or not the card is
 			-- veiled, and it is what turns the card off when it reaches zero.

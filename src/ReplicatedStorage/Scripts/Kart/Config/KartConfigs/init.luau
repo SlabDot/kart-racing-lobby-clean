@@ -113,6 +113,10 @@ export type PerKart = {
 	BrakeAccel: number,
 	RollingFriction: number,
 	ReverseTopSpeed: number,
+	-- Turning around out of a reverse pivot: how hard the throttle drags the kart back through
+	-- zero, and how long after the slide ends that still counts as the exit of the pivot.
+	ReversePivotExitAccel: number,
+	ReversePivotExitTime: number,
 	ReverseAccel: number,
 	OverspeedDecay: number,
 

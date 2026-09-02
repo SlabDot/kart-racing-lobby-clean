@@ -214,8 +214,7 @@ function Assets.playSound(abilityId: string, name: string, parent: Instance, vol
 	if volume then clone.Volume = VFX.gain(volume) end
 	clone.Parent = parent
 	clone:Play()
-	local Debris = game:GetService("Debris")
-	Debris:AddItem(clone, math.max(clone.TimeLength + 0.25, 5))
+	SoundKit.reap(clone)
 	return clone
 end
 

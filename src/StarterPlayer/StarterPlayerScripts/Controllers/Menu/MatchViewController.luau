@@ -64,6 +64,18 @@ local SKY_YAW_RATE = 0.05 -- rad/s
 -- up (stay on sky) after this long so a stalled stream can't strand the camera on nothing.
 local MAP_STREAM_TIMEOUT = 10
 
+-- HOW LONG THE VOTE VIEW MAY STAND ON ITS OWN. This camera is the one hold with no way out of its own:
+-- every other phase either hands the view to the kart or restores it, so a Selection that never arrives
+-- leaves the player on a blurred sky drift with no UI on it at all -- the vote grid released itself on
+-- its own fallback seconds after the winner, and nothing else is coming. Seen live: five minutes of it,
+-- ending only when the NEXT match's ballot opened.
+-- The window is generous because a healthy match can be slow here: the server loads the arena and then
+-- waits on every member's client (Match's DRESS_WAIT, 25s) before it sends Selection.
+local VOTE_VIEW_LIMIT = 60
+-- Ask before giving up: the server replays the live phase to anyone still in a match, which repairs a
+-- lost packet outright. Anything at all coming back re-arms the watchdog instead of leaving.
+local VOTE_VIEW_GRACE = 6
+
 -- Selection: a slow arc around the start grid rather than a frozen frame — the camera drifts from one
 -- side of the server's pose to the other over the phase, easing down a little as it goes, so picking a
 -- loadout plays over a live broadcast shot. Same arc for every client (it's derived from the server pose
@@ -105,6 +117,9 @@ local selectionToken = 0
 -- reply that several controllers request), and re-handling the same phase would swing the camera
 -- sky→map a second time. Only a genuine phase CHANGE re-runs the flow.
 local handledPhase: string? = nil
+-- When a RoundPhase last LANDED, duplicates included. A replayed phase is not a change, but it is
+-- proof the match is still talking to us, which is what the vote-view watchdog below asks.
+local lastPhaseAt = 0
 
 local function camera(): Camera?
 	return Workspace.CurrentCamera
@@ -415,6 +430,29 @@ local function reportMapLoaded(gridPos: Vector3)
 	end)
 end
 
+-- THE ONE RECOVERY. Armed with the vote view and cancelled by the next phase (the token), so a match
+-- that runs normally never reaches it.
+local function watchVoteView(token: number)
+	task.delay(VOTE_VIEW_LIMIT, function()
+		if token ~= selectionToken or not active then
+			return
+		end
+		pcall(function() Network:FireServer("RoundPhaseSyncRequest") end)
+		task.delay(VOTE_VIEW_GRACE, function()
+			if token ~= selectionToken or not active then
+				return
+			end
+			if os.clock() - lastPhaseAt < VOTE_VIEW_GRACE then
+				watchVoteView(token) -- answered: still in a match, just a slow one
+				return
+			end
+			warn(`[MatchView] no phase in the {VOTE_VIEW_LIMIT}s since the ballot and no answer to the`
+				.. " resync -- restoring the camera and dropping the blur")
+			leave()
+		end)
+	end)
+end
+
 local function onRoundPhase(payload: any)
 	if type(payload) ~= "table" then
 		return
@@ -424,6 +462,7 @@ local function onRoundPhase(payload: any)
 		dbg("phase", payload.phase, "ignored — BootGate still active")
 		return
 	end
+	lastPhaseAt = os.clock()
 	local phase = payload.phase
 	if phase == handledPhase then
 		dbg("phase", phase, "duplicate — ignored")
@@ -446,6 +485,7 @@ local function onRoundPhase(payload: any)
 	end
 	if phase == Enums.Phase.Voting then
 		enter("sky", nil)
+		watchVoteView(token)
 	elseif phase == Enums.Phase.Selection then
 		-- The arc is paced to the phase so it finishes its sweep as the picking time runs out.
 		local arcCentre = if typeof(gridPos) == "Vector3" then gridPos else nil

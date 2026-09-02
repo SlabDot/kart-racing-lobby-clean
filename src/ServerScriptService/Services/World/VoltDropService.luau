@@ -384,6 +384,56 @@ local function anchorOf(key: string, spec: Config.Place): Vector3?
 	return nil
 end
 
+-- A place's authored spots. Cached like the anchors and for the same reason: the folder is placed in
+-- Studio and never moves, and a match server has none of them at all.
+local spotFolders: { [string]: Instance } = {}
+local function spotsOf(key: string, spec: Config.Place): { BasePart }
+	local folder = spotFolders[key]
+	if not (folder and folder.Parent) then
+		folder = if spec.Spots then workspace:FindFirstChild(spec.Spots, true) else nil
+		if not folder then
+			return {}
+		end
+		spotFolders[key] = folder
+	end
+	local out: { BasePart } = {}
+	for _, child in folder:GetChildren() do
+		if child:IsA("BasePart") then
+			-- The markers are authored as visible cubes; the bolt is what the player is meant to see.
+			child.Transparency = 1
+			table.insert(out, child)
+		end
+	end
+	return out
+end
+
+-- Studs. A spot with a live bolt this close is already holding one, so a restock tops up the gaps
+-- rather than stacking a second bolt on a spot that still has its first.
+local SPOT_TAKEN = 6
+
+local function scatterOnSpots(spots: { BasePart }, count: number, min: number, max: number, zone: string, event: boolean?): number
+	local free: { BasePart } = {}
+	for _, spot in spots do
+		local held = false
+		for _, pickup in pickups do
+			if not pickup.taken and (pickup.position - spot.Position).Magnitude <= SPOT_TAKEN then
+				held = true
+				break
+			end
+		end
+		if not held then
+			table.insert(free, spot)
+		end
+	end
+	local placed = 0
+	for _ = 1, math.min(count, #free) do
+		local spot = table.remove(free, math.random(#free)) :: BasePart
+		spawnOne(groundAt(spot.Position), rollAmount(min, max), "", zone, event)
+		placed += 1
+	end
+	return placed
+end
+
 -- Every live map root, narrowed to one map when the place names one. An arena clone keeps the
 -- library folder's name, so `root.Name` IS the map name.
 local function mapRootsFor(mapName: string?): { Instance }
@@ -399,7 +449,15 @@ local function mapRootsFor(mapName: string?): { Instance }
 	return out
 end
 
-type Target = { kind: string, zone: string, root: Instance?, layer: string?, center: Vector3?, radius: number? }
+type Target = {
+	kind: string,
+	zone: string,
+	root: Instance?,
+	layer: string?,
+	center: Vector3?,
+	radius: number?,
+	spots: { BasePart }?,
+}
 
 -- Flatten a place into the things to actually scatter on, here, right now. An empty list means the
 -- place doesn't exist on this server (no such map running, no lobby on a match server) — not an error.
@@ -420,7 +478,11 @@ local function targetsOf(key: string, spec: Config.Place, here: Vector3?): { Tar
 			end
 		end
 	end
-	if spec.Anchors then
+	-- Authored spots win outright where they exist; the ring is what a server without that folder gets.
+	local spots = if spec.Spots then spotsOf(key, spec) else {}
+	if #spots > 0 then
+		table.insert(out, { kind = "spots", zone = key, spots = spots })
+	elseif spec.Anchors then
 		local center = anchorOf(key, spec)
 		if center then
 			table.insert(out, { kind = "ring", zone = key, center = center, radius = spec.Radius })
@@ -446,6 +508,9 @@ end
 local function scatterTarget(target: Target, count: number, min: number, max: number, here: Vector3?, event: boolean?): number
 	if target.kind == "map" and target.root then
 		return scatterOnMap(target.root, count, min, max, target.layer, event)
+	end
+	if target.spots then
+		return scatterOnSpots(target.spots, count, min, max, target.zone, event)
 	end
 	local center = target.center or here
 	if not center then

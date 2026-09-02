@@ -81,6 +81,11 @@ local BOOT_ATTR = "ClientBootReady"
 local BOOT_GRACE = 12
 -- Read by anything that must stay quiet until the overlay is gone.
 local DONE_ATTR = "BootScreenDone"
+-- ...and the same news half a second earlier, for the menus. The overlay is opaque for the whole of
+-- its fade, so a panel that opens on this one is up and dressed by the time it is revealed -- which is
+-- what makes an arrival on a match server open ONTO the map vote instead of onto the lobby with the
+-- vote arriving after it (BootGate, then the RoundPhase resync each controller asks for).
+local LIFTING_ATTR = "BootScreenLifting"
 
 -- How long a wait has to run before the player is offered a way out of it. Skipping is held while the
 -- logo sequence is actually playing -- that animation is what this screen exists for -- but never for
@@ -151,6 +156,10 @@ loading.Parent = playerGui
 -- UserInputService with gameProcessed = true, so every controller's existing guard covers the rest.
 local SINK = "BootInputSink"
 
+-- The blocker is Active, and an Active full-bleed frame puts the click cursor under the pointer
+-- wherever it goes. There is nothing on this screen to press, so the pointer goes away with it.
+local mouseIconWas = true
+
 local function lockInput()
 	-- Our own blocker rather than Active on the authored children: those are sized for the art, so a
 	-- button behind a gap in it is still clickable. This one covers the screen whatever the art does,
@@ -163,6 +172,9 @@ local function lockInput()
 	blocker.Active = true
 	blocker.ZIndex = 1000
 	blocker.Parent = loading
+
+	mouseIconWas = UserInputService.MouseIconEnabled
+	UserInputService.MouseIconEnabled = false
 
 	local inputs: { any } = { Enum.UserInputType.MouseButton1, Enum.UserInputType.MouseButton2, Enum.UserInputType.MouseButton3 }
 	for _, key in Enum.KeyCode:GetEnumItems() do
@@ -268,6 +280,38 @@ local GRID_WAIT = 6
 local MAP_RADIUS = 120
 local MAP_MAX_PARTS = 300
 local MAP_STREAM_WAIT = 10
+
+-- THE RACE THIS PLAYER WAS TELEPORTED HERE FOR. A reserved match server has a lobby in it, but it is
+-- scenery: nobody queues there, nothing arrives, and the party is only standing in it while the host
+-- waits for the rest of the grid. Opening onto it meant loading screen, lobby, then the map vote a few
+-- seconds later — one arrival shown as three. So the screen stays up until the race actually starts.
+--
+-- MatchService stamps EXPECT_ATTR off the plan the player arrived with, and Match stamps PHASE_ATTR on
+-- every phase it broadcasts. Attributes, not the RoundPhase remote: this script runs before
+-- ReplicatedStorage has replicated and would miss a broadcast sent while it was still resolving it.
+--
+-- The vote lands UNDER this screen and opens the moment it lifts — Voting/Selection decline to open
+-- while BootGate is up and ask the server to replay the phase on release (Match.resync), which sends
+-- the time actually left rather than the full ballot.
+local EXPECT_ATTR = "MatchExpected"
+local PHASE_ATTR = "MatchPhase"
+-- Ceiling on the hold. MatchHost waits out MatchmakingConfig.ArrivalTimeout (25s) for the rest of the
+-- roster before it starts anything, so anything shorter opens onto the lobby for the tail of a normal
+-- arrival — which is the whole thing this exists to stop.
+local RACE_HOLD = 30
+local raceWaitAt: number? = nil
+
+local function raceStarting(): boolean
+	if player:GetAttribute(EXPECT_ATTR) ~= true or player:GetAttribute(PHASE_ATTR) ~= nil then
+		return false
+	end
+	raceWaitAt = raceWaitAt or os.clock()
+	if os.clock() - (raceWaitAt :: number) < RACE_HOLD then
+		return true
+	end
+	warn(`[LoadingScreen] no phase from the hosted match in {RACE_HOLD}s; opening onto the lobby`)
+	return false
+end
 
 local mapWarm = false
 local warmStarted = false
@@ -423,11 +467,13 @@ local function finish()
 	finished = true
 	-- Before the fade, so it measures what the player waited rather than what the tween took.
 	workspace:SetAttribute(SECONDS_ATTR, math.floor((os.clock() - start) * 10) / 10)
+	player:SetAttribute(LIFTING_ATTR, true)
 	pcall(fadeOut)
 	pcall(function()
 		loading:Destroy()
 	end)
 	ContextActionService:UnbindAction(SINK)
+	UserInputService.MouseIconEnabled = mouseIconWas
 	-- Stamped AFTER the overlay is gone, never before: everything waiting on this is waiting to be
 	-- seen or heard, and a signal that fires early is the same bug as no signal at all.
 	player:SetAttribute(DONE_ATTR, true)
@@ -484,6 +530,7 @@ local function bootLoop()
 		-- The failsafe moves with the hold, or a teleport that is genuinely in flight trips the give-up
 		-- and drops the player into the lobby a moment before it takes them out of it.
 		if os.clock() >= start + FAILSAFE_SECONDS + extra + (if pendingSince then PENDING_HOLD else 0)
+			+ (if raceWaitAt then RACE_HOLD else 0)
 			+ (if loading:GetAttribute(PLAYING_ATTR) == true then INTRO_GRACE else 0) then
 			timedOut = true
 			break
@@ -511,6 +558,19 @@ local function bootLoop()
 				end
 				task.wait(0.1)
 				continue
+			end
+			-- Before the warm, and it BREAKS rather than falling through to it: the phase that ends the
+			-- hold is the map vote, and the grid this screen warms for is chosen by that vote. Waiting
+			-- on GRID_WAIT here would hold the ballot shut for its own first seconds.
+			if raceStarting() then
+				task.wait(0.1)
+				continue
+			end
+			-- The hold is over. Unless a warm is already under way (a pinned map names its grid before
+			-- the phase — every tutorial), there is nothing left to wait for and the ballot is sitting
+			-- under this screen.
+			if raceWaitAt and not warmStarted then
+				break
 			end
 			if mapWarm then
 				break

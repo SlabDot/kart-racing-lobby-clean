@@ -871,6 +871,54 @@ local function cmdMatchStatus(_deps: Deps, _player: Player, _args: { string })
 	Import("MatchDebug").status()
 end
 
+-- /visible [fix] — WHY IS SOMEBODY INVISIBLE. Every hide in the game is one of the states below, and
+-- none of them announces itself: a body whose MatchId names a dead match is hidden from every other
+-- client for the rest of the session, and the player it happens to sees nothing wrong. `fix` clears the
+-- stale ones and reloads a missing body (the same repairs LobbySpawnService's sweep makes on its own).
+local function cmdVisible(_deps: Deps, player: Player, args: { string })
+	local MatchLayer = require(ReplicatedStorage.Scripts.MatchLayer)
+	local MatchManager = Import("MatchManager")
+	-- MatchLaunch's travel flag, by name: this is a report, not a code path that should pull it in.
+	local TELEPORT_PENDING_ATTR = "TeleportPending"
+	local fix = (args[1] or ""):lower() == "fix"
+	print(string.format("%s /visible%s", tag(player), if fix then " fix" else ""))
+	for _, p in Players:GetPlayers() do
+		local matchId = p:GetAttribute(MatchLayer.KART_ATTR)
+		local viewId = p:GetAttribute(MatchLayer.VIEW_ATTR)
+		local pending = p:GetAttribute(TELEPORT_PENDING_ATTR) == true
+		local reasons: { string } = {}
+		if not p.Character then
+			table.insert(reasons, "NO CHARACTER — invisible to everyone, themselves included")
+		end
+		if pending then
+			table.insert(reasons, "TeleportPending is set — every other client hides them")
+		end
+		for _, entry in { { MatchLayer.KART_ATTR, matchId }, { MatchLayer.VIEW_ATTR, viewId } } do
+			local attr, id = entry[1] :: string, entry[2]
+			if typeof(id) == "string" and MatchLayer.isMatch(id) and not MatchManager:IsLive(id) then
+				table.insert(reasons, string.format("%s %q names a match that ended", attr, id))
+			end
+		end
+		print(string.format("  %s  MatchId=%q ViewMatchId=%q pending=%s zone=%s body=%s -> %s",
+			p.Name, tostring(matchId), tostring(viewId), tostring(pending),
+			tostring(p:GetAttribute("Zone")), if p.Character then "yes" else "NONE",
+			if #reasons > 0 then table.concat(reasons, " | ") else "visible"))
+		if fix and #reasons > 0 then
+			if typeof(matchId) == "string" and MatchLayer.isMatch(matchId) and not MatchManager:IsLive(matchId) then
+				p:SetAttribute(MatchLayer.KART_ATTR, "")
+			end
+			if typeof(viewId) == "string" and MatchLayer.isMatch(viewId) and not MatchManager:IsLive(viewId) then
+				p:SetAttribute(MatchLayer.VIEW_ATTR, "")
+			end
+			p:SetAttribute(TELEPORT_PENDING_ATTR, nil)
+			if not p.Character then
+				p:LoadCharacter()
+			end
+			print(string.format("  ^ repaired %s", p.Name))
+		end
+	end
+end
+
 -- /matchverbose [on|off] — toggle the gated MatchLog.trace stream (arena slots, vote detail, …).
 local function cmdMatchVerbose(_deps: Deps, player: Player, args: { string })
 	local MatchLog = Import("MatchLog")
@@ -1322,7 +1370,6 @@ local function cmdTestChat(_deps: Deps, player: Player, args: { string })
 			end
 		end
 		ChatAnnounce.unboxed(target, { { kind = "AbilitySkins", id = "UFO_Mothership" } }, "crate_gold")
-		ChatAnnounce.bought(target, "Items", "crate_gold", 3)
 		ChatAnnounce.gifted(target, player, "Paints", "Rainbow")
 		ChatAnnounce.giftedNamed(target.DisplayName, player, "One Exclusive Wheel")
 	end)
@@ -3575,6 +3622,7 @@ local HELP: { { title: string, lines: { string } } } = {
 		"/botperf [reset]                              ms/frame the AI costs this server",
 		"/preloadaudit                                 failed fetches + hidden/unfetched, in YOUR F9 console",
 		"/matchstatus  /matchcheck  /matchsplit  /matchverbose [on|off]",
+		"/visible [fix]                 who is hidden from everyone else, and why (dead layer id, no body, travel flag)",
 		"/leak [mark|now|<path>]        growth since the baseline · `now` counts what is here · a path drills in",
 		"/duo [2|3|4]  driver + gunner pairs race (2v2 … 2v2v2v2)   ·   /duo status",
 	} },
@@ -3972,6 +4020,10 @@ handlers = {
 	matchclear = cmdMatchClear,
 	matchcheck = cmdMatchCheck,
 	matchsplit = cmdMatchSplit,
+	visible = cmdVisible,
+	vis = cmdVisible,
+	invisible = cmdVisible,
+	whyinvisible = cmdVisible,
 	matchstatus = cmdMatchStatus,
 	matches = cmdMatchStatus,
 	matchverbose = cmdMatchVerbose,
@@ -4185,6 +4237,7 @@ local NEVER_GLOBAL: { [string]: true } = {
 	listkarts = true, karts = true, listabilities = true, abilities = true,
 	listitems = true, items = true, codes = true,
 	matchstatus = true, matches = true, matchcheck = true,
+	visible = true, vis = true, invisible = true, whyinvisible = true,
 	leak = true, leakprobe = true,
 	purgescan = true, rollback = true, purge = true, strip = true,
 	wipe = true, resetdata = true,

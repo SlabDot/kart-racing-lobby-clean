@@ -359,6 +359,203 @@ local function nodeCFrame(node: BasePart): CFrame
 	return CFrame.new(node.Position) * CFrame.fromOrientation(0, math.atan2(look.Z, -look.X), 0)
 end
 
+-- THE ROAD NODE A PLAYER WAS LAST ACTUALLY ON, walked along the chain instead of asked for by
+-- proximity. "Nearest node" is an XZ question, and on a track that runs back alongside (or over)
+-- itself the closest node can belong to a section most of a lap ahead: on Underwater players were
+-- jumping into the water on purpose, and the rescue handed them the parallel leg. Following the
+-- chain from where they were means a rescue can only ever return road they had already driven.
+-- Most road distance one grounded sample may move the anchor forward along the chain.
+local ROAD_ADVANCE_STUDS = 400
+local ROAD_BACK_NODES = 3
+-- Grounded on the road beyond the anchor's reach for this long re-seeds it (see noteRoadNode).
+local RESEED_SECONDS = 2
+-- Grounded further than this from every node is grounded off the road (the seabed under a water
+-- map, scenery, a roof), so it does not move the anchor.
+local ON_ROAD_STUDS = 200
+
+local lastRoadNode: { [Player]: BasePart } = {}
+local lastRoadNodeIdx: { [Player]: number } = {}
+local offRoadSince: { [Player]: number } = {}
+
+local function nodeIndex(node: BasePart): number
+	local idx = node:GetAttribute("Index")
+	if typeof(idx) == "number" then
+		return idx
+	end
+	return tonumber(node.Name:match("^Node(%d+)$")) or math.huge
+end
+
+type Chain = { nodes: { BasePart }, loop: boolean }
+
+local function buildChain(candidates: { Instance }): Chain?
+	local nodes: { BasePart } = {}
+	for _, node in candidates do
+		-- IN THE WORLD only, same rule as nearestNodeIn: the map library in ServerStorage is fully
+		-- tagged, and its nodes are not places a kart can be put.
+		if node:IsA("BasePart") and node:IsDescendantOf(workspace) then
+			table.insert(nodes, node)
+		end
+	end
+	if #nodes < 2 then
+		return nil
+	end
+	table.sort(nodes, function(a, b)
+		return nodeIndex(a) < nodeIndex(b)
+	end)
+	local folder = nodes[1].Parent
+	return { nodes = nodes, loop = folder ~= nil and folder:GetAttribute("Loop") == true }
+end
+
+-- The ordered chain for a kart's layer, scoped exactly like nearestTrackNode below. Cached per source
+-- (a match layer's folder, or the tag scan) and refreshed on a timer rather than per call: the pose
+-- sampler asks for this several times a second per kart, and the tag scan walks every map's nodes.
+-- Nodes do not move mid-race, so a few stale seconds after a map swap cost at most a rescue that
+-- falls back to the search below. SetRoadNodesForLayer drops a layer's entry when its map goes away.
+local GLOBAL_CHAIN_KEY = {}
+local CHAIN_REFRESH_SECONDS = 5
+local chainCache: { [any]: { chain: Chain?, at: number } } = {}
+
+local function roadChain(player: Player): Chain?
+	local inst = karts[player]
+	local layer = inst and inst.kartModel and inst.kartModel:GetAttribute("MatchId")
+	local key: any = GLOBAL_CHAIN_KEY
+	if MatchLayer.hasOwnWorld(layer) then
+		local folder = roadNodesByLayer[layer :: string]
+		if not folder then
+			return nil
+		end
+		key = folder
+	end
+	local now = os.clock()
+	local entry = chainCache[key]
+	if entry and now - entry.at < CHAIN_REFRESH_SECONDS then
+		local chain = entry.chain
+		if not chain or chain.nodes[1].Parent then
+			return chain
+		end
+	end
+	local candidates = if key == GLOBAL_CHAIN_KEY
+		then CollectionService:GetTagged(ROAD_NODE_TAG)
+		else (key :: Instance):GetChildren()
+	local chain = buildChain(candidates)
+	chainCache[key] = { chain = chain, at = now }
+	return chain
+end
+
+local function dist3Sq(a: Vector3, b: Vector3): number
+	local dx, dy, dz = a.X - b.X, a.Y - b.Y, a.Z - b.Z
+	return dx * dx + dy * dy + dz * dz
+end
+
+-- Move the player's road anchor toward a grounded pose. The anchor only ever creeps along the chain:
+-- each sample may advance it at most ROAD_ADVANCE_STUDS of road, which is far more than a kart can
+-- drive in one sample and far less than the gap to a neighbouring leg of the track. Being grounded
+-- ON the road well away from the anchor for RESEED_SECONDS re-seeds it outright (a fling, an ability,
+-- a big jump legitimately lands people down the course) -- a plunge into water never can, because it
+-- is neither grounded nor near a node.
+local function noteRoadNode(player: Player, pos: Vector3)
+	local chain = roadChain(player)
+	if not chain then
+		return
+	end
+	local nodes = chain.nodes
+	local n = #nodes
+	local from = lastRoadNodeIdx[player]
+	if from and nodes[from] ~= lastRoadNode[player] then
+		from = nil
+	end
+
+	local function accept(idx: number)
+		lastRoadNodeIdx[player] = idx
+		lastRoadNode[player] = nodes[idx]
+		offRoadSince[player] = nil
+	end
+
+	local function scanAll(): (number?, number)
+		local best, bestD = nil, math.huge
+		for i, node in nodes do
+			local d = dist3Sq(node.Position, pos)
+			if d < bestD then
+				bestD, best = d, i
+			end
+		end
+		return best, bestD
+	end
+
+	local maxDistSq = ON_ROAD_STUDS * ON_ROAD_STUDS
+	if not from then
+		local best, bestD = scanAll()
+		if best and bestD <= maxDistSq then
+			accept(best)
+		end
+		return
+	end
+
+	local best, bestD = from, dist3Sq(nodes[from].Position, pos)
+	local walked = 0
+	local i = from
+	while walked < ROAD_ADVANCE_STUDS do
+		local nextI = i + 1
+		if nextI > n then
+			if not chain.loop then break end
+			nextI = 1
+		end
+		walked += (nodes[nextI].Position - nodes[i].Position).Magnitude
+		i = nextI
+		if i == from then break end
+		local d = dist3Sq(nodes[i].Position, pos)
+		if d < bestD then
+			bestD, best = d, i
+		end
+	end
+	for off = 1, ROAD_BACK_NODES do
+		local k = from - off
+		if k < 1 then
+			if not chain.loop then break end
+			k = n + k
+		end
+		local d = dist3Sq(nodes[k].Position, pos)
+		if d < bestD then
+			bestD, best = d, k
+		end
+	end
+
+	if bestD <= maxDistSq then
+		accept(best)
+		return
+	end
+	-- Out of the anchor's reach. Hold it until they have been on the road out there long enough that
+	-- they cannot have got there by falling.
+	local since = offRoadSince[player]
+	if not since then
+		offRoadSince[player] = os.clock()
+		return
+	end
+	if os.clock() - since < RESEED_SECONDS then
+		return
+	end
+	local far, farD = scanAll()
+	if far and farD <= maxDistSq then
+		accept(far)
+	end
+end
+
+-- The anchor, but only if it still belongs to the chain this player is racing on. A node from the
+-- map they were on a moment ago is somewhere in another arena; ForgetRecovery clears the anchor on
+-- every zone change, and this covers whatever that misses.
+local function anchorNodeFor(player: Player): BasePart?
+	local node = lastRoadNode[player]
+	if not node or not node:IsDescendantOf(workspace) then
+		return nil
+	end
+	local chain = roadChain(player)
+	local idx = lastRoadNodeIdx[player]
+	if not chain or not idx or chain.nodes[idx] ~= node then
+		return nil
+	end
+	return node
+end
+
 -- Nearest RoadNode to `pos` among `candidates`, as a kart-facing CFrame. Distance is horizontal (XZ)
 -- so a kart that fell into a void / water still resolves to the closest point on the track above it.
 -- nil when there are no node parts.
@@ -491,6 +688,16 @@ local function respawnNearestTrack(player: Player, fallbackPos: Vector3?, why: s
 	-- ~100k studs from every arena -- so "nearest road node to (0,0,0)" answered with whichever map
 	-- happens to sit closest to nothing.
 	local searchPos = if grounded then grounded.Position else (fallbackPos or KartPlacement.matchStart(player))
+	-- The last node they were GROUNDED on wins over any proximity search: see noteRoadNode. Only if
+	-- they have no anchor yet (nothing driven since they spawned) does the nearest-node search run.
+	local anchorNode = anchorNodeFor(player)
+	if anchorNode then
+		local anchorCF = nodeCFrame(anchorNode)
+		if respawnAt(player, anchorCF) then
+			rescueLog(player, why, searchPos or Vector3.zero, anchorCF.Position, "last road node they drove")
+			return
+		end
+	end
 	local node = if searchPos then nearestTrackNode(player, searchPos) else nil
 	if node and respawnAt(player, node) then
 		rescueLog(player, why, searchPos or Vector3.zero, node.Position, "nearest road node")
@@ -556,6 +763,9 @@ end
 --- (PlayerReset.onZoneChanged), which fires on exactly the transitions that invalidate them.
 function KartService:ForgetRecovery(player: Player)
 	lastRoadCFrame[player] = nil
+	lastRoadNode[player] = nil
+	lastRoadNodeIdx[player] = nil
+	offRoadSince[player] = nil
 	lastRecoveryAt[player] = nil
 end
 
@@ -573,6 +783,10 @@ end
 -- track (see roadNodesByLayer). Match passes the map instance's GameLogic; pass nil GameLogic on teardown.
 function KartService:SetRoadNodesForLayer(layer: string, gameLogic: Instance?)
 	if typeof(layer) ~= "string" or layer == "" then return end
+	local previous = roadNodesByLayer[layer]
+	if previous then
+		chainCache[previous] = nil
+	end
 	local nodes = gameLogic and gameLogic:FindFirstChild("RoadNodes")
 	if nodes then
 		roadNodesByLayer[layer] = nodes
@@ -748,6 +962,9 @@ function KartService:Start()
 		PlayerRider.release(player)
 		KartService:DespawnFor(player)
 		lastRoadCFrame[player] = nil
+		lastRoadNode[player] = nil
+		lastRoadNodeIdx[player] = nil
+		offRoadSince[player] = nil
 		lastRecoveryAt[player] = nil
 		drowning[player] = nil
 		rescueTimes[player] = nil
@@ -770,6 +987,7 @@ function KartService:Start()
 				-- the no-drive area bought. Hold the last on-road sample instead.
 				if st and st.onGround and st.position and not inKillVolume(inst, st.position) then
 					lastRoadCFrame[player] = CFrame.new(st.position) * CFrame.fromOrientation(0, st.yaw or 0, 0)
+					noteRoadNode(player, st.position)
 				end
 			end
 		end

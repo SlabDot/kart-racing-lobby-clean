@@ -501,14 +501,30 @@ local function setMovementFrozen(on: boolean)
 	end
 end
 
--- Lobby-side with no character: PlayerRider stows the real body for as long as a rider is drawn.
-local function noBodyOnFoot(): boolean
+-- NO CHARACTER TO MOVE: PlayerRider stows the real body for as long as a rider is drawn, and the
+-- PlayerModule left enabled over the gap calls Player:Move against a body that isn't there on every
+-- frame -- by far the loudest line in the analytics, on both sides of the lobby/match split.
+--
+-- The one place those controls still have a job with no character is a kart being steered by the
+-- "roblox" MobileAssist scheme, where the PlayerModule's own thumbstick IS the steering
+-- (InGameHud/RobloxStick polls GetMoveVector). Asked only OUTSIDE the lobby: the scheme answers off a
+-- staff dropdown that a PC account can set too, and it must not buy anyone free movement in the hub.
+--
+-- Lazy require: MobileAssist reaches KartTuning and InputMode, and pulling that whole chain in at the
+-- top of MenuManager cycles back through Import.
+local function noBodyToMove(): boolean
 	local lp = Players.LocalPlayer
 	if not lp or lp.Character then
 		return false
 	end
 	local zone = lp:GetAttribute(Zones.ATTR)
-	return typeof(zone) ~= "string" or Zones.isLobbySide(zone :: string)
+	if typeof(zone) ~= "string" or Zones.isLobbySide(zone :: string) then
+		return true
+	end
+	local ok, scheme = pcall(function()
+		return require(script.Parent:WaitForChild("MobileAssist")).scheme()
+	end)
+	return not (ok and scheme == "roblox")
 end
 
 -- Deferred + coalesced for the same reason the modal reconcile is: a grouped panel swap closes its
@@ -525,10 +541,7 @@ local function reconcileMovement()
 		-- Only menus that ASK to freeze count. Most panels are "stop and look", but Settings is
 		-- reachable from the topbar anywhere and reads as an overlay, not a place you go — being
 		-- rooted to the spot while you turn the volume down is just being stuck.
-		-- NO BODY, NO CONTROLS: the PlayerModule left enabled over a stowed character calls Player:Move
-		-- against a body that isn't there, every frame. Lobby side only — in a match those same
-		-- controls ARE the "roblox" mobile scheme's steering (InGameHud/RobloxStick).
-		local freeze = noBodyOnFoot()
+		local freeze = noBodyToMove()
 		for _, id in openStack do
 			local e = entries[id]
 			if e and e.def.freeze ~= false then
@@ -855,6 +868,10 @@ do
 	if lp then
 		lp.CharacterAdded:Connect(refreezeAfterRespawn)
 		lp.CharacterRemoving:Connect(reconcileMovement)
+		-- PlayerRider stows by assigning `player.Character = nil` on the server, which is a property
+		-- write and not a respawn -- the two signals above can both miss it, leaving the PlayerModule
+		-- driving a body that is already gone.
+		lp:GetPropertyChangedSignal("Character"):Connect(reconcileMovement)
 		lp:GetAttributeChangedSignal(Zones.ATTR):Connect(reconcileMovement)
 		if not lp.Character then
 			reconcileMovement()

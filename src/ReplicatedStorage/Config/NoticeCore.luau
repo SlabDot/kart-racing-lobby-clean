@@ -170,19 +170,39 @@ return {
 	--
 	-- The toast names WHAT the player got and stops. It used to append where it went ("→ Backpack",
 	-- "→ Garage"), which spent a third of the line telling a player who just pressed the Backpack
-	-- button that their item is in the Backpack.
+	-- button that their item is in the Backpack. The card's badge says it in a glyph instead.
 	Reward = {
-		Bought = "Bought!",
-		Unlocked = "Unlocked!",
-		Tier = "{tier}!", -- Epic and up lead on the rarity instead
-		Volts = "{amount} Volts!",
-		-- No "!": `Line` puts one on the end. `{count!}` here was outside the {placeholder} pattern,
-		-- so every item toast printed a literal "{count!}" where the count belonged.
+		-- ── THE CARD ────────────────────────────────────────────────────────────
+		--
+		-- Two slots. The TITLE is a title and it names the thing -- "Bought Basic Skin Wheel ×3!",
+		-- built from Line + the verb + the sentence below, which is rule 0's own ✓ shape. It used to
+		-- be a bare "Bought!", which spends the one big line saying only what the player just did.
+		-- A bare item name is the other failure: a label, not news.
+		--
+		-- The SUBTITLE says WHERE IT WENT. The title already names the thing and the tier was already on
+		-- the card the player clicked; what a receipt can still add is the surface to go and find it
+		-- on. RewardNotice.SURFACE pairs each of these with the badge glyph for the same place, so the
+		-- icon and the words are one decision and cannot drift apart.
+		InBackpack = "In your Backpack",
+		InGarage = "In your Garage",
+		Banked = "Added to your balance",
+
+		-- ── THE TITLE, AND THE ONE-LINE FALLBACK ─────────────────────────────────
+		--
+		-- The same string serves both: the card's title, and the whole message on a client whose card
+		-- art is missing. It has to stand alone either way, which is why it carries the verb.
+		--
+		-- Exactly one "!" in the finished line, and `Line` is the one that adds it. Every fragment
+		-- below ends bare: they used to carry their own, so an ability read "Unlocked! BEWARE!!".
+		Bought = "Bought",
+		Unlocked = "Unlocked",
+		Volts = "{amount} Volts",
+		-- `{count!}` here was outside the {placeholder} pattern, so every item toast printed a literal
+		-- "{count!}" where the count belonged.
 		Item = "{name}{count}",
-		Unlock = "{name}!",
-		-- The kart stays: a spray unlocks on ONE kart, so this is which thing you got, not where it sits.
-		ForKart = "{name} for {kart}!",
-		AndMore = "{line} +{count} more!",
+		Unlock = "{name}",
+		ForKart = "{name} for {kart}",
+		AndMore = "{line} +{count} more",
 		Line = "{verb} {what}!",
 		-- A GIFT names the giver, because "you got a wheel" from nowhere reads as a bug. The Backpack is
 		-- spelled out here and nowhere else: a player handed something they did not ask for has no

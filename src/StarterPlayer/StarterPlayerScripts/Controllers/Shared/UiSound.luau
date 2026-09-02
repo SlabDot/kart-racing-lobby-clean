@@ -15,7 +15,6 @@
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local SoundService = game:GetService("SoundService")
-local Debris = game:GetService("Debris")
 
 local SoundKit = require(ReplicatedStorage.Scripts.SoundKit)
 
@@ -34,34 +33,6 @@ UiSound.FANFARE = "Victory Sting" -- 3.9s payoff, for finishing a WHOLE thing (n
 local MIN_GAP = 0.05
 local lastAt = 0
 
--- A dead or private id never fires Loaded, so the reap can't wait on it forever.
-local LOAD_GRACE = 10
-
--- TimeLength reads 0 until the asset streams in, so a lifetime measured on a COLD clone is always the
--- 3s floor -- and a cue slower than that to arrive gets destroyed before it is ever heard, while one
--- that arrives at 2s is heard late. Both are the same bug, and the rarely-played cues (the unlock
--- fanfares) are exactly the ones that are cold. So the clock starts when the sound is actually ready.
-local function reap(sound: Sound, speed: number?)
-	Debris:AddItem(sound, math.max(sound.TimeLength / (speed or 1) + 0.25, 3))
-end
-
-local function reapWhenLoaded(sound: Sound, speed: number?)
-	if sound.IsLoaded then
-		reap(sound, speed)
-		return
-	end
-	local done = false
-	local function once()
-		if done then
-			return
-		end
-		done = true
-		reap(sound, speed)
-	end
-	sound.Loaded:Once(once)
-	task.delay(LOAD_GRACE, once)
-end
-
 -- `layered` exempts a cue from the throttle: it is a second voice deliberately stacked on the one
 -- just played (UiSound.close), not a repeat racing it.
 local function emit(sound: Sound, volume: number?, speed: number?, layered: boolean?): Sound?
@@ -79,7 +50,7 @@ local function emit(sound: Sound, volume: number?, speed: number?, layered: bool
 	end
 	sound.Parent = SoundService -- UI cues are non-positional
 	sound:Play()
-	reapWhenLoaded(sound, speed)
+	SoundKit.reap(sound, speed) -- load-aware: a cold cue is longer than its TimeLength claims
 	return sound
 end
 

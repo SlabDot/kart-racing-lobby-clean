@@ -345,9 +345,8 @@ local function setNames(info: Instance?, displayName: string, username: string)
 end
 
 -- What they're playing on. Only knowable for someone in this server: DeviceService stamps the
--- attribute off that client's own report, so a friend in another server has no answer and shows none.
--- Two widgets wear it — a bare `Device` label on the grid cards, a `Platform` badge (Bg + Icon) on the
--- party seats — so the caller hands over whichever it has.
+-- attribute off that client's own report, so a friend elsewhere or offline has no answer and the
+-- badge comes down rather than keeping the art it was authored with.
 local function setDevice(host: GuiObject?, userId: number?)
 	if not host then
 		return
@@ -469,7 +468,7 @@ local function dressCard(card: Frame, entry: Entry)
 	cardEntry[card] = entry
 	setNames(card.InfoHolder, entry.displayName, entry.username)
 	setAvatar(card.MainCircle, entry.userId)
-	setDevice(card.InfoHolder:FindFirstChild("Device") :: GuiObject?, entry.userId)
+	setDevice(card.MainCircle:FindFirstChild("Platform") :: GuiObject?, entry.userId)
 
 	-- Busy is about the PERSON; full is about our party. Kept apart because a 1v1 cares only about the
 	-- first — routing the duel button through canInvite hid it on every row the moment our own party
@@ -815,14 +814,12 @@ local function ensureScrim(under: Instance): Frame
 	if existing and existing:IsA("Frame") then
 		return existing
 	end
-	-- Active, so it swallows presses aimed at the picker behind it without being a button of its own.
 	local f = Instance.new("Frame")
 	f.Name = "InviteScrim"
 	f.Size = UDim2.fromScale(1, 1)
 	f.BackgroundColor3 = SCRIM_COLOR
 	f.BackgroundTransparency = SCRIM_ALPHA
 	f.BorderSizePixel = 0
-	f.Active = true
 	f.Visible = false
 	f.ZIndex = SCRIM_Z
 	f.Parent = under

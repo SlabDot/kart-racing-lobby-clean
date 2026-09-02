@@ -54,7 +54,7 @@ local BEND_EVERY_TICKS = 4
 -- HighSpeedYawRate (1.2) and LowSpeedYawRate (1.65): under 1.2 the pilot solved for a speed slower
 -- than the kart can hold anywhere, which is most of "the bots are slow". This is where a non-drifting
 -- bot's pace comes from, so it is the knob to move if the field reads slow through the twisty part.
-local CORNER_YAW_RATE = 1.32
+local CORNER_YAW_RATE = 1.40
 -- Floor on the solved corner speed: a hairpin is still taken at a speed, not a crawl.
 local MIN_CORNER_SPEED = 44
 -- Aim point: a fixed base plus this much of the current speed, so the faster it goes the further

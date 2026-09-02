@@ -4,9 +4,13 @@
 
 local Players = game:GetService("Players")
 
--- Stamped by ReplicatedFirst/LoadingScreen once the overlay has faded AND been destroyed, which is
--- the only moment that actually answers this module's question.
+-- Stamped by ReplicatedFirst/LoadingScreen once the overlay has faded AND been destroyed.
 local DONE_ATTR = "BootScreenDone"
+-- ...and this one as that fade STARTS. Half a second earlier, and it is the honest answer to this
+-- module's question: what opens now is dressed and running by the time the fade reveals it, instead of
+-- opening a beat after the player is already looking at the world behind it. On a match server that
+-- beat is the difference between arriving onto the map vote and arriving onto the lobby.
+local LIFTING_ATTR = "BootScreenLifting"
 -- Backstop so a broken loading screen can never trap the menus shut. Longer than that screen's own
 -- 30s failsafe so normal completion drives the release.
 local FAILSAFE_SECONDS = 40
@@ -48,7 +52,7 @@ task.delay(FAILSAFE_SECONDS, BootGate.release)
 -- before this module is ever required, and a connect made after the fact never fires.
 task.spawn(function()
 	local player = Players.LocalPlayer
-	while player:GetAttribute(DONE_ATTR) ~= true do
+	while player:GetAttribute(LIFTING_ATTR) ~= true and player:GetAttribute(DONE_ATTR) ~= true do
 		task.wait(0.1)
 	end
 	BootGate.release()

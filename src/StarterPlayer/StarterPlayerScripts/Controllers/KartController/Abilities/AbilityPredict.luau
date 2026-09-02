@@ -108,7 +108,8 @@ end
 -- right enough to drop a mashed key.
 function AbilityPredict.localCooldown(cfg: any): number
 	local active = tonumber(cfg.ActiveSeconds) or 0
-	return (tonumber(cfg.Cooldown) or 0) + math.round(active * 0.5)
+	local share = tonumber(cfg.ActiveShare) or 0.5
+	return (tonumber(cfg.Cooldown) or 0) + math.round(active * share)
 end
 
 -- Held while activating for an ability's "charged" variant.

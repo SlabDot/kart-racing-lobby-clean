@@ -70,7 +70,6 @@ local function buy(player: Player, itemId: string, qty: number)
 	InventoryService:AddItem(player, itemId, qty, AnalyticsConfig.RewardSource.Purchase)
 	Analytics.funnel(player, "Purchase", "PaymentFinished")
 	Analytics.funnel(player, "Purchase", "ItemGranted")
-	Import("ChatAnnounce").bought(player, "Items", itemId, qty)
 	reply(player, "buy", true, itemId, nil, qty)
 end
 

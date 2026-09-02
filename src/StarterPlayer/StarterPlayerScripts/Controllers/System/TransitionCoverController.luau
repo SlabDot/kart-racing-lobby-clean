@@ -689,13 +689,22 @@ function TransitionCoverController:Init()
 	PlayerState.observe(function(zone)
 		local was = previous
 		previous = zone
-		if was ~= zone and PLACE[was] ~= PLACE[zone] then
-			-- Reaching here uncovered means the transition never went through the server's "show", so
-			-- its fade starts behind the move by construction.
-			clog("zone %s -> %s%s", was, zone,
-				if up then " (already covered, good)" else " -- NOT pre-covered, this will be late")
-			playAuto()
+		if was == zone or PLACE[was] == PLACE[zone] then
+			return
 		end
+		-- Being CLAIMED by a match moves nobody: the body stands in the lobby through the vote, and the
+		-- grid mount that finally travels happens with the zone already Match. The ballot opens in the
+		-- same frame as the claim, so all this wipe ever did was swallow the map vote a beat after it
+		-- appeared. The way back out is covered by the server, from before teardown touches anything.
+		if zone == Zones.Zone.Match then
+			clog("zone %s -> %s -- a claim moves nobody; no cover", was, zone)
+			return
+		end
+		-- Reaching here uncovered means the transition never went through the server's "show", so
+		-- its fade starts behind the move by construction.
+		clog("zone %s -> %s%s", was, zone,
+			if up then " (already covered, good)" else " -- NOT pre-covered, this will be late")
+		playAuto()
 	end)
 end
 

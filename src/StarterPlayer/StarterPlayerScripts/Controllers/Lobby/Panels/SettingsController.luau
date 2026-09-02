@@ -38,6 +38,7 @@ local PlayerState = Import("PlayerState")
 local CameraFov = Import("CameraFov")
 local InputMode = Import("InputMode")
 local KartTuning = Import("KartTuning")
+local DriftTuning = Import("DriftTuning")
 local MotionTuning = Import("MotionTuning")
 local FpsCap = Import("FpsCap")
 local TouchControls = Import("TouchControls")
@@ -195,6 +196,9 @@ local TABS = {
 	-- are bound like any other, because binding is not idempotent (each wire adds its own Hit) and the
 	-- Role attribute lands after Init -- so a gate that decided whether to BIND would have to re-bind.
 	{ name = "Karts", rows = KartTuning.ROWS, gate = KartTuning.visible },
+	-- The drift bench. Studio-only (DriftTuning.visible), and its rows AND tab button are cloned off
+	-- the Karts tab in materialize -- there is no authored art for it.
+	{ name = "Drift", rows = DriftTuning.ROWS, gate = DriftTuning.visible },
 }
 
 local root: Frame? -- SharedUI.SettingsPanel (context-agnostic: the topbar gear works in every zone)
@@ -499,6 +503,7 @@ local function applyAll()
 		workspace:SetAttribute("Kart_DriftExitBias", math.clamp(driftExit, 0, 1))
 	end
 	KartTuning.apply()
+	DriftTuning.apply()
 	FpsCap.apply()
 end
 
@@ -1467,6 +1472,7 @@ function SettingsController:Init()
 	else
 		warn("[Settings] SettingsPanel.Templates missing; switch + dropdown art unavailable")
 	end
+	DriftTuning.materialize(content, tabStrip)
 	bindRows()
 
 	-- A bottom gutter so the last row on a long tab (Controls) clears the panel edge. This has to be

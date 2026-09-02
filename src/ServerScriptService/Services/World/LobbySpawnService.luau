@@ -604,9 +604,92 @@ local function strandedReason(root: BasePart, landing: CFrame): string?
 	return nil
 end
 
+-- A LAYER ID WHOSE MATCH IS GONE IS INVISIBILITY WITH NO EXPIRY. Every other client hides a body whose
+-- MatchId names a layer they are not on, the lobby avatar never respawns, and the one self-heal above
+-- (assertVisibleInLobby) runs only on a landing that place() refuses for exactly this value -- so a
+-- MatchId outliving its match is the single state nothing in the game can clear. Match's own clears are
+-- conditional by design (it takes back only an id it recognises, and skips anyone a rematch has taken),
+-- which leaves every other id held by nobody.
+--
+-- MatchManager is the authority: `active` is written before a match claims anyone and dropped only once
+-- its teardown has handed them back, so an id it does not list is dead. ViewMatchId gets the same test
+-- for the sibling symptom -- that one decides what THEY see, and a dead one is an empty lobby.
+local GHOST_EVERY = 4 -- sweep ticks between checks; the reads are cheap but nothing here is urgent
+-- Long enough to sit out any handover: a teardown clears the id itself and a rematch writes its own over
+-- the top. Only a value nobody has touched for this long is a leftover.
+local GHOST_GRACE = 3
+-- The travel flag hides a body too, and nothing on the way home clears it. A teleport that is going to
+-- happen takes the player out of this server long before this.
+local PENDING_GRACE = 45
+-- A stowed body is handed back by the despawn on every route out of a kart (PlayerRider), and a player
+-- standing in the lobby with none is invisible to everyone, themselves included. Well past a
+-- LoadCharacter round-trip, so an ordinary respawn is never adopted.
+local BODYLESS_GRACE = 10
+
+local deadLayerSince: { [Player]: number } = {}
+local pendingSince: { [Player]: number } = {}
+local bodylessSince: { [Player]: number } = {}
+
+-- How long a condition has held. True once it has held past `grace`, and the record is dropped with the
+-- answer so each occurrence is fixed once rather than every tick.
+local function heldFor(store: { [Player]: number }, player: Player, condition: boolean, grace: number): boolean
+	if not condition then
+		store[player] = nil
+		return false
+	end
+	local since = store[player]
+	if not since then
+		store[player] = os.clock()
+		return false
+	end
+	if os.clock() - since < grace then
+		return false
+	end
+	store[player] = nil
+	return true
+end
+
+local function sweepGhostState()
+	local MatchManager = Import("MatchManager")
+	-- A KART IS A LEGITIMATE REASON TO HAVE NO BODY, on every layer and not just in a match: a drawn rider
+	-- is stowed for any kart with a seat (Spawn), so a trainee and a /cruise rider in the lobby are both
+	-- sitting in one with their character destroyed. Reloading it under them would drop them out of their
+	-- own kart. Registry is a pure lookup, required here to keep KartService off this file's top.
+	local KartRegistry = require(ServerScriptService.Services.KartService.Registry) :: any
+	for _, player in Players:GetPlayers() do
+		for _, attr in { MatchLayer.KART_ATTR, MatchLayer.VIEW_ATTR } do
+			local id = player:GetAttribute(attr)
+			local dead = typeof(id) == "string" and MatchLayer.isMatch(id) and not MatchManager:IsLive(id)
+			-- One timer for both attributes: they are written together and go stale together.
+			if heldFor(deadLayerSince, player, dead, GHOST_GRACE) then
+				warn(`[LobbySpawnService] {player.Name} still carries {attr} "{id}" for a match that ended - clearing it; they were invisible to every other player`)
+				player:SetAttribute(attr, "")
+			end
+		end
+		if heldFor(pendingSince, player, player:GetAttribute(TELEPORT_PENDING_ATTR) == true, PENDING_GRACE) then
+			warn(`[LobbySpawnService] {player.Name} has been flagged as teleporting for {PENDING_GRACE}s and is still here - clearing it; they were invisible to every other player`)
+			player:SetAttribute(TELEPORT_PENDING_ATTR, nil)
+		end
+		local bodyless = player.Character == nil
+			and not MatchLayer.isMatch(player:GetAttribute(MatchLayer.KART_ATTR))
+			and player:GetAttribute(TELEPORT_PENDING_ATTR) ~= true
+			and KartRegistry.instByUserId(player.UserId) == nil
+		if heldFor(bodylessSince, player, bodyless, BODYLESS_GRACE) then
+			warn(`[LobbySpawnService] {player.Name} is in no match and has had no character for {BODYLESS_GRACE}s - reloading it; a stowed body was never handed back`)
+			reloadCharacter(player)
+		end
+	end
+end
+
+local sweepTick = 0
+
 local function watchForStrandedPlayers()
 	while true do
 		task.wait(VOID_CHECK_INTERVAL)
+		sweepTick += 1
+		if sweepTick % GHOST_EVERY == 0 then
+			pcall(sweepGhostState)
+		end
 		local landing: CFrame? = nil
 		for player in rescuing do
 			if not player.Parent then
@@ -736,6 +819,9 @@ function LobbySpawnService:Start()
 		aliveConns[player] = nil
 		inFlight[player] = nil
 		rescuing[player] = nil
+		deadLayerSince[player] = nil
+		pendingSince[player] = nil
+		bodylessSince[player] = nil
 	end)
 	for _, p in Players:GetPlayers() do
 		bind(p)

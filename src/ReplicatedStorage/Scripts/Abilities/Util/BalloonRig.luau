@@ -1,6 +1,7 @@
 --!strict
 local CollectionService = game:GetService("CollectionService")
 local Debris = game:GetService("Debris")
+local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local TweenService = game:GetService("TweenService")
 
@@ -8,12 +9,23 @@ local Types = require(script.Parent.Parent.Parent.Kart:WaitForChild("Types"))
 local MathUtil = require(script.Parent.Parent.Parent.Kart:WaitForChild("Util"):WaitForChild("MathUtil"))
 local KartAnim = require(script.Parent.Parent.Parent.Kart:WaitForChild("KartAnim"))
 local MatchScene = require(script.Parent.Parent.Parent:WaitForChild("MatchScene"))
+local Network = require(script.Parent.Parent.Parent:WaitForChild("Network"))
 local Karts = require(script.Parent:WaitForChild("Karts"))
 local Assets = require(script.Parent:WaitForChild("Assets"))
 local VFX = require(script.Parent:WaitForChild("VFX"))
 local Mockups = require(script.Parent:WaitForChild("Mockups"))
 
 local BalloonRig = {}
+
+-- The caster's own machine owns when the float really ended (the landing edge is simulated per
+-- client), and the recharge only starts there. Every other copy stays quiet.
+local function reportFinished(ownerId: number)
+	local me = Players.LocalPlayer
+	if not (RunService:IsClient() and me and me.UserId == ownerId) then return end
+	task.spawn(function()
+		Network:FireServer("AbilityFinished", "BalloonBoost")
+	end)
+end
 
 -- Tags balloon parts as "part of the kart, not a wall" so other karts' wall-sweeps don't bounce.
 local KART_PROBE_TAG = "KartProbe"
@@ -68,6 +80,11 @@ local OVERSPEED_ENTRY = 200
 local OVERSPEED_TARGET = 166
 local OVERSPEED_BLEED_TIME = 4.5
 local LAUNCH_COLOR = Color3.fromRGB(255, 200, 120)
+
+-- The ability declares this as its in-use window, so the recharge starts on touchdown.
+function BalloonRig.floatSeconds(): number
+	return FLOAT_DURATION
+end
 
 -- Authored VFX nodes under AbilityAssets/BalloonBoost/VFX. Any missing one falls back to procedural.
 local VFX_AIR_UP = "Air Up Effect"
@@ -922,6 +939,7 @@ function BalloonRig.onActivated(ownerId: number, _abilityId: string, kartModel: 
 			else
 				spawnAuthoredBurst(VFX_FULL_POP, body.CFrame, skinId)
 			end
+			reportFinished(ownerId)
 			if stopWind then stopWind() end
 			if stopWindBed then stopWindBed() end
 			for _, inst in spawned do

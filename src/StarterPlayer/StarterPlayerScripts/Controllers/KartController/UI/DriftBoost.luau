@@ -46,9 +46,10 @@ local function noop(): Handle
 	return { set = function() end, release = function() end, detach = function() end }
 end
 
--- `topCharge` is the tier 3 threshold: the bar fills toward the TOP tier, never toward the next one.
--- A bar that emptied at every threshold would read as losing the charge it had just banked.
-function DriftBoost.attach(gui: GuiObject, topCharge: number): Handle
+-- `tiers` is the three charge thresholds, ascending. The bar fills toward the NEXT tier and starts
+-- over as each one banks, so a long slide reads as three earned bars instead of one slow crawl -- the
+-- multiplier beside it is what carries the progress that the emptied bar no longer shows.
+function DriftBoost.attach(gui: GuiObject, tiers: { number }): Handle
 	local box = gui:FindFirstChild("DriftBoost", true) :: GuiObject?
 	if not box then
 		Log.print("[DriftBoost] no DriftBoost widget under KartHUD; the charge readout is off")
@@ -70,7 +71,24 @@ function DriftBoost.attach(gui: GuiObject, topCharge: number): Handle
 	local boxHome = box.Visible
 	local fillHome = if fill then fill.Size else nil
 	local countHome = if count then count.Text else nil
-	local top = if topCharge > 0 then topCharge else 1
+	local marks: { number } = {}
+	for i = 1, 3 do
+		local v = tiers[i]
+		marks[i] = if typeof(v) == "number" and v > (marks[i - 1] or 0) then v else (marks[i - 1] or 0) + 1
+	end
+
+	-- Progress inside the CURRENT tier: 0 at the rung just banked, 1 at the next one. Past tier 3 there
+	-- is nothing left to fill toward, so it stays pinned.
+	local function fillAlpha(charge: number): number
+		local lo = 0
+		for _, mark in marks do
+			if charge < mark then
+				return math.clamp((charge - lo) / (mark - lo), 0, 1)
+			end
+			lo = mark
+		end
+		return 1
+	end
 
 	local up = false
 	local wasDrifting = false
@@ -253,12 +271,18 @@ function DriftBoost.attach(gui: GuiObject, topCharge: number): Handle
 			return
 		end
 
-		local alpha = math.clamp(charge / top, 0, 1)
+		if tier ~= shownTier then
+			-- Empty it on the way up, and SNAP: the tier-up flash is the payoff beat, and a spring draining
+			-- the old bar across it would read as the charge being taken away rather than banked. The TOP
+			-- tier is the exception -- there is no next rung to fill toward, so it stays full.
+			if shownTier >= 0 and tier > shownTier and tier < #marks then
+				paintFill(0, true)
+			end
+			setTier(tier)
+		end
+		local alpha = fillAlpha(charge)
 		if math.abs(alpha - shownFill) >= FILL_EPSILON then
 			paintFill(alpha, false)
-		end
-		if tier ~= shownTier then
-			setTier(tier)
 		end
 	end
 

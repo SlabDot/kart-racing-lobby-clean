@@ -159,8 +159,10 @@ type Tile = {
 	clock: TextLabel?,
 	mark: GuiObject?,
 	loanUntil: number?,
-	-- The deny sign. Held rather than looked up per repaint: the ban screen re-renders on every vote.
+	-- The deny sign, and the card art under it. Held rather than looked up per repaint: the ban screen
+	-- re-renders on every vote.
 	deny: GuiObject?,
+	icon: GuiObject?,
 	banned: boolean,
 }
 local tiles: { [string]: Tile } = {}
@@ -435,7 +437,7 @@ local DENY_ORDER = 50
 local function denyMark(tile: GuiObject): GuiObject?
 	local authored = tile:FindFirstChild(BLOCKED_NAME) or tile:FindFirstChild("Deny", true)
 	if authored and authored:IsA("GuiObject") then
-		UIAnim.noFade(authored)
+		UIAnim.noFadeTree(authored)
 		return authored
 	end
 	local mark = Instance.new("ImageLabel")
@@ -453,12 +455,6 @@ local function denyMark(tile: GuiObject): GuiObject?
 	return mark
 end
 
-function paintBanned(e: Tile)
-	if e.deny then
-		e.deny.Visible = e.banned
-	end
-end
-
 -- The card's own art, never the ban stamp's: `Blocked` ships an `AbilityIcon` of its own (the deny
 -- sign), and a recursive find promises nothing about which of the two it lands on -- painting that one
 -- overwrites the stamp with the ability that was banned.
@@ -470,6 +466,24 @@ local function cardPart(tile: GuiObject, name: string): Instance?
 		end
 	end
 	return nil
+end
+
+-- A banned card is out of this race for everyone, so the stamp and the art under it read at full
+-- strength. The dim is the "spoken for, pick another" sentence, and it is the wrong one here.
+function paintBanned(e: Tile)
+	if e.deny then
+		e.deny.Visible = e.banned
+	end
+	if not e.banned then
+		return
+	end
+	local function full(part: GuiObject?)
+		if not part then return end
+		UIAnim.noFadeTree(part)
+		UIAnim.clearFade(part)
+	end
+	full(e.deny)
+	full(e.icon)
 end
 
 local function decorateTile(tile: GuiObject, item, index: number): () -> ()
@@ -582,6 +596,7 @@ local function buildTile(item, index: number): Tile
 		clock = (if mark then mark:FindFirstChild("Completed", true) else nil) :: TextLabel?,
 		loanUntil = item.loanUntil,
 		deny = denyMark(tile),
+		icon = cardPart(tile, "AbilityIcon") :: GuiObject?,
 		banned = item.banned == true,
 	}
 	paintLoan(e)

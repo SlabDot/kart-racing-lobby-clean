@@ -423,6 +423,15 @@ function UIAnim.noFade(inst: Instance)
 	inst:SetAttribute(NO_FADE_ATTR, true)
 end
 
+-- noFade is per-NODE, so authored art built as a frame plus child images still fades around a stamp
+-- that was exempted alone.
+function UIAnim.noFadeTree(root: Instance)
+	UIAnim.noFade(root)
+	for _, d in root:GetDescendants() do
+		UIAnim.noFade(d)
+	end
+end
+
 function UIAnim.clearFade(root: GuiObject)
 	resetFade(root)
 end

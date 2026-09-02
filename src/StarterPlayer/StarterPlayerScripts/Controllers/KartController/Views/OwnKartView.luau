@@ -199,7 +199,6 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 	-- Kart-vs-kart contact provider feeding the integrator's bump resolver.
 	local contactProvider = RemoteContactProvider.new({
 		kartModel = kartModel,
-		rootPart = rootPart,
 		stats = stats,
 		trove = viewTrove,
 	})

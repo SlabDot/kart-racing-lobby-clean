@@ -415,6 +415,14 @@ function MatchLaunch.start(req: Request, done: ((ok: boolean, reason: string?) -
 		Analytics.funnel(p, "Match", "TeleportIssued", { teamSize = req.teamSize })
 	end
 
+	-- WHERE THIS ONE IS GOING, said once per launch. The detail below is Log.printf, which prints
+	-- nothing on a live server — and "did it teleport or not" is the first fork in every match report.
+	local where = if req.accessCode
+		then "a reserved server (cross-server claim)"
+		else MatchLaunch.destination(req.runHere, req.modeId)
+	warn(string.format("[MatchLaunch] %s: %d player(s) + %d bot(s), runHere=%s -> %s",
+		tostring(req.modeId), #req.players, req.bots or 0, tostring(req.runHere), where))
+
 	-- A cross-server match has a destination already: the code GlobalQueue reserved for the whole
 	-- roster. Where it runs is not this server's decision to re-take.
 	if not req.accessCode and MatchLaunch.destination(req.runHere, req.modeId) == MatchLaunch.Lobby then

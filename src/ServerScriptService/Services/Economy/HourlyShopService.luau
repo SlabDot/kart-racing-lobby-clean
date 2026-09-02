@@ -432,7 +432,6 @@ local function buy(player: Player, row: string, slot: number)
 	end
 	DataService:Increment(player, "Coins", -offer.volts)
 	Import("Analytics").spentVolts(player, offer.volts, AnalyticsConfig.Transaction.ShopPurchase, offer.id)
-	Import("ChatAnnounce").bought(player, offer.kind, offer.id)
 	-- No push. The shelf has NOT changed -- the same five things are still on it, one of them is now
 	-- yours -- and re-sending it would make the client crossfade the whole row for a single card. The
 	-- reply is enough: the client stamps that one card OWNED off it.

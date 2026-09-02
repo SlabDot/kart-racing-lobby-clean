@@ -1,0 +1,99 @@
+--!strict
+--@title: DriftTune
+--@author: Catalinz9
+--@copyright: (c) 2026 Catalinz9. All Rights Reserved. Unauthorized use prohibited. See LICENSE in repo root.
+--[[@description:
+	The drift block as live, tunable fields: one ladder of candidate values per stat, and the reader
+	the sim calls instead of stats.Drift*.
+
+	STUDIO ONLY. In a real server `num` hands back the config value and never touches an attribute,
+	so a stray Kart_Drift* on workspace can't move anyone's handling. The admin panel's Drift section
+	is the writer (AdminPageDrift); this file owns the ladders so the panel and the sim can't drift
+	apart on what a field is called or what it may be set to.
+]]
+
+local RunService = game:GetService("RunService")
+
+local LiveAttr = require(script.Parent.Parent.Util.LiveAttr)
+
+local DriftTune = {}
+
+-- `key` is the Stats field the ladder overrides, or "" for a switch that only ever lived as an
+-- attribute. `deg` ladders are authored in radians and shown in degrees.
+export type Field = {
+	key: string,
+	attr: string,
+	label: string,
+	values: { number },
+	deg: boolean?,
+	bool: boolean?,
+}
+
+local function rads(...: number): { number }
+	local out = {}
+	for _, d in { ... } do
+		table.insert(out, math.rad(d))
+	end
+	return out
+end
+
+local FIELDS: { Field } = {
+	{ key = "DriftYawMultiplier", attr = "Kart_DriftYawMul", label = "Yaw", values = { 1.2, 1.5, 1.85, 2.2, 2.6, 3.0 } },
+	{ key = "DriftMaxSlipAngle", attr = "Kart_DriftSlipMax", label = "Slip", values = rads(45, 60, 74, 85, 95), deg = true },
+	{ key = "DriftMinSpeed", attr = "Kart_DriftMinSpeed", label = "Entry", values = { 2, 4, 8, 15, 25 } },
+	{ key = "DriftReleaseTau", attr = "Kart_DriftReleaseTau", label = "Grip", values = { 0.03, 0.05, 0.07, 0.12, 0.2 } },
+	{ key = "DriftExitTau", attr = "Kart_DriftExitTau", label = "Exit tau", values = { 0.06, 0.12, 0.2, 0.3 } },
+	-- The one field players already own (Settings > Drift Exit), so it keeps that attribute rather
+	-- than growing a second one the slider would not write.
+	{ key = "DriftExitAlignBias", attr = "Kart_DriftExitBias", label = "Exit bias", values = { 0, 0.25, 0.5, 0.75, 1 } },
+	{ key = "DriftExitAlignTime", attr = "Kart_DriftExitTime", label = "Exit time", values = { 0.1, 0.2, 0.35, 0.5 } },
+	{ key = "DriftSteerInwardMul", attr = "Kart_DriftInward", label = "Inward", values = { 1.0, 1.25, 1.5, 1.8, 2.2 } },
+	{ key = "DriftSteerNeutralMul", attr = "Kart_DriftNeutral", label = "Neutral", values = { 0.4, 0.55, 0.65, 0.8, 1.0 } },
+	{ key = "DriftSteerOutwardMul", attr = "Kart_DriftOutward", label = "Outward", values = { 0, 0.15, 0.3, 0.5 } },
+	{ key = "DriftAccelMult", attr = "Kart_DriftAccel", label = "Accel", values = { 1.0, 1.15, 1.25, 1.5, 1.8 } },
+	{ key = "DriftTopSpeedBonus", attr = "Kart_DriftTopBonus", label = "Top +", values = { 0, 6, 12, 20, 30 } },
+	{ key = "DriftTopSpeedBonusPerTier", attr = "Kart_DriftTopTier", label = "Top +/tier", values = { 0, 2, 4, 8 } },
+	{ key = "DriftChargeRate", attr = "Kart_DriftChargeRate", label = "Charge/s", values = { 60, 100, 150, 220 } },
+	{ key = "DriftChargeOutwardScale", attr = "Kart_DriftChargeOut", label = "Out charge", values = { 0, 0.2, 0.4, 0.7, 1 } },
+	{ key = "DriftTier1Charge", attr = "Kart_DriftTier1", label = "Tier 1", values = { 30, 55, 90, 140 } },
+	{ key = "DriftTier2Charge", attr = "Kart_DriftTier2", label = "Tier 2", values = { 120, 200, 300, 420 } },
+	{ key = "DriftTier3Charge", attr = "Kart_DriftTier3", label = "Tier 3", values = { 300, 420, 600, 900 } },
+	{ key = "DriftReleaseBoost1Magnitude", attr = "Kart_DriftBoost1Mag", label = "T1 boost", values = { 0, 6, 10, 16, 24 } },
+	{ key = "DriftReleaseBoost1Duration", attr = "Kart_DriftBoost1Dur", label = "T1 time", values = { 0.6, 1.2, 2.0, 3.0 } },
+	{ key = "DriftReleaseBoost2Magnitude", attr = "Kart_DriftBoost2Mag", label = "T2 boost", values = { 0, 12, 18, 26, 36 } },
+	{ key = "DriftReleaseBoost2Duration", attr = "Kart_DriftBoost2Dur", label = "T2 time", values = { 1.0, 1.9, 2.8, 4.0 } },
+	{ key = "DriftReleaseBoost3Magnitude", attr = "Kart_DriftBoost3Mag", label = "T3 boost", values = { 0, 18, 28, 40, 55 } },
+	{ key = "DriftReleaseBoost3Duration", attr = "Kart_DriftBoost3Dur", label = "T3 time", values = { 1.4, 2.8, 4.0, 6.0 } },
+	{ key = "DriftReleaseBoostAttack", attr = "Kart_DriftBoostAttack", label = "Boost ease", values = { 0, 0.2, 0.45, 0.8 } },
+	{ key = "DriftFlipSteerThreshold", attr = "Kart_DriftFlipSteer", label = "Flip steer", values = { 0.2, 0.4, 0.55, 0.8, 1 } },
+	{ key = "DriftFlipHoldTime", attr = "Kart_DriftFlipHold", label = "Flip hold", values = { 0, 0.05, 0.1, 0.2, 0.4 } },
+	{ key = "", attr = "Kart_DriftFlip", label = "Mid-drift flip", values = { 0, 1 }, bool = true },
+	-- Reverse pivot: the same slide, driven backwards, so it tunes here rather than in a block of
+	-- its own an admin would have to know to look for.
+	{ key = "ReversePivotExitAccel", attr = "Kart_RevPivotAccel", label = "Pivot out", values = { 120, 250, 400, 700 } },
+	{ key = "ReversePivotExitTime", attr = "Kart_RevPivotTime", label = "Pivot window", values = { 0.3, 0.8, 1.5 } },
+	{ key = "ReverseTopSpeed", attr = "Kart_RevTopSpeed", label = "Reverse top", values = { 65, 80, 100, 130 } },
+}
+
+DriftTune.FIELDS = FIELDS
+
+local LIVE = RunService:IsStudio()
+
+local ATTR: { [string]: string } = {}
+for _, field in FIELDS do
+	if field.key ~= "" then
+		ATTR[field.key] = field.attr
+	end
+end
+
+function DriftTune.num(stats: any, key: string): number
+	local base = stats[key] :: number
+	local attr = if LIVE then ATTR[key] else nil
+	return if attr then LiveAttr.num(attr, base) else base
+end
+
+function DriftTune.enabled(): boolean
+	return LIVE
+end
+
+return DriftTune

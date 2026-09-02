@@ -167,12 +167,26 @@ task.spawn(function()
 	end
 	BootState.markReady() -- the player is looking at the game; the boot watchdog has nothing left to catch
 	require(Shared:WaitForChild("Telemetry")).step("Session", "ScreenLifted")
-	-- ...and TELL THE SERVER, which has no other way to know. A Player object exists from the moment
-	-- a teleport lands and a client-set attribute never replicates, so "this player can see" is a fact
-	-- only this line carries. MatchHost holds the map vote on it (a ballot that opens under a boot
-	-- screen is a ballot that player never voted in).
-	warn(string.format("[Boot] client ready — boot screen gone after %.1fs; telling the server",
-		os.clock() - bootClock))
+	warn(string.format("[Boot] boot screen gone after %.1fs", os.clock() - bootClock))
+end)
+
+-- ...AND TELL THE SERVER, which has no other way to know: a Player object exists from the moment a
+-- teleport lands and a client-set attribute never replicates, so "this client will act on a phase" is
+-- a fact only this line carries. MatchHost and Match both hold the map vote on it.
+--
+-- OFF A DIFFERENT MOMENT ON A MATCH SERVER. There the boot screen holds until the match's first phase
+-- lands (ReplicatedFirst/LoadingScreen) and the host holds that phase until every client reports in --
+-- reporting off BootScreenDone would be the two sides waiting on each other for their full timeouts.
+-- ClientBootReady is the fact the server actually needs: the controllers are up, so the ballot is
+-- received and replayed by the BootGate resync as the screen lifts. In the lobby nothing holds the
+-- screen for a race, so it stays the stricter signal -- a menu opened under that overlay is unseen.
+task.spawn(function()
+	local player = Players.LocalPlayer
+	local attr = if isMatchServer then "ClientBootReady" else "BootScreenDone"
+	while player:GetAttribute(attr) ~= true do
+		task.wait(0.25) -- polled, not signalled: a set that races the connect would never be seen
+	end
+	warn(string.format("[Boot] client ready after %.1fs (%s); telling the server", os.clock() - bootClock, attr))
 	-- ReplicatedStorage.Scripts, NOT the `Shared` above -- that one is Controllers.Shared and has no
 	-- Network in it, which yields for ever instead of failing.
 	pcall(function()

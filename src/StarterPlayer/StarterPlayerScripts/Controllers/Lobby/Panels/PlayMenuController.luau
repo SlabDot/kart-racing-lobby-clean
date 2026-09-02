@@ -79,7 +79,25 @@ local bannerTitle: TextLabel?
 local bannerMode: TextLabel?
 local bannerTimer: TextLabel?
 local bannerCancel: GuiButton?
+-- THE search flag, and it is published rather than merely read: the lobby PLAY button wears the other
+-- half of this state (RematchBarController turns it into CANCEL), and a button that has to poll for
+-- what a controller already knows goes stale the one frame it matters.
 local searchActive = false
+local searchWatchers: { (boolean) -> () } = {}
+
+local function tellWatchers()
+	for _, fn in searchWatchers do
+		task.spawn(fn, searchActive)
+	end
+end
+
+local function setSearching(on: boolean)
+	if searchActive == on then
+		return
+	end
+	searchActive = on
+	tellWatchers()
+end
 local searchStart = 0
 local timerRunning = false
 
@@ -186,7 +204,7 @@ local function setFocus(reason: string, on: boolean)
 end
 
 local function hideBanner()
-	searchActive = false
+	setSearching(false)
 	if bannerRoot and bannerRoot.Visible then
 		UIAnim.popOut(bannerRoot)
 	end
@@ -203,7 +221,7 @@ end
 -- Show the top banner and run the elapsed timer until the search ends.
 local function startSearch(modeLabel: string)
 	searchStart = os.clock()
-	searchActive = true
+	setSearching(true)
 	setBanner(bannerTitle, SEARCH_TITLE)
 	setBanner(bannerMode, modeLabel)
 	setBanner(bannerTimer, "0:00")
@@ -350,6 +368,30 @@ function PlayMenuController.Queue(modeId: string)
 	joinQueue(modeId)
 end
 
+-- THE SEARCH, for the surfaces that wear it. The lobby PLAY button is the only one today: while this
+-- is true it reads CANCEL in red and presses through to `Cancel` below.
+--
+-- `CanCancel` is deliberately not the same question. Only the party leader holds the ticket, so a
+-- member's press can do nothing but earn a refusal -- the same rule that hides the banner's own X.
+function PlayMenuController.IsSearching(): boolean
+	return searchActive
+end
+
+function PlayMenuController.CanCancel(): boolean
+	return searchActive and PartyController.isLeader()
+end
+
+function PlayMenuController.Cancel()
+	leaveQueue()
+end
+
+-- Fires on every change AND once with the current value, so a caller paints itself on boot rather than
+-- waiting for the first search to tell it what it already is.
+function PlayMenuController.observeSearch(fn: (boolean) -> ())
+	table.insert(searchWatchers, fn)
+	task.spawn(fn, searchActive)
+end
+
 local function onStatus(payload: any)
 	if type(payload) ~= "table" then
 		return
@@ -364,7 +406,7 @@ local function onStatus(payload: any)
 		-- the banner now, so `count`/`needed` on the payload go unread here.
 		setBanner(bannerMode, m and m.label or "?")
 	elseif payload.state == "starting" then
-		searchActive = false
+		setSearching(false)
 		UiSound.play(FOUND_CUE, FOUND_VOL)
 		setBanner(bannerTitle, "Match found! Starting…")
 		-- No cover raised here on purpose: an in-lobby match is covered by the zone wipe when the player
@@ -382,7 +424,7 @@ local function onStatus(payload: any)
 	elseif payload.state == "party" or payload.state == "member" then
 		-- Both are refusals the press normally catches first, so reaching here means the roster changed
 		-- underneath it — a member accepting an invite, or walking into a match, while the picker was up.
-		searchActive = false
+		setSearching(false)
 		hideBanner()
 		UiSound.play(DENY_CUE, DENY_VOL, DENY_PITCH)
 		if payload.state == "party" then
@@ -395,7 +437,7 @@ local function onStatus(payload: any)
 	elseif payload.state == "ranked" then
 		-- Ranked wants the tutorial's full four-ability loadout, and the server is the authority on who
 		-- has it: the picker checks the same flag, but a party member's is not ours to read.
-		searchActive = false
+		setSearching(false)
 		hideBanner()
 		UiSound.play(DENY_CUE, DENY_VOL, DENY_PITCH)
 		local who = if typeof(payload.name) == "string" then payload.name else nil
@@ -406,7 +448,7 @@ local function onStatus(payload: any)
 			{ icon = IconConfig.LOCK }
 		)
 	elseif payload.state == "error" then
-		searchActive = false
+		setSearching(false)
 		UiSound.play(DENY_CUE, DENY_VOL, DENY_PITCH)
 		setBanner(bannerTitle, "Couldn't queue. Try again.")
 		task.delay(1.5, hideBanner)
@@ -863,6 +905,9 @@ function PlayMenuController:Start()
 	PartyController.observe(function()
 		if searchActive then
 			refreshCancel()
+			-- The PLAY button asks CanCancel, and the crown moving is the one thing that changes its
+			-- answer without the search itself changing.
+			tellWatchers()
 		end
 	end)
 

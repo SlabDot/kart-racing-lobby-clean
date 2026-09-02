@@ -198,6 +198,10 @@ function Network.attach(ctx: Context)
 		local velDirAngle = data.VelDirAngle
 		if velocity ~= velocity or velDirAngle ~= velDirAngle then return end
 		local collidedBool = data.Collided
+		local drift = data.Drift == true
+		local driftTier = data.DriftTier
+		local boostActive = data.BoostActive == true
+		local worldVel = data.WorldVel
 		local inst = ctx.karts[player]
 		if not inst then return end
 		local nowClock = os.clock()
@@ -217,6 +221,14 @@ function Network.attach(ctx: Context)
 				anchor.Z
 			)
 			yaw = inst.state.yaw or yaw
+			-- ...and nothing on the grid drifts. The pose is pinned, but drift/boost/velocity rode the
+			-- packet unchecked, so a client could spark a full mini-turbo on the line in front of
+			-- everyone (and bank the drift time) while sitting still.
+			drift = false
+			driftTier = 0
+			boostActive = false
+			velocity = 0
+			worldVel = Vector3.zero
 		end
 		-- Respawn guard: a fall/water respawn just placed this kart, but the driver may still be streaming
 		-- its pre-respawn falling pose. For a shallow pit (inside the 1000-stud sanity gate below) that
@@ -264,15 +276,15 @@ function Network.attach(ctx: Context)
 		inst.state.yaw = yaw
 		inst.state.velDirAngle = velDirAngle
 		inst.state.velocity = velocity
-		inst.state.drift = data.Drift
+		inst.state.drift = drift
 		inst.state.onGround = data.OnGround
-		inst.state.driftTier = data.DriftTier
+		inst.state.driftTier = driftTier
 		-- Effect-sync BOOLS (server-set -> replicate globally on change). DEBUG GATE:
 		-- Kart_ReplicateAttrs=false skips them. These rarely flip, so cheap.
 		if flags.Kart_ReplicateAttrs ~= false then
-			setIfChanged(inst, "Drifting", data.Drift)
+			setIfChanged(inst, "Drifting", drift)
 			setIfChanged(inst, "OnGround", data.OnGround)
-			setIfChanged(inst, "BoostActive", data.BoostActive)
+			setIfChanged(inst, "BoostActive", boostActive)
 			-- data.Ramming is IGNORED. The battering ram makes the VICTIM's client fling itself, so a
 			-- client-declared flag was a free permanent ram; AbilityService now stamps RamUntil when a
 			-- cast actually earns one. The packet field stays in the Blink schema (removing it means
@@ -302,7 +314,7 @@ function Network.attach(ctx: Context)
 			-- laps and hits, and a spoofed velocity can only mislead the cosmetic layer + an
 			-- interpolation tangent that RemoteKartView clamps anyway. Guard NaN, since the decoder
 			-- would quantize it into a garbage i16 rather than reject it.
-			local wv = data.WorldVel
+			local wv = worldVel
 			if wv.X ~= wv.X or wv.Y ~= wv.Y or wv.Z ~= wv.Z then
 				wv = Vector3.zero
 			end
@@ -324,13 +336,13 @@ function Network.attach(ctx: Context)
 				vz = vz,
 				yaw = yaw,
 				collided = collided,
-				driftTier = data.DriftTier,
+				driftTier = driftTier,
 				-- Cosmetic state rides the pose it decorates (see PoseBatcher's Flags note): the
 				-- attributes above are gated by Kart_ReplicateAttrs, and remote karts must not lose
 				-- their flames and flips because a debug gate was left off.
-				drift = data.Drift == true,
+				drift = drift,
 				onGround = data.OnGround == true,
-				boost = data.BoostActive == true,
+				boost = boostActive,
 				recvT = sampleT,
 			})
 		end
@@ -338,7 +350,7 @@ function Network.attach(ctx: Context)
 		-- — ItemStatsService batches the profile write — but it IS on the per-packet driver path (the
 		-- sim rate, 60Hz), so keep it to a single call and never add a profile read here. Everything it
 		-- credits is dt-weighted, so the rate change costs it nothing.
-		ItemStats.drive(player, inst.kartId, velocity, collidedBool == true, data.Drift == true, data.OnGround == true)
+		ItemStats.drive(player, inst.kartId, velocity, collidedBool == true, drift, data.OnGround == true)
 		if collidedBool and flags.Kart_CollisionLog == true then
 			Log.printf("[CollisionFX/Server] broadcast collided=true for ownerId=%d", player.UserId)
 		end

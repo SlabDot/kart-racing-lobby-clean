@@ -111,8 +111,13 @@ VoltDropConfig.LeftAttr = "TrackVoltsLeft"
 -- WHERE a drop lands. An anchor place scatters in a ring around a part authored in Studio; a map
 -- place follows the racing line of every live map, narrowed to one map when MapName is set. Every
 -- map name in MapConfig is a place of its own ("desert"), and `all` is the lot at once.
+-- SPOTS BEAT A RING. A ring scatter raycasts for ground and takes whatever it hits, which off the
+-- track means roofs, planters and the inside of props -- the lobby floor is furniture, not road. A
+-- place naming a Spots folder puts one bolt on each authored marker part instead, and only falls back
+-- to its Anchors ring where that folder does not exist (a match server has no lobby).
 export type Place = {
 	Label: string,
+	Spots: string?, -- a folder searched by name under Workspace; every child part is one exact spot
 	Anchors: { string }?, -- searched by name anywhere under Workspace; part, model or folder
 	Radius: number?, -- studs around the anchor
 	Count: number?, -- default when the caller names no number
@@ -123,7 +128,13 @@ export type Place = {
 }
 
 VoltDropConfig.Places = {
-	lobby = { Label = "Lobby", Anchors = { "LobbySpawnLocation", "SpawnLocation" }, Radius = 110, Count = 40 },
+	lobby = {
+		Label = "Lobby",
+		Spots = "LobbyVolts",
+		Anchors = { "LobbySpawnLocation", "SpawnLocation" },
+		Radius = 110,
+		Count = 40,
+	},
 	training = { Label = "Training area", Anchors = { "TrainingSpawn" }, Radius = 150, Count = 40 },
 	queue = { Label = "Queue pads", Anchors = { "QUEUE 1", "QueuePads" }, Radius = 70, Count = 30 },
 	shop = { Label = "Shops", Anchors = { "SHOP 1", "Shops" }, Radius = 45, Count = 20 },

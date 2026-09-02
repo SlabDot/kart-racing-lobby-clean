@@ -1,8 +1,11 @@
 --!strict
 --@title: ChatAnnounce
 --[[@description:
-	Economy news in the chat window: what someone just unboxed, bought or was gifted. One composer for
-	every surface, so the wording can't drift and the client half is a printer.
+	Economy news in the chat window: what someone just unboxed, or was gifted. One composer for every
+	surface, so the wording can't drift and the client half is a printer.
+
+	BUYING IS NOT NEWS. A pull is luck and reads as news; a purchase is a price anyone could have paid,
+	and announcing it turned the feed into a receipt printer for the shop.
 
 	RARITY picks the audience. A normal pull is news in THIS server (FireAllClients); anything at
 	GLOBAL_RARITY or above rides Broadcast into the chat of every live server -- that is what makes a
@@ -160,11 +163,6 @@ function ChatAnnounce.unboxed(player: Player, rewards: { CatalogKinds.Reward }, 
 end
 
 -- `kind` is a CatalogKinds kind, or "Items" / "Volts".
-function ChatAnnounce.bought(player: Player, kind: string, id: string, qty: number?)
-	local look = CatalogKinds.look({ kind = kind, id = id, qty = qty })
-	announce(player, `just bought {prize(labelOf(look, kind, id, qty))}`, look.rarity)
-end
-
 -- A gift never leaves this server, so BOTH names in it are display names.
 function ChatAnnounce.gifted(gifter: Player, recipient: Who, kind: string, id: string, qty: number?)
 	local look = CatalogKinds.look({ kind = kind, id = id, qty = qty })

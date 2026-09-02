@@ -46,6 +46,7 @@ local EngineAudio = Import("EngineAudio")
 local PerfMode = Import("PerfMode")
 local Loop = Import("Loop")
 local RemoteKartNet = require(script.Parent:WaitForChild("RemoteKartNet"))
+local RemoteContactProvider = require(script.Parent:WaitForChild("RemoteContactProvider"))
 local getLocalFocusPosition = require(script.Parent:WaitForChild("RemoteKartView_FocusPosition"))
 local KartPoseCache = require(script.Parent:WaitForChild("KartPoseCache"))
 
@@ -550,25 +551,16 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 	-- sampling guarantees the tilt matches what this viewer sees.
 	local groundRcParams = RaycastParams.new()
 	groundRcParams.FilterType = Enum.RaycastFilterType.Exclude
-	-- GOTCHA: exclude EVERY kart, not just this one, or the ground probe can hit a
-	-- neighbour's anchored Body and return garbage normals. Rebuilt on Karts changes.
-	local kartsFolder = workspace:WaitForChild("Karts", 30)
+	-- GOTCHA: exclude EVERY kart and every drawn rider, not just this one, or the ground probe hits a
+	-- neighbour's anchored Body (or this kart's own driver) and returns garbage normals -- the packed
+	-- start grid pitching up and down against itself. Shared with the sim's own filter: this used to
+	-- walk Workspace.Karts, which a race never puts a kart in (they live in per-match scenes), so the
+	-- list was just this kart for the whole race.
 	local function rebuildGroundFilter()
-		local exclude: { Instance } = { kartModel }
-		if kartsFolder then
-			for _, child in kartsFolder:GetChildren() do
-				if child ~= kartModel then
-					table.insert(exclude, child)
-				end
-			end
-		end
-		groundRcParams.FilterDescendantsInstances = exclude
+		groundRcParams.FilterDescendantsInstances = RemoteContactProvider.probeExclusions(kartModel)
 	end
 	rebuildGroundFilter()
-	if kartsFolder then
-		viewTrove:Connect(kartsFolder.ChildAdded, rebuildGroundFilter)
-		viewTrove:Connect(kartsFolder.ChildRemoved, rebuildGroundFilter)
-	end
+	RemoteContactProvider.onExclusionsChanged(viewTrove, rebuildGroundFilter)
 	viewTrove:BindToRenderStep(syncBindName, Enum.RenderPriority.Camera.Value - 2, function(dt)
 		if not kartModel.Parent then return end
 

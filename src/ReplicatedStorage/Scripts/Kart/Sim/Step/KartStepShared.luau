@@ -13,6 +13,7 @@ local Steering = require(script.Parent.Parent.Steering)
 local DebugFlags = require(script.Parent.Parent.Parent.Util.DebugFlags)
 local LiveAttr = require(script.Parent.Parent.Parent.Util.LiveAttr)
 local Types = require(script.Parent.Parent.Parent.Types)
+local DriftTune = require(script.Parent.Parent.Parent.Config.DriftTune)
 
 local M = {}
 
@@ -25,6 +26,7 @@ M.WallProbe = WallProbe
 M.Steering = Steering
 M.DebugFlags = DebugFlags
 M.LiveAttr = LiveAttr
+M.DriftTune = DriftTune
 M.forwardFromYaw = MathUtil.forwardFromYaw
 
 M.KART_PROBE_TAG = WallClassify.KART_PROBE_TAG

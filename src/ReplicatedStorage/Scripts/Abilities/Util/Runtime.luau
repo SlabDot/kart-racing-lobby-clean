@@ -586,6 +586,7 @@ function Runtime.compile(spec: any): any
 	}
 	if spec.ActiveSeconds ~= nil then ability.ActiveSeconds = spec.ActiveSeconds end
 	if spec.ReportsFinish ~= nil then ability.ReportsFinish = spec.ReportsFinish end
+	if spec.ActiveShare ~= nil then ability.ActiveShare = spec.ActiveShare end
 	if spec.AdminOnly ~= nil then ability.AdminOnly = spec.AdminOnly end
 	if spec.Disabled ~= nil then ability.Disabled = spec.Disabled end
 	-- Preserve an ability's public `Config` table; compile would otherwise drop it.

@@ -51,8 +51,14 @@ end
 -- nothing at all -- which is why the only signal for months was a bug report. These always speak (not
 -- behind Kart_StreamLog), latched one line per player per fault so a stuck state names itself once
 -- rather than four times a second, and say so again when it clears.
+--
+-- Only a fault that OUTLASTS the grace window speaks. A focus gap around a spawn heals on the very
+-- next audit tick and refocus fixes it either way, so a line per transient was 78k log entries a day
+-- whose recovery line always followed -- which buried the stuck ones this exists to surface.
 local faulted: { [Player]: string } = {}
 local kartlessSince: { [Player]: number } = {}
+local strayFocusSince: { [Player]: number } = {}
+local STRAY_FOCUS_GRACE = 3
 
 local function streamFault(player: Player, why: string)
 	if faulted[player] == why then
@@ -113,6 +119,7 @@ local function unpinAll(player: Player)
 	pinnedLayer[player] = nil
 	faulted[player] = nil
 	kartlessSince[player] = nil
+	strayFocusSince[player] = nil
 	-- ONLY WHEN THERE IS A BODY TO FALL BACK TO. `nil` does not mean "no focus", it means "use the
 	-- character's root" -- and a player whose rider is drawn (PlayerRider) has no character at all, so
 	-- clearing it leaves the client with no streaming anchor and the world simply never arrives. Hold
@@ -362,15 +369,19 @@ auditStrayFocus = function(tick: number): boolean
 			or KartPlacement.isParked(body.Parent)
 			or (at ~= nil and (body.Position - at).Magnitude > STRAY_FOCUS_STUDS)
 		if stray then
-			-- Fix it, then say so -- every time, including a gap that heals on the next tick. A player with
-			-- no streaming anchor is worth a line even when it lasts 250ms; streamFault's latch keeps a stuck
-			-- one to a single line rather than four a second, and streamOk says when it cleared.
+			-- Fix it first: refocus every tick, whether or not the gap has lasted long enough to speak.
 			refocus(p)
-			local reason = if body == nil then "they have no focus at all"
-				elseif KartPlacement.isParked(body.Parent) then "it is their own parked kart Body"
-				else "it is too far from their kart"
-			streamFault(p, string.format("focus %s: %s", focus and focus:GetFullName() or "nil", reason))
+			local since = strayFocusSince[p]
+			if not since then
+				strayFocusSince[p] = os.clock()
+			elseif os.clock() - since > STRAY_FOCUS_GRACE then
+				local reason = if body == nil then "they have no focus at all"
+					elseif KartPlacement.isParked(body.Parent) then "it is their own parked kart Body"
+					else "it is too far from their kart"
+				streamFault(p, string.format("focus %s: %s", focus and focus:GetFullName() or "nil", reason))
+			end
 		else
+			strayFocusSince[p] = nil
 			streamOk(p)
 		end
 	end

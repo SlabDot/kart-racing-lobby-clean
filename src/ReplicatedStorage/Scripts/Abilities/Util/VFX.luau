@@ -113,7 +113,7 @@ function VFX.playSound(parent: Instance, soundId: string, volume: number)
 	SoundKit.route(s) -- the raw-id fallbacks (Shockwave, TNTDrop, SlimeThrow) obey the SFX slider too
 	s.Parent = parent
 	s:Play()
-	Debris:AddItem(s, 5)
+	SoundKit.reap(s)
 end
 
 -- ── Authored VFX rigs ────────────────────────────────────────────────────────

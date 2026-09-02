@@ -33,13 +33,10 @@ local RewardNotice = {}
 
 type Reward = CatalogKinds.Reward
 
--- An item or a Volts payout is only ever handed over by a till, so its heading can say so. An UNLOCK
--- can arrive from a purchase, a wheel, a gift or a code, and "Purchase Complete" over a crate drop is
--- a lie -- so the catalogue kinds lead with what happened to the thing instead of how it was paid for.
-local BOUGHT_TITLE, UNLOCK_TITLE = NoticeConfig.Reward.Bought, NoticeConfig.Reward.Unlocked
--- From here up the TIER leads the line: pulling a Mythic is the moment the whole shop exists for, and
--- neither of the headings above is a sentence to celebrate it with.
-local HEADLINE_RARITY = "Epic"
+-- Only the one-line fallback still needs a verb -- see NoticeCore.Reward. An item or a Volts payout is
+-- only ever handed over by a till; an UNLOCK can arrive from a purchase, a wheel, a gift or a code, so
+-- "Bought" over a crate drop would be a lie.
+local BOUGHT_VERB, UNLOCK_VERB = NoticeConfig.Reward.Bought, NoticeConfig.Reward.Unlocked
 
 -- Two systems can notice the same unlock -- the receipt lands on the RewardGranted remote while the
 -- garage's own ownership watcher sees the profile change -- and the player must be told once. Keyed by
@@ -78,6 +75,24 @@ local function iconFor(reward: Reward): string?
 	local Import = require(script.Parent:WaitForChild("Import")) :: any
 	return Import("PrizeModel").icon(reward)
 end
+
+-- WHERE THE THING NOW LIVES. The badge DRAWS it and the subtitle SAYS it, and both come from this one
+-- table so they cannot drift -- a card whose icon points at the Backpack while its line reads Garage is
+-- worse than either half alone.
+--
+-- The glyphs are the hotbar's own, so the receipt is drawn like the button the player would press to go
+-- and look at what they got. Not the item's own art, which at badge size is a shrunken second copy of
+-- the card they just bought it from.
+local SURFACE: { [string]: { icon: string, where: string } } = {
+	Items = { icon = IconConfig.BACKPACK, where = NoticeConfig.Reward.InBackpack },
+	Volts = { icon = IconConfig.VOLTS, where = NoticeConfig.Reward.Banked },
+	Karts = { icon = IconConfig.KART, where = NoticeConfig.Reward.InGarage },
+	Paints = { icon = IconConfig.KART, where = NoticeConfig.Reward.InGarage },
+	ModelSkins = { icon = IconConfig.KART, where = NoticeConfig.Reward.InGarage },
+	-- An ability and its skins are equipped on the garage's Abilities tab, not a surface of their own.
+	Abilities = { icon = IconConfig.ABILITY, where = NoticeConfig.Reward.InGarage },
+	AbilitySkins = { icon = IconConfig.ABILITY, where = NoticeConfig.Reward.InGarage },
+}
 
 -- The NAME on its own. CatalogKinds.look folds the count into an item's name ("Basic Skin Wheel ×3"),
 -- and the sentence below puts the count in front of it -- asking with a qty would print it twice.
@@ -131,7 +146,7 @@ end
 -- The rarest thing in the grant is what the toast is ABOUT: a bundle that pays Volts and a Mythic skin
 -- is news about the skin. A TIERED reward wins a tie, so a pack of Volts bundled with a Common kart
 -- still leads on the kart -- the Volts are the wrapping, and Grants happens to list them first.
-local function headline(rewards: { Reward }): (Reward?, number)
+local function headline(rewards: { Reward }): Reward?
 	local best: Reward?, bestRank, bestTiered = nil, -1, false
 	for _, reward in rewards do
 		local tiered = rarityOf(reward) ~= nil
@@ -140,11 +155,11 @@ local function headline(rewards: { Reward }): (Reward?, number)
 			best, bestRank, bestTiered = reward, rank, tiered
 		end
 	end
-	return best, bestRank
+	return best
 end
 
 export type Opts = {
-	title: string?, -- overrides the tier/purchase heading
+	title: string?, -- overrides the card's headline; the fallback line keeps its own verb
 	duration: number?,
 }
 
@@ -161,31 +176,32 @@ function RewardNotice.granted(rewards: { Reward }, opts: Opts?)
 		return
 	end
 	local o = opts or {}
-	local hero, rank = headline(fresh)
+	local hero = headline(fresh)
 	if not hero then
 		return
 	end
+	-- The rest are counted, not listed: four sentences in a card that is on screen for three seconds is
+	-- a card nobody finishes reading.
+	local extras = #fresh - 1
+
+	-- THE HEADLINE IS A TITLE, and it names the thing: "Bought Basic Skin Wheel ×3!", never a bare
+	-- "Bought!" (which says only what the player just did) and never a bare "Basic Skin Wheel ×3"
+	-- (which is a label, not news). Verb AND thing, which is rule 0's own shape in docs/notifications.
 	local what = sentence(hero)
-	if #fresh > 1 then
-		-- The rest are counted, not listed: four sentences in a card that is on screen for three
-		-- seconds is a card nobody finishes reading.
-		what = NoticeConfig.fill(NoticeConfig.Reward.AndMore, { line = what, count = #fresh - 1 })
+	if extras > 0 then
+		what = NoticeConfig.fill(NoticeConfig.Reward.AndMore, { line = what, count = extras })
 	end
-	local tier = rarityOf(hero)
-	local verb: string
-	if tier and rank >= RarityConfig.rank(HEADLINE_RARITY) then
-		verb = NoticeConfig.fill(NoticeConfig.Reward.Tier, { tier = tier })
-	else
-		verb = if tier then UNLOCK_TITLE else BOUGHT_TITLE
-	end
-	-- A receipt is the one notice with two halves: WHAT happened heads the card ("Bought!", or the tier
-	-- shout on a rare pull) and what it happened to sits under it. The line stays composed either way --
-	-- it is what a client with no card art falls back to, and it is the shape every other toast keeps.
-	local head = o.title or verb
-	Notice.panel(head, what, {
-		icon = iconFor(hero),
+	local head = o.title or NoticeConfig.fill(NoticeConfig.Reward.Line,
+		{ verb = if rarityOf(hero) then UNLOCK_VERB else BOUGHT_VERB, what = what })
+
+	-- The subtitle is the surface to go and find it on.
+	local surface = SURFACE[hero.kind]
+
+	Notice.panel(head, if surface then surface.where else nil, {
+		icon = if surface then surface.icon else iconFor(hero),
 		duration = o.duration,
-		line = NoticeConfig.fill(NoticeConfig.Reward.Line, { verb = head, what = what }),
+		-- The same title, for a client with no card art: it already stands on its own as one line.
+		line = head,
 	})
 end
 

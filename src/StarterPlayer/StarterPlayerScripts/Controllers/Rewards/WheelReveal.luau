@@ -358,6 +358,15 @@ local function sting(rank: number, from: BasePart?)
 	cue(`Summon Rarity {rank}`, REVEAL_STING_VOL, nil, from)
 end
 
+-- Called the moment the LAST live rig retires. For anything that must not take the screen while a
+-- reveal is on the floor -- the tasks celebration blurs and blanks everything for 3s -- so it can wait
+-- its turn rather than landing on top of the payoff.
+local idleSubs: { () -> () } = {}
+
+function WheelReveal.onIdle(fn: () -> ())
+	table.insert(idleSubs, fn)
+end
+
 local function retire(entry: Live)
 	entry.alive = false
 	-- Volts the wallet is holding for this reveal. Released here rather than only at the catch, so a
@@ -386,6 +395,11 @@ local function retire(entry: Live)
 	local at = table.find(live, entry)
 	if at then
 		table.remove(live, at)
+	end
+	if #live == 0 then
+		for _, fn in idleSubs do
+			task.spawn(fn)
+		end
 	end
 end
 

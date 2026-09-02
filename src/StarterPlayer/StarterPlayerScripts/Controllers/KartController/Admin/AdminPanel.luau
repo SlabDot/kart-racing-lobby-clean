@@ -13,6 +13,7 @@
 ]]
 
 local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Icon = require(ReplicatedStorage.Scripts.Utilities.ClientModuleUtils._Icon) -- TopbarPlus v3
@@ -36,6 +37,7 @@ local AdminPageChaos = require(script.Parent.AdminPageChaos)
 local AdminPageForce = require(script.Parent.AdminPageForce)
 local AdminPageFfa = require(script.Parent.AdminPageFfa)
 local AdminPageGunner = require(script.Parent.AdminPageGunner)
+local AdminPageDrift = require(script.Parent.AdminPageDrift)
 local AdminScope = require(script.Parent.AdminScope)
 local AdminScreenGift = require(script.Parent.AdminScreenGift)
 local AdminScreenPicker = require(script.Parent.AdminScreenPicker)
@@ -66,7 +68,9 @@ type Category = { id: string, header: string?, body: string?, extra: { string }?
 
 local CATEGORIES: { Category } = {
 	{ id = "Player", header = "PlayerText", body = "Player" },
-	{ id = "Kart", header = "KartText", body = "Kart" },
+	-- The Drift bench sits ABOVE the Kart cards (extras take LayoutOrder 2.., the body 9) and only
+	-- exists in Studio -- a missing extra is skipped, so the entry costs a live panel nothing.
+	{ id = "Kart", header = "KartText", body = "Kart", extra = { "DriftText", "Drift" } },
 	{ id = "Round", header = "RoundText", body = "Round" },
 	{ id = "Mod", header = "ModText", body = "Mod", extra = { "ModReason", "ModUnban" } },
 	{ id = "Abilities", header = "AbilitiesText", body = "Abilities" },
@@ -376,6 +380,7 @@ function AdminPanel.attach(): Handle
 	local ffaSection: Frame? = nil
 	local ffaHeader: GuiObject? = nil
 	local ffaRow: Frame? = nil
+	local driftSection: Frame? = nil
 	local railBtns: { [string]: GuiObject } = {}
 
 	local function paintMain()
@@ -584,6 +589,9 @@ function AdminPanel.attach(): Handle
 	-- Last, and its header says who it aims at: it is the only block on this tab that answers the
 	-- player rail rather than the reach switch.
 	gunnerSection, gunnerHeader = borrowSection("Gunner", "~ Gunner (selected player) ~")
+	if RunService:IsStudio() then
+		driftSection = borrowSection("Drift", "~ Drift bench (Studio, you only) ~")
+	end
 	-- The typed duration + countdown each of those two blocks needs. The Action grid has nowhere to
 	-- type, and a card per duration is a menu of guesses rather than an answer -- so both borrow the
 	-- authored Volts amount row, which already ships a box, a button and a heading.
@@ -643,6 +651,9 @@ function AdminPanel.attach(): Handle
 	end
 	if gunnerSection then
 		AdminPageGunner.build(gunnerSection, ctx)
+	end
+	if driftSection then
+		AdminPageDrift.build(driftSection, ctx)
 	end
 	if screens.Gift then
 		AdminScreenGift.build(screens.Gift :: Frame, ctx)

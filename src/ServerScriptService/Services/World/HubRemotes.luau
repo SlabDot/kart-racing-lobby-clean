@@ -17,12 +17,15 @@ local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Network = require(ReplicatedStorage.Scripts.Network)
+local Log = require(ReplicatedStorage.Scripts.Log)
 
 local HubRemotes = {}
 
--- WHO IS DRESSED. A client fires ClientBootDone once its boot overlay is gone (ClientInit, off the
--- same BootScreenDone the Session funnel measures) — the moment its controllers will actually act
--- on a phase.
+-- WHO IS DRESSED. A client fires ClientBootDone once its controllers will actually act on a phase
+-- (ClientInit). In the lobby that is the moment its boot overlay is gone; on a MATCH SERVER it is the
+-- moment the controllers are up, because there the overlay is deliberately held until the first phase
+-- lands and the two would otherwise wait on each other. The phase a still-covered client receives
+-- opens on the BootGate resync as the screen lifts.
 --
 -- This USED to read RoundPhaseSyncRequest, which every client fires when BootGate releases and
 -- therefore looked like the same fact. It is not: MatchViewController and KartHUD both fire that
@@ -37,8 +40,14 @@ local HubRemotes = {}
 -- rather than in MatchService because MatchService is MatchOnly and never starts on a lobby server,
 -- and an in-lobby match needs the same answer.
 local dressed: { [number]: boolean } = {}
--- Only so the log can say how long a client took; nothing branches on it.
 local joinedAt: { [number]: number } = {}
+
+-- HOW LONG ONE CLIENT'S BOOT SCREEN MAY HOLD A MATCH, counted from THAT player's join rather than
+-- from the moment a caller starts waiting. A reserved server asks the same question three times in a
+-- row — MatchHost's arrival hold, then Match before the ballot and again before Selection — and a
+-- fresh ceiling per hold stacked them, so one slow phone in a 1v1 kept both players standing in the
+-- lobby for the sum of all three.
+HubRemotes.DressCeiling = 25
 
 function HubRemotes.dressedCount(): number
 	local n = 0
@@ -50,6 +59,32 @@ end
 
 function HubRemotes.clientReady(player: Player): boolean
 	return dressed[player.UserId] == true
+end
+
+-- Still worth holding a match for: not dressed, and not yet past their own ceiling.
+function HubRemotes.awaitingDress(player: Player): boolean
+	if dressed[player.UserId] then
+		return false
+	end
+	local joined = joinedAt[player.UserId]
+	if not joined then
+		joined = os.clock()
+		joinedAt[player.UserId] = joined
+	end
+	return os.clock() - joined < HubRemotes.DressCeiling
+end
+
+-- THE ONLY JOIN THAT IS WORTH A LINE: one whose boot screen never cleared. Every wait in the round
+-- loop hangs off ClientBootDone, and a client that never sends it is a player standing in a lobby
+-- they cannot see — invisible from the server otherwise, since nothing errors.
+local function watchBoot(player: Player)
+	joinedAt[player.UserId] = os.clock()
+	task.delay(HubRemotes.DressCeiling, function()
+		if player.Parent and not dressed[player.UserId] then
+			warn(string.format("[HubRemotes] %s has not finished booting after %ds — their boot screen"
+				.. " never cleared (no ClientBootDone)", player.Name, HubRemotes.DressCeiling))
+		end
+	end)
 end
 
 function HubRemotes:Init()
@@ -75,21 +110,22 @@ function HubRemotes:Start()
 			return
 		end
 		dressed[player.UserId] = true
-		-- warn, not Log: every wait in the round loop hangs off this fact, and the only place it
-		-- ever goes wrong is a live match server nobody can attach a Studio session to.
 		local joined = joinedAt[player.UserId]
-		warn(string.format("[HubRemotes] %s is DRESSED (boot screen gone%s) — %d of %d player(s) ready",
-			player.Name,
-			if joined then string.format(" after %.1fs", os.clock() - joined) else "",
-			HubRemotes.dressedCount(), #Players:GetPlayers()))
+		local took = if joined then os.clock() - joined else 0
+		-- A boot that outran its own ceiling already held a match; warn so the late arrival names
+		-- itself next to the watchdog line that flagged it. Every other boot is routine.
+		local line = string.format("[HubRemotes] %s is DRESSED (boot screen gone after %.1fs) — %d of %d player(s) ready",
+			player.Name, took, HubRemotes.dressedCount(), #Players:GetPlayers())
+		if took >= HubRemotes.DressCeiling then
+			warn(line)
+		else
+			Log.print(line)
+		end
 	end)
 	for _, p in Players:GetPlayers() do
-		joinedAt[p.UserId] = os.clock()
+		watchBoot(p)
 	end
-	Players.PlayerAdded:Connect(function(player: Player)
-		joinedAt[player.UserId] = os.clock()
-		warn(string.format("[HubRemotes] %s joined — waiting on their boot screen", player.Name))
-	end)
+	Players.PlayerAdded:Connect(watchBoot)
 	Players.PlayerRemoving:Connect(function(player: Player)
 		dressed[player.UserId] = nil
 		joinedAt[player.UserId] = nil

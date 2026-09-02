@@ -2,7 +2,7 @@
 -- Copyright (c) 2026 Catalinz9. All Rights Reserved. Part of the proprietary kart system -- unauthorized use prohibited. See LICENSE.
 --@title: RemoteContactProvider
 --[[
-	Client-side kart-vs-kart contact prediction. Watches Workspace.Karts, keeps a
+	Client-side kart-vs-kart contact prediction. Watches every match scene's karts, keeps a
 	spatial index of sibling karts' live poses, and each tick produces the
 	preTickInfoByProbe table for Tick.run's bump resolver plus a preTickOwnContacts
 	broad-phase list. Also makes the RaycastParams / OverlapParams that exclude other
@@ -41,7 +41,6 @@ export type Provider = {
 
 export type Options = {
 	kartModel: Model,
-	rootPart: BasePart,
 	stats: KartConfigs.Stats,
 	trove: any,
 }
@@ -99,9 +98,50 @@ end
 
 local RemoteContactProvider = {}
 
+--- Everything a kart's world probes must see THROUGH: every other kart, the locally drawn riders and
+--- our own character. Karts are found by TAG, not by folder — they live in per-match scenes, so
+--- anything walking Workspace.Karts sees an empty folder for the whole race and every ground ray then
+--- lands on a neighbour's Body (the packed start grid, where they pump each other up and down).
+function RemoteContactProvider.probeExclusions(ownKart: Model): { Instance }
+	local ignore: { Instance } = { ownKart }
+	local localPlayer = Players.LocalPlayer
+	if localPlayer and localPlayer.Character then
+		table.insert(ignore, localPlayer.Character)
+	end
+	-- The drawn riders sit OUTSIDE the kart model, so the kart exclusions miss them. A driver stands in
+	-- the ground probe's path: the cast reads him as ground, the chassis pops up to meet him, loses him,
+	-- drops. A folder rather than the rigs, so one built later is covered.
+	local riders = BotRiderController.ridersFolder()
+	if riders then
+		table.insert(ignore, riders)
+	end
+	for _, tagged in CollectionService:GetTagged(KART_BODY_TAG) do
+		local model = tagged:FindFirstAncestorOfClass("Model")
+		local inst: Instance = if model then model else tagged
+		if inst ~= ownKart then
+			table.insert(ignore, inst)
+		end
+	end
+	return ignore
+end
+
+--- Fires whenever probeExclusions would return a different list. The riders folder is created lazily
+--- by the first rider drawn, which on a fresh grid lands AFTER the first snapshot — so watching kart
+--- tags alone leaves every driver hittable for the whole countdown.
+function RemoteContactProvider.onExclusionsChanged(trove: any, cb: () -> ())
+	trove:Connect(CollectionService:GetInstanceAddedSignal(KART_BODY_TAG), cb)
+	trove:Connect(CollectionService:GetInstanceRemovedSignal(KART_BODY_TAG), cb)
+	trove:Connect(workspace.ChildAdded, function(child)
+		if child == BotRiderController.ridersFolder() then cb() end
+	end)
+	local localPlayer = Players.LocalPlayer
+	if localPlayer then
+		trove:Connect(localPlayer.CharacterAdded, cb)
+	end
+end
+
 function RemoteContactProvider.new(opts: Options): Provider
 	local kartModel = opts.kartModel
-	local rootPart = opts.rootPart
 	local stats = opts.stats
 	local trove = opts.trove
 
@@ -132,30 +172,7 @@ function RemoteContactProvider.new(opts: Options): Provider
 	end
 
 	local function buildIgnoreList(): { Instance }
-		local ignore: { Instance } = { kartModel }
-		local localPlayer = Players.LocalPlayer
-		if localPlayer and localPlayer.Character then
-			table.insert(ignore, localPlayer.Character)
-		end
-		-- The drawn riders, for the same reason as the character above -- they ARE the characters now
-		-- (PlayerRider), and they sit OUTSIDE the kart model, so the kart exclusions miss them. Our own
-		-- driver stands in the ground probe's path: the cast reads him as ground, the chassis pops up to
-		-- meet him, loses him, drops. A folder rather than the rigs, so one built later is covered.
-		local riders = BotRiderController.ridersFolder()
-		if riders then
-			table.insert(ignore, riders)
-		end
-		for _, tagged in CollectionService:GetTagged(KART_BODY_TAG) do
-			if tagged ~= rootPart then
-				local model = tagged:FindFirstAncestorOfClass("Model")
-				if model then
-					table.insert(ignore, model)
-				else
-					table.insert(ignore, tagged)
-				end
-			end
-		end
-		return ignore
+		return RemoteContactProvider.probeExclusions(kartModel)
 	end
 
 	local function makeRaycastParams(): RaycastParams
@@ -229,12 +246,7 @@ function RemoteContactProvider.new(opts: Options): Provider
 	-- Karts live in per-match scenes; observe them all (present + future matches) via MatchScene.
 	trove:Add(MatchScene.observeKarts(register, unregister))
 
-	trove:Connect(CollectionService:GetInstanceAddedSignal(KART_BODY_TAG), function(part)
-		if part ~= rootPart then notifyFiltersChanged() end
-	end)
-	trove:Connect(CollectionService:GetInstanceRemovedSignal(KART_BODY_TAG), function()
-		notifyFiltersChanged()
-	end)
+	RemoteContactProvider.onExclusionsChanged(trove, notifyFiltersChanged)
 
 	local function captureContacts(ownState: Types.KartState)
 		table.clear(preTickInfoByProbe)

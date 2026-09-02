@@ -34,7 +34,10 @@ local RankedQueueController = {}
 local MENU_ID = "RankedQueue"
 local PANEL_DROP = 34
 local PANEL_SPRING = { 0.85, 5 }
-local TILE_MOTION = { hover = 1.045, press = 0.97, lightDim = 0.42 }
+-- A mode tile is 436x545 and fills its slot, and the grid's UIListLayout centres it -- so a hover
+-- splits its growth above and below. Measured: 15px of clearance to the Rewards / Season / Leaderboard
+-- row, and 1.045 spent 12.3 of it. Wide art moves less, same rule as the strip below.
+local TILE_MOTION = { hover = 1.03, press = 0.98, lightDim = 0.42 }
 -- The strip is full-bleed, so its own scale stays tiny; the reaction lives in the two badges and the
 -- Shine plates authored over them.
 local STRIP_MOTION = { hover = 1.015, press = 0.995, lightDim = 0.55 }
@@ -313,7 +316,10 @@ function RankedQueueController:Start()
 		node.Activated:Connect(function()
 			MenuManager.close(MENU_ID, true)
 			-- Lazy for the same cycle as press(): RankedController's Play button opens THIS panel.
-			require(script.Parent.RankedController).Open()
+			-- Back over there brings this one straight back, rather than dropping them in the lobby.
+			require(script.Parent.RankedController).Open(function()
+				RankedQueueController.Open()
+			end)
 		end)
 	end
 	toLadder(if ranks then ranks:FindFirstChild("Main") else nil, { target = ranks })
@@ -353,7 +359,11 @@ function RankedQueueController:Start()
 		UIAnim.bindButton(boardHit, { target = board :: GuiObject })
 		boardHit.Activated:Connect(function()
 			MenuManager.close(MENU_ID, true)
-			require(script.Parent.RankedController).OpenBoard()
+			-- ...and Back on the board brings this panel straight back, rather than dropping the player
+			-- on the rewards ladder they never opened.
+			require(script.Parent.RankedController).OpenBoard(function()
+				RankedQueueController.Open()
+			end)
 		end)
 	end
 

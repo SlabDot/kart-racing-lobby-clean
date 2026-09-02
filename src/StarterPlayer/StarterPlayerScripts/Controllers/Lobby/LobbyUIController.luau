@@ -179,13 +179,27 @@ end
 -- Finishing the last daily is the one moment the strip stops being furniture: it leaves its corner,
 -- takes the middle of the screen at size to be looked at, then puts itself back. Fires once per set —
 -- on the FLIP to all-done, so a rejoin with the day already finished doesn't replay it.
+-- The tick colour, up here because the flourish below re-flashes the rows it is celebrating.
+local DONE_GLOW = Color3.fromRGB(120, 226, 150)
+
 local CELEBRATE = {
 	TRAVEL = 1, -- fraction of the way to screen centre; 0.375 stops it 3/8 of the way across
 	SCALE = 1.55,
-	LEAD_IN = 0.55, -- lets the last row's cover finish popping before the strip takes off
-	HOLD = 3, -- roughly the fanfare's length, so the moment ends when the sound does
+	LEAD_IN = 0.75, -- lets the row cascade (ROW_STAGGER x3) finish before the strip takes off
+	-- A beat of pull-back before the launch. Without it the strip is simply somewhere else a moment
+	-- later; with it, it reads as having been thrown there. Tight and barely-damped on purpose --
+	-- an anticipation that bounces is just a wobble.
+	WIND_UP = 0.18,
+	WIND_SCALE = 0.9,
+	WIND = { 0.7, 9 },
+	HOLD = 3.2, -- roughly the fanfare's length, so the moment ends when the sound does
 	VOLUME = 0.75,
 	OUT = { 0.55, 3.4 }, -- long travel, so a lower frequency than POP and a little overshoot on arrival
+	-- The ticks re-punch one after another once the strip is most of the way to centre: three things
+	-- were finished, and the arrival is the only place that can still say so.
+	RIPPLE_AT = 0.4,
+	RIPPLE_GAP = 0.11,
+	RETURN = 0.42, -- how long the flight home takes; the strip is only switched off once it lands
 	BLUR = 18,
 	FADE = 0.3,
 }
@@ -216,7 +230,6 @@ local function ensureScrim(): Frame?
 	f.BackgroundColor3 = SCRIM_COLOR
 	f.BackgroundTransparency = 1
 	f.BorderSizePixel = 0
-	f.Active = true -- swallow presses aimed at what it just covered
 	f.Visible = false
 	f.ZIndex = tasksFrame.ZIndex - 1
 	f.Parent = parent
@@ -286,7 +299,10 @@ local function endCelebration()
 	end
 	UIAnim.scaleTo(tasksFrame, 1)
 	UIAnim.springTo(tasksFrame, { Position = if collapsed then collapsedPos() else homePos })
-	refreshStrip() -- the flourish was the send-off; with the set finished the strip goes now
+	-- The flourish was the send-off; with the set finished the strip goes. HELD until the flight home
+	-- has landed: refreshStrip is what switches it off, and running it on the first frame of the return
+	-- blinked the strip out of existence at screen centre, under a scrim still fading.
+	task.delay(CELEBRATE.RETURN, refreshStrip)
 end
 
 local function celebrateAllDone()
@@ -298,7 +314,10 @@ local function celebrateAllDone()
 	-- instead of spending it behind the results screen. A panel being up counts as "not now" for the
 	-- same reason: this raises an exclusive context, and it would blank the screen the player is
 	-- actually using. It is not a menu itself, so the registry can't arbitrate for it — it just yields.
-	if not tasksFrame.Visible or MenuManager.anyOpen() then
+	-- A wheel on the floor counts as "not now" for the same reason a panel does, and it is the common
+	-- case: opening one is how the last daily gets finished, and the reveal closes every menu itself --
+	-- which is exactly what pays this debt, a beat before the prize is out of the lid.
+	if not tasksFrame.Visible or MenuManager.anyOpen() or WheelReveal.isPlaying() then
 		celebrationOwed = true
 		return
 	end
@@ -316,19 +335,39 @@ local function celebrateAllDone()
 		-- Armed BEFORE the flourish: every call below can raise, and an error between the blur going up
 		-- and the hold being scheduled left the screen blurred + blanked with nothing to take it down.
 		task.delay(CELEBRATE.HOLD, endCelebration)
-		UiSound.play(UiSound.FANFARE, CELEBRATE.VOLUME)
-		UIAnim.springTo(tasksFrame, { Position = centrePos() }, CELEBRATE.OUT)
-		UIAnim.scaleTo(tasksFrame, CELEBRATE.SCALE, CELEBRATE.OUT)
-		-- On the HEADER, never the strip: punch springs its target back to 1, which would drop the scale
-		-- the whole moment is built on.
-		local header = tasksFrame:FindFirstChild("Header")
-		if header and header:IsA("GuiObject") then
-			task.delay(0.34, function()
-				if celebrating then
-					UIAnim.punch(header, 1.12)
-				end
-			end)
-		end
+		UIAnim.scaleTo(tasksFrame, CELEBRATE.WIND_SCALE, CELEBRATE.WIND)
+		task.delay(CELEBRATE.WIND_UP, function()
+			if not celebrating then
+				return
+			end
+			UiSound.play(UiSound.FANFARE, CELEBRATE.VOLUME)
+			UIAnim.springTo(tasksFrame, { Position = centrePos() }, CELEBRATE.OUT)
+			UIAnim.scaleTo(tasksFrame, CELEBRATE.SCALE, CELEBRATE.OUT)
+			-- On the HEADER, never the strip: punch springs its target back to 1, which would drop the
+			-- scale the whole moment is built on.
+			local header = tasksFrame:FindFirstChild("Header")
+			if header and header:IsA("GuiObject") then
+				task.delay(0.34, function()
+					if celebrating then
+						UIAnim.punch(header, 1.12)
+					end
+				end)
+			end
+			for i, row in taskRows() do
+				task.delay(CELEBRATE.RIPPLE_AT + CELEBRATE.RIPPLE_GAP * (i - 1), function()
+					if not celebrating or not row.Parent then
+						return
+					end
+					local cover = row:FindFirstChild("Finished")
+					local check = cover and cover:FindFirstChild("CheckMark")
+					if check and check:IsA("GuiObject") then
+						UIAnim.punch(check, 1.5)
+					end
+					UIAnim.flash(row, DONE_GLOW)
+					UiSound.play(UiSound.TICK, 0.34, 1.15 + 0.12 * (i - 1), true)
+				end)
+			end
+		end)
 	end)
 end
 
@@ -336,12 +375,13 @@ end
 -- (or the last menu closing) is when the debt is paid.
 local function watchDeferredCelebration()
 	local function retry()
-		if celebrationOwed and tasksFrame.Visible and not MenuManager.anyOpen() then
+		if celebrationOwed and tasksFrame.Visible and not MenuManager.anyOpen() and not WheelReveal.isPlaying() then
 			celebrationOwed = false
 			celebrateAllDone()
 		end
 	end
 	tasksFrame:GetPropertyChangedSignal("Visible"):Connect(retry)
+	WheelReveal.onIdle(retry)
 	MenuManager.observe(function(_, open)
 		if open then
 			if celebrating then
@@ -401,14 +441,22 @@ end
 -- check mark. Completing swaps which one is up — nothing here builds art. Remembering the last state
 -- per id is what separates a genuine completion from a repaint of an already-done quest.
 local finishedSeen: { [string]: boolean } = {}
-local DONE_GLOW = Color3.fromRGB(120, 226, 150)
 
-local function setFinished(row: GuiObject, id: string, done: boolean, animate: boolean?)
+-- Finishing the LAST daily commonly finishes the other two with it (a race pays every counter at once,
+-- and /task celebrate flips the whole set). Landing three identical cues on one frame reads as a single
+-- thud -- and the UiSound throttle ate two of the three anyway. `order` spaces them into a run.
+local ROW_STAGGER = 0.14
+
+local function rowIsFlipping(id: string, done: boolean): boolean
+	return done and not finishedSeen[id]
+end
+
+local function setFinished(row: GuiObject, id: string, done: boolean, animate: boolean?, order: number?)
 	local cover = row:FindFirstChild("Finished")
 	if not (cover and cover:IsA("GuiObject")) then
 		return
 	end
-	local flip = done and not finishedSeen[id]
+	local flip = rowIsFlipping(id, done)
 	finishedSeen[id] = done
 
 	if not done then
@@ -419,17 +467,31 @@ local function setFinished(row: GuiObject, id: string, done: boolean, animate: b
 		cover.Visible = true
 		return
 	end
-	UIAnim.popIn(cover)
-	UIAnim.flash(row, DONE_GLOW)
-	UiSound.play(UiSound.REWARD, 0.55)
-	local check = cover:FindFirstChild("CheckMark")
-	if check and check:IsA("GuiObject") then
-		-- After the cover has sprung most of the way in, so the tick lands ON it rather than with it.
-		task.delay(0.13, function()
-			if check.Parent then
-				UIAnim.punch(check, 1.4)
-			end
-		end)
+	local at = order or 0
+	local function celebrateRow()
+		if not cover.Parent then
+			return
+		end
+		UIAnim.popIn(cover)
+		UIAnim.flash(row, DONE_GLOW)
+		-- Layered, so the throttle cannot swallow the rest of the run, and pitched up per step so the
+		-- three read as a rising phrase rather than the same sound stuttering.
+		UiSound.play(UiSound.REWARD, 0.55, 1 + 0.09 * at, true)
+		local check = cover:FindFirstChild("CheckMark")
+		if check and check:IsA("GuiObject") then
+			-- After the cover has sprung most of the way in, so the tick lands ON it rather than with it.
+			task.delay(0.13, function()
+				if check.Parent then
+					UIAnim.punch(check, 1.4)
+				end
+			end)
+		end
+	end
+	if at > 0 then
+		cover.Visible = false
+		task.delay(ROW_STAGGER * at, celebrateRow)
+	else
+		celebrateRow()
 	end
 end
 
@@ -440,6 +502,7 @@ local function paintTasks(animate: boolean?)
 	local claimed = if type(quests) == "table" and type(quests.Claimed) == "table" then quests.Claimed else {}
 
 	local rows = taskRows()
+	local flips = 0
 	for i, id in set do
 		local quest = QuestConfig.get(id)
 		local row = rows[i]
@@ -480,7 +543,11 @@ local function paintTasks(animate: boolean?)
 		if label and label:IsA("TextLabel") then
 			label.Text = `{Format.comma(if done then quest.target else have)}/{Format.comma(quest.target)}`
 		end
-		setFinished(row, id, done, animate)
+		local flipping = rowIsFlipping(id, done)
+		setFinished(row, id, done, animate, flips)
+		if flipping and animate then
+			flips += 1
+		end
 	end
 
 	local everything = allTasksDone()
@@ -672,6 +739,12 @@ local function reveal(extra: any)
 		end)
 	end
 	if played then
+		-- Mid-flourish when a wheel lands (a drop, an admin /wheel): the moment is re-owed and taken
+		-- down, same as a menu opening over it. onIdle pays the debt once the floor is clear.
+		if celebrating then
+			celebrationOwed = true
+			endCelebration()
+		end
 		-- Get off the screen: the payoff is a wheel thrown on the floor in front of you, and you opened
 		-- this from inside a full-screen panel that is standing directly between you and it. Everything,
 		-- not the "panel" group — the item card you pressed Open on is a layered menu of its own and

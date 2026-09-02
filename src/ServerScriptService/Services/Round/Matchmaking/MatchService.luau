@@ -91,8 +91,16 @@ local function ingestTeleportData(player: Player)
 	local td = joinData.TeleportData
 	-- Silent here meant the lobby's pre-formed teams were dropped and the match rebuilt them from
 	-- RoundConfig — players teleport as a party and arrive on the wrong teams with nothing logged.
+	--
+	-- ONLY WHERE A PLAN WAS EXPECTED. On a hub NOBODY is teleported in: every ordinary join has no
+	-- TeleportData and warning about it made a normal lobby boot look broken, once per player.
 	if typeof(td) ~= "table" then
-		warn(string.format("[MatchService] %s arrived with no TeleportData — team sizes fall back to RoundConfig", player.Name))
+		if MatchmakingConfig.IsMatchServer() then
+			warn(string.format("[MatchService] %s arrived with no TeleportData — team sizes fall back"
+				.. " to RoundConfig", player.Name))
+		else
+			Log.printf("[MatchService] %s joined the hub with no TeleportData (normal)", player.Name)
+		end
 		return
 	end
 
@@ -139,6 +147,11 @@ local function ingestTeleportData(player: Player)
 	end
 	if typeof(td.mode) == "string" then
 		teleportMode = td.mode
+		-- THIS PLAYER WAS SENT HERE TO RACE. Read by the boot screen, which holds instead of opening
+		-- onto a reserved server's lobby: there is nothing to do in it, and the only thing coming is
+		-- the map vote. Nobody else on this server gets the hold — an ordinary join between races has
+		-- no plan and no race to wait for.
+		player:SetAttribute("MatchExpected", true)
 	end
 	if td.tutorial == true then
 		teleportTutorial = true

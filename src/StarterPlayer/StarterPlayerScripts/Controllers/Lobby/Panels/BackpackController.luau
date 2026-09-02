@@ -240,8 +240,8 @@ function BackpackController.Close()
 	if searchBox then
 		searchBox.Text = ""
 	end
-	-- sinkOut hides `holder`; drop the panel with it so it stops eating clicks (it is Active,
-	-- full-bleed, so the lobby behind it is unreachable while it is up).
+	-- sinkOut hides `holder`; drop the panel with it, since a Visible full-bleed frame still takes
+	-- the hover even with nothing drawn in it.
 	UIAnim.sinkOut(holder, nil, function()
 		if panel then
 			panel.Visible = false

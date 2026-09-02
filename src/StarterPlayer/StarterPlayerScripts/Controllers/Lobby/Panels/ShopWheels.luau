@@ -693,12 +693,12 @@ local function paintPrices()
 					-- to prevent.
 					mark.Image = tier.markArt or image
 					mark.Visible = true
-					IconBadge.prefix(label, nil, nil, text)
+					IconBadge.suffix(label, nil, nil, text)
 				else
 					if mark then
 						mark.Visible = false
 					end
-					IconBadge.prefix(label, image, glyph, text)
+					IconBadge.suffix(label, image, glyph, text)
 				end
 			end
 		end

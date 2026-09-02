@@ -66,6 +66,8 @@ export type KartState = {
 	-- drives over the very instances a ranked one does; this is what keeps it from being paid for them.
 	-- Mirrored from the server-set BoostPads kart attribute (BoostPadConfig.KART_ATTR).
 	boostPads: boolean?,
+	-- Set the tick a pad is claimed, cleared by whoever reads it (the own-kart audio).
+	padBoostFlag: boolean?,
 	wallHitFlag: boolean,
 	-- Ticks remaining in the post-rebound cooldown: while > 0 a wall contact slides
 	-- instead of rebounding, so a sustained/angled push can't oscillate. Counts down in
@@ -187,6 +189,9 @@ export type KartState = {
 	-- Drift+Nitro spin (NitroBoost fired mid-drift): cosmetic yaw pirouette while the
 	-- boost rockets you forward, scaled by drift tier. ChassisTilt spins through
 	-- driftSpinTurns; the camera stays on clean yaw. Own-kart visual.
+	-- Window after a reverse slide ends in which the throttle turns the kart around at
+	-- ReversePivotExitAccel instead of ordinary braking.
+	revPivotUntil: number?,
 	driftSpinUntil: number?,
 	driftSpinTurns: number?,
 	driftSpinDir: number?,

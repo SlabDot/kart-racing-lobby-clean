@@ -28,6 +28,9 @@ export type Ability = {
 	-- length isn't knowable at cast — a launcher that spends its ammo in 3s instead of timing out at
 	-- 20. ActiveSeconds is then the worst case, and a report can only bring the recharge FORWARD.
 	ReportsFinish: boolean?,
+	-- Fraction of ActiveSeconds the recharge actually waits out; default half. 1 charges the window in
+	-- full, for an ability whose in-use time is the point of it rather than a side effect.
+	ActiveShare: number?,
 	-- Driver-only state mutation on success.
 	Apply: ((state: Types.KartState, act: any?) -> ())?,
 	-- Every client: VFX / props / local AoE. Absent -> fallback sphere burst.

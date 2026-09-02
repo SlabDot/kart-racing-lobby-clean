@@ -96,9 +96,10 @@ local function setWordCta(text: string, icon: string?)
 	IconBadge.prefix(target, icon, nil, (string.gsub(text, " ", NBSP)))
 end
 
--- Volts prices wear the real currency mark, the same art the shop cards and the lobby pill use.
+-- Volts prices wear the real currency mark, the same art the shop cards and the lobby pill use, and
+-- it trails the number the way the win card's rows read: the amount first, then what it is in.
 local function setVolts(label: TextLabel?, amount: number)
-	IconBadge.prefix(label, IconConfig.VOLTS, IconConfig.VOLTS_GLYPH, tostring(amount))
+	IconBadge.suffix(label, IconConfig.VOLTS, IconConfig.VOLTS_GLYPH, tostring(amount))
 end
 
 local function setBuyPrice(amount: number)

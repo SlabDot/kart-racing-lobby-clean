@@ -80,7 +80,6 @@ local function ensureScrim(under: Instance): Frame
 	f.BackgroundColor3 = SCRIM_COLOR
 	f.BackgroundTransparency = SCRIM_ALPHA
 	f.BorderSizePixel = 0
-	f.Active = true
 	f.Visible = false
 	f.ZIndex = SCRIM_Z
 	f.Parent = under
@@ -271,7 +270,7 @@ local function refresh()
 		-- the bulk chips now live inside UseButton — handing it the button stamps "OPEN" over 1/3/5/10.
 		setText(
 			useBtn:FindFirstChild("Title"),
-			if isCrate then "OPEN" elseif item.kind == "consumable" then "USE" else `SELL +{Money.comma(item.value)}⚡`
+			if isCrate then "Open" elseif item.kind == "consumable" then "Use" else `Sell +{Money.comma(item.value)}⚡`
 		)
 	end
 	refreshChips(qty, isCrate and not gifting)
@@ -279,7 +278,7 @@ local function refresh()
 		-- The authored row fits TWO buttons, so Gift stands down for a crate's View outside gift mode —
 		-- a crate is still giftable, just from the player side (Send Gift on their card) rather than here.
 		giftBtn.Visible = ItemConfig.giftable(id) and (gifting or not isCrate)
-		setText(giftBtn, if gifting then `GIFT TO {string.upper((recipient :: any).name)}` else "GIFT")
+		setText(giftBtn, if gifting then `Gift to {(recipient :: any).name}` else "Gift")
 	end
 end
 
@@ -327,6 +326,15 @@ function ItemDetailController:Init()
 	local contents = panel:FindFirstChild("Contents")
 	if contents and contents:IsA("GuiObject") then
 		contents.Visible = false
+	end
+
+	-- The card's own plate: authored (rounded, both strokes, ZIndex -1 so it sits under everything else
+	-- in the card) and shipped hidden, which left the icon and the buttons floating on the world. Owned
+	-- here rather than left to the art for the same reason `Contents` is -- a re-import ships it false
+	-- again, and the only symptom is a card with no box behind it.
+	local plate = panel:FindFirstChild("Background")
+	if plate and plate:IsA("GuiObject") then
+		plate.Visible = true
 	end
 
 	local buttons = panel:FindFirstChild("ButtonsHolder")
@@ -442,6 +450,10 @@ function ItemDetailController:Init()
 	MenuManager.register(MENU_ID, {
 		roots = { panel :: Instance, scrim :: Instance },
 		modal = true,
+		-- No full-bleed art behind it. Every modal gets DEFAULT_BACKDROP without asking, and on a small
+		-- centred card that LAYERS over the backpack the green sheet erases the grid it was opened from:
+		-- the scrim below is the whole treatment this one wants.
+		backdrop = false,
 		layered = true, -- but a grouped panel opening still takes it with it (see MenuDef.layered)
 		freeze = false,
 		setOpen = function(on)
