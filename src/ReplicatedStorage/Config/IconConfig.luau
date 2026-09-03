@@ -9,7 +9,7 @@
 local IconConfig = {}
 
 IconConfig.LIGHTNING = "rbxassetid://137193378703612"
-IconConfig.TROPHY = "rbxassetid://97432506055931"
+IconConfig.TROPHY = "rbxassetid://118492100264276"
 IconConfig.GIFT = "rbxassetid://132570460183604"
 IconConfig.HOURGLASS = "rbxassetid://133775724317614"
 IconConfig.PREMIUM = "rbxassetid://105781535053055"

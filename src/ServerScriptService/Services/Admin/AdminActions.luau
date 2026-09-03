@@ -71,6 +71,7 @@ local KartEffects = require(ReplicatedStorage.Scripts.Abilities.Util.KartEffects
 local KartFly = require(ReplicatedStorage.Scripts.Abilities.Util.KartFly)
 local SlotConfig = require(ReplicatedStorage.Scripts.Abilities.Util.AbilitySlotConfig)
 local VoltDropConfig = require(ReplicatedStorage.Config.VoltDropConfig)
+local RoundConfig = require(ReplicatedStorage.Config.RoundConfig)
 local Network = require(ReplicatedStorage.Scripts.Network)
 local KartService = require(ServerScriptService.Services.KartService.Main)
 local DataService = Import("DataService")
@@ -584,7 +585,10 @@ end
 -- queue, garage or the training area. The layer attributes are the test rather than `Zone`, which
 -- trails its inputs by a frame (docs/zones-and-transitions.md); spectators and anyone in the tutorial
 -- count as busy too.
-local FFA_MAX = 12
+-- The grid is what caps an FFA, not this number: a map seats #SpawnLocations racers and no more.
+-- Sweeping every free player in a full server used to hand the match a roster it could not seat, and
+-- the surplus sat in the lobby holding the match layer until the win screen told them they had LOST.
+local FFA_MAX = RoundConfig.MaxPlayers
 
 local function isFree(player: Player): boolean
 	-- InTutorial goes up BEFORE the first race spawns (TutorialService stamps it so the grid resolves
@@ -613,6 +617,11 @@ function AdminActions.ffaOp(mapName: string?, fill: number?): (string, boolean?)
 			then string.format("nobody free — all %d player(s) are racing or in the tutorial", busy)
 			else "nobody here to gather", false
 	end
+	local left = 0
+	while #players > FFA_MAX do
+		table.remove(players, math.random(1, #players))
+		left += 1
+	end
 	local wanted = if fill then math.clamp(math.floor(fill), 2, FFA_MAX) else 0
 	local bots = math.max(0, wanted - #players)
 
@@ -628,10 +637,11 @@ function AdminActions.ffaOp(mapName: string?, fill: number?): (string, boolean?)
 	if not id then
 		return "could not start (no map, at capacity, or nobody free)", false
 	end
-	return string.format("🏁 FFA: %d player(s)%s on %s%s", #players,
+	return string.format("🏁 FFA: %d player(s)%s on %s%s%s", #players,
 		if bots > 0 then string.format(" + %d bot(s)", bots) else "",
 		mapName or "the winning vote",
-		if busy > 0 then string.format(" (%d busy, left alone)", busy) else ""), true
+		if busy > 0 then string.format(" (%d busy, left alone)", busy) else "",
+		if left > 0 then string.format(" (%d over the %d-kart grid, left in the lobby)", left, FFA_MAX) else ""), true
 end
 
 function AdminActions.roundOp(player: Player, op: string, winnerId: number?): (string, boolean?)

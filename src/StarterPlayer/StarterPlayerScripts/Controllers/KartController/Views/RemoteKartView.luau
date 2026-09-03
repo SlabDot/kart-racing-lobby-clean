@@ -65,6 +65,13 @@ local FITTED_NORMAL_TAU = 0.05
 -- nothing gets rejected for sitting too high. Not math.huge: the value is arithmetic, and a real
 -- number keeps it that way.
 local VIEW_STEP_CEILING = 64
+-- Grid hold. How far an incoming pose has to travel before a PARKED kart is redrawn. Two things move
+-- a kart that is going nowhere: its driver's sim still micro-settles under it, and the broadcast
+-- quantizes position onto a 0.25-stud grid (MathUtil.POSE_POS_SCALE) -- so a true Y sitting on a grid
+-- boundary flips between two values packet to packet, which the interpolator draws as a bob. Hence
+-- ABOVE one quantum, or the dither walks straight through. A settle drop or a shove clears it on its
+-- first frame, so nothing that actually moves is ever held.
+local PARK_DEADBAND = 0.4
 
 -- Tiered LOD: near (FX + 4-ray ground tilt), mid (same), far (no particles, no ground
 -- sampling -- kart eases to flat, wheels + tilt smoothing stay on). FX currently run
@@ -484,6 +491,18 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 	viewTrove:Connect(kartModel:GetAttributeChangedSignal("WallRide"), readWallRide)
 	viewTrove:Connect(kartModel:GetAttributeChangedSignal("WallRideNormal"), readWallRide)
 
+	-- Start-line lock (KartService:SetLockedForRound). Cached off the change signal for the same reason
+	-- wall-ride is: this would otherwise be an attribute read per frame per kart.
+	local parked = kartModel:GetAttribute("Parked") == true
+	local parkHold: Vector3? = nil
+	local function readParked()
+		parked = kartModel:GetAttribute("Parked") == true
+		if not parked then
+			parkHold = nil
+		end
+	end
+	viewTrove:Connect(kartModel:GetAttributeChangedSignal("Parked"), readParked)
+
 	-- Speed is a LOCAL attribute (client sets don't replicate) that outside consumers read --
 	-- magnetizer, checkpoint arrow, Karts.getSpeed. Already rounded, so deduping the write costs a
 	-- comparison and removes most of them: at cruise the rounded value simply doesn't move.
@@ -573,6 +592,15 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 			latestVel, latestVertVel, latestAirVel = p.speed, p.vertVel, p.airVel
 			latestTier, latestDrift, latestOnGround, latestBoost = p.tier, p.drift, p.onGround, p.boost
 			renderVel, renderYawRate = p.vel, p.yawRate
+		end
+
+		if parked then
+			local hold = parkHold
+			if hold and (renderPos - hold).Magnitude < PARK_DEADBAND then
+				renderPos = hold
+			else
+				parkHold = renderPos
+			end
 		end
 
 		-- Ground sampling, LOD-tiered: skipped at far to save 4 raycasts/frame/kart.

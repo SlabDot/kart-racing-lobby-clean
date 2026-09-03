@@ -45,7 +45,10 @@ MatchModes.List = {
 	{ id = "4v4", label = "4v4", teamSize = 4, teamCount = 2, duration = 210 },
 	{ id = "2v2v2", label = "2v2v2", teamSize = 2, teamCount = 3, duration = 210 },
 	{ id = "5v5", label = "5v5", teamSize = 5, teamCount = 2, duration = 240 },
-	{ id = "ffa", label = "Free For All", teamSize = 1, teamCount = 4 },
+	-- TWELVE SIDES of one. It was four, which is why a Free For All that a dozen people could join
+	-- launched the moment the fourth pressed Play and left the rest queueing for the next one.
+	-- MatchmakingConfig.EarlyLaunchHumans decides how many of the twelve have to be human.
+	{ id = "ffa", label = "Free For All", teamSize = 1, teamCount = 12, duration = 240 },
 
 
 

@@ -24,12 +24,18 @@ local PROBE_GROUP = "Probes"
 local AUDIT_HEIGHT = 8
 
 local prepped: { [Instance]: true } = {}
+-- Pads already told about. An arena clone re-runs the audit every time it is parented, and four
+-- sibling pads all named "BoostPad" printed four identical lines that named none of them.
+local audited: { [Instance]: true } = {}
 
 -- A pad sits ON the road, and the boost only fires if the pad -- not the road under it -- is what
 -- the ground ray returns. That is a question about authored geometry that nothing else in the game
 -- would ever notice: a buried pad still renders, still reads as a boost pad, and simply never pays.
 -- So say so, once, with the path needed to go fix it.
 local function auditReachable(pad: Instance, surface: BasePart)
+	if audited[pad] then
+		return
+	end
 	local params = RaycastParams.new()
 	params.CollisionGroup = PROBE_GROUP
 	local hit = workspace:Raycast(
@@ -40,10 +46,12 @@ local function auditReachable(pad: Instance, surface: BasePart)
 	if hit and hit.Instance:IsDescendantOf(pad) then
 		return
 	end
+	audited[pad] = true
 	warn(string.format(
-		"[BoostPadService] %s is buried -- a ground ray finds %s instead of its %s, so it will never"
-			.. " boost. Raise the pad clear of the road.",
+		"[BoostPadService] %s at %s is buried -- a ground ray finds %s instead of its %s, so it will"
+			.. " never boost. Raise the pad clear of the road.",
 		pad:GetFullName(),
+		string.format("(%.0f, %.0f, %.0f)", surface.Position.X, surface.Position.Y, surface.Position.Z),
 		if hit then hit.Instance.Name else "nothing",
 		BoostPadConfig.SURFACE
 	))
@@ -111,6 +119,7 @@ function BoostPadService:Start()
 	CollectionService:GetInstanceAddedSignal(BoostPadConfig.TAG):Connect(onPad)
 	CollectionService:GetInstanceRemovedSignal(BoostPadConfig.TAG):Connect(function(pad)
 		prepped[pad] = nil
+		audited[pad] = nil
 	end)
 end
 

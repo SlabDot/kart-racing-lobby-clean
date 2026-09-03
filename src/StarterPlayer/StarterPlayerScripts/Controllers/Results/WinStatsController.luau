@@ -32,6 +32,9 @@ local UiSound = require(SharedUI:WaitForChild("UiSound"))
 local Money = require(SharedUI:WaitForChild("Money"))
 local IconBadge = require(SharedUI:WaitForChild("IconBadge"))
 local CountUp = require(SharedUI:WaitForChild("CountUp"))
+-- Same-folder sibling, so a direct index rather than WaitForChild: this module SHIPS beside this
+-- one, and a yield here would hang Init forever if it ever went missing instead of saying so.
+local WinLevelReveal = require(script.Parent.WinLevelReveal)
 local Haptics = require(SharedUI:WaitForChild("Haptics"))
 local PlayerData = require(Controllers:WaitForChild("DataController"):WaitForChild("PlayerData"))
 
@@ -308,6 +311,8 @@ local EXIT_FADE = 0.18
 local RISE_DEFAULT = 46
 local revealToken = 0
 local rise = RISE_DEFAULT -- px the card flies up from; authored as Holder.RiseOffset
+-- The XP bar moves once the result card has landed under it (WinLevelReveal owns the rest).
+local LEVEL_AT = CARD_AT + CARD_FADE + 0.18
 
 -- Count the reward up. It is the one number on this screen the player actually earned, and printing
 -- it instantly wastes it. The climb itself lives in CountUp, shared with the wallet pill so a payout
@@ -461,10 +466,14 @@ local function litNodes(): { GuiObject }
 			table.insert(out, node)
 		end
 	end
+	for _, node in WinLevelReveal.nodes() do
+		table.insert(out, node)
+	end
 	return out
 end
 
 local function hide()
+	WinLevelReveal.hide()
 	screenUp = false -- said BEFORE the fade: the exit is what a context raised mid-fade must not undo
 	revealToken += 1 -- retire any in-flight reveal so it can't animate a screen that is gone
 	local token = revealToken
@@ -542,6 +551,15 @@ local function onScoreboard(results: any)
 		end
 	end
 	revealCard(entry, token, spectated)
+	-- A watcher has no race of their own, so there is no XP to move: the bar would sit there showing
+	-- the level of a player who did not just play.
+	if not spectated then
+		WinLevelReveal.play(entry, LEVEL_AT, function()
+			return token == revealToken
+		end)
+	else
+		print("[WinStats] spectated result — the XP bar and level beats are skipped")
+	end
 
 	UiSound.play(UiSound.OPEN, 0.45)
 	-- NO FANFARE HERE. It used to fire whenever WinPanel had no child named `Banner`, on the reasoning
@@ -568,7 +586,13 @@ function WinStatsController.revealTime(results: { any }?): number
 		return 0 -- nothing to show: don't hold the buttons back
 	end
 	local counting = not spectated and voltsEarned(entry) > 0 and voltsRow() ~= nil
-	return CARD_AT + CARD_FADE + (if counting then VOLTS_LEAD + VOLTS_COUNT_TIME else 0) + BUTTONS_BEAT
+	local reveal = CARD_AT + CARD_FADE + (if counting then VOLTS_LEAD + VOLTS_COUNT_TIME else 0)
+	-- The XP roll, and the card it ends on, are the longest things this screen plays. Nothing may ask
+	-- for a click under either.
+	if not spectated then
+		reveal = math.max(reveal, WinLevelReveal.time(entry, LEVEL_AT))
+	end
+	return reveal + BUTTONS_BEAT
 end
 
 -- Dismissal from outside the phase loop: the Rematch / Leave click fires before the phase packet, and
@@ -614,6 +638,9 @@ function WinStatsController:Init()
 		panels = nil
 		return
 	end
+	-- Before the blanking sweep below, which takes down every holder child that is not the card: the
+	-- level bar is one of those, and it has to be known here to survive it.
+	WinLevelReveal.bind(found, root)
 	for _, child in found:GetChildren() do
 		if child:IsA("GuiObject") and child ~= card then
 			child.Visible = false
@@ -653,6 +680,9 @@ function WinStatsController:Init()
 	UI.own(panels, wanted)
 	UI.own(wash, wanted)
 	UI.own(result, wanted)
+	for _, node in WinLevelReveal.nodes() do
+		UI.own(node, wanted)
+	end
 end
 
 function WinStatsController:Start()

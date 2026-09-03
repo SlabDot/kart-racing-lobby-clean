@@ -42,7 +42,7 @@ if workspace:GetAttribute("Kart_ForceHub") == true then
 	warn("[ServerRole] Kart_ForceHub is SET — this server is a hub whatever it looks like. Clear it"
 		.. " before publishing, or a real reserved match server will refuse to run its match.")
 end
-warn(string.format(
+print(string.format(
 	"[ServerRole] %s | IsStudio=%s IsStudioSession=%s PrivateServerId=%s owner=%d JobId=%s PlaceVersion=%d"
 		.. " -> IsMatchServer=%s. A match server sends everyone home when it is done; a hub never teleports.",
 	if isMatchServer then "MATCH SERVER" else "HUB (lobby)",
@@ -79,6 +79,10 @@ workspace:SetAttribute("RaceServer", (isMatchServer or forcedTutorial) or nil)
 -- TutorialSkip, and under Kart_ForceTutorialPlace the PlaceId alone would not tell it.
 local isTutorialPlace = MatchmakingConfig.IsTutorialPlace() or forcedTutorial
 workspace:SetAttribute("TutorialPlace", isTutorialPlace or nil)
+
+-- Said out loud for the client too: `PrivateServerOwnerId` reads 0 there, so no client can tell an
+-- owner's server from a public one -- and the free cam (Shift+P) is only offered here.
+workspace:SetAttribute("PrivateServer", MatchmakingConfig.IsPrivateServer() or nil)
 
 -- NOT `not isMatchServer`: a hub hosts every match that does not travel, and ranked does not travel
 -- today. Stripped, MapService:Init never ran, workspace.CurrentMap never existed, and an in-lobby match

@@ -71,6 +71,13 @@ function AdminProgressCommands.level(deps: Deps, player: Player, args: { string 
 	local now = math.max(1, math.floor(if signed then was + amount else amount))
 	deps.DataService:Set(target, "Level", now)
 	deps.DataService:Set(target, "XP", 0)
+	-- The ladder follows the level, here as well as after a race: a level set by hand that paid nothing
+	-- would leave every reward under it unclaimed and hand them over at the next real level-up instead.
+	local paid = Import("LevelRewardService").pay(target, now)
+	if #paid > 0 then
+		print(string.format("%s /level %s paid the ladder at %s", tag(player), target.Name,
+			table.concat(paid, ", ")))
+	end
 	print(string.format("%s /level %s: %d -> %d (XP cleared)%s", tag(player), target.Name, was, now,
 		if now >= RankConfig.Unlock.MinLevel
 			then " · ranked level met"
@@ -95,6 +102,9 @@ function AdminProgressCommands.xp(deps: Deps, player: Player, args: { string })
 	local newLevel, newXp, gained = Progression.grant(level, xp, amount)
 	deps.DataService:Set(target, "Level", newLevel)
 	deps.DataService:Set(target, "XP", newXp)
+	if gained > 0 then
+		Import("LevelRewardService").pay(target, newLevel)
+	end
 	print(string.format("%s /xp %s +%d: level %d (%d/%d)%s", tag(player), target.Name, amount, newLevel,
 		newXp, Progression.xpToNext(newLevel),
 		if gained > 0 then string.format(" · %d level(s) up", gained) else ""))

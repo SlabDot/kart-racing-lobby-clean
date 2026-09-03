@@ -62,6 +62,13 @@ local function consider(inst: Instance)
 		if owner and owner:IsA("BasePart") and not Panels.isBound(owner) then
 			Panels.bind(owner :: BasePart)
 		end
+		-- The loadout counter splits the same way: its part carries the slot attribute and its
+		-- LoadoutDisplay gui lands after it, so the bind that fired on the part found no cards and the
+		-- row stayed on whatever it was authored with for the session.
+		local slotOwner = inst:FindFirstAncestorWhichIsA("BasePart")
+		if slotOwner and typeof(slotOwner:GetAttribute(SLOT_ATTR)) == "number" and not Loadout.isBound(slotOwner) then
+			Loadout.bind(slotOwner, slotOwner:GetAttribute(SLOT_ATTR) :: number)
+		end
 		return
 	end
 	if inst.Name == PANEL_NAME then

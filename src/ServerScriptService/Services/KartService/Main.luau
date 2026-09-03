@@ -16,6 +16,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 
 local Shared = ReplicatedStorage.Scripts
+local Log = require(Shared.Log)
 local MatchLayer = require(Shared.MatchLayer)
 local Zones = require(Shared.Zones)
 local ModuleUtils = require(Shared.Utilities.ModuleUtils)
@@ -655,7 +656,11 @@ local function rescueLog(player: Player, why: string?, from: Vector3, to: Vector
 	if not failed and QUIET_REASONS[why or ""] then
 		return
 	end
-	warn(string.format("[KartService] rescued %s (%s) from (%.0f, %.0f, %.0f) -> %s [%s]",
+	-- ONE rescue is a player who drove off the road -- ordinary play, and the highest-volume line this
+	-- service has. A rescue that could not PLACE them still speaks, and so does the storm detector
+	-- above, which is the shape that actually means something is wrong.
+	local say = if failed then warn else Log.print
+	say(string.format("[KartService] rescued %s (%s) from (%.0f, %.0f, %.0f) -> %s [%s]",
 		player.Name, why or "unknown", from.X, from.Y, from.Z,
 		if to then string.format("(%.0f, %.0f, %.0f)", to.X, to.Y, to.Z) else "no placement", how))
 end

@@ -36,6 +36,13 @@ local Rewards = {
 	XPFinish = 25,
 	XPWin = 50,
 
+	-- Where a player's VERY FIRST race leaves them, as a fraction of the level-1 bar -- the numbers
+	-- above would carry most first races clean past level 2. Half is the whole point: the win screen's
+	-- bar stops in the middle with level 2's reward drawn beside it, so the first thing a new player
+	-- learns about levelling is what the next race is worth. Applied once, to a level-1 account with
+	-- no XP at all (Match.payout).
+	FirstRaceXPFill = 0.5,
+
 	-- Volts dropped per level GAINED (a 2-level jump pays twice). Flat against a curve that gets
 	-- steadily more expensive (Progression.xpToNext), so this decays on its own: at ~120 XP a race it is
 	-- a level every ~1 race at level 1 and every ~5 by level 20. What it must NOT be is large -- at 100

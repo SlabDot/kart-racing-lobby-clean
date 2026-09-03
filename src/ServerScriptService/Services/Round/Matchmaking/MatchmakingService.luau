@@ -234,7 +234,7 @@ end
 -- `ranked` waits on its own number (RankConfig.BotFillSeconds) and skips the onboarding path
 -- outright: onboarding's whole point is a match that starts NOW against AI, which on the ladder is a
 -- bot grid paying real trophies to anyone with a fresh profile.
-local function fillDelayFor(roster: { number }, ranked: boolean?): (number, boolean)
+local function fillDelayFor(roster: { number }, ranked: boolean?, modeId: string?): (number, boolean)
 	if ranked then
 		local wait = RankConfig.BotFillSeconds
 		return (if wait > 0 then wait else -1), false
@@ -253,10 +253,17 @@ local function fillDelayFor(roster: { number }, ranked: boolean?): (number, bool
 			return math.max(MatchmakingConfig.OnboardingBotFillSeconds, 0), true
 		end
 	end
-	if MatchmakingConfig.BotFillSeconds <= 0 then
-		return -1, false
-	end
-	return MatchmakingConfig.BotFillSeconds, false
+	return MatchmakingConfig.MenuWaitFor(modeId), false
+end
+
+-- The head count that actually starts this mode: its full grid, or the smaller number of humans
+-- MatchmakingConfig.EarlyLaunchHumans is willing to launch with bots behind them. It is also the
+-- number the queue banner counts towards -- a bar that fills to 12 while the match forms at 8 is
+-- lying about the wait.
+local function launchAt(mode: MatchModes.Mode): number
+	local seats = MatchModes.needed(mode)
+	local early = MatchmakingConfig.EarlyLaunchFor(mode.id, seats)
+	return if early > 0 then early else seats
 end
 
 local function broadcastQueue(channel: string, modeId: string)
@@ -266,7 +273,7 @@ local function broadcastQueue(channel: string, modeId: string)
 	end
 	local q = queueFor(channel, modeId)
 	local count = playerCount(q)
-	local needed = MatchModes.needed(mode)
+	local needed = launchAt(mode)
 	local fillAt = botFillAt(q)
 	for _, g in q do
 		for _, uid in g.members do
@@ -674,6 +681,8 @@ end
 -- How often the ticker says a queue is still waiting. Long enough that a busy server's log stays
 -- readable, short enough to place a stall in the minute it happened.
 local HEARTBEAT = 10
+-- How long a group may sit in a queue before the heartbeat is worth a live warn rather than a Log line.
+local SLOW_QUEUE = 90
 
 -- One ticker for every queue. Started on the first enqueue and left running: it costs a table scan a
 -- second, and stopping/restarting it is a race against the next player pressing Play.
@@ -702,23 +711,37 @@ local function ensureTicker()
 						for _, g in q do
 							oldest = math.max(oldest, now - g.since)
 						end
-						warn(string.format("[Matchmaking] WAITING %s: %d/%d player(s) in %d group(s),"
+						-- A QUEUE THAT IS FORMING IS NOT A PROBLEM. Loud only once it has outlasted
+						-- SLOW_QUEUE, which is the actual complaint ("it hung"); the rest rides the mute
+						-- switch, so a live server reports the stall and not the wait.
+						local say = if oldest >= SLOW_QUEUE then warn else Log.print
+						say(string.format("[Matchmaking] WAITING %s: %d/%d player(s) in %d group(s),"
 							.. " longest %.0fs, %s", key, playerCount(q),
-							if mode then MatchModes.needed(mode) else 0, #q, oldest,
+							if mode then launchAt(mode) else 0, #q, oldest,
 							if deadline then string.format("bot fill in %.0fs", math.max(deadline - now, 0))
 							else "no bot fill — humans only"))
 					end
 				end
 			end
 			for key, q in queues do
+				local channel, modeId = key:match("^(.-)|(.+)$")
 				local deadline = botFillAt(q)
-				if deadline and now >= deadline then
-					local channel, modeId = key:match("^(.-)|(.+)$")
-					if channel and modeId then
-						local ok, err = pcall(fillWithBots, channel, modeId)
-						if not ok then
-							warn("[MatchmakingService] bot fill failed for " .. key .. ": " .. tostring(err))
-						end
+				local ripe = deadline ~= nil and now >= deadline
+				-- ENOUGH HUMANS TO BE A RACE, before the wait is up: a twelve-seat free-for-all that has
+				-- gathered eight is a better match than the same eight still watching a spinner for the
+				-- minute the last four were never going to arrive in. The rest of the grid is dressed with
+				-- bots by the same path the deadline uses.
+				if not ripe and #q > 0 then
+					local mode = modeId and MatchModes.byId(modeId)
+					if mode then
+						local early = MatchmakingConfig.EarlyLaunchFor(mode.id, MatchModes.needed(mode))
+						ripe = early > 0 and playerCount(q) >= early
+					end
+				end
+				if ripe and channel and modeId then
+					local ok, err = pcall(fillWithBots, channel, modeId)
+					if not ok then
+						warn("[MatchmakingService] bot fill failed for " .. key .. ": " .. tostring(err))
 					end
 				end
 			end
@@ -730,7 +753,7 @@ end
 -- who is coming along, so nobody in the group is told they were displaced), then insert, ticket and
 -- evaluate. Shared by the join request and the rematch fallback below.
 local function enqueue(roster: { number }, seen: { [number]: boolean }, channel: string, mode: MatchModes.Mode)
-	local fillAfter, onboarding = fillDelayFor(roster, RankConfig.isRanked(mode.id))
+	local fillAfter, onboarding = fillDelayFor(roster, RankConfig.isRanked(mode.id), mode.id)
 	-- An onboarding group is moved onto its own channel whichever tile was pressed, so it never shares
 	-- a queue (or a launch) with players who are waiting for humans. The status broadcast below carries
 	-- the channel back, so the client's banner follows it rather than sitting on the one it asked for.
@@ -1003,8 +1026,9 @@ function onGlobalClaim(members, claim)
 		return -- everyone in our share left between the claim and now; the rest of the grid still races
 	end
 	notifyStarting(members, mode, "global")
-	Log.printf("[MatchmakingService] global %s claimed: sending %d of %d player(s)",
-		claim.modeId, #here, #claim.expectedUserIds)
+	Log.printf("[MatchmakingService] global %s claimed: sending %d of %d player(s)%s",
+		claim.modeId, #here, #claim.expectedUserIds,
+		if claim.bots then string.format(" (+%d bot(s))", claim.bots) else "")
 	MatchLaunch.start({
 		players = here,
 		teams = claim.teams,
@@ -1012,6 +1036,10 @@ function onGlobalClaim(members, claim)
 		teamSize = claim.teamSize,
 		accessCode = claim.code,
 		expectedUserIds = claim.expectedUserIds,
+		-- A cross-server match may also have formed short and been dressed with AI (GlobalQueue.pickShort).
+		-- Every publisher carries the same fill in its teleport data; MatchHost takes the plan it lands with.
+		bots = claim.bots,
+		botTeamIds = claim.botTeamIds,
 	}, function(ok, reason)
 		if ok then
 			return

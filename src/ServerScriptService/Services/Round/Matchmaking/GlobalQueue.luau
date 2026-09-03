@@ -30,9 +30,11 @@ local TeleportService = game:GetService("TeleportService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local MatchModes = require(ReplicatedStorage.Config.MatchModes)
+local MatchmakingConfig = require(ReplicatedStorage.Config.MatchmakingConfig)
 local Log = require(ReplicatedStorage.Scripts.Log)
 local Import = require(script:FindFirstAncestor("Services").Import)
 local MatchLaunch = Import("MatchLaunch")
+local BotFill = require(script.Parent.BotFill)
 
 local GlobalQueue = {}
 
@@ -43,7 +45,7 @@ local SCHEMA = "gq1"
 -- queue they are still standing in; short enough that a dead server's rows go quickly.
 local ENTRY_TTL = 90
 local TICK = 2
--- One page is plenty: the biggest mode needs ten entries and reading further only spends budget.
+-- One page is plenty: the biggest mode needs a dozen entries and reading further only spends budget.
 local SCAN = 50
 local CLAIM_ATTEMPTS = 2
 
@@ -54,6 +56,10 @@ type Claim = {
 	teamSize: number,
 	modeId: string,
 	by: string,
+	-- The AI fill, when the match formed short of a full grid. MatchHost reads these off the plan the
+	-- publishers carry over, exactly as it does for a match one server formed on its own.
+	bots: number?,
+	botTeamIds: { string }?,
 }
 
 type Entry = {
@@ -286,6 +292,83 @@ local function unclaim(modeId: string, keys: { string })
 	end
 end
 
+-- THE SHARED QUEUE'S OWN BOT FILL. `pick` above forms a full grid or nothing, which is the right
+-- answer while a mode can gather one -- but a twelve-seat free-for-all spread over four servers has
+-- eight people in it and no way to become twelve, and each server timing out into its own three-human
+-- race is the worst of both halves. This forms the match those eight are already in, with AI in the
+-- seats nobody is coming for.
+--
+-- SHAPED LIKE THE LOCAL FILL (BotFill.shape), so the same cap decides how thin a grid may get and a
+-- cross-server fill can never be a format the single-server one would have refused. Teams are dealt
+-- into the SHAPE, not the mode, because the shape is what may have fewer sides.
+local function pickShort(rows: { any }, teamCount: number, teamSize: number, minHumans: number)
+	: ({ Entry }?, { string }?, { { number } }?, BotFill.Shape?)
+	local needed = teamCount * teamSize
+	local picked: { Entry } = {}
+	local keys: { string } = {}
+	local sizes: { number } = {}
+	local humans = 0
+	for _, row in rows do
+		local e = row.value
+		if type(e) ~= "table" or e.claim or e.withdrawn or type(e.size) ~= "number" then
+			continue
+		end
+		if e.size > teamSize or humans + e.size > needed then
+			continue -- a group that cannot sit on one side is stepped over, never split
+		end
+		table.insert(picked, e)
+		table.insert(keys, row.key)
+		table.insert(sizes, e.size)
+		humans += e.size
+	end
+	if humans < minHumans or humans == 0 then
+		return nil, nil, nil, nil
+	end
+	local shape = BotFill.shape(sizes, teamCount, teamSize)
+	if not shape then
+		return nil, nil, nil, nil
+	end
+	local teams: { { number } } = {}
+	for _ = 1, shape.teamCount do
+		table.insert(teams, {})
+	end
+	for _, e in picked do
+		for _, team in teams do
+			if #team + e.size <= shape.teamSize then
+				for _, uid in e.members do
+					table.insert(team, uid)
+				end
+				break
+			end
+		end
+	end
+	return picked, keys, teams, shape
+end
+
+-- How long the shared queue may hold this mode before it fills with bots. Deliberately EARLIER than
+-- the local fill each publisher is counting down to (MenuWaitFor): both fire on the same wait, and
+-- whichever gets there first takes the players -- so the shared queue gets first refusal and the
+-- local one is the fallback for when it produced nothing. Without the lead the local fill always won
+-- and the cross-server path would only ever form a full grid.
+local GLOBAL_LEAD = 5
+local function fillAgeFor(modeId: string): number
+	local wait = MatchmakingConfig.MenuWaitFor(modeId)
+	return if wait > 0 then math.max(wait - GLOBAL_LEAD, 1) else math.huge
+end
+
+-- Do these entries come from more than one server?
+local function spansServers(entries: { Entry }): boolean
+	local first: string? = nil
+	for _, e in entries do
+		if first == nil then
+			first = e.jobId
+		elseif e.jobId ~= first then
+			return true
+		end
+	end
+	return false
+end
+
 -- Try to form one match on this mode. Yields throughout (a range read, a reservation, a claim per
 -- entry), which is why the tick runs on its own thread.
 local function tryForm(modeId: string)
@@ -319,6 +402,27 @@ local function tryForm(modeId: string)
 		return
 	end
 	local picked, keys, teams = pick(rows, mode.teamCount, mode.teamSize)
+	local shape: BotFill.Shape? = nil
+	if not picked then
+		-- No full grid. Two reasons to form one anyway, both the cross-server twin of what the local
+		-- queue already does: enough humans to be a race (EarlyLaunchHumans), or a head entry that has
+		-- waited out the mode's search. Either way the empty seats become AI rather than the same people
+		-- timing out into one short race per server.
+		local seats = MatchModes.needed(mode)
+		local early = MatchmakingConfig.EarlyLaunchFor(modeId, seats)
+		local aged = workspace:GetServerTimeNow() - head.since >= fillAgeFor(modeId)
+		local minHumans = if aged then 1 elseif early > 0 then early else 0
+		if minHumans > 0 then
+			picked, keys, teams, shape = pickShort(rows, mode.teamCount, mode.teamSize, minHumans)
+		end
+		-- ONLY WHEN IT SPANS SERVERS. A short grid drawn entirely from one server is that server's own
+		-- bot fill with a teleport bolted on: the same people, the same AI, and a loading screen each way
+		-- for a match that could have run on the arena they are standing next to. Left for the local fill,
+		-- which is seconds behind this by GLOBAL_LEAD and races them where they are.
+		if picked and not spansServers(picked) then
+			return
+		end
+	end
 	if not picked or not keys or not teams then
 		return
 	end
@@ -336,13 +440,21 @@ local function tryForm(modeId: string)
 			table.insert(roster, uid)
 		end
 	end
+	local seated = teams :: { { number } }
+	local botTeamIds = if shape
+		then BotFill.teamIds(shape, function(i)
+			return if seated[i] then #seated[i] else 0
+		end)
+		else nil
 	local claim: Claim = {
 		code = code,
 		teams = teams,
 		expectedUserIds = roster,
-		teamSize = mode.teamSize,
+		teamSize = if shape then shape.teamSize else mode.teamSize,
 		modeId = modeId,
 		by = jobId,
+		bots = if botTeamIds and #botTeamIds > 0 then #botTeamIds else nil,
+		botTeamIds = if botTeamIds and #botTeamIds > 0 then botTeamIds else nil,
 	}
 
 	local taken: { string } = {}
@@ -366,7 +478,9 @@ local function tryForm(modeId: string)
 			spread += 1
 		end
 	end
-	Log.printf("[GlobalQueue] %s formed: %d player(s) from %d server(s)", modeId, #roster, spread)
+	Log.printf("[GlobalQueue] %s formed: %d player(s) from %d server(s)%s", modeId, #roster, spread,
+		if claim.bots then string.format(" + %d bot(s) as %s", claim.bots, BotFill.label(shape :: BotFill.Shape))
+		else "")
 end
 
 -- Hand a claim to whoever owns the launch, then drop the entry: the plan is in flight and the row has

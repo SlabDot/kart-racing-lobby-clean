@@ -39,7 +39,7 @@ function TeleportGuard.send(placeId: number, players: { Player }, options: Telep
 		warn("[TeleportGuard] SKIPPED " .. who .. " (teleports already refused on this server)")
 		return false, "teleports are disabled on this server (Roblox already refused one for being in Studio)"
 	end
-	warn("[TeleportGuard] ATTEMPT " .. who)
+	print("[TeleportGuard] ATTEMPT " .. who)
 	local ok, err = pcall(function()
 		TeleportService:TeleportAsync(placeId, players, options)
 	end)

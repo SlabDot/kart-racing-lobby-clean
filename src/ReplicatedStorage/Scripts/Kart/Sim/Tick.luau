@@ -58,6 +58,7 @@ function Tick.initialState(rootCFrame: CFrame, coins: number?): Types.KartState
 		boostRamp = 1,
 		boostAttack = 0,
 		boostRampMag = 0,
+		boostFloor = 0,
 		coins = coins or 0,
 		surfaceName = nil,
 		lastBoostSurface = nil,
@@ -300,6 +301,7 @@ function Tick.run(
 		-- Only a clean release (falling edge) earns the boost; a stun-driven cancel
 		-- loses the charge.
 		local awardBoost = fallingEdge and not stunned
+		local tierAtRelease = state.driftTier
 		local mag, dur = 0, 0
 		if awardBoost then
 			if state.driftTier == 1 then
@@ -311,6 +313,13 @@ function Tick.run(
 			end
 		end
 		if mag > 0 and dur > 0 then
+			-- What the SLIDE was already carrying on the cap, surrendered this frame because
+			-- state.drift just went false. It becomes the floor under the eased boost: easing in from
+			-- zero dropped the cap below the kart's own speed for a fifth of a second, and the
+			-- overspeed decay then BRAKED the player at 50 studs/s^2 on their corner exit before the
+			-- boost arrived. A release must never be slower than the drift it came out of.
+			local carried = DriftTune.num(stats, "DriftTopSpeedBonus")
+				+ DriftTune.num(stats, "DriftTopSpeedBonusPerTier") * tierAtRelease
 			if mag > state.boostMagnitude then
 				-- Ease the new cap in rather than snapping it on. The ramp starts at whatever
 				-- fraction preserves the boost already live, so chaining drifts (or releasing
@@ -320,6 +329,7 @@ function Tick.run(
 				state.boostAttack = DriftTune.num(stats, "DriftReleaseBoostAttack") or 0
 				state.boostRamp = if state.boostAttack > 0 then math.clamp(live / mag, 0, 1) else 1
 				state.boostRampMag = mag
+				state.boostFloor = carried
 			end
 			if dur > state.boostTimer then state.boostTimer = dur end
 		end

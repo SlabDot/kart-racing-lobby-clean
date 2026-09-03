@@ -29,11 +29,14 @@ local Panels = require(script.Parent:WaitForChild("Panels"))
 
 local Loadout = {}
 
--- Weak-keyed for the same reason Panels' caches are: the stand streams out and back all session.
-local live: { [BasePart]: number } = setmetatable({}, { __mode = "k" }) :: any
+-- Held STRONGLY and pruned by ancestry (below). These were weak-keyed against the stand streaming out
+-- and back, but a weak entry can go while the part is still standing there -- and a binding that
+-- quietly disappears is a row that stops answering repaintAll, which is exactly what a stale loadout
+-- looks like. Streaming is handled by forget() and the prune instead, so nothing outlives its part.
+local live: { [BasePart]: number } = {}
 -- The shine tweens hold their gradients alive, so a repaint has to stop the previous dressing first --
 -- and so does a part streaming out, or a lap of the lobby leaves a looping tween per cycle.
-local barShines: { [GuiObject]: () -> () } = setmetatable({}, { __mode = "k" }) :: any
+local barShines: { [GuiObject]: () -> () } = {}
 
 local function lastRaced(): { any }
 	local loadout = DataController:Get("LastMatchAbilities")
@@ -60,7 +63,7 @@ local function setSlotKey(chip: GuiObject, label: TextLabel, slot: number)
 	label.Text = if showing then "" else Keybinds.slotLabel(slot)
 end
 
-local function paintBar(bar: GuiObject)
+local function paintBar(bar: GuiObject): boolean
 	local loadout = lastRaced()
 	-- All three cards share the name "Ability", so slot order is the UIListLayout's, not GetChildren's:
 	-- the leftmost card has to be the one the leftmost key fires.
@@ -108,12 +111,14 @@ local function paintBar(bar: GuiObject)
 		end
 		barShines[card :: GuiObject] = AbilityCard.dress(card :: GuiObject, AbilityIcon.rarity(abilityId))
 	end
+	-- The bar's own cards replicate after it, so an empty one is "not here yet", not "nothing to show".
+	return #cards > 0
 end
 
-local function paintSlot(part: BasePart, slot: number)
+local function paintSlot(part: BasePart, slot: number): boolean
 	local gui = part:FindFirstChild("LoadoutDisplay")
 	if not gui then
-		return
+		return false
 	end
 	local bar = gui:FindFirstChild("AbilityBar")
 	if bar and bar:IsA("GuiObject") then
@@ -121,7 +126,7 @@ local function paintSlot(part: BasePart, slot: number)
 	end
 	local holder = gui:FindFirstChild("Holder") -- the older one-part-per-slot layout
 	if not holder then
-		return
+		return false
 	end
 	local key = holder:FindFirstChild("Key") :: TextLabel?
 	local icon = holder:FindFirstChild("Icon") :: ImageLabel?
@@ -140,6 +145,7 @@ local function paintSlot(part: BasePart, slot: number)
 		name.Text = if ability then string.upper(ability.Name) else "-"
 	end
 	Panels.tintShine(shine, if ability then AbilityShopConfig.rarityOf(abilityId :: string) else nil)
+	return true
 end
 
 function Loadout.isBound(part: Instance): boolean
@@ -153,19 +159,29 @@ function Loadout.forget(part: Instance)
 	end
 end
 
+-- Bound only once it has actually PAINTED. The part, its gui and the cards inside it replicate as three
+-- separate arrivals, and a part marked bound off the first of them never gets a second look -- the row
+-- then sits on its authored art all session. Each arrival calls back in until one of them paints.
 function Loadout.bind(part: BasePart, slot: number)
-	local gui = part:FindFirstChild("LoadoutDisplay")
-	if not (gui and (gui:FindFirstChild("AbilityBar") or gui:FindFirstChild("Holder"))) then
-		warn(string.format("[AbilityShopDisplay] %s has no LoadoutDisplay gui", part:GetFullName()))
-		return
+	if paintSlot(part, slot) then
+		live[part] = slot
 	end
-	live[part] = slot
-	paintSlot(part, slot)
 end
 
+-- DescendantRemoving is the normal way a part leaves, but a stand streamed out whole reports only its
+-- top instance, so a part can go without forget() ever hearing about it.
 function Loadout.repaintAll()
 	for part, slot in live do
-		paintSlot(part, slot)
+		if part:IsDescendantOf(game) then
+			paintSlot(part, slot)
+		else
+			Loadout.forget(part)
+		end
+	end
+	for card in barShines do
+		if not card:IsDescendantOf(game) then
+			barShines[card] = nil
+		end
 	end
 end
 

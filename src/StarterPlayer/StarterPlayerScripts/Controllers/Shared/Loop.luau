@@ -10,6 +10,9 @@
 local Loop = {}
 
 -- Per-label bookkeeping for _FrameProbe: how many of each loop are alive, and what their bodies cost.
+-- Seconds between repeat reports from one loop whose body keeps throwing.
+local ERROR_QUIET = 30
+
 local live: { [string]: number } = {}
 local cost: { [string]: { calls: number, seconds: number } } = {}
 
@@ -37,6 +40,7 @@ function Loop.every(interval: number, fn: () -> (), opts: { active: (() -> boole
 		cost[label] = meter
 	end
 
+	local errors, nextErrorReport = 0, 0
 	task.spawn(function()
 		while alive do
 			if active ~= nil and not active() then
@@ -48,7 +52,15 @@ function Loop.every(interval: number, fn: () -> (), opts: { active: (() -> boole
 			-- xpcall, not pcall: `fn` returns nothing, and `local ok, err = pcall(fn)` is a type error
 			-- because the checker sees one return value where two are asked for.
 			xpcall(fn, function(err)
-				warn(`[Loop] tick errored, loop continues: {err}`)
+				-- ONCE, THEN COUNTED. A body that throws throws every tick, so an unlatched warn here is
+				-- the loudest thing a client can do: a 0.25s loop is four lines a second for the rest of
+				-- the session, and it buries the one line that named the bug. The tally rides the next
+				-- report, so a loop failing steadily still says how much.
+				errors += 1
+				if errors == 1 or os.clock() >= nextErrorReport then
+					nextErrorReport = os.clock() + ERROR_QUIET
+					warn(`[Loop] {label} tick errored ({errors}x), loop continues: {err}`)
+				end
 			end)
 			debug.profileend()
 			meter.calls += 1

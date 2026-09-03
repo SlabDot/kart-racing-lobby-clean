@@ -532,6 +532,13 @@ end
 -- disable — flashing the thumbstick back for a frame. One evaluation per frame off the final open-set.
 local movementReconcileQueued = false
 local function reconcileMovement()
+	-- THE STOW CANNOT WAIT FOR THE DEFER. PlayerRider clears `Character` on the server, and in the
+	-- frame between that replicating and the deferred pass running, the PlayerModule gets a
+	-- RenderStepped and calls Player:Move against a body that is already gone -- one engine warning
+	-- per race. Freezing early can never flicker: there is nothing to move.
+	if noBodyToMove() then
+		setMovementFrozen(true)
+	end
 	if movementReconcileQueued then
 		return
 	end

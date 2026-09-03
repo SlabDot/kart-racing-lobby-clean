@@ -239,6 +239,8 @@ function Integrator.step(
 			state.boostRamp = 1
 			state.boostAttack = 0
 			state.boostRampMag = 0
+			-- Or the surrendered drift bonus would go on propping up the next panel boost's cap.
+			state.boostFloor = 0
 		end
 	end
 

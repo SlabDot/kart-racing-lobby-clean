@@ -12,6 +12,7 @@ local Assets = require(script.Parent.Util:WaitForChild("Assets"))
 local VFX = require(script.Parent.Util:WaitForChild("VFX"))
 local Traps = require(script.Parent.Util:WaitForChild("Traps"))
 local Targeting = require(script.Parent.Util:WaitForChild("Targeting"))
+local Threat = require(script.Parent.Util:WaitForChild("Threat"))
 local Effects = require(script.Parent.Util:WaitForChild("Effects"))
 local HandProp = require(script.Parent.Util:WaitForChild("HandProp"))
 local DriverActionConfig = require(ReplicatedStorage:WaitForChild("Config"):WaitForChild("DriverActionConfig"))
@@ -23,47 +24,44 @@ local ACTION = "OverhandThrow"
 local CONFIG = {
 	LaunchAheadStuds = 5,
 	LaunchUpStuds = 3,
-	-- Thrown flat out over the road at well above racing pace (the thrower's own speed is added on
-	-- top), so the crate outruns the pack and lands ahead of whoever is in front rather than under
-	-- the caster. Gravity is the ability's real range knob: these values arc it ~100 studs out.
-	-- A HIGH, SLOW LOB -- and every number here moved together, so read them as one arc.
-	--
-	-- It used to be 150 / 32 / 110: a flat 0.58s dart. That is under a second between the press and
-	-- the bang, most of it behind the kart's own bodywork, so the throw could not be watched, judged,
-	-- or learned from. 48 up against 80 of gravity is 1.2s of airtime -- twice as long, and high
-	-- enough to clear the nose and be seen the whole way.
-	--
-	-- THE KART'S FULL SPEED IS INHERITED, and it is not a tuning knob -- it is the only value that is
-	-- physically right. A crate leaving a kart doing 138 studs/s is already doing 138 studs/s; carrying
-	-- less than that means the THROWER OVERTAKES THE THROW, and all the player sees is a bomb dropping
-	-- out of the sky behind them. A brief experiment with a 1/3 carry did exactly that.
-	--
-	-- So the number below is RELATIVE speed -- how much faster than the kart the crate leaves -- and
-	-- that makes the range self-correcting:
-	--
-	--   distance ahead of the player = ThrowSpeedStudsSec x airtime = 75 x 1.2 ~= 90 studs
-	--
-	-- independent of how fast the kart is going, because both sides carry the same pace. Which is what
-	-- makes it learnable: one press, one distance, every time. ~90 is also where gatherAhead parks the
-	-- opponents for the tutorial beat.
+	-- RELATIVE throw speed: how much faster than the KART the crate leaves the hand. The kart's own
+	-- velocity is added as a VECTOR (aimVelocity solves in the kart's frame), never baked into this
+	-- magnitude -- a crate leaving a kart doing 130 forward is still doing 130 forward whichever way
+	-- the arm swings, so an over-the-shoulder throw comes out drifting slowly forward while its target
+	-- drives into it, and a forward throw still outruns the pack. Baking it in would have a rear throw
+	-- flying backwards at 205 studs/s, which is not a thing an arm can do.
 	ThrowSpeedStudsSec = 75,
+	-- Unaimed lob only. An aimed throw solves its own vertical leg.
 	ThrowUpStudsSec = 48,
 	GravityStudsSec2 = 80,
-	MaxFlightSeconds = 5.0,
-	-- AUTO-AIM. Free-aiming a lobbed arc at a kart doing 130 studs/s is not a skill anyone can learn,
-	-- so the throw locks the nearest racer inside this cone and solves the arc onto where they WILL be
-	-- (aimVelocity), then keeps correcting in flight (HomingRate). Nothing is locked outside the cone:
-	-- pointing away from the pack still throws a plain arc down the road.
-	AutoAimRangeStuds = 320,
-	AutoAimConeDeg = 100,
+	MaxFlightSeconds = 4.0,
+	-- Contact is dead for this long after release, so a throw made alongside somebody still leaves the
+	-- hand and reads as thrown instead of going off across the caster's own bonnet.
+	ArmAfterSeconds = 0.15,
+	-- THE ARC IS SOLVED BY PICKING A FLIGHT TIME; the vertical leg falls out of it. Clamping that leg
+	-- instead is what used to send the crate climbing away to pop in mid-air: on the terminal approach
+	-- the right answer is a dive, and a +26 studs/s floor turned every one of those frames into a
+	-- fresh launch. Floor the TIME and the arc stays an arc without ever fighting the descent.
+	MinAirSeconds = 0.55,
+	-- Ceiling on the solved arc, and with it the throw's real reach: the target carries the pace the
+	-- crate inherited, so only ThrowSpeedStudsSec closes the gap and 1.7s buys ~130 studs of lead.
+	-- AutoAimRangeStuds is held to the same number -- a lock the arc cannot reach is a promise the
+	-- ability breaks, and the old 320 locked karts the crate then landed 90 studs short of.
+	MaxAimSeconds = 1.7,
+	-- The in-flight re-solve's floor. Small, so a crate already above its target drops onto it.
+	HomingMinSeconds = 0.12,
+	-- AUTO-AIM, ALL ROUND. Free-aiming a lobbed arc at a kart doing 130 studs/s is not a skill anyone
+	-- can learn, and this is the starter ability -- so there is no cone to line up. Anyone within range
+	-- is a target, ahead, alongside or on your tail, and the throw solves onto where they WILL be
+	-- (aimVelocity) then keeps correcting in flight (HomingRate). No one in range = a plain arc forward.
+	AutoAimRangeStuds = 130,
+	-- Studs of score penalty per degree off the nose. Only a tie-break: distance decides the lock, and
+	-- this just means a dead heat throws at the car ahead rather than the one beside you.
+	AimAngleWeightStuds = 0.25,
 	-- How fast the crate's velocity is pulled back onto the intercept, per second. High enough to catch
 	-- a kart that swerves, slow enough that the flight still reads as a thrown object rather than a
 	-- tracking missile.
 	HomingRate = 5.0,
-	-- The solved arc's vertical leg is clamped here: the floor keeps a short throw an arc instead of a
-	-- flat dart, the ceiling keeps a long one from being lobbed out of the world.
-	MinArcUpStudsSec = 26,
-	MaxArcUpStudsSec = 120,
 	-- THE CATCH RADIUS -- what counts as contact. A kart is wider than 6 studs, so a tight radius let the
 	-- crate pass THROUGH one and register nothing; at 150+ studs/s the flight steps ~2.5 studs a frame,
 	-- and a near miss was the normal outcome.
@@ -92,11 +90,30 @@ local CONFIG = {
 	BlastFlingUpStudsSec = 34,
 	BlastSlowFactor = 0.55,
 	BlastSlowSeconds = 1.2,
+	-- DRIFT COMBO, PAID BY THE BAR. The blast throws bomblets across the road a beat later, ONE PER
+	-- DRIFT TIER held at the press: a flick of a slide buys one, a fully charged drift buys three and
+	-- denies the width of the track. Tier 0 -- sliding with nothing on the bar -- is a plain bomb, so
+	-- the combo is something you build rather than something you brush against.
+	--
+	-- Read off `ctx.act.driftTier`: the press-frame snapshot AbilityService sanitizes and then
+	-- broadcasts VERBATIM to every client, so both halves branch on one identical number with no
+	-- replication race between them. The `Drifting` attribute cannot do this job -- the tier is
+	-- deliberately not an attribute (it rides the culled pose broadcast), so an attribute can only
+	-- ever answer drift-or-not, which is the all-or-nothing payoff this replaced.
+	ClusterByTier = { 1, 2, 3 },
+	ClusterFuseSeconds = 0.7,
+	ClusterSpreadDeg = 42,
+	ClusterThrowStuds = 30,
+	ClusterRadiusStuds = 34,
+	ClusterPower = 0.7,
 	-- CONTACT FUSE. It goes off ON the kart it clips, that frame. It used to stick and ride the victim
 	-- for a burning second and a half before detonating, which put the bang somewhere down the road
 	-- from the throw that earned it -- the hit did not read as a hit.
 	FallbackBoomId = "rbxassetid://138081500",
 }
+-- SoundLibrary's "TNT Fuse", used raw until AbilityAssets/TNTDrop/Sounds/Fuse is filled in from the
+-- SoundManifest entry (a skin that authors its own Fuse then overrides both).
+local FALLBACK_FUSE_ID = "rbxassetid://103607738665997"
 -- The in-race throw has NO windup: the crate leaves on the swing itself (HandProp.windup with a zero
 -- hold returns the clip's release lag as the launch beat). The garage preview still winds up for as
 -- long as the raise takes, so the showroom plays the whole arm clip instead of snapping. Read only by
@@ -203,14 +220,16 @@ end
 
 -- Called from the SERVER blast: Effects.* stamp attributes on the victim kart, and those replicate to
 -- every sim -- the bot's, which the server runs, and each human's own.
-local function blastKart(kart: Model, detonationPos: Vector3)
+local function blastKart(kart: Model, detonationPos: Vector3, power: number)
 	local body = Karts.getBody(kart)
 	if not body then return end
 	local away = (Karts.getPos(kart) or body.Position) - detonationPos
 	local flat = Vector3.new(away.X, 0, away.Z)
 	if flat.Magnitude < 1e-3 then flat = -(Karts.getCFrame(kart) or body.CFrame).RightVector end
-	Effects.fling(kart, flat, CONFIG.BlastFlingOutStudsSec, CONFIG.BlastFlingUpStudsSec)
-	Effects.slow(kart, CONFIG.BlastSlowFactor, CONFIG.BlastSlowSeconds)
+	Effects.fling(kart, flat, CONFIG.BlastFlingOutStudsSec * power, CONFIG.BlastFlingUpStudsSec * power)
+	-- A bomblet nudges; it does not land. The slow eases back toward 1 with its power rather than
+	-- stacking a full parent-strength brake three more times across the road.
+	Effects.slow(kart, 1 - (1 - CONFIG.BlastSlowFactor) * power, CONFIG.BlastSlowSeconds * power)
 end
 
 -- Kart forward is body-local -X (-RightVector); LookVector is its SIDE. Flattened, so a throw off a
@@ -239,53 +258,173 @@ local function kartVelocity(kart: Model): Vector3
 	return forwardOf(cf) * Karts.getSpeed(kart)
 end
 
--- Nearest racer inside the throw cone, bots included: Karts.opponents (which findAll runs on) resolves
--- a bot's negative owner id exactly like a player's. `forwardOverride` is the launch heading rather
--- than the kart's own facing so the lock and the arc always start from the same direction.
-local function lockTarget(kart: Model, heading: Vector3): Model?
-	local t = Targeting.find(kart, {
-		forwardOverride = heading,
-		maxStuds = CONFIG.AutoAimRangeStuds,
-		coneHalfAngleDeg = CONFIG.AutoAimConeDeg,
-		limit = 1,
-	})
-	return if t then t.kart else nil
+local function flatUnit(v: Vector3, fallback: Vector3): Vector3
+	local flat = Vector3.new(v.X, 0, v.Z)
+	return if flat.Magnitude > 1e-3 then flat.Unit else fallback
 end
 
--- Solve the arc that puts the crate ON the target: lead their travel, then pick the vertical leg that
--- lands at their height after that flight time. Three passes converge the lead — each one re-times the
--- flight for the aim point the last one produced. nil when there is nothing sane to solve for.
-local function aimVelocity(origin: Vector3, target: Model, ownSpeed: number): Vector3?
+-- The racer this throw locks AND the direction it leaves in, bots included: Karts.opponents (which
+-- findAll runs on) resolves a bot's negative owner id exactly like a player's. `forward` is only the
+-- fallback heading and the angle the score is measured from -- the returned heading points at whoever
+-- was picked, so the launch offset and the cluster fan follow the throw instead of the bodywork.
+local function lockTarget(kart: Model, forward: Vector3): (Model?, Vector3)
+	local best: Model? = nil
+	local bestScore = math.huge
+	for _, t in Targeting.findAll(kart, {
+		forwardOverride = forward,
+		maxStuds = CONFIG.AutoAimRangeStuds,
+	}) do
+		local score = t.classification.distance
+			+ math.abs(t.classification.angleDeg) * CONFIG.AimAngleWeightStuds
+		if score < bestScore then
+			best, bestScore = t.kart, score
+		end
+	end
+	local from, to = Karts.getPos(kart), if best then Karts.getPos(best) else nil
+	if not (best and from and to) then return nil, forward end
+	return best, flatUnit(to - from, forward)
+end
+
+-- When a throw leaving at `speed` catches a target `rel` away travelling at `vel` (all flat XZ):
+-- |rel + vel*t| = speed*t, a quadratic in t. Closed form, so the lead is exact rather than converged
+-- -- and it needs to be, because the target carries the same pace the throw inherited and only
+-- ThrowSpeedStudsSec of closing speed is left over. nil when the target simply outruns the throw.
+local function interceptTime(rel: Vector3, vel: Vector3, speed: number): number?
+	local a = vel:Dot(vel) - speed * speed
+	local b = 2 * rel:Dot(vel)
+	local c = rel:Dot(rel)
+	if math.abs(a) < 1e-4 then
+		return if b < -1e-4 then -c / b else nil
+	end
+	local disc = b * b - 4 * a * c
+	if disc < 0 then return nil end
+	local root = math.sqrt(disc)
+	local lo = math.min((-b - root) / (2 * a), (-b + root) / (2 * a))
+	local hi = math.max((-b - root) / (2 * a), (-b + root) / (2 * a))
+	if lo > 1e-4 then return lo end
+	return if hi > 1e-4 then hi else nil
+end
+
+-- The arc that puts the crate ON the target: intercept their travel, then take the vertical leg that
+-- lands at their height after exactly that flight time. `minSeconds` is the floor on that time and is
+-- the only thing shaping the arc -- MinAirSeconds at launch keeps a short throw a lob, HomingMinSeconds
+-- in flight lets a crate that is already above its target dive straight down onto it.
+--
+-- SOLVED IN `frameVel`'s FRAME, which is what makes a throw in ANY direction physical. At launch the
+-- frame is the caster's own velocity and `speed` is the relative throw speed, so the kart's pace is
+-- added as a vector: forward it stacks, over the shoulder it cancels most of the throw and the crate
+-- hangs on the road for the chaser, sideways it does both. In flight the frame is the world and
+-- `speed` is whatever the crate itself is doing.
+local function aimVelocity(
+	origin: Vector3,
+	target: Model,
+	frameVel: Vector3,
+	speed: number,
+	minSeconds: number
+): Vector3?
 	local targetPos = Karts.getPos(target)
 	if not targetPos then return nil end
-	local targetVel = kartVelocity(target)
-	local horizSpeed = CONFIG.ThrowSpeedStudsSec + math.max(ownSpeed, 0)
+	local rel = targetPos - origin
+	local relFlat = Vector3.new(rel.X, 0, rel.Z)
+	local tv = kartVelocity(target) - frameVel
+	local relVel = Vector3.new(tv.X, 0, tv.Z)
 
-	local flight, aimAt = 0, targetPos
-	for _ = 1, 3 do
-		aimAt = targetPos + targetVel * flight
-		local rel = aimAt - origin
-		local flatDist = Vector3.new(rel.X, 0, rel.Z).Magnitude
-		flight = math.clamp(flatDist / horizSpeed, 0.1, CONFIG.MaxFlightSeconds)
-	end
+	local flight = math.clamp(
+		interceptTime(relFlat, relVel, speed) or CONFIG.MaxAimSeconds,
+		minSeconds,
+		CONFIG.MaxAimSeconds
+	)
 
-	local rel = aimAt - origin
-	local flat = Vector3.new(rel.X, 0, rel.Z)
-	if flat.Magnitude < 1e-3 then return nil end
-	local up = (rel.Y + 0.5 * CONFIG.GravityStudsSec2 * flight * flight) / flight
-	return flat.Unit * (flat.Magnitude / flight)
-		+ Vector3.new(0, math.clamp(up, CONFIG.MinArcUpStudsSec, CONFIG.MaxArcUpStudsSec), 0)
+	local aimFlat = relFlat + relVel * flight
+	local horiz = if aimFlat.Magnitude > 1e-3 then aimFlat / flight else Vector3.zero
+	return frameVel + horiz + Vector3.new(0, rel.Y / flight + 0.5 * CONFIG.GravityStudsSec2 * flight, 0)
 end
 
 -- One frame of flight: gravity, then a pull back onto the locked kart's live intercept. The re-solve
--- is what makes the throw forgiving — a target that brakes, boosts or swerves is re-led every frame
+-- is what makes the throw forgiving -- a target that brakes, boosts or swerves is re-led every frame
 -- instead of being missed by whatever they did after the crate left the hand.
-local function stepVelocity(pos: Vector3, vel: Vector3, locked: Model?, ownSpeed: number, dt: number): Vector3
+--
+-- HOMING STEERS, IT NEVER RE-THROWS. Two clamps, and both are what keep this a thrown object rather
+-- than a missile:
+--   vertical -- the correction may lower the crate's vertical speed, never raise it. Guiding it upward
+--     is guiding it back into the launch it already made, which is exactly how the old vertical clamp
+--     kept it in the sky. Falling monotonically, the crate has to come down and touch something.
+--   horizontal -- it may never end up travelling back along `launchDir`. A target that ends up BEHIND
+--     the crate (routine on a rear throw, where the chaser overtakes it) makes the solver ask for a
+--     reversal in mid-air; the crate slows and waits for them instead, which is the throw anyway.
+local function stepVelocity(pos: Vector3, vel: Vector3, locked: Model?, launchDir: Vector3, dt: number): Vector3
 	vel -= Vector3.new(0, CONFIG.GravityStudsSec2 * dt, 0)
 	if not locked or not locked.Parent then return vel end
-	local want = aimVelocity(pos, locked, ownSpeed)
+	local flatSpeed = Vector3.new(vel.X, 0, vel.Z).Magnitude
+	local want = aimVelocity(pos, locked, Vector3.zero, flatSpeed, CONFIG.HomingMinSeconds)
 	if not want then return vel end
-	return vel:Lerp(want, 1 - math.exp(-CONFIG.HomingRate * dt))
+	local steered = vel:Lerp(want, 1 - math.exp(-CONFIG.HomingRate * dt))
+	local flat = Vector3.new(steered.X, 0, steered.Z)
+	local along = flat:Dot(launchDir)
+	if along < 0 then flat -= launchDir * along end
+	return Vector3.new(flat.X, math.min(steered.Y, vel.Y), flat.Z)
+end
+
+-- Where the drift combo's bomblets land, as offsets from the blast: one straight on down the crate's
+-- heading, one each side. Derived rather than random, so the server's damage and every client's
+-- picture land on the same three spots without a thing being replicated.
+local function clusterOffsets(heading: Vector3, count: number): { Vector3 }
+	local out: { Vector3 } = {}
+	local first = -CONFIG.ClusterSpreadDeg * (count - 1) / 2
+	for i = 1, count do
+		local yaw = math.rad(first + CONFIG.ClusterSpreadDeg * (i - 1))
+		table.insert(out, CFrame.Angles(0, yaw, 0):VectorToWorldSpace(heading) * CONFIG.ClusterThrowStuds)
+	end
+	return out
+end
+
+-- How many bomblets this press earned, off the drift bar it was made on. Both halves call this with
+-- the same `ctx`, so the picture and the damage never disagree about the tier.
+local function clusterCount(kart: Model, ctx: any): number
+	local act = if type(ctx) == "table" then ctx.act else nil
+	if type(act) ~= "table" then return 0 end
+	if act.drift == true then
+		local tier = math.clamp(math.floor(tonumber(act.driftTier) or 0), 0, #CONFIG.ClusterByTier)
+		return CONFIG.ClusterByTier[tier] or 0
+	end
+	-- A cast with no press behind it -- a bot, an admin force-cast -- carries the neutral snapshot and
+	-- reports neither drift nor tier. The replicated attribute stands in for the bottom rung there: we
+	-- can see they are sliding, we cannot see how charged, and a bot that never clusters stops reading
+	-- like a player (docs/bots.md).
+	if kart:GetAttribute("Drifting") == true then return CONFIG.ClusterByTier[1] end
+	return 0
+end
+
+-- Sparks and smoke off the crate for its whole flight. The lob runs well over a second and most of it
+-- is out past the kart's own bodywork; without a trail there is nothing to follow between the throw
+-- and the bang, which is half of what made the arc unreadable. `hot` is the drift combo's brighter fuse.
+local function attachFuseTrail(part: BasePart, hot: boolean)
+	local att = Instance.new("Attachment")
+	att.Parent = part
+
+	local sparks = Instance.new("ParticleEmitter")
+	sparks.Texture = "rbxasset://textures/particles/sparkles_main.dds"
+	sparks.Color = ColorSequence.new(if hot then Color3.fromRGB(150, 225, 255) else Color3.fromRGB(255, 205, 90))
+	sparks.LightEmission = 1
+	sparks.Lifetime = NumberRange.new(0.25, 0.5)
+	sparks.Rate = if hot then 150 else 90
+	sparks.Size = NumberSequence.new(0.5, 0)
+	sparks.Speed = NumberRange.new(2, 6)
+	sparks.SpreadAngle = Vector2.new(180, 180)
+	sparks.Parent = att
+
+	local smoke = Instance.new("ParticleEmitter")
+	smoke.Texture = "rbxasset://textures/particles/smoke_main.dds"
+	smoke.Color = ColorSequence.new(Color3.fromRGB(125, 115, 110))
+	smoke.Transparency = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 0.45),
+		NumberSequenceKeypoint.new(1, 1),
+	})
+	smoke.Lifetime = NumberRange.new(0.35, 0.7)
+	smoke.Rate = 45
+	smoke.Size = NumberSequence.new(0.4, 2.2)
+	smoke.Speed = NumberRange.new(0, 2)
+	smoke.Parent = att
 end
 
 -- Ballistic flight, stepped per frame and detonated on the first contact: world geometry by raycast,
@@ -300,12 +439,12 @@ local function flyUntilImpact(
 	baseRot: CFrame,
 	velocity: Vector3,
 	locked: Model?,
-	ownSpeed: number,
+	launchDir: Vector3,
 	onImpact: (pos: Vector3, hitKart: Model?) -> ()
 )
 	local params = flightRaycastParams()
 
-	local spinAxis = velocity.Unit:Cross(Vector3.yAxis)
+	local spinAxis = if velocity.Magnitude > 1e-3 then velocity.Unit:Cross(Vector3.yAxis) else Vector3.xAxis
 	if spinAxis.Magnitude < 1e-3 then spinAxis = Vector3.xAxis end
 	spinAxis = spinAxis.Unit
 
@@ -314,7 +453,7 @@ local function flyUntilImpact(
 		while container.Parent and t < CONFIG.MaxFlightSeconds do
 			local dt = RunService.Heartbeat:Wait()
 			t += dt
-			vel = stepVelocity(pos, vel, locked, ownSpeed, dt)
+			vel = stepVelocity(pos, vel, locked, launchDir, dt)
 			local step = vel * dt
 			local hit = workspace:Raycast(pos, step, params)
 			pos += step
@@ -327,10 +466,12 @@ local function flyUntilImpact(
 			-- flew into rather than on whoever the roster happened to list first.
 			local hitKart: Model? = nil
 			local bestDist = math.huge
-			for _, opp in Karts.opponents(ownerId) do
-				local d = (opp.pos - pos).Magnitude
-				if d <= CONFIG.KartHitStuds and d < bestDist then
-					bestDist, hitKart = d, opp.kart
+			if t >= CONFIG.ArmAfterSeconds then
+				for _, opp in Karts.opponents(ownerId) do
+					local d = (opp.pos - pos).Magnitude
+					if d <= CONFIG.KartHitStuds and d < bestDist then
+						bestDist, hitKart = d, opp.kart
+					end
 				end
 			end
 			local impact = if hitKart then pos elseif hit then hit.Position else nil
@@ -346,7 +487,7 @@ local function flyUntilImpact(
 	end)
 end
 
-local function playDetonationVFX(detonationPos: Vector3, skinId: string?)
+local function playDetonationVFX(detonationPos: Vector3, skinId: string?, scale: number)
 	local detonationCF = CFrame.new(detonationPos)
 	-- Positional anchor in the viewer's match scene: hosts the boom sound (2D if parented to a folder)
 	-- and the fallback smoke Attachment (can't emit off a folder), and keeps both off the workspace root.
@@ -363,9 +504,12 @@ local function playDetonationVFX(detonationPos: Vector3, skinId: string?)
 
 	-- Explosion is an Attachment (burst emitters) — burstVFX hosts it on a temp part + fires every
 	-- EmitCount. spawnVFX would parent the Attachment straight to a folder, where it can't emit.
-	if not Assets.burstVFX(ABILITY_ID, "Explosion", detonationCF, skinId) then
-		VFX.burstSphere(detonationPos, CONFIG.BoomColor, 1, CONFIG.ExplosionPeakStuds, 0.4)
-		VFX.burstRing(detonationPos, CONFIG.BoomCore, 2, CONFIG.ExplosionPeakStuds * 1.3, 0.55)
+	-- A bomblet always takes the procedural path: the authored pack has one size, and firing it four
+	-- times inside a second reads as one indistinct wall of fire and costs a phone dearly for it.
+	local authored = scale >= 1 and Assets.burstVFX(ABILITY_ID, "Explosion", detonationCF, skinId)
+	if not authored then
+		VFX.burstSphere(detonationPos, CONFIG.BoomColor, 1, CONFIG.ExplosionPeakStuds * scale, 0.4)
+		VFX.burstRing(detonationPos, CONFIG.BoomCore, 2, CONFIG.ExplosionPeakStuds * 1.3 * scale, 0.55)
 		local debrisAtt = Instance.new("Attachment")
 		debrisAtt.Parent = anchor
 		local pe = Instance.new("ParticleEmitter")
@@ -386,10 +530,41 @@ local function playDetonationVFX(detonationPos: Vector3, skinId: string?)
 		pe.Acceleration = Vector3.new(0, -40, 0)
 		pe.Rotation = NumberRange.new(0, 360)
 		pe.Parent = debrisAtt
-		pe:Emit(40)
+		pe:Emit(math.max(8, math.floor(40 * scale)))
 		Debris:AddItem(debrisAtt, 2)
 	end
-	Assets.playSoundWithFallback(ABILITY_ID, "Boom", anchor, 1.0, CONFIG.FallbackBoomId, 1.0, skinId)
+	Assets.playSoundWithFallback(ABILITY_ID, "Boom", anchor, scale, CONFIG.FallbackBoomId, scale, skinId)
+end
+
+-- Cosmetic half of the drift combo: a bomblet hops from the blast onto one of the fan spots and pops
+-- there. Its damage is the server's, off the same derived offsets (serverBlast in the cluster loop).
+local function throwBomblet(from: Vector3, to: Vector3, skinId: string?, ownerId: number)
+	local part = Instance.new("Part")
+	part.Name = "TNTBomblet"
+	part.Size = Vector3.new(1.6, 1.6, 1.6)
+	part.Material = Enum.Material.WoodPlanks
+	part.Color = Color3.fromRGB(170, 40, 30)
+	part.Anchored = true
+	part.CanCollide = false
+	part.CanQuery = false
+	part.CanTouch = false
+	part.CFrame = CFrame.new(from)
+	part.Parent = MatchScene.localVfxParent()
+	attachFuseTrail(part, true)
+	Threat.mark(part, ownerId)
+
+	local fuse = CONFIG.ClusterFuseSeconds
+	task.spawn(function()
+		local t = 0
+		while part.Parent and t < fuse do
+			t += RunService.Heartbeat:Wait()
+			local a = math.clamp(t / fuse, 0, 1)
+			part.CFrame = CFrame.new(from:Lerp(to, a) + Vector3.new(0, math.sin(a * math.pi) * CONFIG.TossArcStuds * 2, 0))
+				* CFrame.Angles(t * 9, t * 6, 0)
+		end
+		if part.Parent then part:Destroy() end
+		playDetonationVFX(to, skinId, 0.6)
+	end)
 end
 
 -- THE AUTHORITATIVE FLIGHT, server-side, with no model attached to it. The client runs the same arc to
@@ -401,7 +576,7 @@ local function serverFlightImpact(
 	startPos: Vector3,
 	velocity: Vector3,
 	locked: Model?,
-	ownSpeed: number
+	launchDir: Vector3
 ): (Vector3, Model?)
 	local params = flightRaycastParams()
 
@@ -409,17 +584,19 @@ local function serverFlightImpact(
 	while t < CONFIG.MaxFlightSeconds do
 		local dt = RunService.Heartbeat:Wait()
 		t += dt
-		vel = stepVelocity(pos, vel, locked, ownSpeed, dt)
+		vel = stepVelocity(pos, vel, locked, launchDir, dt)
 		local step = vel * dt
 		local hit = workspace:Raycast(pos, step, params)
 		pos += step
 		-- Karts before geometry, same as the client's copy: the road under a kart is not what the crate
 		-- hit.
 		local bestDist, hitKart = math.huge, nil :: Model?
-		for _, opp in Karts.opponents(ownerId) do
-			local d = (opp.pos - pos).Magnitude
-			if d <= CONFIG.KartHitStuds and d < bestDist then
-				bestDist, hitKart = d, opp.kart
+		if t >= CONFIG.ArmAfterSeconds then
+			for _, opp in Karts.opponents(ownerId) do
+				local d = (opp.pos - pos).Magnitude
+				if d <= CONFIG.KartHitStuds and d < bestDist then
+					bestDist, hitKart = d, opp.kart
+				end
 			end
 		end
 		if hit and not hitKart then
@@ -440,11 +617,11 @@ end
 -- it: the loop reads each kart's position a second time, from a roster built a frame after the contact
 -- that produced it, and a kart doing racing pace has moved since. The one thing a contact fuse must
 -- never do is fail to hurt the car it went off against.
-local function serverBlast(ownerId: number, at: Vector3, direct: Model?)
+local function serverBlast(ownerId: number, at: Vector3, direct: Model?, radius: number, power: number)
 	local done: { [Model]: true } = {}
 	if direct and direct.Parent then
 		done[direct] = true
-		blastKart(direct, at)
+		blastKart(direct, at, power)
 		local vid = direct:GetAttribute("OwnerUserId")
 		if typeof(vid) == "number" then
 			ActionFeed.report(ownerId, vid, ABILITY_ID)
@@ -452,10 +629,21 @@ local function serverBlast(ownerId: number, at: Vector3, direct: Model?)
 	end
 	for _, opp in Karts.opponents(ownerId) do
 		if not opp.body.Parent or done[opp.kart] then continue end
-		if (opp.pos - at).Magnitude <= CONFIG.ExplosionRadiusStuds then
-			blastKart(opp.kart, at)
+		if (opp.pos - at).Magnitude <= radius then
+			blastKart(opp.kart, at, power)
 			ActionFeed.report(ownerId, opp.ownerId, ABILITY_ID)
 		end
+	end
+end
+
+-- The drift combo's damage, scheduled off the parent blast. Each bomblet lands on a derived offset, so
+-- this never has to agree with the client about anything but the impact point it already shares.
+local function scheduleCluster(ownerId: number, at: Vector3, heading: Vector3, count: number)
+	for _, off in clusterOffsets(heading, count) do
+		local spot = at + off
+		task.delay(CONFIG.ClusterFuseSeconds, function()
+			serverBlast(ownerId, spot, nil, CONFIG.ClusterRadiusStuds, CONFIG.ClusterPower)
+		end)
 	end
 end
 
@@ -469,7 +657,7 @@ return Runtime.compile({
 	Name = "Bomb Throw",
 	Icon = "💣",
 	Image = "rbxassetid://74128411656261",
-	Description = "Lobs a homing bomb at the racer ahead. Blows up the moment it touches them.",
+	Description = "Homing bomb at any racer near you. Drift charge adds bomblets.",
 	Cooldown = 15.0,
 	Shape = "trap",
 
@@ -477,7 +665,11 @@ return Runtime.compile({
 
 	-- WHAT ACTUALLY HITS ANYONE. Runs once, on the server, where the bots are simulated -- the client
 	-- half below is the crate you see and nothing more.
-	OnServerActivated = function(ownerId: number)
+	OnServerActivated = function(ownerId: number, ctx: any)
+		-- Counted at CAST off the press snapshot, not at release: the windup is long enough for a slide
+		-- to have ended, and the bar the player was holding when they pressed is what they earned.
+		local castKart = Karts.findByOwner(ownerId)
+		local bomblets = if castKart then clusterCount(castKart, ctx) else 0
 		task.delay(SERVER_LAUNCH_DELAY, function()
 			local kart = Karts.findByOwner(ownerId)
 			local body = Karts.getBody(kart)
@@ -485,19 +677,25 @@ return Runtime.compile({
 				return
 			end
 			local aimCF = Karts.getCFrame(kart) or body.CFrame
-			local heading = forwardOf(aimCF)
+			local locked, heading = lockTarget(kart, forwardOf(aimCF))
 			local origin = (Karts.getPos(kart) or body.Position)
 				+ heading * CONFIG.LaunchAheadStuds
 				+ Vector3.new(0, CONFIG.LaunchUpStuds, 0)
-			local ownSpeed = math.max(Karts.getSpeed(kart), 0)
-			local locked = lockTarget(kart, heading)
-			local velocity = (if locked then aimVelocity(origin, locked, ownSpeed) else nil)
-				or heading * (CONFIG.ThrowSpeedStudsSec + ownSpeed) + Vector3.new(0, CONFIG.ThrowUpStudsSec, 0)
+			local kartVel = kartVelocity(kart)
+			local velocity = (if locked
+					then aimVelocity(origin, locked, kartVel, CONFIG.ThrowSpeedStudsSec, CONFIG.MinAirSeconds)
+					else nil)
+				or kartVel + heading * CONFIG.ThrowSpeedStudsSec + Vector3.new(0, CONFIG.ThrowUpStudsSec, 0)
+			local launchDir = flatUnit(velocity, heading)
 
-			local at, hitKart = serverFlightImpact(ownerId, origin, velocity, locked, ownSpeed)
+			local at, hitKart = serverFlightImpact(ownerId, origin, velocity, locked, launchDir)
 			-- Contact fuse: it goes off where it stopped, centred on the kart it clipped if it clipped
 			-- one, and that kart is blasted by name (serverBlast's `direct`).
-			serverBlast(ownerId, Karts.getPos(hitKart) or at, hitKart)
+			local center = Karts.getPos(hitKart) or at
+			serverBlast(ownerId, center, hitKart, CONFIG.ExplosionRadiusStuds, 1)
+			if bomblets > 0 then
+				scheduleCluster(ownerId, center, heading, bomblets)
+			end
 		end)
 	end,
 
@@ -555,11 +753,14 @@ return Runtime.compile({
 		end)
 	end,
 
-	OnActivated = function(ownerId: number, _abilityId: string, kartModel: Model?)
+	OnActivated = function(ownerId: number, _abilityId: string, kartModel: Model?, ctx: any)
 		local kart, body = Karts.onActivatedSetup(ownerId, kartModel)
 		if not kart or not body then return end
 
 		local skinId = Karts.getSkin(kart, ABILITY_ID)
+		-- Same snapshot, same instant as OnServerActivated's count: the two halves have to agree on the
+		-- tier or the picture shows bomblets the damage never scheduled.
+		local bomblets = clusterCount(kart, ctx)
 		local launchAt = HandProp.windup(ownerId, ACTION, heldCrate(skinId), 0)
 
 		task.delay(launchAt, function()
@@ -567,21 +768,29 @@ return Runtime.compile({
 			local liveBody = Karts.getBody(kart)
 			if not liveBody then return end
 
-			-- Aim taken at release, not at cast, so the crate follows where the kart is pointing NOW.
+			-- Aim taken at release, not at cast, so the crate follows the grid as it is NOW.
 			local aimCF = Karts.getCFrame(kart) or liveBody.CFrame
-			local heading = forwardOf(aimCF)
+			-- Lock and solve exactly as OnServerActivated does, or the crate you watch and the crate
+			-- that explodes are two different arcs.
+			local locked, heading = lockTarget(kart, forwardOf(aimCF))
 			local origin = (Karts.getPos(kart) or liveBody.Position)
 				+ heading * CONFIG.LaunchAheadStuds
 				+ Vector3.new(0, CONFIG.LaunchUpStuds, 0)
 			local prop = Traps.loadProp(ABILITY_ID, "Models/DefaultTNT", CFrame.new(origin) * aimCF.Rotation, buildProceduralCrate, skinId)
 
-			-- The kart's whole pace rides along (see CONFIG): carry less and the thrower overtakes the
-			-- throw. Lock and solve exactly as OnServerActivated does, or the crate you watch and the
-			-- crate that explodes are two different arcs.
-			local ownSpeed = math.max(Karts.getSpeed(kart), 0)
-			local locked = lockTarget(kart, heading)
-			local velocity = (if locked then aimVelocity(origin, locked, ownSpeed) else nil)
-				or heading * (CONFIG.ThrowSpeedStudsSec + ownSpeed) + Vector3.new(0, CONFIG.ThrowUpStudsSec, 0)
+			local kartVel = kartVelocity(kart)
+			local velocity = (if locked
+					then aimVelocity(origin, locked, kartVel, CONFIG.ThrowSpeedStudsSec, CONFIG.MinAirSeconds)
+					else nil)
+				or kartVel + heading * CONFIG.ThrowSpeedStudsSec + Vector3.new(0, CONFIG.ThrowUpStudsSec, 0)
+			local launchDir = flatUnit(velocity, heading)
+
+			attachFuseTrail(prop.trigger, bomblets > 0)
+			-- Not marked in Traps.loadProp: this crate is nobody's trap, so the rear markers only learn
+			-- about it here. Client-only by design (see Threat) -- a lock aimed at one player is not
+			-- news for the rest of the grid.
+			Threat.mark(prop.container, ownerId)
+			Assets.playSoundWithFallback(ABILITY_ID, "Fuse", prop.trigger, 0.45, FALLBACK_FUSE_ID, 0.45, skinId)
 
 			-- COSMETIC ONLY. The blast that actually moves karts is OnServerActivated's, because this half
 			-- cannot reach a bot: it used to run through Traps.applyLocalAoE, which only ever reacts on
@@ -589,13 +798,17 @@ return Runtime.compile({
 			-- and an NPC, having no client, applied nothing at all. The bomb could not hit a bot.
 			local function detonate(at: Vector3)
 				if prop.container.Parent then prop.container:Destroy() end
-				playDetonationVFX(at, skinId)
+				playDetonationVFX(at, skinId, 1)
+				if bomblets <= 0 then return end
+				for _, off in clusterOffsets(heading, bomblets) do
+					throwBomblet(at, at + off, skinId, ownerId)
+				end
 			end
 
 			-- Ground, a wall, a kart, or the flight timing out: it goes off where it stopped, on the
 			-- clipped kart's own position when it clipped one, so the boom is drawn where the server
 			-- centred the blast.
-			flyUntilImpact(ownerId, prop.container, origin, aimCF.Rotation, velocity, locked, ownSpeed, function(detonationPos, hitKart)
+			flyUntilImpact(ownerId, prop.container, origin, aimCF.Rotation, velocity, locked, launchDir, function(detonationPos, hitKart)
 				detonate(if hitKart then (Karts.getPos(hitKart) or detonationPos) else detonationPos)
 			end)
 		end)

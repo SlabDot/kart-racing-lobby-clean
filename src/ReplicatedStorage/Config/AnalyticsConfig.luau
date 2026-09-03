@@ -218,6 +218,7 @@ AnalyticsConfig.Transaction = table.freeze({
 	LevelUp = "LevelUp",
 	KartLevelUp = "KartLevelUp",
 	QuestReward = "QuestReward",
+	LevelReward = "LevelReward",
 	VoltPickup = "VoltPickup",
 	CodeReward = "CodeReward",
 	SocialReward = "SocialReward",
@@ -289,6 +290,7 @@ AnalyticsConfig.RewardSource = table.freeze({
 	Code = "code", -- redeemed with /code
 	Social = "social", -- the lobby TV's group reward
 	Rank = "rank", -- a ranked tier reached for the first time
+	Level = "level", -- an account level reached for the first time (LevelRewardConfig)
 })
 
 -- Which SOURCE the non-currency half of a grant is, given the transaction its Volts half was logged
@@ -298,6 +300,7 @@ AnalyticsConfig.RewardSource = table.freeze({
 AnalyticsConfig.SourceOfTransaction = table.freeze({
 	[AnalyticsConfig.Transaction.CratePayout] = AnalyticsConfig.RewardSource.Crate,
 	[AnalyticsConfig.Transaction.QuestReward] = AnalyticsConfig.RewardSource.Quest,
+	[AnalyticsConfig.Transaction.LevelReward] = AnalyticsConfig.RewardSource.Level,
 	[AnalyticsConfig.Transaction.CodeReward] = AnalyticsConfig.RewardSource.Code,
 	[AnalyticsConfig.Transaction.SocialReward] = AnalyticsConfig.RewardSource.Social,
 	[AnalyticsConfig.Transaction.AdminGrant] = AnalyticsConfig.RewardSource.Admin,

@@ -59,6 +59,10 @@ export type KartState = {
 	boostRamp: number,
 	boostAttack: number,
 	boostRampMag: number,
+	-- Floor under the eased boost, in studs/s: the top-speed bonus the drift release HANDED OVER.
+	-- Without it the ramp starts the cap below the speed the slide was already holding and the kart
+	-- brakes out of its own corner exit. Cleared when the boost ends.
+	boostFloor: number,
 	coins: number,
 	surfaceName: string?,
 	lastBoostSurface: Instance?,

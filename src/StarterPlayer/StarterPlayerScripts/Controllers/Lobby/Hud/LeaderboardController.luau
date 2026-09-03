@@ -25,6 +25,7 @@ local DisplayName = Import("Scripts/DisplayName")
 local PlayerCard = Import("Scripts/PlayerCard")
 local PlayerState = Import("PlayerState")
 local InputMode = Import("InputMode")
+local IconConfig = Import("Config/IconConfig")
 local ScoreboardController = require(script.Parent.ScoreboardController)
 local PlayerInfoPanel = require(script.Parent.PlayerInfoPanel)
 
@@ -46,7 +47,7 @@ local SETTLE_TIME = 0.6
 -- The standings button, sized and scaled to match the settings gear so the two read as one topbar set —
 -- and ordered to sit directly against it. Right-aligned icons run left to right, so the gear's 2 keeps
 -- the screen corner and this takes the slot beside it; NetInfoController's ping readout moved out to 0.
-local ICON_IMAGE = "rbxassetid://97432506055931" -- trophy; the closest verified mark we have for standings
+local ICON_IMAGE = IconConfig.TROPHY -- trophy; the closest verified mark we have for standings
 local ICON_SCALE = 0.7
 local ICON_SIZE = 44
 local ICON_ORDER = 1

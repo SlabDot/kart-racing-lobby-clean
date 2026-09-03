@@ -8,9 +8,10 @@
 	gradient, AlwaysOnTop) while an enemy plate stays occluded by geometry. Practice dummies are the
 	one near-only plate.
 
-	The plate carries three things: the name, the driver's WIN STREAK, and -- for the opening seconds
-	of a race only -- the rack they are carrying, read off the kart's own Ability1..3 attributes. None
-	of it is ever built over your own kart: this is what the OTHERS see.
+	The plate carries three things: the name, the driver's WIN STREAK, and the rack they are carrying,
+	read off the kart's own Ability1..3 attributes. Streak and rack are one OPENING reveal -- up from
+	the moment the grid forms until REVEAL_SECONDS past GO, then gone for the rest of the race. None of
+	it is ever built over your own kart: this is what the OTHERS see.
 ]]
 
 local Players = game:GetService("Players")
@@ -21,6 +22,7 @@ local Scripts = ReplicatedStorage:WaitForChild("Scripts")
 local Karts = require(Scripts:WaitForChild("Abilities"):WaitForChild("Util"):WaitForChild("Karts"))
 local MatchLayer = require(Scripts:WaitForChild("MatchLayer"))
 local MatchScene = require(Scripts:WaitForChild("MatchScene"))
+local Enums = require(Scripts:WaitForChild("Enums"))
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local DisplayName = Import("Scripts/DisplayName")
 local Zones = Import("Scripts/Zones")
@@ -45,9 +47,9 @@ local SHOWCASE_HIDDEN_ATTR = "ShowcaseHidden"
 -- The rack rides the kart (AbilityService.stampLoadout), which is the only channel that reaches a
 -- client who is not the driver.
 local ABILITY_ATTR = { "Ability1", "Ability2", "Ability3" }
--- How long the rack stays up past the release. The plate is a scoreboard for the rest of the race, so
--- the abilities are an OPENING: up through the 3-2-1 and long enough to read three cards afterwards,
--- gone before the first corner.
+-- How long the reveal stays up past the release: long enough to read three cards, gone before the
+-- first corner. It opens the moment the grid forms (Loading), not at "3" -- the karts sit there for a
+-- beat before the countdown and that beat is free reading time.
 local REVEAL_SECONDS = 5
 -- The rack hangs off the bottom of the plate, which at rest is right on the kart's roof. Lift the
 -- whole plate while it is up so the cards read against sky instead of bodywork.
@@ -71,6 +73,7 @@ type Entry = {
 	slots: { Slot },
 	streak: GuiObject?,
 	streakLabel: TextLabel?,
+	streakCount: number,
 	baseSize: UDim2,
 	growth: number,
 	lift: number,
@@ -232,7 +235,7 @@ local function fillStreak(entry: Entry)
 	local uid = entry.kart:GetAttribute("OwnerUserId")
 	local owner = if type(uid) == "number" and uid > 0 then Players:GetPlayerByUserId(uid) else nil
 	local count = if owner then tonumber(owner:GetAttribute(STREAK_ATTR)) or 0 else 0
-	streak.Visible = count > 0
+	entry.streakCount = count
 	if entry.streakLabel then
 		entry.streakLabel.Text = tostring(count)
 	end
@@ -296,6 +299,7 @@ local function attach(kart: Model)
 		slots = plate.slots,
 		streak = plate.streak,
 		streakLabel = plate.streakLabel,
+		streakCount = 0,
 		baseSize = plate.gui.Size,
 		growth = 1,
 		lift = 0,
@@ -355,13 +359,21 @@ local function watchLocalTeamChanges()
 	teamObserveStop = MatchScene.observeKarts(hookKart, function() end)
 end
 
--- Are we inside the opening of a race? The release instant is the scene's own CountdownEndsAt -- the
--- same clock the 3-2-1 overlay is anchored to, so the rack is up through the countdown and drops
--- REVEAL_SECONDS after GO, on every client at once. No scene (lobby, training) means no reveal.
+-- Are we inside the opening of a race? Two answers, because they cover different halves of it: the
+-- phase covers the grid before the lights (CountdownEndsAt does not exist yet), and the release
+-- instant -- the same clock the 3-2-1 overlay is anchored to -- covers the run-off after GO, on every
+-- client at once. No scene (lobby, training) means no reveal.
 local function racksShown(): boolean
 	local layer = MatchLayer.perceivedLayer(localPlayer)
 	local scene = if layer ~= "" then MatchScene.scene(layer) else nil
-	local releaseAt = scene and scene:GetAttribute("CountdownEndsAt")
+	if not scene then
+		return false
+	end
+	local phase = scene:GetAttribute("Phase")
+	if phase == Enums.Phase.Loading or phase == Enums.Phase.Countdown then
+		return true
+	end
+	local releaseAt = scene:GetAttribute("CountdownEndsAt")
 	if typeof(releaseAt) ~= "number" then
 		return false
 	end
@@ -395,6 +407,9 @@ local function updateVisibility()
 		local showRack = racks and not e.isDummy
 		if e.bar then
 			e.bar.Visible = showRack
+		end
+		if e.streak then
+			e.streak.Visible = showRack and e.streakCount > 0
 		end
 		local lift = if showRack then REVEAL_LIFT_STUDS else 0
 		if e.lift ~= lift then

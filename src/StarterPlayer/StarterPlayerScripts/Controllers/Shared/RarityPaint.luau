@@ -107,6 +107,11 @@ function RarityPaint.card(root: GuiObject, rarity: string?, opts: CardOpts?): { 
 	local function write(node: Instance?, seq: ColorSequence)
 		local gradient = node and node:FindFirstChildOfClass("UIGradient")
 		if gradient then
+			-- Stop first, as `ramp` does: a scroll already running owns this gradient's colour every
+			-- frame and would paint the OLD tier back over the ramp written here. Whoever wants motion
+			-- re-arms it from the list returned below, so the only thing dropped is a stale rail whose
+			-- owner is gone -- the world stand's card, repainted by whichever bind adopted it.
+			UIAnim.unscroll(gradient)
 			gradient.Color = seq
 			if o.rotation then
 				gradient.Rotation = o.rotation

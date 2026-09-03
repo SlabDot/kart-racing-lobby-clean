@@ -10,6 +10,8 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Network = require(ReplicatedStorage.Scripts.Network)
 local Enums = require(ReplicatedStorage.Scripts.Enums)
+local Progression = require(ReplicatedStorage.Config.Progression)
+local Rewards = require(ReplicatedStorage.Config.Rewards)
 local Import = require(script:FindFirstAncestor("Services").Import)
 local Reply = require(script.Parent.AdminReply)
 local print, warn, tag = Reply.print, Reply.warn, Reply.tag
@@ -29,7 +31,12 @@ export type Deps = any
 --          use the payload PodiumShowcase built from them, so the cards are checked against the real
 --          framing. Add a map name (desert/forest/studs/underwater) to pick one; default Desert.
 --   cam    take the camera + freeze kart views without staging a map (the bare cinematic path)
+--   lvN    fake LEVELLING UP INTO level N (lv2, level15, lv40...): the XP bar runs out, the badges
+--          roll over and that level's card plays. Bare `level` is lv2, the one the tutorial points at
+--   half   the FIRST-RACE screen instead: level 1, bar stopped at half, level 2's reward advertised
 --   off    clear it: sweeps any staged map and sends an Intermission phase to the caller
+-- The level flags are DRAWING ONLY -- this fires the Scoreboard remote at the caller and writes no
+-- profile, so previewing lv100 hands over nothing. Use /level to actually pay a rung.
 -- The default is neither — UI only, no camera, no map, which is what makes it runnable in the lobby.
 local TESTWIN = {
 	Duration = 20, -- banner hold; longer than the real ShowcaseTime so it can be iterated on
@@ -172,14 +179,22 @@ local function cmdTestWin(_deps: Deps, player: Player, args: { string })
 	local flags: { [string]: boolean } = {}
 	local words: { string } = {}
 	local count = 3
+	local levelAt: number? = nil
 	for _, a in args do
+		local low = string.lower(a)
 		local n = tonumber(a)
-		if n then
+		local lv = tonumber(string.match(low, "^lv(%d+)$") or string.match(low, "^level(%d+)$"))
+		if lv then
+			levelAt = math.clamp(math.floor(lv), 2, 100)
+		elseif n then
 			count = math.clamp(math.floor(n), 1, 8)
 		else
-			flags[string.lower(a)] = true
+			flags[low] = true
 			table.insert(words, a)
 		end
+	end
+	if flags.level and not levelAt then
+		levelAt = 2 -- the rung the tutorial's half-full bar is pointing at
 	end
 
 	if flags.off then
@@ -238,6 +253,30 @@ local function cmdTestWin(_deps: Deps, player: Player, args: { string })
 		end
 	end
 
+	-- THE XP HALF. Match.payout stamps both ends of the race onto the entry and the win screen animates
+	-- between them, so faking a level-up is faking those four numbers -- no profile is touched.
+	local mine: any = nil
+	for _, e in results do
+		if e.userId == player.UserId then
+			mine = e
+			break
+		end
+	end
+	if mine and flags.half then
+		mine.levelBefore, mine.xpBefore = 1, 0
+		mine.levelAfter = 1
+		mine.xpAfter = math.floor(Progression.xpToNext(1) * (Rewards.FirstRaceXPFill or 0.5))
+		mine.xp = mine.xpAfter
+	elseif mine and levelAt then
+		local from = math.max(1, levelAt - 1)
+		local need = Progression.xpToNext(from)
+		mine.levelBefore = from
+		mine.xpBefore = math.floor(need * 0.7) -- starts near the end, so the run-out is worth watching
+		mine.levelAfter = levelAt
+		mine.xpAfter = math.floor(Progression.xpToNext(levelAt) * 0.25)
+		mine.xp = (need - mine.xpBefore) + mine.xpAfter
+	end
+
 	-- `karts` stages the real thing: a map instance, karts posed on its podium, and the payload
 	-- PodiumShowcase itself produced (its Camera marker, its focus centroid). Falls back to the flat
 	-- UI test if the map can't be staged, so the command always shows you something.
@@ -289,9 +328,12 @@ local function cmdTestWin(_deps: Deps, player: Player, args: { string })
 		end)
 	end)
 
-	print(string.format("%s /testwin %d racers, %s%s — Leave dismisses it, /testwin off force-clears",
+	-- SHORT. This line is mirrored to the caller as a toast, and only ~42 characters fit on one
+	-- (Notice.LINE_BUDGET) -- the old wording spent 44 of them re-explaining what /help already says.
+	print(string.format("%s /testwin %d %s%s%s",
 		tag(player), count, if isTeam then "team" else "ffa",
-		if staged then (", podium staged on " .. tostring(mapName)) elseif flags.cam then ", camera + freeze" else ""))
+		if staged then (", podium on " .. tostring(mapName)) elseif flags.cam then ", cam" else "",
+		if flags.half then ", half" elseif levelAt then string.format(", lv%d", levelAt) else ""))
 end
 
 AdminTestWin.run = cmdTestWin

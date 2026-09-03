@@ -255,10 +255,10 @@ local function runHostedMatch()
 			end
 		end
 		if #waiting == 0 then
-			-- warn, not Log: this is the line that says whether the wait did anything, and Log is muted
-			-- in a live server -- which is the only place a reserved match server ever runs.
-			warn(string.format("[MatchHost] all %d client(s) reported ready after %.1fs — starting",
-				#party, os.clock() - bootWaitFrom))
+			-- The wait doing its job is not news; the else-branch below is, and it names the clients
+			-- that never reported in.
+			Log.printf("[MatchHost] all %d client(s) reported ready after %.1fs — starting",
+				#party, os.clock() - bootWaitFrom)
 		else
 			warn(string.format("[MatchHost] starting after %.1fs with %d of %d client(s) that never"
 				.. " reported in (%s) — they get the map vote from the resync or not at all",

@@ -47,6 +47,8 @@ return {
 		},
 		TNTDrop = {
 			Boom = { id = "rbxassetid://122187423860473", volume = 0.5 }, -- "TNT Explosion"
+			-- Rides the thrown crate for the whole arc; same id as the loose "TNT Fuse" library entry.
+			Fuse = { id = "rbxassetid://103607738665997", volume = 0.45 },
 		},
 		Jump = {
 			-- ⚠ "Cartoon Jump Boing" in the dump carries the SAME id as "TNT Explosion"

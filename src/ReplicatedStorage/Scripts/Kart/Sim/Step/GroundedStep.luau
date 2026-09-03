@@ -141,7 +141,9 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 	state.surfaceSpeedMult = speedMult
 	local accelMult = surface.accelMult
 	local coinFactor = 1 + state.coins * stats.CoinTopSpeedBonusPerCoin
-	local boostBonus = if state.boostTimer > 0 then state.boostMagnitude * (state.boostRamp or 1) else 0
+	local boostBonus = if state.boostTimer > 0
+		then math.max(state.boostMagnitude * (state.boostRamp or 1), state.boostFloor or 0)
+		else 0
 	-- A live boost propels the kart forward on its own (routed through the throttle
 	-- accelerate branch toward the boosted topSpeed), not just raising the cap.
 	local boosting = state.boostTimer > 0
@@ -189,7 +191,11 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 		-- shove at any speed.
 		local launch = stats.BoostAccelLaunchMult or ACCEL_LAUNCH_MULT
 		local top = stats.BoostAccelTopMult or ACCEL_TOP_MULT
-		accelCurve = launch + (top - launch) * speedFrac
+		-- Eased in on the SAME envelope as the cap. Raising the cap gently while snapping the shove on
+		-- whole was only ever half a ramp: at racing speed the multiplier stepped 0.3 -> 1.8 in one
+		-- frame, which is the "sudden" in a drift release. boostRamp is 1 for every other boost, so
+		-- nitro and panels still land as a kick.
+		accelCurve += (launch + (top - launch) * speedFrac - accelCurve) * (state.boostRamp or 1)
 	end
 	local accel = stats.BaseAccel * accelMult * accelCurve * (1 + state.catchupAccel)
 	if state.drift then

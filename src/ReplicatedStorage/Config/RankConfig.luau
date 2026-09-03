@@ -104,7 +104,7 @@ end
 -- with -- named here so the progress bar, the ladder cards and the leaderboard rows cannot drift onto
 -- three different trophies.
 RankConfig.Art = {
-	Trophy = "rbxassetid://78521258478498",
+	Trophy = "rbxassetid://118492100264276",
 	TierIcon = "rbxassetid://97971030057231", -- the fallback badge, worn by a tier with no sheet cell
 	TierShine = "rbxassetid://70932171948090",
 

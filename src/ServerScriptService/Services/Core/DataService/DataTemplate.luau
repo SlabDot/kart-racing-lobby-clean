@@ -146,6 +146,11 @@ return {
 	-- INTO the current level (not lifetime). XP comes from racing.
 	Level = 1,
 	XP = 0,
+	-- Levels of the reward ladder (Config.LevelRewardConfig) that have already paid, keyed by level as
+	-- a STRING -- a DataStore turns a numeric key into one anyway, and the two spellings would read as
+	-- two different claims. Written before the grant, so a double payout is impossible; an empty book
+	-- on a profile above level 1 is an account that predates the ladder and gets baselined, not paid.
+	ClaimedLevels = {} :: { [string]: boolean },
 
 	-- Daily quests (see Config.QuestConfig). Day is the UTC date the set was
 	-- rolled for; Set is the rolled subset of quest ids for that day; Progress/Claimed are keyed by

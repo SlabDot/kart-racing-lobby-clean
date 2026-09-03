@@ -33,6 +33,11 @@ return {
 	-- point, so the rest of the vote is dead time — most visible in a 1v1, where both votes are usually
 	-- in within a second or two. Kept above zero so the last tally still lands on screen.
 	VoteHurryTime = 3,
+	-- The winner's own beat. The ballot closes, the winning tile lights, and NOTHING else moves for
+	-- this long -- Selection covers the screen the moment its packet lands, so without a hold here the
+	-- result the players just voted on is drawn underneath an opaque cover and never seen. Overlaps the
+	-- arena load, so on a slow map it costs nothing.
+	VoteRevealTime = 3,
 	-- Post-vote kart + ability loadout pick. Clients open the selection UI for this
 	-- long; equips persist as players choose, so anyone who doesn't pick just keeps
 	-- their current loadout (or the Default backup).

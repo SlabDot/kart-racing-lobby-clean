@@ -170,6 +170,21 @@ local MatchmakingConfig = {
 	-- MENU QUEUE ONLY. The pad stations count their own wait off PadBotFillSeconds below.
 	BotFillSeconds = 30,
 
+	-- PER-MODE overrides of that wait, by mode id -- the menu queue's twin of PadWaitSeconds below.
+	-- A twelve-seat grid cannot gather in the same half minute a 1v1 does, so ffa holds the queue open
+	-- long enough for a lobby to walk over. Read through MenuWaitFor, never directly.
+	ModeBotFillSeconds = {
+		ffa = 90,
+	},
+
+	-- LAUNCH EARLY, by mode id: once this many HUMANS are queued the match forms immediately with bots
+	-- in the seats still empty, rather than sitting out the rest of the wait for a full grid that a
+	-- lobby this size is never going to produce. Absent = a mode only launches early when it is full.
+	-- Capped at the mode's own seat count by EarlyLaunchFor.
+	EarlyLaunchHumans = {
+		ffa = 8,
+	},
+
 	-- HOW MANY bots a fill may add, per human in the match. This is a CEILING, never a target: it can
 	-- only shrink a grid the mode already defines, so at 10 every mode up to 5v5 (nine empty seats for
 	-- a lone queuer) forms at its authored size and this stops binding at all.
@@ -327,6 +342,23 @@ function MatchmakingConfig.IsMatchServer(): boolean
 	return game.PrivateServerId ~= "" and game.PrivateServerOwnerId == 0
 end
 
+-- IS THIS A SERVER A PLAYER BOUGHT? Not the same question as IsMatchServer: both are reserved
+-- instances, but a private server has an OWNER and never hosts the matchmaker's parties. Nothing here
+-- is a match rule -- it gates the toys a private server is allowed to hand everybody (free cam).
+--
+-- Client branch for the same reason IsMatchServer has one: `PrivateServerOwnerId` reads 0 on a client,
+-- so it reads the answer ServerInit stamped onto Workspace. Studio can never be bought, so
+-- `Kart_ForcePrivateServer` is the only way to walk through what an owner's guests get.
+function MatchmakingConfig.IsPrivateServer(): boolean
+	if workspace:GetAttribute("Kart_ForcePrivateServer") == true then
+		return true
+	end
+	if game:GetService("RunService"):IsClient() then
+		return workspace:GetAttribute("PrivateServer") == true
+	end
+	return game.PrivateServerOwnerId ~= 0
+end
+
 -- TUTORIAL ONLY. True on the dedicated tutorial place. Ordinary matchmaking must refuse to run here:
 -- the whole point of a separate place is that a first race is never sharing a server with people who
 -- already know how to play.
@@ -362,6 +394,22 @@ function MatchmakingConfig.tutorialSkipSet(kind: "Services" | "Controllers" | "S
 		set[name] = true
 	end
 	return set
+end
+
+-- The menu queue's bot-fill wait for one mode, in seconds. Negative means humans only.
+function MatchmakingConfig.MenuWaitFor(modeId: string?): number
+	local wait = (modeId and MatchmakingConfig.ModeBotFillSeconds[modeId]) or MatchmakingConfig.BotFillSeconds
+	return if wait > 0 then wait else -1
+end
+
+-- How many humans launch this mode early, with bots in the rest of the grid. 0 = only a full grid
+-- launches before the wait runs out.
+function MatchmakingConfig.EarlyLaunchFor(modeId: string, seats: number): number
+	local n = MatchmakingConfig.EarlyLaunchHumans[modeId]
+	if not n or n <= 0 then
+		return 0
+	end
+	return math.min(n, seats)
 end
 
 -- The pad station's bot-fill wait for one mode, in seconds. 0 means the pads launch human-only.

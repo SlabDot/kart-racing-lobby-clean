@@ -55,6 +55,7 @@ local FlagMarshal = Import("FlagMarshal")
 local PodiumShowcase = Import("PodiumShowcase")
 local ShowcasePrep = Import("ShowcasePrep")
 local MatchLog = Import("MatchLog")
+local ChatAnnounce = Import("ChatAnnounce")
 local HubRemotes = Import("HubRemotes")
 local VoteSession = Import("VoteSession")
 local DuoMode = Import("DuoMode")
@@ -334,6 +335,28 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 		return total >= 2 and alive < 2
 	end
 
+	-- WHO IS LEFT when the contest is over: the one side still standing, or nil while it is still a
+	-- race (or when the grid emptied entirely). This is what a walkover is settled on -- see the early
+	-- exit in the racing loop.
+	local function lastSideStanding(): number?
+		local alive, total = sidesAlive()
+		if total < 2 or alive ~= 1 then
+			return nil
+		end
+		for ti in teamRoster do
+			if teamSizeNow(ti) > 0 then
+				return ti
+			end
+		end
+		return nil
+	end
+
+	-- Set when the race is cut short because every rival side walked out. THE SURVIVORS TAKE THE MATCH,
+	-- whatever the lap credit says: scoring them against a grid that stopped driving handed a loss --
+	-- and in ranked a trophy charge -- to the side that did nothing but stay. The quitters pay for the
+	-- match themselves through LeavePenalty; nobody is charged twice for the same walkout.
+	local walkoverTeam: number? = nil
+
 	-- MatchManager expands FFA into one team per player, so an all-singleton roster IS FFA. Tagging
 	-- those karts "T1"/"T2" would have clients read every racer as their own team (allies, colour).
 	-- Measured over the FULL sides (bots included): a 2v2 against AI arrives here as one human team
@@ -510,6 +533,42 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 		end
 	end
 
+	-- MATCH NEWS in the chat window, to the racers and the people watching them and nobody else: a
+	-- lobby full of players who never joined this race has no use for who quit it. Same stillOurs
+	-- guard send() carries, so a line cannot land in the rematch that has already taken these players.
+	local function say(body: string)
+		local to = {}
+		for _, p in members() do
+			if stillOurs(p) then
+				table.insert(to, p)
+			end
+		end
+		for _, p in watchers() do
+			table.insert(to, p)
+		end
+		ChatAnnounce.system(to, body)
+	end
+
+	-- The result, once, in words. A side is named after whoever on it finished highest -- "T2 wins"
+	-- means nothing to the person reading it -- and a bot is named off its persona, the only name
+	-- channel it has.
+	local function announceResult(results: { any })
+		local top, winners = nil, 0
+		for _, entry in results do
+			if entry.won then
+				top = top or entry
+				winners += 1
+			end
+		end
+		if not top then
+			say("Race over. Nobody scored a lap.")
+			return
+		end
+		local p = Players:GetPlayerByUserId(top.userId)
+		local name = if p then p.DisplayName else (botUsers[top.userId] or top.user or "A racer")
+		say(if winners > 1 then `Race over. {name}'s team wins!` else `Race over. {name} wins!`)
+	end
+
 	-- FIND-only, never MatchScene.scene(): that one is create-or-get on the server, and teardown phases
 	-- Intermission AFTER destroying the scene — so asking for it there would resurrect the folder (and its
 	-- four subfolders) as a ghost match that the world Matches board would then paint forever.
@@ -572,9 +631,15 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			-- The 3-2-1 as an INSTANT (when the karts are released) rather than a tick. A tick only
 			-- tells you a countdown is happening; the instant tells you where it already is, which is
 			-- what lets a spectator tuning in on "2" pick it up at 2 instead of replaying from 3.
-			scene:SetAttribute("CountdownEndsAt", if name == Enums.Phase.Countdown and duration
-				then workspace:GetServerTimeNow() + duration
-				else nil)
+			-- ...and it SURVIVES into Racing: the openings anchored to the release (the nameplate
+			-- rack + streak reveal) run a few seconds past GO, and clearing it on the Racing phase cut
+			-- them off on the beat. CountdownController ignores a release already long gone.
+			if name == Enums.Phase.Countdown then
+				scene:SetAttribute("CountdownEndsAt",
+					if duration then workspace:GetServerTimeNow() + duration else nil)
+			elseif name ~= Enums.Phase.Racing then
+				scene:SetAttribute("CountdownEndsAt", nil)
+			end
 			scene:SetAttribute("Overtime", nil) -- sudden death is raised inside Racing; any edge ends it
 		end
 		-- THE SAME NEWS FOR A CLIENT THAT HAS NO REMOTES. ReplicatedFirst's loading screen holds an
@@ -979,6 +1044,36 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 		BotDriver.setBans(id, banned)
 	end
 
+	-- Put a player back in the lobby and take them OFF the roster, mid-match. A racer the grid could
+	-- not seat is not a racer: leaving them listed kept the layer attributes on them (invisible to the
+	-- lobby, HUD stuck in match mode) and still handed them a results row, so a player who never reached
+	-- the track was shown DEFEAT for a race they sat out in the lobby.
+	local function evictToLobby(p: Player, why: string): boolean
+		local index = table.find(players, p)
+		if not index then
+			return false
+		end
+		table.remove(players, index)
+		local ti = teamOf[p.UserId]
+		local side = ti and teamRoster[ti]
+		local at = side and table.find(side, p.UserId)
+		if side and at then
+			table.remove(side, at)
+		end
+		teamOf[p.UserId] = nil
+		Import("GunnerService").dropRidesFor(p.UserId)
+		KartService:DespawnFor(p)
+		pinCharacter(p, false)
+		p:SetAttribute(MatchLayer.KART_ATTR, "")
+		p:SetAttribute(MatchLayer.VIEW_ATTR, "")
+		p:SetAttribute("MatchGridPos", nil)
+		p:SetAttribute("MatchPhase", nil)
+		LobbySpawnService.returnToLobby(p)
+		Network:FireClient("RoundPhase", p, { phase = Enums.Phase.Intermission })
+		MatchLog.event(id, "%s dropped from the match: %s", p.Name, why)
+		return true
+	end
+
 	local function spawnGrid()
 		local pads = mapHandle.getSpawnParts()
 
@@ -1052,11 +1147,13 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 		-- hasn't streamed the arena yet lands on no floor and falls — the void spawn. returnToLobby
 		-- already prefetches on the way OUT for exactly this reason; the inbound jump had no equivalent.
 		local assigned: { { player: Player, floor: CFrame, teamTag: string } } = {}
+		local unseated: { { player: Player, why: string } } = {}
 		for i, p in ordered do
 			local pad = pads[i]
 			if not pad then
-				MatchLog.event(id, "NO PAD for %s (%d players, %d pads) — sitting out, no kart",
-					p.Name, #ordered, #pads)
+				-- More racers than the map has pads. Collected here rather than evicted mid-loop: `ordered`
+				-- is what this loop walks, and evictToLobby rewrites the roster it was built from.
+				table.insert(unseated, { player = p, why = string.format("no pad (%d players, %d pads)", #ordered, #pads) })
 				continue
 			end
 			local floor = floorCFrameFor(pad)
@@ -1107,16 +1204,14 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			else
 				MatchLog.event(id, "SPAWN FAILED for %s at %s — no kart, player not moved onto the grid",
 					a.player.Name, tostring(a.floor.Position))
-				-- Only the mount unpins, and there is no mount: leaving them pinned is what made a
-				-- kartless racer hang anchored in mid-air for the whole race. Let them stand instead.
-				pinCharacter(a.player, false)
+				table.insert(unseated, { player = a.player, why = "kart failed to spawn" })
 			end
 		end
-		-- Same for anyone the grid had no pad for: they sit the race out, they do not float through it.
-		for _, p in ordered do
-			if spawnFloors[p.UserId] == nil then
-				pinCharacter(p, false)
-			end
+		-- Everyone the grid could not seat goes home NOW, before the roster is read again. A failed spawn
+		-- keeps its spawnFloors pad so the bot fill below still starts past it; a padless player never
+		-- had one to keep.
+		for _, u in unseated do
+			evictToLobby(u.player, u.why)
 		end
 		MatchLog.event(id, "grid spawned: %d/%d placed @ %s", placed, #ordered, tostring(pads[1] and pads[1].Position))
 		-- Fill the rest of the grid with AI racers, held on the line until the countdown's GO. The
@@ -1493,11 +1588,24 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			if xp > 0 then
 				local level = tonumber(DataService:Get(p, "Level")) or 1
 				local curXp = tonumber(DataService:Get(p, "XP")) or 0
+				-- THE FIRST RACE ENDS HALF WAY TO LEVEL 2, whatever it earned. A first race pays enough
+				-- to level on its own, and a tutorial that ends by levelling you spends the ladder's
+				-- opening reward before the player knows there is a ladder. Landing mid-bar says the
+				-- thing the bar exists to say: one more race.
+				if level == 1 and curXp == 0 then
+					xp = math.floor(Progression.xpToNext(1) * (Rewards.FirstRaceXPFill or 0.5))
+					entry.xp = xp
+				end
 				local nl, nx, gained = Progression.grant(level, curXp, xp)
+				-- The win screen animates the bar ACROSS this race, so it is handed both ends of it: the
+				-- client cannot read a "before" that the writes below have already replaced.
+				entry.levelBefore, entry.xpBefore = level, curXp
+				entry.levelAfter, entry.xpAfter = nl, nx
 				DataService:Set(p, "XP", nx)
 				if gained > 0 then
 					DataService:Set(p, "Level", nl)
 					entry.newLevel = nl
+					Import("LevelRewardService").pay(p, nl)
 					Analytics.levelUp(p, AnalyticsConfig.LevelScope.Account, nl)
 					-- Parity with RoundService: an in-lobby arena race used to level you up and pay
 					-- nothing for it, so the same level was worth 100 Volts or 0 depending on which
@@ -1554,6 +1662,7 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			return false
 		end
 		dead = true
+		say("Not enough racers left. The match has been called off.")
 		-- warn, not event: a match ending itself is never routine, and Log is muted where it matters.
 		MatchLog.warn(id, "called off during %s — %d player(s), %d racer(s) on track (grid spawned=%s)",
 			where, #members(), racersOnTrack(), tostring(gridSpawned))
@@ -1798,7 +1907,11 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			-- win screen is not a live match -- a player who walks out of PostRace has already raced --
 			-- and neither is an admin-forced race, which keeps streaks by the same argument (/ffa).
 			table.insert(conns, Players.PlayerRemoving:Connect(function(p)
-				if teamOf[p.UserId] == nil or self.phase == Enums.Phase.PostRace or self.keepStreak then
+				if teamOf[p.UserId] == nil or self.phase == Enums.Phase.PostRace then
+					return
+				end
+				say(`{p.DisplayName} left the match.`)
+				if self.keepStreak then
 					return
 				end
 				MatchLog.event(id, "%s left during %s -- forfeit", p.Name, tostring(self.phase))
@@ -1810,6 +1923,8 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			-- single button on it, and the answer was decided when the ballot was built. The tutorial
 			-- runs exactly one map on purpose (TutorialConfig.MapBallot), so this is the path it takes.
 			local winner: string
+			-- When the ballot actually ran: the instant the winning tile may be covered.
+			local revealUntil: number? = nil
 			if #candidates <= 1 then
 				winner = candidates[1]
 				MatchLog.warn(id, "vote SKIPPED — the ballot had one candidate (%s)", winner)
@@ -1840,6 +1955,7 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 				end
 				holdVote(vote, RoundConfig.VoteTime)
 				winner = vote.close()
+				revealUntil = os.clock() + RoundConfig.VoteRevealTime
 				liveVote = nil
 			end
 			if dev.abort or callOffIfAbandoned("Voting") then
@@ -1906,6 +2022,16 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			-- objects exist, seconds before any of their clients are dressed. It costs an ordinary match
 			-- nothing — those players have been in the lobby for minutes and pass on the first poll.
 			awaitDressedClients()
+
+			-- THE WINNER'S BEAT, served here rather than at the close so the arena load above overlaps it.
+			-- Selection covers the screen the moment its packet lands, so a hold that lived only on the
+			-- client was being served underneath that cover and the result was never read.
+			while revealUntil and os.clock() < revealUntil do
+				if dev.abort or dev.rush or dev.skip then
+					break
+				end
+				task.wait(0.1)
+			end
 
 			local gridFocus = mapHandle.getSpawnParts()[1]
 			MatchLog.event(id, "grid view: pads=%d pose=%s gridPos=%s focus=%s",
@@ -2196,6 +2322,12 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 					earlyPayoutCap = math.max(1, math.floor((os.clock() - raceStart) * EARLY_VOLTS_PER_SECOND))
 					MatchLog.event(id, "RACE ENDED EARLY after %.1fs thin — %d kart(s) on track, %d member(s), %d bot(s) alive; payout capped at %d",
 						thinFor(), racersOnTrack(), #members(), #BotDriver.roster(id), earlyPayoutCap)
+					-- A WALKOVER, not a result: every rival side has gone quiet, so the survivors take
+					-- the match whatever the lap board says.
+					walkoverTeam = lastSideStanding()
+					if walkoverTeam then
+						say("Every other side left the race. The win goes to whoever stayed.")
+					end
 					break
 				end
 				if dev.endRace or dev.rush or dev.skip or dev.abort then
@@ -2264,6 +2396,7 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 					end
 					task.wait(0.1)
 					if abandonedForReal() then
+						walkoverTeam = walkoverTeam or lastSideStanding()
 						break -- sudden death with one racer left is decided already
 					end
 				end
@@ -2303,7 +2436,10 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 					entry.position = i
 				end
 			end
-			payout(results, if promoteId then teamOf[promoteId] else nil)
+			-- walkoverTeam first: a sudden-death lap driven by someone who then quit must not hand the
+			-- match to a side that is no longer here.
+			payout(results, walkoverTeam or (if promoteId then teamOf[promoteId] else nil))
+			announceResult(results)
 			settleDuel(results)
 			phase(Enums.Phase.PostRace, RoundConfig.PostRaceTime, { mapName = self.mapName }, true)
 

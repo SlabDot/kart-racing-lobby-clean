@@ -1372,6 +1372,7 @@ local function cmdTestChat(_deps: Deps, player: Player, args: { string })
 		ChatAnnounce.unboxed(target, { { kind = "AbilitySkins", id = "UFO_Mothership" } }, "crate_gold")
 		ChatAnnounce.gifted(target, player, "Paints", "Rainbow")
 		ChatAnnounce.giftedNamed(target.DisplayName, player, "One Exclusive Wheel")
+		ChatAnnounce.kartWon(target, player, "HoverKart", "Mythic")
 	end)
 	print(string.format("%s /testchat → %s", tag(player), target.DisplayName))
 end
@@ -3627,7 +3628,7 @@ local HELP: { { title: string, lines: { string } } } = {
 		"/duo [2|3|4]  driver + gunner pairs race (2v2 … 2v2v2v2)   ·   /duo status",
 	} },
 	{ title = "SHOW", lines = {
-		"/testwin [n] [lose] [team] [cam] [karts [map]] [off]   fake the win screen on your client",
+		"/testwin [n] [lose] [team] [cam] [karts [map]] [lvN|half] [off]   fake the win screen on your client",
 		"/banner <overtime|victory|defeat|lap1|off>   ·   /overtime [off]",
 		"/navarrow <wrongway|offroad|stopped|stalled|off>   hold a lost-driver state: banner, panel, road arrows",
 		"/testinvite [party|1v1]   the Accept/Decline popup on your screen (answering it does nothing)",

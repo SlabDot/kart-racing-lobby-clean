@@ -20,6 +20,7 @@ local Services = ServerScriptService.Services
 
 local Network = require(Shared.Network)
 local MapConfig = require(Config.MapConfig)
+local RoundConfig = require(Config.RoundConfig)
 local TutorialConfig = require(Config.TutorialConfig)
 local MatchLayer = require(Shared.MatchLayer)
 local RateLimit = require(Shared.RateLimit)
@@ -308,6 +309,17 @@ function MatchManager:Begin(party: { players: { Player }, teams: { { number } }?
 	end
 	if #players == 0 then
 		return nil
+	end
+	-- A roster the grid cannot seat is the caller's bug, but the players pay for it: Match evicts the
+	-- surplus back to the lobby, and being claimed and then dropped is worse than never being claimed.
+	-- The winning map's own pad count still trims below this — it is not known until the vote resolves.
+	while #players > RoundConfig.MaxPlayers do
+		local dropped = table.remove(players)
+		if dropped then
+			inParty[dropped.UserId] = nil
+			warn(string.format("[MatchManager] party of %d is over the %d-racer grid — %s left out",
+				#party.players, RoundConfig.MaxPlayers, dropped.Name))
+		end
 	end
 
 	-- Reset any player matchmaking straight out of the training area BEFORE the match spawns them:

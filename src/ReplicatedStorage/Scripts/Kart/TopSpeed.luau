@@ -27,7 +27,10 @@ function TopSpeed.live(state: any, stats: any): number
 		return 0
 	end
 	local boost = if (state and (state.boostTimer or 0) > 0)
-		then (state.boostMagnitude or 0) * (tonumber(state.boostRamp) or 1)
+		then math.max(
+			(state.boostMagnitude or 0) * (tonumber(state.boostRamp) or 1),
+			tonumber(state.boostFloor) or 0
+		)
 		else 0
 	local drift = 0
 	if state and state.drift then

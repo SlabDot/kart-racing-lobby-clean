@@ -22,6 +22,7 @@ local Transitions = require(script.Parent.Parent:WaitForChild("Shared"):WaitForC
 local UIAnim = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("UIAnim"))
 local Loop = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("Loop"))
 local TutorialConfig = require(game:GetService("ReplicatedStorage"):WaitForChild("Config"):WaitForChild("TutorialConfig"))
+local RoundConfig = require(game:GetService("ReplicatedStorage"):WaitForChild("Config"):WaitForChild("RoundConfig"))
 local UiSound = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("UiSound"))
 local GamepadNav = require(script.Parent.Parent:WaitForChild("System"):WaitForChild("GamepadNavController"))
 local InputGather = require(script.Parent.Parent:WaitForChild("KartController"):WaitForChild("Input"):WaitForChild("InputGather"))
@@ -32,15 +33,12 @@ local player = Players.LocalPlayer
 
 local OWNER = "Voting"
 
-local ACCENT = Color3.fromRGB(120, 200, 255)
-
 type Tile = {
 	frame: GuiObject,
 	image: ImageLabel?,
 	title: TextLabel?,
 	shadow: TextLabel?,
 	badge: TextLabel,
-	stroke: UIStroke,
 	candidateId: string?,
 	displayName: string?, -- the map's own name, kept so the count can be appended to it
 	hovered: boolean?,
@@ -89,7 +87,9 @@ local missingGridToken: any = nil
 -- The winner is held until Selection is ready, with a floor so a fast map load can't flash it past
 -- unread, and a fallback so a match dying between the phases can't strand the grid on screen.
 local HANDOFF_FALLBACK = 8
-local MIN_WINNER_HOLD = 3
+-- The server holds Selection back for VoteRevealTime; match it so the grid is still up for the
+-- whole of that beat and comes down as the next screen arrives, not before it.
+local MIN_WINNER_HOLD = RoundConfig.VoteRevealTime or 3
 local resolvedAt: number? = nil
 local resolvedToken = 0
 
@@ -163,20 +163,8 @@ local function setSelected(id: string?)
 	if id then
 		highlightTile(nil) -- took the hint (or picked another); stop pointing either way
 	end
-	local changed = currentVote ~= id
 	currentVote = id
 	for _, t in tiles do
-		local on = id ~= nil and t.candidateId == id
-		local was = t.stroke.Enabled
-		t.stroke.Enabled = on
-		if on then
-			t.stroke.Color = VOTE_STROKE
-		end
-		-- Mark the frame it BECOMES your pick. Guarded on the change: onVoteUpdated repaints constantly
-		-- as other players vote, and an unguarded flash would re-fire on your pick every tally.
-		if on and not was and changed then
-			UIAnim.flash(t.frame, VOTE_STROKE) -- a rim flash, not a scale: the card must not move
-		end
 		paintTileLight(t)
 	end
 end
@@ -354,7 +342,6 @@ local function onOpenVote(payload: any)
 			setTileTitle(t)
 			t.badge.Text = ""
 			t.badge.Visible = false -- superseded by the count in the title
-			t.stroke.Enabled = false
 			t.shownVoters = nil -- a fresh ballot: every voter is an arrival again
 			UIAnim.fadeTree(t.frame, 0, 0) -- undo the losers' dim from the previous resolve
 			t.hovered = false
@@ -509,8 +496,16 @@ local function onVoteResolved(winner: string)
 			UIAnim.fadeTree(t.frame, 0.55, 0.25) -- losers recede so the winner reads
 		end
 	end
-	if titleLabel then titleLabel.Text = "MAP LOCKED IN!" end
-	if titleShadow then titleShadow.Text = "MAP LOCKED IN!" end
+	local wonName = winner
+	for _, t in tiles do
+		if t.candidateId == winner and t.displayName then
+			wonName = t.displayName
+			break
+		end
+	end
+	local locked = string.upper(wonName) .. " WINS!"
+	if titleLabel then titleLabel.Text = locked end
+	if titleShadow then titleShadow.Text = locked end
 	if titleLabel then titleLabel.TextColor3 = CLOCK_CALM end
 	if titleHolder then UIAnim.punch(titleHolder, 1.22) end
 	-- Stop the ballot clock HERE, not down in releaseVote. The 4Hz countdown loop only guards on
@@ -614,7 +609,8 @@ local function ballotTiles(maps: Instance): { GuiObject }
 	local out: { GuiObject } = {}
 	local at: { [Instance]: number } = {}
 	for _, child in maps:GetChildren() do
-		if child:IsA("GuiObject") and child:FindFirstChild("MapImage") then
+		-- Hidden in Studio means parked: spare/unfinished tiles live in the grid to keep their sizing.
+		if child:IsA("GuiObject") and child.Visible and child:FindFirstChild("MapImage") then
 			table.insert(out, child)
 			at[child] = #out -- child order is the tiebreak; every authored tile ships LayoutOrder 0
 		end
@@ -635,11 +631,6 @@ local tileTemplate: GuiObject? = nil
 
 local function adoptTile(frame: GuiObject)
 	local mapName = frame:FindFirstChild("MapName")
-	local stroke = Instance.new("UIStroke")
-	stroke.Thickness = 4
-	stroke.Color = ACCENT
-	stroke.Enabled = false
-	stroke.Parent = frame
 	local voterScatter, picTemplate, scatterYMax = setupVoterScatter(frame)
 	local tile: Tile = {
 		frame = frame,
@@ -647,7 +638,6 @@ local function adoptTile(frame: GuiObject)
 		title = (mapName and mapName:FindFirstChild("Title")) :: TextLabel?,
 		shadow = (mapName and mapName:FindFirstChild("Shadow")) :: TextLabel?,
 		badge = makeBadge(frame),
-		stroke = stroke,
 		candidateId = nil,
 		voterScatter = voterScatter,
 		picTemplate = picTemplate,
@@ -715,7 +705,7 @@ local function bind(): boolean
 	local authored = ballotTiles(maps)
 	for _, frame in authored do
 		-- The template is taken BEFORE anything is wired onto a tile: cloning an adopted one would ship
-		-- a second stroke and a second badge with every copy.
+		-- a second badge with every copy.
 		if not tileTemplate and frame.Name ~= SHUFFLE_TILE then
 			tileTemplate = frame:Clone()
 		end

@@ -8,6 +8,8 @@
 	"Loading…" state shows until the first fetch lands. The Duels board is live, not an ordered store.
 ]]
 
+local IconConfig = require(script.Parent.IconConfig)
+
 local LeaderboardConfig = {
 	-- Rows fetched per tab. Past ~5 the list is taller than the board's window, which is the point:
 	-- the authored holder is a ScrollingFrame (AutomaticCanvasSize Y), so the overflow scrolls under
@@ -49,7 +51,7 @@ local LeaderboardConfig = {
 	Boards = {
 		{ stat = "WinStreak", title = "Win Streaks", icon = "🔥", iconImage = "rbxassetid://133944058361242", min = 1, store = "LB_WinStreak_v1", accent = { 255, 140, 50 } },
 		{ stat = "Playtime", title = "Time Played", icon = "⏳", iconImage = "rbxassetid://133775724317614", format = "duration", monotonic = true, min = 60, store = "LB_Playtime_v1", accent = { 90, 170, 255 } },
-		{ stat = "Wins", title = "Most Wins", icon = "🏆", iconImage = "rbxassetid://97432506055931", monotonic = true, min = 1, store = "LB_Wins_v1", accent = { 240, 200, 70 } },
+		{ stat = "Wins", title = "Most Wins", icon = "🏆", iconImage = IconConfig.TROPHY, monotonic = true, min = 1, store = "LB_Wins_v1", accent = { 240, 200, 70 } },
 		{ stat = "Level", title = "Highest Level", icon = "⭐", iconImage = "rbxassetid://71693857949848", monotonic = true, min = 2, store = "LB_Level_v1", accent = { 80, 150, 240 } },
 	},
 }

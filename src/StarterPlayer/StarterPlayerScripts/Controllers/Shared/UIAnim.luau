@@ -1161,6 +1161,7 @@ local cycling: { [UIGradient]: {
 	key: string,
 	shown: boolean?, -- last visibility answer; nil until the first check
 	checked: number?, -- the tick it was answered on
+	seen: boolean?, -- it has been under a LayerCollector at least once
 } } = {}
 -- Ticks between visibility re-checks. Visible does NOT cascade, so the only truthful answer is a walk
 -- up to the ScreenGui -- affordable a few times a second, not sixty. A panel that opens is repainted
@@ -1170,19 +1171,22 @@ local cycleTick = 0
 
 -- Is this gradient actually on screen? A card in a closed panel keeps its gradient registered, and its
 -- own Visible is true -- it is an ANCESTOR that is off. Stops at the LayerCollector and answers its
--- Enabled; a chain that reaches nil without one is not being rendered by anything.
-local function onScreen(g: UIGradient): boolean
+-- Enabled; nil means the chain reached no collector at all, which for a gradient that once had one is
+-- a gui that has been streamed out or destroyed ABOVE it -- its own Parent still stands, so the rail's
+-- Parent check never sees it go.
+local function onScreen(g: UIGradient): boolean?
 	local node: Instance? = g.Parent
+	local hidden = false
 	while node do
 		if node:IsA("LayerCollector") then
-			return node.Enabled
+			return node.Enabled and not hidden
 		end
 		if node:IsA("GuiObject") and not node.Visible then
-			return false
+			hidden = true
 		end
 		node = node.Parent
 	end
-	return false
+	return nil
 end
 local cycleConn: RBXScriptConnection? = nil
 local cycleStop: (() -> ())? = nil
@@ -1248,7 +1252,13 @@ local function startCycling()
 			end
 			live = true
 			if entry.shown == nil or cycleTick - (entry.checked or 0) >= VIS_EVERY then
-				entry.shown = onScreen(g)
+				local shown = onScreen(g)
+				if shown == nil and entry.seen then
+					cycling[g] = nil -- rendered once and now off the tree: streamed out under this gradient
+					continue
+				end
+				entry.shown = shown == true
+				entry.seen = entry.seen or shown ~= nil
 				entry.checked = cycleTick
 			end
 			if not entry.shown then
@@ -1304,6 +1314,23 @@ function UIAnim.cycle(gradient: UIGradient, colors: { Color3 }): () -> ()
 		if next(cycling) == nil and cycleStop then
 			cycleStop()
 		end
+	end
+end
+
+-- Take a gradient off the rail WITHOUT holding its stop. For a repaint whose caller is not the one that
+-- started the scroll -- a streamed-in world card adopted by whoever finds it, a tile repainted to a new
+-- tier -- where the running scroll would otherwise write the old palette over the new ramp every frame.
+function UIAnim.unscroll(gradient: UIGradient)
+	local entry = cycling[gradient]
+	if not entry then
+		return
+	end
+	cycling[gradient] = nil
+	if gradient.Parent then
+		gradient.Color = entry.base
+	end
+	if next(cycling) == nil and cycleStop then
+		cycleStop()
 	end
 end
 

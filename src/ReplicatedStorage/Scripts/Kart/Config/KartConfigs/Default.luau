@@ -56,7 +56,9 @@ return {
 	-- Hard cap on the slide angle (facing vs travel). This is the "how sideways" lever
 	-- and the whole reason a drift reads as a drift -- do NOT tune the icy feel out of
 	-- here, that lives in DriftReleaseTau (how fast motion re-follows facing).
-	DriftMaxSlipAngle = math.rad(74),
+	-- 60, not 74: at 74 the kart is most of the way to perpendicular and a slide spans far more
+	-- track than these roads have to give, so the drift itself was what put you in the wall.
+	DriftMaxSlipAngle = math.rad(60),
 	-- velDirAngle easing back to yaw. Controls drift-release feel AND post-wall-slide
 	-- recovery (how fast motion direction returns to facing). Also the NORMAL steering
 	-- lag, so it doubles as the grip knob: lower = the kart goes where it points.
@@ -76,10 +78,15 @@ return {
 	-- be a deliberate push, held.
 	DriftFlipSteerThreshold = 0.55,
 	DriftFlipHoldTime = 0.1,
-	-- Drifting pays WHILE you slide, not only on release: +12 at tier 0 rising to +24
-	-- at tier 3, on top of a sustain bonus the slide no longer bleeds off.
-	DriftTopSpeedBonus = 12,
-	DriftTopSpeedBonusPerTier = 4,
+	-- Drifting pays WHILE you slide, not only on release: +6 at tier 0 rising to +12 at tier 3, on
+	-- top of a sustain bonus the slide no longer bleeds off.
+	--
+	-- HELD DELIBERATELY UNDER THE RELEASE BOOSTS (10/18/28). At +12/+4 the slide carried 16/20/24
+	-- against release boosts of 10/18/28, so letting go of a tier-1 or tier-2 drift LOWERED the cap
+	-- and the release was a net loss -- the charge bar paid you to keep sliding. The release is the
+	-- payoff; sliding is the setup, and it has to stay the smaller of the two at every tier.
+	DriftTopSpeedBonus = 6,
+	DriftTopSpeedBonusPerTier = 2,
 	DriftAccelMult = 1.25,
 
 	-- Just needs to clear stick-ground (vY < 5); short airtime so the player can
@@ -92,18 +99,22 @@ return {
 	-- of cutting inside it. Steer inward to tighten, outward to widen.
 	DriftSteerNeutralMul = 0.65,
 	-- Outward steer straightens the line but never reverses yaw (negative would flip
-	-- yaw direction on the wrong key press).
-	DriftSteerOutwardMul = 0.3,
-	-- Drift turbo timings at full inward drift; charge rate = 100/s so a threshold IS
-	-- its time in seconds * 100 (tier1 ~0.55s, tier2 ~2s, tier3 ~4.2s). Charge is
-	-- steer-weighted, so outward steer takes longer. Tier 1 has to land inside a
-	-- SHORT corner or the habit never forms -- a payoff most corners can't reach
-	-- teaches players not to bother. The gaps WIDEN on purpose: the first is a
-	-- reflex, the second a committed corner, and the third a sweeper you have to
-	-- plan for, so the top tier stays something you go hunting rather than collect.
-	DriftChargeRate = 100,
+	-- yaw direction on the wrong key press). At 0.3 (x1.85 yaw = 0.56x normal) a slide aimed at a
+	-- wall still turned INTO it with the escape key held; 0.5 lands near 1x, so steering out of a
+	-- drift actually saves it. It is the panic lever, and on a tight road it has to work.
+	DriftSteerOutwardMul = 0.5,
+	-- Drift turbo timings at full inward drift; a threshold divided by the charge rate IS its time
+	-- in seconds -- at 150/s that is tier1 0.6s, tier2 1.33s, tier3 2.8s. Charge is steer-weighted,
+	-- so outward steer takes longer. The gaps WIDEN on purpose: the first is a reflex, the second a
+	-- committed corner, and the third a sweeper you plan for, so the top tier stays something you go
+	-- hunting rather than collect.
+	--
+	-- RATE RAISED FROM 100 TO FIT THESE ROADS. The same thresholds at 100/s meant 2s and 4.2s, and a
+	-- corner long enough to hold a four-second slide does not exist on this circuit -- tier 3 was
+	-- unreachable by track geometry rather than by skill, which is not a difficulty, it is a lie.
+	DriftChargeRate = 150,
 	DriftChargeOutwardScale = 0.4,
-	DriftTier1Charge = 55,
+	DriftTier1Charge = 90,
 	DriftTier2Charge = 200,
 	DriftTier3Charge = 420,
 	-- Release boosts stack additively with BaseTopSpeed via the boost max-rule. Magnitude

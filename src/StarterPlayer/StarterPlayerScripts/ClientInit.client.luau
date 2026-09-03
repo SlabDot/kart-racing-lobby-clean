@@ -160,6 +160,20 @@ end)
 -- BootScreenDone rather than off ClientBootReady above, because the two are not the same moment — the
 -- overlay still has its fade to play, and the funnel should measure what the player waited through.
 local bootClock = os.clock()
+
+-- A BOOT THAT WORKED IS NOT NEWS: these two fire on every client on every join, and as warns they
+-- were the whole population of the log rather than the slow tail inside it. Only a boot past the
+-- ceiling speaks -- the same threshold HubRemotes holds a match for, so a line here has a server-side
+-- twin naming the same player.
+local SLOW_BOOT = 25
+local function bootLine(fmt: string, ...: any)
+	local line = "[Boot] " .. string.format(fmt, ...)
+	if os.clock() - bootClock >= SLOW_BOOT then
+		warn(line)
+	else
+		Log.print(line)
+	end
+end
 task.spawn(function()
 	local player = Players.LocalPlayer
 	while player:GetAttribute("BootScreenDone") ~= true do
@@ -167,7 +181,7 @@ task.spawn(function()
 	end
 	BootState.markReady() -- the player is looking at the game; the boot watchdog has nothing left to catch
 	require(Shared:WaitForChild("Telemetry")).step("Session", "ScreenLifted")
-	warn(string.format("[Boot] boot screen gone after %.1fs", os.clock() - bootClock))
+	bootLine("boot screen gone after %.1fs", os.clock() - bootClock)
 end)
 
 -- ...AND TELL THE SERVER, which has no other way to know: a Player object exists from the moment a
@@ -186,7 +200,7 @@ task.spawn(function()
 	while player:GetAttribute(attr) ~= true do
 		task.wait(0.25) -- polled, not signalled: a set that races the connect would never be seen
 	end
-	warn(string.format("[Boot] client ready after %.1fs (%s); telling the server", os.clock() - bootClock, attr))
+	bootLine("client ready after %.1fs (%s); telling the server", os.clock() - bootClock, attr)
 	-- ReplicatedStorage.Scripts, NOT the `Shared` above -- that one is Controllers.Shared and has no
 	-- Network in it, which yields for ever instead of failing.
 	pcall(function()

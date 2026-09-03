@@ -100,7 +100,9 @@ local previewTo: Player? = nil
 -- `always` skips the rarity floor, for the lines whose rarity nothing can look up (a Robux gift knows
 -- only its product name). `here` keeps a line in this server whatever it rolled -- a gift is between
 -- two people who share a server, and it is not news anywhere else. `color` overrides the tier ramp.
-type Opts = { always: boolean?, here: boolean?, color: Color3? }
+-- `global` forces the line out to every server whatever it rolled, for the handful of things whose
+-- rarity is not what makes them news.
+type Opts = { always: boolean?, here: boolean?, color: Color3?, global: boolean? }
 
 local function announce(who: Who, body: string, rarity: string?, opts: Opts?)
 	local o: Opts = opts or {}
@@ -108,7 +110,8 @@ local function announce(who: Who, body: string, rarity: string?, opts: Opts?)
 	if not o.always and rank < RarityConfig.rank(MIN_RARITY) then
 		return
 	end
-	local global = not (o.always or o.here) and rank >= RarityConfig.rank(GLOBAL_RARITY)
+	local global = o.global == true
+		or (not (o.always or o.here) and rank >= RarityConfig.rank(GLOBAL_RARITY))
 	local tag = if global then `{TAG_GLOBAL} ` else ""
 	-- Every line ends on the "!": this feed is here to celebrate, and the callers write the sentence
 	-- without one so no line can end on two.
@@ -181,6 +184,34 @@ function ChatAnnounce.giftedNamed(gifterName: string, recipient: Who, itemName: 
 		here = true,
 		color = GIFT_COLOR,
 	})
+end
+
+-- A personal kart changing hands. Global whatever the skin's own tier says: it is the one thing in
+-- the game nobody can buy, and the only proof it happened is somebody hearing about it.
+function ChatAnnounce.kartWon(winner: Player, loser: Player, skinName: string, rarity: string?)
+	announce(winner, `just won {prize(skinName)} off {person(loser, true)} in a 1v1`, rarity, {
+		always = true,
+		global = true,
+	})
+end
+
+-- MATCH NEWS, said only to the people it happened to. Not the same feed as a pull: nothing here is
+-- luck, so there is no rarity, no tier colour and no global hop. A race is only news to the racers
+-- and the people watching it. One amber for every line, so a system line is told apart from a
+-- player's chat at a glance rather than by reading it.
+local SYSTEM_COLOR = Color3.fromRGB(255, 196, 84)
+
+-- `body` is plain text and is escaped whole: these lines carry player names, and none of them wants
+-- markup of its own.
+function ChatAnnounce.system(recipients: { Player }, body: string)
+	local text = `<font color="#{SYSTEM_COLOR:ToHex()}"><b>[SYSTEM]</b> {escape(body)}</font>`
+	if previewTo then
+		Network:FireClient(REMOTE, previewTo, text)
+		return
+	end
+	for _, player in recipients do
+		Network:FireClient(REMOTE, player, text)
+	end
 end
 
 -- Aim everything `fn` announces at ONE screen (/testchat). Same composer, same colours, same

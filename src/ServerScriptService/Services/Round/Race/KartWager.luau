@@ -18,22 +18,7 @@ local Import = require(script:FindFirstAncestor("Services").Import)
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local KartSkinConfig = require(ReplicatedStorage:WaitForChild("Config"):WaitForChild("KartSkinConfig"))
-local Network = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Network"))
 local Log = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Log"))
-
--- Client-side surface for the prize. Placeholder home: KartWonNotice routes it through the shared
--- Notice banner today, and re-points at the real notification system once that UI lands.
---
--- Created HERE, at load, and not on first fire: Network.getRemoteEvent WaitForChilds forever on the
--- client, so a remote that only appears when the first prize is awarded leaves every client still
--- waiting at the moment it is fired — and the first winner ever would be told nothing.
--- Guarded on IsRunning because Network.getRemoteEvent takes its CLIENT branch in Studio Edit
--- (RunService:IsClient() is true there) and that branch WaitForChilds with no timeout -- requiring
--- this module from the command bar or a plugin would hang Studio outright.
-local NOTICE_REMOTE = "KartSkinWon"
-if game:GetService("RunService"):IsRunning() then
-	Network.getRemoteEvent(NOTICE_REMOTE)
-end
 
 local KartWager = {}
 
@@ -85,7 +70,7 @@ function KartWager.settle(winner: Player, loser: Player, loserSkinId: string?): 
 		return nil
 	end
 	local skin = KartSkinConfig.findSkin(stake)
-	Network:FireClient(NOTICE_REMOTE, winner, stake, if skin then skin.Name else stake, loser.Name)
+	Import("ChatAnnounce").kartWon(winner, loser, if skin then skin.Name else stake, if skin then skin.Rarity else nil)
 	Log.printf("[KartWager] %s won %q off %s in a 1v1", winner.Name, stake, loser.Name)
 	return stake
 end
