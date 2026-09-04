@@ -536,20 +536,23 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 	-- MATCH NEWS in the chat window, to the racers and the people watching them and nobody else: a
 	-- lobby full of players who never joined this race has no use for who quit it. Same stillOurs
 	-- guard send() carries, so a line cannot land in the rematch that has already taken these players.
-	local function say(body: string)
+	local function say(body: string, racersOnly: boolean?)
 		local to = {}
 		for _, p in members() do
 			if stillOurs(p) then
 				table.insert(to, p)
 			end
 		end
-		for _, p in watchers() do
-			table.insert(to, p)
+		if not racersOnly then
+			for _, p in watchers() do
+				table.insert(to, p)
+			end
 		end
 		ChatAnnounce.system(to, body)
 	end
 
-	-- The result, once, in words. A side is named after whoever on it finished highest -- "T2 wins"
+	-- The result, once, in words, and only to the people who raced it -- a spectator has the win screen
+	-- in front of them and does not need it repeated in chat. A side is named after whoever on it finished highest -- "T2 wins"
 	-- means nothing to the person reading it -- and a bot is named off its persona, the only name
 	-- channel it has.
 	local function announceResult(results: { any })
@@ -561,12 +564,12 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			end
 		end
 		if not top then
-			say("Race over. Nobody scored a lap.")
+			say("Race over. Nobody scored a lap.", true)
 			return
 		end
 		local p = Players:GetPlayerByUserId(top.userId)
 		local name = if p then p.DisplayName else (botUsers[top.userId] or top.user or "A racer")
-		say(if winners > 1 then `Race over. {name}'s team wins!` else `Race over. {name} wins!`)
+		say(if winners > 1 then `Race over. {name}'s team wins!` else `Race over. {name} wins!`, true)
 	end
 
 	-- FIND-only, never MatchScene.scene(): that one is create-or-get on the server, and teardown phases

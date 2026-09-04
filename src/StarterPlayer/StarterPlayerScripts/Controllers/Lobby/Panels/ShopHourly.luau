@@ -63,8 +63,6 @@ local laidOut = false
 -- Ambient motion on the buy plate: its ramp drifts, and nothing touches the price. Slower and shallower
 -- than the wheels' chips -- there are ten of these on screen at once where the wheel shelf has six.
 local PLATE_SHINE = { amount = 0.18, period = 3.6 }
--- The Owned stamp sweeps slower and softer than a live buy plate: it is a statement, not an invitation.
-local OWNED_SHINE = { amount = 0.12, period = 5 }
 
 local CARD_MOTION = { hover = 1.05, press = 0.95, wobble = 5 }
 -- The Restock chip grows LESS than the cards do (1.05): it sits under the shelf next to that row, and a
@@ -211,12 +209,12 @@ local function paintKart(card: Card)
 	end
 end
 
--- OWNED is a state of the CARD, not a word in the price: the authored Owned plate takes the buy chip's
--- place -- chip out, plate in -- so a card you already have offers nothing to press.
+-- OWNING it is not a state that closes the card any more: the chip stays, and the second buy is a spare
+-- TOKEN in the backpack to gift or sell. So the authored Owned plate stands down -- a stamp over a live
+-- price chip is two answers -- and the TINT is what says you already have this one.
 --
--- The art also greys, on the same OWNED_TINT the ability wall uses. A TINT, not a fade: transparency
--- makes the card look like it is on its way out or half-loaded, where desaturating it reads as spent
--- -- still there, still legible, just no longer live.
+-- A TINT, not a fade: transparency makes the card look like it is on its way out or half-loaded, where
+-- desaturating it reads as spent -- still there, still legible.
 local OWNED_TINT = Color3.fromRGB(122, 123, 123)
 local WHITE = Color3.new(1, 1, 1)
 
@@ -232,10 +230,10 @@ local function paintOwned(card: Card)
 	local gifting = ShopGift.active()
 	local owned = card.owned and not gifting
 	if card.buy then
-		(card.buy :: GuiObject).Visible = if gifting then giftable(card.offer) else not owned
+		(card.buy :: GuiObject).Visible = if gifting then giftable(card.offer) else true
 	end
 	if card.ownedPlate then
-		(card.ownedPlate :: GuiObject).Visible = owned
+		(card.ownedPlate :: GuiObject).Visible = false
 	end
 	local tint = if owned then OWNED_TINT else WHITE
 	if card.icon then
@@ -415,17 +413,8 @@ local function restartMotion()
 			-- The buy plate gets its own light, on its OWN ramp -- the green that says "buy" is not the
 			-- tier and must not drift with it.
 			--
-			-- An owned card is not left dead, it is given DIFFERENT motion: a slow sweep over the Owned
-			-- stamp and nothing on the price, so the row still separates into "press this" and "you have
-			-- this" without one half going inert.
-			if card.owned then
-				local stamp = card.ownedPlate and (card.ownedPlate :: GuiObject):FindFirstChildOfClass("UIGradient")
-				if stamp then
-					local opts = table.clone(OWNED_SHINE) :: any
-					opts.phase = phase
-					table.insert(motionStops, UIAnim.shine({ stamp }, opts))
-				end
-			else
+			-- Owned or not, the chip is live and takes the same light: the card is still something to press.
+			do
 				local plate = card.buyPlate
 				if plate then
 					local opts = table.clone(PLATE_SHINE) :: any
@@ -563,11 +552,6 @@ local function celebrateOwned(card: Card)
 		card.offer.owned = true -- keep the stamp honest, or the next repaint undoes this
 	end
 	paintOwned(card)
-	-- The plate POPS on rather than blinking: it is arriving, where the card underneath is merely
-	-- changing state. Same read as the ability wall's owned stamp.
-	if card.ownedPlate then
-		UIAnim.popIn(card.ownedPlate :: GuiObject)
-	end
 	UIAnim.punch(card.frame, OWNED_POP)
 	UIAnim.flash(card.frame, RarityConfig.color(card.offer.rarity))
 	-- Both routes in land here -- the Volts reply and the owned-list replicating after a Robux buy --
@@ -641,7 +625,9 @@ local function pressCard(card: Card)
 		Monetization:GiftCatalog(giftTo.userId, offer.kind, offer.id)
 		return
 	end
-	if card.owned then
+	-- A VOLTS card you already own still sells: the second copy is a spare token. Robux is refused at
+	-- the prompt (Catalog.canBuy), so that one says so here rather than opening a dead prompt.
+	if card.owned and offer.volts <= 0 then
 		return Notice.ok(NoticeConfig.fill(NoticeConfig.Say.AlreadyOwn, { name = CatalogKinds.look({ kind = offer.kind, id = offer.id }).name }), {
 			icon = PrizeModel.icon({ kind = offer.kind, id = offer.id }) or IconConfig.SHOP,
 		})
@@ -809,12 +795,21 @@ function ShopHourly.bind(section: GuiObject)
 				if action == "reroll" then
 					playRefresh()
 				elseif action == "buy" then
-					markOwned(id)
 					-- The KIND comes off the shelf rather than the reply: this remote answers with an id
 					-- alone, and the same id can be a spray on one shelf and a skin on another.
 					local offer = offerById(id)
-					if offer then
-						RewardNotice.granted({ { kind = offer.kind, id = offer.id, kart = offer.kart } })
+					if reason == "token" then
+						-- A SECOND copy is a spare in the backpack, not a card flipping to owned: say where
+						-- it went, or the buy reads as having done nothing.
+						Notice.ok(NoticeConfig.fill(NoticeConfig.Say.SpareStored, {
+							item = if offer then CatalogKinds.look({ kind = offer.kind, id = offer.id }).name else id,
+						}), { icon = IconConfig.BACKPACK })
+						ShopAudio.bought()
+					else
+						markOwned(id)
+						if offer then
+							RewardNotice.granted({ { kind = offer.kind, id = offer.id, kart = offer.kart } })
+						end
 					end
 				end
 				return

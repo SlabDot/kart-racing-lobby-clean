@@ -158,8 +158,11 @@ RankConfig.Tiers = {
 		grant = { volts = 200 } },
 	{ id = "BronzeIII", label = "Bronze III", min = 50, badge = "Bronze", win = 12, lose = 3,
 		grant = { items = { crate_basic = 3 } } },
+	-- A RENTAL (docs/trading.md): half an hour of an Epic, as a token in the backpack. The ladder is
+	-- where a player meets abilities they have not bought -- and a rental can be traded away instead,
+	-- which is the point of it being an object rather than an unlock.
 	{ id = "SilverI", label = "Silver I", min = 100, badge = "Silver", win = 11, lose = 3,
-		grant = { volts = 250 } },
+		grant = { volts = 250, rentals = { { rarity = "Epic", minutes = 30 } } } },
 	{ id = "SilverII", label = "Silver II", min = 150, badge = "Silver", win = 11, lose = 3,
 		grant = { items = { crate_basic = 5 } } },
 	-- "x10 random sprays" IS ten basic wheels: that wheel's whole table is a random kart spray
@@ -169,7 +172,7 @@ RankConfig.Tiers = {
 	{ id = "GoldI", label = "Gold I", min = 300, badge = "Gold", win = 10, lose = 4,
 		grant = { items = { crate_gold = 1 } } },
 	{ id = "GoldII", label = "Gold II", min = 500, badge = "Gold", win = 10, lose = 4,
-		grant = { volts = 500 } },
+		grant = { volts = 500, rentals = { { rarity = "Legendary", minutes = 60 } } } },
 	{ id = "GoldIII", label = "Gold III", min = 650, badge = "Gold", win = 10, lose = 4,
 		grant = { items = { crate_gold = 1 } } },
 	-- A kart skin the player does not own yet, drawn at pay time; the Volts are what a complete
@@ -188,10 +191,34 @@ RankConfig.Tiers = {
 		grant = { modelSkins = { "Kart1_HoverKart" } } },
 } :: { Tier }
 
--- HOW LONG A RANKED QUEUE WAITS for humans before it races with AI in the empty seats. Its own
--- number, longer than the casual queue's: a ranked match is worth waiting a little for, and a ladder
--- that fills instantly is a ladder played against bots. 0 or less = wait for humans forever.
-RankConfig.BotFillSeconds = 60
+-- HOW LONG A RANKED QUEUE WAITS for humans before it races with AI in the empty seats -- BY TIER,
+-- walked evenly across the ladder the same way BotSkill below is. Its own numbers, longer than the
+-- casual queue's: a ranked match is worth waiting for, and a ladder that fills instantly is a ladder
+-- played against bots.
+--
+-- IT RISES WITH THE RANK because a bot pays real trophies either way, and the higher the tier the more
+-- that matters: Bronze is better served by racing soon, World Class by racing a person. The wait is
+-- also what the skill band rides on (SkillBand), so a high tier holds out longer for an on-band
+-- opponent as well as for a human one.
+--
+-- 0 or less at EITHER end is humans-only for the whole ladder: a ramp with one end at zero would hand
+-- the tier just below it a two-second wait, which is not what "never" means.
+RankConfig.BotFill = {
+	Low = 45, -- Bronze I
+	High = 90, -- World Class
+}
+
+-- The ranked queue's bot-fill wait for a group whose best member sits at `tierIndex`. Negative =
+-- humans only, which is what every caller already reads as "no bot fill".
+function RankConfig.botFillFor(tierIndex: number): number
+	local band = RankConfig.BotFill
+	if band.Low <= 0 or band.High <= 0 then
+		return -1
+	end
+	local steps = math.max(1, #RankConfig.Tiers - 1)
+	local t = math.clamp(tierIndex - 1, 0, steps) / steps
+	return math.floor(band.Low + (band.High - band.Low) * t + 0.5)
+end
 
 -- The AI a ranked field meets is drawn from the TIER, not from the adaptive rating the casual queue
 -- uses (Round/Bots/BotSkill): trophies are already a statement about how well this player races, and
@@ -432,6 +459,16 @@ function RankConfig.rewardTiles(tier: Tier): { RewardTile }
 		-- Volts have no tier of their own; they wear Legendary because that gold IS the currency's
 		-- colour, and the slot reads as a prize instead of an unpainted hole in the row.
 		table.insert(out, { image = IconConfig.VOLTS, amount = grant.volts, label = "Volts", rarity = "Legendary" })
+	end
+	-- Which ability a rental turns out to be is rolled per player at pay time, so the tile names the
+	-- TIER and the clock, the way the level ladder's does.
+	for _, rental in grant.rentals or {} do
+		table.insert(out, {
+			image = IconConfig.ABILITY,
+			amount = 1,
+			label = `{rental.rarity or "Random"} Ability ({rental.minutes} min)`,
+			rarity = rental.rarity,
+		})
 	end
 	local items: { [string]: number } = grant.items or {}
 	for itemId, qty in items do

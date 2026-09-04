@@ -8,8 +8,8 @@
 	The rotating shelf (StockShopService) no longer decides what is LISTED, only what VOLTS can buy
 	today: an off-shelf card greys its Volts button to NO STOCK and sells for Robux alone. That split
 	is also what the server can honour -- a Volts buy is keyed by shelf slot, which an off-shelf
-	ability doesn't have, while a Robux product is never rotated. One button says all three things a
-	card can say (a price / NO STOCK / OWNED); there is no separate stock badge or OWNED plate.
+	ability doesn't have, while a Robux product is never rotated. One button says both things a card can
+	say (a price / NO STOCK); owning it is not one of them -- a second copy is sold as a spare token.
 
 	The wall is ordered by RARITY alone, shelved or not: the badge and the live BUY button say which
 	cards today's shelf is offering, and sorting on that as well tore the tiers apart.
@@ -153,16 +153,16 @@ local function setLabel(node: Instance?, value: string)
 	end
 end
 
--- One button carries all three answers the card can give -- a price, NO STOCK, or OWNED -- because the
--- OWNED plate that used to sit beside it is gone. The bolt + digits and the word share a UIListLayout
--- slot, so exactly ONE of them may be visible: both on screen lays them out side by side.
+-- One button carries both answers the card can give -- a price or NO STOCK. The bolt + digits and the
+-- word share a UIListLayout slot, so exactly ONE of them may be visible: both on screen lays them out
+-- side by side. OWNING it is not one of the answers any more: the second copy is sold as a spare token
+-- to gift or trade, and the OwnedFrame stamp is what says you already have it.
 --
 -- An off-shelf card keeps the button rather than dropping it: a button you can see you can't press says
 -- more than one that vanished. It ships BOTH looks as named gradients (green Stock / grey NoStock), so
 -- this switches rather than derives one. Active is what actually blocks a GuiButton, and the hover
 -- binding is simply never attached to a button that can't fire (UIAnim.bindButton forces Active on).
-local function paintBuy(button: GuiObject, owned: boolean, shelved: boolean, volts: number)
-	local live = not owned and shelved
+local function paintBuy(button: GuiObject, live: boolean, volts: number)
 	local price = button:FindFirstChild("Price")
 	if price and price:IsA("TextLabel") then
 		price.Visible = live
@@ -179,7 +179,7 @@ local function paintBuy(button: GuiObject, owned: boolean, shelved: boolean, vol
 	local word = button:FindFirstChild("OwnedText")
 	if word and word:IsA("TextLabel") then
 		word.Visible = not live
-		word.Text = if owned then StockText.OWNED else StockText.NO_STOCK_SHORT
+		word.Text = StockText.NO_STOCK_SHORT
 	end
 	StateArt.toggle(button, live, "Stock", StateArt.NO_STOCK)
 	if button:IsA("GuiButton") then
@@ -412,7 +412,8 @@ local function paintCard(offer: any)
 	-- Volts buy ONLY what the rotation is offering today: that is the whole point of the shelf, and it
 	-- is also the only half the server can honour -- StockBuyRequest is keyed by shelf slot, and an
 	-- ability that isn't on it has none. Robux is unrotated, so the rest of the wall stays purchasable.
-	-- Off-shelf the button stays on screen reading NO STOCK, greyed and inert; owned, it reads OWNED.
+	-- Off-shelf the button stays on screen reading NO STOCK, greyed and inert; owning it changes
+	-- nothing -- the same price buys a spare copy to gift.
 	local volts = buttons:FindFirstChild("BuyButton")
 	if volts and volts:IsA("GuiObject") then
 		-- Volts is not a gifting currency: a gift is a Robux product, so the shelf's own buy row has
@@ -421,7 +422,7 @@ local function paintCard(offer: any)
 		-- The hover binding tracks the shelf, because a rotation repaints this card rather than rebuilding
 		-- it. Bound BEFORE paintBuy: bindButton forces Active on, so paintBuy's Active write has to be the
 		-- last one, and an unbound button must be left inert rather than merely un-hovering.
-		local live_ = not owned and offer.shelved
+		local live_ = offer.shelved
 		local stop = buyHover[offer.abilityId]
 		if live_ and not stop and volts:IsA("GuiButton") then
 			buyHover[offer.abilityId] = UIAnim.bindButton(volts :: GuiButton)
@@ -429,7 +430,7 @@ local function paintCard(offer: any)
 			stop()
 			buyHover[offer.abilityId] = nil
 		end
-		paintBuy(volts, owned, offer.shelved, offer.volts)
+		paintBuy(volts, offer.shelved, offer.volts)
 	end
 	local robux = buttons:FindFirstChild("Buy2Button")
 	if robux and robux:IsA("GuiObject") then
@@ -678,12 +679,6 @@ local function build(ordered: { any })
 				local now = live[abilityId]
 				if not (now and now.slot) then
 					return -- off the shelf; the server has no slot to sell
-				end
-				-- The button no longer disappears when you own the ability, it relabels itself OWNED -- and
-				-- paintBuy's Active false doesn't hold, because the hover binding forces Active back on. So
-				-- ownership is checked here, where it can't be undone.
-				if GarageData.ownsOutright("Abilities", abilityId) then
-					return
 				end
 				Telemetry.step("Purchase", "ItemViewed", { itemId = abilityId })
 				if GarageData.coins() < now.volts then
@@ -1182,7 +1177,16 @@ function StockShopController:Start()
 
 	Network.onClient("StockBuyResult", function(ok, abilityId, reason)
 		if ok then
-			RewardNotice.one("Abilities", abilityId)
+			if reason == "token" then
+				-- The SECOND one of something is a spare in the backpack, not a card flipping to owned:
+				-- say where it went, or the buy reads as having done nothing.
+				local ability = AbilityConfigs.get(abilityId)
+				Notice.ok(NoticeConfig.fill(NoticeConfig.Say.SpareStored, {
+					item = if ability then ability.Name else abilityId,
+				}), { icon = IconConfig.ABILITY })
+			else
+				RewardNotice.one("Abilities", abilityId)
+			end
 			-- The card's own punch + flash rides on the OwnedFrame flip in paintCard, which the repaint
 			-- below triggers once the profile lands.
 			UiSound.play(BUY_CUE, 0.55)

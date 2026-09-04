@@ -23,6 +23,9 @@ local Network = require(Shared.Network)
 local Enums = require(Shared.Enums)
 local DisplayName = require(Shared.DisplayName)
 local RankConfig = require(ReplicatedStorage.Config.RankConfig)
+local LobbyGuideConfig = require(ReplicatedStorage.Config.LobbyGuideConfig)
+local AbilityShopConfig = require(ReplicatedStorage.Config.AbilityShopConfig)
+local AbilityConfigs = require(Shared.Abilities)
 
 local Controllers = script:FindFirstAncestor("Controllers")
 local SharedUI = Controllers:WaitForChild("Shared")
@@ -37,10 +40,48 @@ local CountUp = require(SharedUI:WaitForChild("CountUp"))
 local WinLevelReveal = require(script.Parent.WinLevelReveal)
 local Haptics = require(SharedUI:WaitForChild("Haptics"))
 local PlayerData = require(Controllers:WaitForChild("DataController"):WaitForChild("PlayerData"))
+local GarageData = require(Controllers:WaitForChild("Lobby"):WaitForChild("Garage"):WaitForChild("GarageData"))
 
 local WinStatsController = {}
 
 local player = Players.LocalPlayer
+
+-- THE FIRST RACE ENDS ON A BAR GOING NOWHERE. It lands half way to level 2 by design (Match.payout),
+-- so the one result screen every new player is guaranteed to see has no card on it -- while the very
+-- next thing that happens to them is an arrow pointing at a shelf selling this ability. So the card
+-- names it here, where they are still looking at the screen.
+--
+-- READ OFF THE RESULT, not off the InTutorial attribute. That attribute is cleared when the coach
+-- stops, which is match TEARDOWN -- the same few seconds this screen is being built in -- so keying the
+-- card on it made the one card in the game that must appear depend on a race with a cleanup thread.
+-- "Level 1 with no XP on it" is the same fact the server used to decide the fill (Match.payout), it
+-- rides in the entry the bar is already animating, and it is true exactly once per account.
+--
+-- NOTHING IS GRANTED. The wording says what is true: it is in the shop now, and the beat outside is
+-- what buys it. Same ability as the beat, read off the same config, so the two cannot name different
+-- things -- and it is skipped outright for anyone who already owns it.
+local function shopTeaser(entry: any): any?
+	if type(entry) ~= "table" then
+		return nil
+	end
+	if (tonumber(entry.levelBefore) or 0) ~= 1 or (tonumber(entry.xpBefore) or -1) ~= 0 then
+		return nil
+	end
+	local id = LobbyGuideConfig.ShopItem
+	local ability = AbilityConfigs.get(id)
+	if not ability or GarageData.owns("Abilities", id) then
+		return nil
+	end
+	return {
+		title = "NOW IN THE SHOP",
+		tiles = { {
+			image = ability.Image or "",
+			amount = 1,
+			label = ability.Name or id,
+			rarity = AbilityShopConfig.rarityOf(id),
+		} },
+	}
+end
 
 -- The result, in colour. Overridable per screen with WinColor / LoseColor attributes on WashState.
 local WIN_COLOR = Color3.fromRGB(46, 224, 118)
@@ -556,7 +597,7 @@ local function onScoreboard(results: any)
 	if not spectated then
 		WinLevelReveal.play(entry, LEVEL_AT, function()
 			return token == revealToken
-		end)
+		end, shopTeaser(entry))
 	else
 		print("[WinStats] spectated result — the XP bar and level beats are skipped")
 	end
@@ -590,7 +631,7 @@ function WinStatsController.revealTime(results: { any }?): number
 	-- The XP roll, and the card it ends on, are the longest things this screen plays. Nothing may ask
 	-- for a click under either.
 	if not spectated then
-		reveal = math.max(reveal, WinLevelReveal.time(entry, LEVEL_AT))
+		reveal = math.max(reveal, WinLevelReveal.time(entry, LEVEL_AT, shopTeaser(entry)))
 	end
 	return reveal + BUTTONS_BEAT
 end

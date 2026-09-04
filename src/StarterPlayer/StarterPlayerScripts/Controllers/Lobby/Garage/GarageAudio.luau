@@ -16,13 +16,10 @@ local MusicController = require(Controllers:WaitForChild("Audio"):WaitForChild("
 
 local GarageAudio = {}
 
--- The garage is its own room: the lobby track has no business under it, but cutting a song dead is
--- worse than hearing it — so the Music group fades and the track goes on playing behind the silence
--- (MusicController.SetSilenced), and you come back to where it got to. SFX are untouched: the whole
--- point is that the podium thud, the sprays and the buys are the only things left to hear.
-local MUSIC_KEY = "Garage"
-local MUSIC_OUT = 1.1 -- slower than the entrance, so the fade outlives the panels flying in
-local MUSIC_IN = 1.6 -- slower still coming back: the lobby should swell, not snap on
+-- The garage is its own room and it has its own theme, so the lobby track hands over rather than
+-- playing under the panels. MusicController crossfades both ways and each side picks up where it left
+-- off, so a look at a kart doesn't restart the lobby song.
+local MUSIC_KEY = "Garage" -- the MusicConfig.Sets entry AND the area key it is held under
 
 -- Names as they exist in ReplicatedStorage.Sounds.SoundLibrary; the shared open/close/tick come from
 -- UiSound so a panel can't drift from the rest of the game on the cues everything shares.
@@ -46,7 +43,7 @@ end
 -- part-way still tears down, and the music has to come back with everything else or the lobby stays
 -- silent for the rest of the session.
 function GarageAudio.holdMusic(on: boolean)
-	MusicController:SetSilenced(MUSIC_KEY, on, if on then MUSIC_OUT else MUSIC_IN)
+	MusicController:SetAreaSet(MUSIC_KEY, if on then MUSIC_KEY else nil)
 end
 
 -- Stepping through the panel (an ability, a paint, a skin) -- nothing moves in the world, so this is

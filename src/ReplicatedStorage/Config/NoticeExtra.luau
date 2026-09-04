@@ -41,6 +41,7 @@ return {
 		Shop = {
 			["no-profile"] = "Still loading",
 			["cant-sell"] = "That can't be sold",
+			["still-usable"] = "Use it first, or gift it",
 		},
 
 		Hourly = {
@@ -54,6 +55,7 @@ return {
 			["not-on-shelf"] = "The shelf just changed",
 			["no-profile"] = "Still loading your data",
 			["unavailable"] = "Not for sale",
+			["inventory-full"] = "Your backpack is full",
 		},
 
 		-- A match that never got off the ground. Falls back to Text.MatchStartFailed.
@@ -78,6 +80,8 @@ return {
 		BootFailed = "Couldn't join, you're still in the lobby",
 		TutorialFirst = "Finish the tutorial first",
 		ShopAlwaysOpen = "The shop's always open",
+		AlreadyHaveThat = "You already have that one",
+		BackpackFull = "Your backpack is full",
 	},
 
 	Say = {
@@ -90,6 +94,9 @@ return {
 		DuelBlocked = "{who} has 1v1s turned off",
 		AbilityReady = "{name} is ready in {time}s",
 		AbilityNotReady = "{name} isn't ready yet",
+		SpareStored = "{item} went to your backpack, gift it or keep it",
+		RentalStarted = "{name} is yours for {time}",
+		RentalOver = "{name} ran out",
 	},
 
 	Reward = {},

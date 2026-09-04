@@ -10,9 +10,16 @@ local ShopConfig = {}
 
 -- What a purchase hands over. Every field is optional and they stack, so a bundle is one row.
 -- `fn` is the escape hatch for anything the table can't say; it runs after the rest.
+-- A TEMPORARY ability, handed over as a tradeable token rather than as ownership (Config/TokenConfig).
+-- `minutes` must be one of TokenConfig.Durations (15 / 30 / 60). Name an `ability` to promise a
+-- specific one, or a `rarity` to roll one of that tier the player does not already own -- which is
+-- what a ladder step wants, since the prize has to still mean something at level 15 and at level 90.
+export type Rental = { minutes: number, rarity: string?, ability: string? }
+
 export type Grant = {
 	volts: number?,
 	items: { [string]: number }?, -- ItemConfig id -> quantity
+	rentals: { Rental }?,
 	karts: { string }?,
 	abilities: { string }?,
 	paints: { string }?, -- KartShopConfig skin ids

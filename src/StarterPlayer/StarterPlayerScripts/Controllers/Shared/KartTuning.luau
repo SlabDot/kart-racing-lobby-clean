@@ -38,6 +38,10 @@ KartTuning.MobileDefaults = {
 	-- STRONG out of the box, not Full: it keeps a little authority through a full-lock thumb (floor
 	-- 0.15) without ever taking the corner off the player. Full is on the dropdown for anyone who
 	-- wants the kart held on the road outright.
+	-- OFF on desktop. The assist is a large system -- road-tangent correction, curvature
+	-- feed-forward, a precomputed racing line, a learned lane -- and its studs were sized off corner
+	-- SHAPE, never against a measured road width. On by default it was steering the kart during
+	-- every handling report. It stays one row away in Settings > Controls for anyone who wants it.
 	assist = if assisted then "strong" else "off",
 	-- TAME on touch, not Normal: the 74-degree slip angle that gives the drift its character on a
 	-- keyboard is unreadable through a thumb (see MobileAssist's TAME table, which halves the slide and
@@ -185,14 +189,9 @@ KartTuning.ROWS = {
 		{ label = "Floating stick", value = "custom" },
 		{ label = "Roblox stick", value = "roblox" },
 	} },
-	-- Steering pulled toward the map's RoadNodes line. Light only fills the lock the player left unused;
-	-- Full keeps authority even through a full-lock thumb, which is what holds a phone on the road.
-	{ kind = "dropdown", inst = "MobileAssist", pref = "MobileAssist", default = KartTuning.MobileDefaults.assist, options = {
-		{ label = "Off", value = "off" },
-		{ label = "Light", value = "light" },
-		{ label = "Strong", value = "strong" },
-		{ label = "Full", value = "full" },
-	} },
+	-- Steering assist MOVED to Settings > Controls (SettingsController, the SteerAssist row): it stopped
+	-- being a staff experiment when it stopped being touch-only. Same "MobileAssist" pref, so no
+	-- player's saved level is lost -- the attribute keeps its name and MobileAssist keeps reading it.
 	-- Off takes the control off the pad and puts a gas pedal in its slot. Tame keeps the drift and
 	-- softens it (half the slip angle, forgiving counter-steer); Auto lets the corner arm and release it.
 	{ kind = "dropdown", inst = "MobileDrift", pref = "MobileDrift", default = KartTuning.MobileDefaults.drift, options = {

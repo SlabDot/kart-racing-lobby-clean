@@ -49,7 +49,7 @@ local MatchmakingConfig = {
 	-- RANKED TRAVELS, and it is ON. A ladder race reserves its own server -- and that is also what
 	-- puts ranked on the CROSS-SERVER queue, which is the reason it is on: while this was false the
 	-- ranked queue only ever saw your own lobby server, so two players queueing 1v1 from different
-	-- servers each waited out RankConfig.BotFillSeconds and raced a bot instead of each other.
+	-- servers each waited out RankConfig.BotFill and raced a bot instead of each other.
 	RankedTravels = true,
 
 	-- Which place ranked reserves once RankedTravels is on. By default one of THIS place: same build,
@@ -205,6 +205,34 @@ local MatchmakingConfig = {
 	-- The TUTORIAL is exempt: its one-human-three-bots grid is a scripted lesson, built by
 	-- TutorialConfig.BotTeamIds and launched without going through a queue.
 	MaxBotsPerHuman = 10,
+
+	-- SKILL BANDING: who a queue is willing to seat together. Ranked bands on the ladder TIER
+	-- (RankConfig.Tiers, 1..14); everything else on account level in LevelsPerStep-sized steps. A party
+	-- is rated by its BEST member, so it cannot walk a smurf into a lower bracket.
+	--
+	-- The band WIDENS with the wait and then drops entirely, because a band a small population cannot
+	-- fill is a queue that never launches. Both queues read this -- the local one (MatchmakingService)
+	-- and the cross-server one (GlobalQueue), where the rating rides on the entry.
+	Skill = {
+		Enabled = true,
+		-- Rating steps apart two groups may be the moment they queue. 1 = the tier either side.
+		StartWidth = 1,
+		-- Seconds of waiting that buy one more step of give.
+		WidenEvery = 15,
+		-- When the band gives up and the oldest group races whoever is there, at any rating.
+		--
+		-- A CEILING, not a schedule: the band opens at this OR OpenLead seconds before that queue's own
+		-- bot fill, whichever comes first (SkillBand.openFor). Opening after the fill would mean it never
+		-- opened at all -- the bots would have taken the players first, and an off-band human is a better
+		-- race than an AI grid. So this binds only where the fill is switched off (humans-only), and every
+		-- other queue opens off its own wait: 30s casual, 45..90s up the ranked ladder (RankConfig.BotFill).
+		OpenAfter = 120,
+		-- How long the band stays open before the bots arrive. The whole point of widening is to find an
+		-- off-band human rather than an AI grid, and it needs a beat in which to actually do it.
+		OpenLead = 10,
+		-- How many account levels make one step outside ranked.
+		LevelsPerStep = 5,
+	},
 
 	-- THE PAD STATIONS' own bot fill (LobbyQueueService), kept as a separate number so the two waits
 	-- can be tuned against each other. This is the station's wait in SECONDS: when it runs out the

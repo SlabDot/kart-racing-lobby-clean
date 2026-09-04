@@ -79,10 +79,33 @@ end
 -- Owned, plus what the stock shelf is LENDING this cycle. Training is where a loan is worth taking:
 -- the server allows the equip and the cast on the same shelf (AbilityService.hasAccess), so this is
 -- somewhere to actually try one before the timer on its tile runs out.
+-- The temporary abilities still running: abilityId -> the instant it ends. Rented out of the
+-- inventory (Config/TokenConfig); training is where one is worth spending, so they list here beside
+-- the shelf's loans.
+local function rentals(): { [string]: number }
+	local raw = DataController:Get("TempAbilities")
+	if type(raw) ~= "table" then
+		return {}
+	end
+	local now = StockAccess.now()
+	local out: { [string]: number } = {}
+	for id, endsAt in raw do
+		if type(id) == "string" and type(endsAt) == "number" and endsAt > now then
+			out[id] = endsAt
+		end
+	end
+	return out
+end
+
 local function owned(): { string }
 	local o = DataController:Get("OwnedAbilities")
 	local list = if type(o) == "table" then table.clone(o) else {}
 	for _, id in StockAccess.ids() do
+		if not table.find(list, id) then
+			table.insert(list, id)
+		end
+	end
+	for id in rentals() do
 		if not table.find(list, id) then
 			table.insert(list, id)
 		end
@@ -96,6 +119,11 @@ local function loanStamp(id: string): number?
 	local o = DataController:Get("OwnedAbilities")
 	if type(o) == "table" and table.find(o, id) then
 		return nil
+	end
+	-- A rental runs to its own instant; the shelf's reset says nothing about it.
+	local rental = rentals()[id]
+	if rental then
+		return rental
 	end
 	return if StockAccess.has(id) then StockAccess.resetsAt() else nil
 end

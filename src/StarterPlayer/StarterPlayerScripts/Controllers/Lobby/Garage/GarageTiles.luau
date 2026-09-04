@@ -593,6 +593,11 @@ function GarageTiles.buildPaintTiles()
 		-- The wrap sells itself in the can rather than as a colour block: a swatch could only ever show
 		-- `Color`, which says nothing about the wraps whose product is a texture or a finish.
 		local entry = ctx.tiles[i]
+		if entry then
+			-- Which spray this tile IS. The rail is a list of anonymous slots otherwise -- makeTile is
+			-- handed a display name, not an id -- and the onboarding guide has to find one tile by id.
+			entry.paintId = p.id
+		end
 		if entry and entry.icon then
 			SprayPreview.mount(entry.icon, p.id)
 		end

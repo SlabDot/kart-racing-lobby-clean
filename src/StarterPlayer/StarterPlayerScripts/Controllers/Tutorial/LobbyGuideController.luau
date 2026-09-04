@@ -270,6 +270,64 @@ end
 -- Pointer is a SINGLETON shared with the ability picker and the tutorial's touch cues. Every icon this
 -- raises is taken down through its own stop(), so the pulse can never outlive the beat that asked for
 -- it; a system that took the icon over meanwhile re-points it on its own sweep.
+-- THE WHEEL BEAT ENDS IN TWO PANELS, not one. The icon starts on the hotbar's Backpack button (the
+-- step's own `ui` node), moves onto the wheel's tile once the grid is up, and onto the card's Open
+-- button once the tile is clicked -- the same walk the shelf beat does from the ring to the card.
+-- nil at any stage means "nothing better than the button", and the caller falls back to it.
+--
+-- Lazily required: both panels load well after this controller, and pulling the backpack into this
+-- module's boot to point at it once is the wrong trade.
+local function itemNode(item: string): GuiObject?
+	local Detail = Import("ItemDetailController")
+	local onCard = Detail and Detail.actionNode(item)
+	if onCard then
+		return onCard
+	end
+	local Backpack = Import("BackpackController")
+	return Backpack and Backpack.tileFor(item)
+end
+
+-- THE SPRAY BEAT IS TWO PANELS DEEP: the hotbar button, the SPRAYS door inside the garage, then the
+-- spray itself on the strip. Each stage is read off where the garage actually IS rather than off
+-- anything this file was told, so a player who walks half of it themselves is picked up wherever they
+-- stopped.
+--
+-- AND IT STOPS THE MOMENT THE SPRAY GOES ON. No icon on the X, no walk to the way out: the kart they
+-- just painted is the payoff, and an arrow over it is onboarding talking across the one moment it
+-- spent four beats building. The server holds the next beat back for SprayLookDelay for the same
+-- reason, and PLAY is not drawn behind an open panel anyway -- so the last arrow appears where the
+-- player is, once they have looked their fill and closed the garage themselves.
+local function sprayNode(): GuiObject?
+	local Showcase = Import("KartShowcaseController")
+	if not (Showcase and Showcase.IsOpen()) then
+		return nil
+	end
+	local S = Import("GarageState")
+	local kart = S and S.currentKart()
+	if not kart then
+		return nil
+	end
+	local kartId = kart.Id
+	if GarageData.equippedSkinOf(kartId) ~= "Default" then
+		return nil -- worn: the kart has the screen now
+	end
+	local onStrip = S.card and S.card.stage == "customise" and S.subMode == "paint"
+	if not onStrip then
+		return S.railPaint
+	end
+	-- The spray they own and are not wearing. Scoped to the FOCUSED kart because that is what the strip
+	-- is listing -- a wheel spray is unlocked on one kart (docs/trading.md), and the roll is weighted
+	-- toward the one they drive, which is the one the garage opens on. Nothing to point at on a kart it
+	-- did not land on, and the banner still says what to do.
+	for _, tile in S.kartTiles do
+		local id = tile.paintId
+		if type(id) == "string" and id ~= "Default" and GarageData.ownsSkin(id, kartId) then
+			return tile.slot or tile.btn
+		end
+	end
+	return nil
+end
+
 local function updatePointer()
 	local step = liveStepDef()
 	local liveItem = step and step.shopItem
@@ -296,7 +354,7 @@ local function updatePointer()
 	local item = shopItem
 	-- Spotlight the SHELF's card and nothing else: dimming the lobby around the PLAY button would put
 	-- a full-screen wash over a world the player can walk around in.
-	local inShelf = open and item ~= nil
+	local inShelf = open and item ~= nil -- ...and true for the wheel's tile below, for the same reason
 	-- The hold is exactly "the guided shelf is open and the thing is not bought yet". Both halves are
 	-- already computed here, so it can never disagree with what the icon is pointing at.
 	setLock(open and item ~= nil and not GarageData.owns("Abilities", item))
@@ -314,6 +372,18 @@ local function updatePointer()
 			closingAt = nil
 			node = StockShop.reveal(item)
 		end
+	end
+	-- An INVENTORY beat, which lives inside a panel of its own: the wheel's tile, then the Open button
+	-- on its card. Asked before the UI branch below, which is the same beat's hotbar button and only
+	-- right while nothing is open.
+	if not node and step and step.item then
+		node = itemNode(step.item :: string)
+		inShelf = inShelf or node ~= nil
+	end
+	-- ...and the garage beat, which is the same shape one panel deeper.
+	if not node and step and step.sprays then
+		node = sprayNode()
+		inShelf = inShelf or node ~= nil
 	end
 	-- A UI beat, once nothing louder wants the icon. Dropped while ANY menu is up: the picker opens
 	-- over the button, and an icon still tapping away underneath it is pointing through a panel.

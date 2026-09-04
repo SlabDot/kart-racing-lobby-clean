@@ -60,6 +60,7 @@ local MatchService = Import("MatchService")
 local MatchLaunch = Import("MatchLaunch")
 local BotFill = require(script.Parent.BotFill)
 local GlobalQueue = require(script.Parent.GlobalQueue)
+local SkillBand = require(script.Parent.SkillBand)
 local PartyService = Import("PartyService")
 local ZoneService = Import("ZoneService")
 local DataService = Import("DataService")
@@ -76,6 +77,9 @@ type Group = {
 	-- starting now must not drag a veteran's 30s wait forward with them, and vice versa.
 	fillAfter: number,
 	onboarding: boolean?,
+	-- What the skill band rates this group at (SkillBand): the ranked tier, or a step of account level
+	-- outside it. nil is unrated and races anybody.
+	rating: number?,
 	-- This group's row in the CROSS-SERVER queue (GlobalQueue), when it is on the global channel and
 	-- a reserved destination is armed. nil on every other queue, and on all of them when the shared
 	-- queue is unreachable — the local queue below is the whole of matchmaking again in that case.
@@ -169,7 +173,7 @@ local function publishGlobal(g: Group, channel: string, modeId: string)
 		return
 	end
 	task.spawn(function()
-		local id = GlobalQueue.publish(modeId, g.members, g.since, onGlobalClaim)
+		local id = GlobalQueue.publish(modeId, g.members, g.since, g.rating, g.fillAfter, onGlobalClaim)
 		if not id then
 			return
 		end
@@ -231,12 +235,16 @@ end
 -- How long a group of these players waits before the queue gives up on humans. Negative = never.
 -- Onboarding wins when the WHOLE roster is inside its window: one member who has raced before is a
 -- player the newcomer can be matched with, which is better than anything this can hand them.
--- `ranked` waits on its own number (RankConfig.BotFillSeconds) and skips the onboarding path
--- outright: onboarding's whole point is a match that starts NOW against AI, which on the ladder is a
--- bot grid paying real trophies to anyone with a fresh profile.
-local function fillDelayFor(roster: { number }, ranked: boolean?, modeId: string?): (number, boolean)
+-- `ranked` waits on its own LADDER (RankConfig.BotFill), read off `rating` -- the tier of the group's
+-- best member -- so the higher the rank the longer the queue holds out for a person. It skips the
+-- onboarding path outright: onboarding's whole point is a match that starts NOW against AI, which on
+-- the ladder is a bot grid paying real trophies to anyone with a fresh profile.
+local function fillDelayFor(roster: { number }, ranked: boolean?, modeId: string?, rating: number?)
+	: (number, boolean)
 	if ranked then
-		local wait = RankConfig.BotFillSeconds
+		-- An unread rating is the bottom of the ladder, not the top: a profile nobody could read should
+		-- get a race, not the longest wait on the board.
+		local wait = RankConfig.botFillFor(rating or 1)
 		return (if wait > 0 then wait else -1), false
 	end
 	if MatchmakingConfig.OnboardingMatches > 0 then
@@ -523,12 +531,31 @@ local function tryLaunch(channel: string, modeId: string)
 	local needed = MatchModes.needed(mode)
 
 	while playerCount(q) >= needed do
+		-- ANCHORED ON THE HEAD, and only the head. It has waited longest, so its band is the widest one
+		-- in the queue and a group it will not race every younger group refuses too. That group waits
+		-- behind it -- never past the band's own open, which is why the open lands before the bot fill
+		-- rather than after it (SkillBand.widthAt).
+		local head = q[1]
+		local now = workspace:GetServerTimeNow()
+		local openAfter = SkillBand.openFor(head.fillAfter)
 		local picked: { Group } = {}
+		local at: { number } = {}
 		local count = 0
-		while count < needed and #q > 0 do
-			local g = table.remove(q, 1) :: Group
-			table.insert(picked, g)
-			count += #g.members
+		for i, g in q do
+			if SkillBand.compatible(head, g, now, openAfter) then
+				table.insert(picked, g)
+				table.insert(at, i)
+				count += #g.members
+				if count >= needed then
+					break
+				end
+			end
+		end
+		if count < needed then
+			break -- enough players waiting, but not enough of them the head may race yet
+		end
+		for i = #at, 1, -1 do
+			table.remove(q, at[i])
 		end
 		-- Split an overshooting final group; push the remainder back to the front.
 		if count > needed then
@@ -544,7 +571,8 @@ local function tryLaunch(channel: string, modeId: string)
 				end
 			end
 			dropGlobal(last)
-			picked[#picked] = { members = kept, since = last.since, fillAfter = last.fillAfter, onboarding = last.onboarding }
+			picked[#picked] = { members = kept, since = last.since, fillAfter = last.fillAfter,
+				onboarding = last.onboarding, rating = last.rating }
 			if #remainder > 0 then
 				-- The remainder keeps the ORIGINAL join time: they have been waiting the whole time and
 				-- being split off a launching group is not a reason to restart their bot-fill clock. It
@@ -555,6 +583,7 @@ local function tryLaunch(channel: string, modeId: string)
 					since = last.since,
 					fillAfter = last.fillAfter,
 					onboarding = last.onboarding,
+					rating = last.rating,
 				}
 				table.insert(q, 1, rest)
 				publishGlobal(rest, channel, modeId)
@@ -715,9 +744,13 @@ local function ensureTicker()
 						-- SLOW_QUEUE, which is the actual complaint ("it hung"); the rest rides the mute
 						-- switch, so a live server reports the stall and not the wait.
 						local say = if oldest >= SLOW_QUEUE then warn else Log.print
+						local head = q[1]
+						local width = SkillBand.widthAt(oldest, SkillBand.openFor(head.fillAfter))
 						say(string.format("[Matchmaking] WAITING %s: %d/%d player(s) in %d group(s),"
-							.. " longest %.0fs, %s", key, playerCount(q),
+							.. " longest %.0fs, band %s, %s", key, playerCount(q),
 							if mode then launchAt(mode) else 0, #q, oldest,
+							if width then string.format("+/-%d around %s", width, tostring(head.rating))
+							else "open",
 							if deadline then string.format("bot fill in %.0fs", math.max(deadline - now, 0))
 							else "no bot fill — humans only"))
 					end
@@ -753,7 +786,8 @@ end
 -- who is coming along, so nobody in the group is told they were displaced), then insert, ticket and
 -- evaluate. Shared by the join request and the rematch fallback below.
 local function enqueue(roster: { number }, seen: { [number]: boolean }, channel: string, mode: MatchModes.Mode)
-	local fillAfter, onboarding = fillDelayFor(roster, RankConfig.isRanked(mode.id), mode.id)
+	local rating = SkillBand.ratingFor(roster, mode.id)
+	local fillAfter, onboarding = fillDelayFor(roster, RankConfig.isRanked(mode.id), mode.id, rating)
 	-- An onboarding group is moved onto its own channel whichever tile was pressed, so it never shares
 	-- a queue (or a launch) with players who are waiting for humans. The status broadcast below carries
 	-- the channel back, so the client's banner follows it rather than sitting on the one it asked for.
@@ -781,6 +815,7 @@ local function enqueue(roster: { number }, seen: { [number]: boolean }, channel:
 		since = workspace:GetServerTimeNow(),
 		fillAfter = fillAfter,
 		onboarding = onboarding,
+		rating = rating,
 	}
 	table.insert(q, group)
 	-- Onto the cross-server queue as well, where the global channel actually becomes global. A no-op on

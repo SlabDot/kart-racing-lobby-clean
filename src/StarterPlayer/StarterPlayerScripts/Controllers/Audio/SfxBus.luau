@@ -17,8 +17,9 @@ local SoundKit = require(ReplicatedStorage.Scripts.SoundKit)
 local SfxBus = {}
 
 -- SoundGroup.Volume runs to 10, so the 0..1 slider scales this master gain rather than being the
--- ceiling. Library cues are authored quiet (0.28-0.6) and at a flat 1.0 they sat under the music.
-local GAIN = 2.5
+-- ceiling. Library cues are authored quiet (0.28-0.6), so a flat 1.0 sits under the music; 2.5 was
+-- the overcorrection that put every cue on top of it.
+local GAIN = 1.7
 
 -- `enabled` folds in Mute All; `volume` is the raw 0..1 slider.
 function SfxBus.apply(enabled: boolean, volume: number)

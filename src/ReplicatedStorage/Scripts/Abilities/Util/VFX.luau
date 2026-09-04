@@ -74,12 +74,11 @@ end
 -- widened -- but SET, not raised: Roblox's default RollOffMaxDistance is 10000, so a raise-only max
 -- was a no-op on every authored Sound and each one carried across the whole map, which is why a
 -- race sounded like every ability was cast next to you. Past MAX a cast is silent.
--- The gain is on top of that: engine + tyre loops sit under the camera and drown a one-shot fired
--- from another kart. Clamped because Volume past ~3 clips into distortion.
+-- The gain sits on top of that, clamped short of the level a stacked cast starts to distort at.
 local SOUND_MIN_STUDS = 40 -- full volume out to here
 local SOUND_MAX_STUDS = 500
-local SOUND_GAIN = 2.2
-local SOUND_MAX_VOLUME = 3
+local SOUND_GAIN = 1.0
+local SOUND_MAX_VOLUME = 2
 
 -- Ability loudness lives here, not at the call sites: `volume` there stays a relative mix value.
 function VFX.gain(volume: number): number

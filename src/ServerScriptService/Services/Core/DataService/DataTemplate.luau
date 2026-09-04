@@ -273,8 +273,14 @@ return {
 	CosmeticsSeeded = false,
 
 	-- Generic item inventory (see Config.ItemConfig): itemId -> quantity. Holds crates,
-	-- consumables, materials, cosmetics. Equipped cosmetics use the Equipped* fields above.
+	-- consumables, materials, cosmetics, and the TOKENS a duplicate purchase mints (Config.TokenConfig).
+	-- Equipped cosmetics use the Equipped* fields above.
 	Inventory = {} :: { [string]: number },
+
+	-- RENTED abilities: abilityId -> the unix time the rental ends (Gameplay.TempAbilityService, the
+	-- only writer). Deliberately NOT in OwnedAbilities -- a rental must stay buyable, must not show up
+	-- in ranked, and must not survive as ownership if the server that granted it dies.
+	TempAbilities = {} :: { [string]: number },
 
 	-- Staff role granted at runtime by the tag manager (see Config.RoleConfig). "" = none; the
 	-- RoleConfig.Staff list is separate and always applies on top.

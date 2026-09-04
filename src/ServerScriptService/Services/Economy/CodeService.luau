@@ -220,6 +220,9 @@ function CodeService.list(): { string }
 				table.insert(bits, field .. ": " .. table.concat(list, ", "))
 			end
 		end
+		for _, rental in (code :: any).rentals or {} do
+			table.insert(bits, `rental: {rental.rarity or "any"} {rental.minutes}m`)
+		end
 		table.insert(out, string.format(
 			"%s -> %s%s%s",
 			name,

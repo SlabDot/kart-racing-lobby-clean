@@ -18,6 +18,7 @@ local Config = ReplicatedStorage.Config
 local ShopConfig = require(Config.ShopConfig)
 local CatalogKinds = require(Config.CatalogKinds)
 local ItemConfig = require(Config.ItemConfig)
+local TokenConfig = require(Config.TokenConfig)
 local PriceConfig = require(Config.PriceConfig)
 local AnalyticsConfig = require(Config.AnalyticsConfig)
 local Import = require(script:FindFirstAncestor("Services").Import)
@@ -25,11 +26,13 @@ local Catalog = require(script.Parent.Catalog)
 
 local Grants = {}
 
-export type Missed = { kind: string, id: string, qty: number?, kart: string? }
+export type Missed = { kind: string, id: string, qty: number?, kart: string?, duplicate: boolean? }
 
 export type Report = {
 	volts: number,
-	given: { Missed }, -- what actually landed, in grant order
+	-- What actually landed, in grant order. An entry marked `duplicate` landed as a TOKEN -- a spare
+	-- copy in the inventory (Config/TokenConfig) -- because the player already owned the thing itself.
+	given: { Missed },
 	missed: { Missed }, -- what didn't: `kind` is a CatalogKinds kind, or "Items"
 }
 
@@ -72,21 +75,51 @@ function Grants.apply(
 		end
 	end
 
+	-- A rental is reported as an ITEM, because that is what it is: the token in the backpack. Saying
+	-- "Abilities / UFO" instead would have every notice and every reward tile announce an unlock the
+	-- player did not get.
+	if grant.rentals then
+		local Inventory = Import("InventoryService")
+		local TempAbility = Import("TempAbilityService")
+		for _, rental in grant.rentals do
+			local abilityId = rental.ability or TempAbility.rollRental(player, rental.rarity)
+			local seconds = math.floor(rental.minutes * 60)
+			local itemId = abilityId and TokenConfig.tempIdFor(abilityId, seconds)
+			local landed = abilityId ~= nil
+				and Inventory:AddTempAbility(player, abilityId, seconds, source)
+			table.insert(if landed then report.given else report.missed, {
+				kind = "Items",
+				id = itemId or `rental:{rental.rarity or "any"}`,
+				qty = 1,
+			})
+		end
+	end
+
 	for _, kind in CatalogKinds.List do
 		local ids = (grant :: any)[CatalogKinds.Kinds[kind].grantField]
 		if ids then
 			for _, id in ids do
 				-- Rolled per spray, not once for the grant: two paints in one drop should be able to land
-				-- on two different karts. nil for a player who somehow owns no kart, which falls back to
-				-- the outright unlock rather than dropping the reward on the floor.
+				-- on two different karts. Blind to what is already painted (KartShopService.rollSprayKart)
+				-- -- the wheel is priced with duplicates in it. nil for a player who somehow owns no kart,
+				-- which falls back to the outright unlock rather than dropping the reward on the floor.
 				local kart = if perKartPaints and kind == "Paints"
 					then Import("KartShopService").rollSprayKart(player)
 					else nil
 				local granted = Catalog.grant(player, kind, id, source, kart)
+				-- Already owned is not a miss and never converts to Volts: it mints a TOKEN, a spare copy
+				-- that stacks in the inventory. USE on it stays refused -- it is there to be gifted or sold,
+				-- which is what makes a duplicate worth having at all.
+				local duplicate = not granted and Import("InventoryService"):AddToken(player, kind, id, source)
 				-- `id` stays BARE and the kart rides alongside it. Folding them into "Kart3:Crimson" would
 				-- reach voltsValueOf as an id no price table has ever heard of, and the duplicate refund
 				-- would silently fall to the wheel-share floor instead of half the paint's real price.
-				table.insert(if granted then report.given else report.missed, { kind = kind, id = id, kart = kart })
+				table.insert(if granted or duplicate then report.given else report.missed, {
+					kind = kind,
+					id = id,
+					kart = kart,
+					duplicate = if duplicate then true else nil,
+				})
 			end
 		end
 	end
@@ -106,7 +139,13 @@ function Grants.rewardsOf(report: Report): { CatalogKinds.Reward }
 		table.insert(out, { kind = "Volts", id = "Volts", qty = report.volts })
 	end
 	for _, entry in report.given do
-		table.insert(out, { kind = entry.kind, id = entry.id, qty = entry.qty, kart = entry.kart })
+		table.insert(out, {
+			kind = entry.kind,
+			id = entry.id,
+			qty = entry.qty,
+			kart = entry.kart,
+			duplicate = entry.duplicate,
+		})
 	end
 	return out
 end

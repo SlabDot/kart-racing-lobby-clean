@@ -16,6 +16,11 @@
 	servers: whoever forms the match reserves the server, and every server teleports ITS OWN members
 	into that code. Nobody teleports anyone else's players.
 
+	NOT EVERYONE IN THE QUEUE IS A MATCH. Rows are ordered by join time but seated within a skill band
+	(SkillBand): the oldest unclaimed row anchors it, and only rows inside its band -- which widens with
+	its wait and opens before the bot fill -- may be picked into the match. The rating travels on the
+	row because the server reading it has no profile for anyone else's players.
+
 	OFF WHEN THERE IS NOWHERE TO GO. A cross-server match has to meet on a reserved server, so this
 	arms only where MatchLaunch would already teleport (MatchmakingConfig.MatchPlaceId, ranked's own
 	place, never Studio). Otherwise every call here is a no-op and the local queue behaves exactly as
@@ -35,6 +40,7 @@ local Log = require(ReplicatedStorage.Scripts.Log)
 local Import = require(script:FindFirstAncestor("Services").Import)
 local MatchLaunch = Import("MatchLaunch")
 local BotFill = require(script.Parent.BotFill)
+local SkillBand = require(script.Parent.SkillBand)
 
 local GlobalQueue = {}
 
@@ -67,6 +73,17 @@ type Entry = {
 	members: { number },
 	size: number,
 	since: number,
+	-- The skill band's rating for this group (SkillBand). Carried on the row rather than looked up,
+	-- because the server reading it holds nothing but userIds it has no profile for. nil is unrated and
+	-- races anybody -- which is also what an older server's rows look like through a deploy, so the
+	-- schema does not need bumping for it.
+	rating: number?,
+	-- The group's OWN bot-fill deadline, in seconds from `since`. Carried for the same reason `rating`
+	-- is: ranked's wait is a ladder read off the publisher's profile (RankConfig.BotFill) and no other
+	-- server can look it up. Without it this queue timed every ranked row out on the casual
+	-- MenuWaitFor -- half the wait the publisher was counting down to, so the cross-server fill beat
+	-- the local one to players who had not finished waiting.
+	fillAfter: number?,
 	claim: Claim?,
 	-- Taken back by its own server (see `release`). Skipped by every reader rather than deleted, so a
 	-- withdrawal can be made atomic against a claim.
@@ -126,7 +143,8 @@ end
 -- Put a group on the shared queue. Yields. Returns the entry id to hand back to `release`, or nil
 -- when the queue is unavailable — in which case the caller keeps its local-only behaviour and nothing
 -- here has happened.
-function GlobalQueue.publish(modeId: string, members: { number }, since: number, onClaimed: Claimed): string?
+function GlobalQueue.publish(modeId: string, members: { number }, since: number, rating: number?,
+	fillAfter: number?, onClaimed: Claimed): string?
 	if not GlobalQueue.available(modeId) or #members == 0 then
 		return nil
 	end
@@ -136,6 +154,8 @@ function GlobalQueue.publish(modeId: string, members: { number }, since: number,
 		members = table.clone(members),
 		size = #members,
 		since = since,
+		rating = rating,
+		fillAfter = fillAfter,
 	}
 	local ok = call("publish", function()
 		mapFor(modeId):SetAsync(key, entry, ENTRY_TTL, sortKeyOf(since))
@@ -218,7 +238,8 @@ end
 -- A group that will not fit anywhere is stepped over, never split: a party split across a launch
 -- boundary is bad enough inside one server, and here the halves would be on different ones. It stays
 -- at the head of the queue for the next match, which is where its wait deserves it to be.
-local function pick(rows: { any }, teamCount: number, teamSize: number): ({ Entry }?, { string }?, { { number } }?)
+local function pick(rows: { any }, teamCount: number, teamSize: number, head: Entry, now: number,
+	openAfter: number): ({ Entry }?, { string }?, { { number } }?)
 	local needed = teamCount * teamSize
 	local picked: { Entry } = {}
 	local keys: { string } = {}
@@ -231,6 +252,9 @@ local function pick(rows: { any }, teamCount: number, teamSize: number): ({ Entr
 	for _, row in rows do
 		local e = row.value
 		if type(e) ~= "table" or e.claim or e.withdrawn or type(e.size) ~= "number" then
+			continue
+		end
+		if not SkillBand.compatible(head, e, now, openAfter) then
 			continue
 		end
 		for _, team in teams do
@@ -301,7 +325,8 @@ end
 -- SHAPED LIKE THE LOCAL FILL (BotFill.shape), so the same cap decides how thin a grid may get and a
 -- cross-server fill can never be a format the single-server one would have refused. Teams are dealt
 -- into the SHAPE, not the mode, because the shape is what may have fewer sides.
-local function pickShort(rows: { any }, teamCount: number, teamSize: number, minHumans: number)
+local function pickShort(rows: { any }, teamCount: number, teamSize: number, minHumans: number,
+	head: Entry, now: number, openAfter: number)
 	: ({ Entry }?, { string }?, { { number } }?, BotFill.Shape?)
 	local needed = teamCount * teamSize
 	local picked: { Entry } = {}
@@ -315,6 +340,9 @@ local function pickShort(rows: { any }, teamCount: number, teamSize: number, min
 		end
 		if e.size > teamSize or humans + e.size > needed then
 			continue -- a group that cannot sit on one side is stepped over, never split
+		end
+		if not SkillBand.compatible(head, e, now, openAfter) then
+			continue
 		end
 		table.insert(picked, e)
 		table.insert(keys, row.key)
@@ -353,6 +381,17 @@ end
 local GLOBAL_LEAD = 5
 local function fillAgeFor(modeId: string): number
 	local wait = MatchmakingConfig.MenuWaitFor(modeId)
+	return if wait > 0 then math.max(wait - GLOBAL_LEAD, 1) else math.huge
+end
+
+-- The same, for the entry anchoring this match: its publisher's own wait, which is the only one that
+-- knows where on the ranked ladder the group sits. A row with none is an older server's, and falls
+-- back to the mode's number.
+local function fillAgeOf(head: Entry, modeId: string): number
+	local wait = head.fillAfter
+	if wait == nil then
+		return fillAgeFor(modeId)
+	end
 	return if wait > 0 then math.max(wait - GLOBAL_LEAD, 1) else math.huge
 end
 
@@ -401,7 +440,13 @@ local function tryForm(modeId: string)
 	if not head or head.jobId ~= jobId then
 		return
 	end
-	local picked, keys, teams = pick(rows, mode.teamCount, mode.teamSize)
+	-- ANCHORED ON THE HEAD, which is also the widest band in the queue: it has waited longest, so a
+	-- group it refuses every younger row refuses too. The band opens at its own ceiling or at this
+	-- mode's bot fill, whichever lands first -- past that the head races whoever is here.
+	local now = workspace:GetServerTimeNow()
+	local fillAge = fillAgeOf(head, modeId)
+	local openAfter = SkillBand.openFor(fillAge)
+	local picked, keys, teams = pick(rows, mode.teamCount, mode.teamSize, head, now, openAfter)
 	local shape: BotFill.Shape? = nil
 	if not picked then
 		-- No full grid. Two reasons to form one anyway, both the cross-server twin of what the local
@@ -410,10 +455,11 @@ local function tryForm(modeId: string)
 		-- timing out into one short race per server.
 		local seats = MatchModes.needed(mode)
 		local early = MatchmakingConfig.EarlyLaunchFor(modeId, seats)
-		local aged = workspace:GetServerTimeNow() - head.since >= fillAgeFor(modeId)
+		local aged = now - head.since >= fillAge
 		local minHumans = if aged then 1 elseif early > 0 then early else 0
 		if minHumans > 0 then
-			picked, keys, teams, shape = pickShort(rows, mode.teamCount, mode.teamSize, minHumans)
+			picked, keys, teams, shape = pickShort(rows, mode.teamCount, mode.teamSize, minHumans,
+				head, now, openAfter)
 		end
 		-- ONLY WHEN IT SPANS SERVERS. A short grid drawn entirely from one server is that server's own
 		-- bot fill with a teleport bolted on: the same people, the same AI, and a loading screen each way

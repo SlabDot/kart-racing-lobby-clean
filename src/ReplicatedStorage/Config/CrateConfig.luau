@@ -96,11 +96,21 @@ end
 -- NO VOLTS EITHER. A wheel is bought to get a cosmetic; a currency drop is the pull that reads as
 -- nothing happening, and in the paid crate it was 10% of the table doing it.
 CrateConfig.Crates = {
-	-- SPRAYS (98%), banded by the tiers in KartShopConfig.Rarities, over a tail holding EVERY skin in
-	-- the game bar the ones that are somebody's property. Weights are out of 947310: Common 13.7% x5,
-	-- Rare spray 5.3% x4, Epic spray 2.1% x3, Legendary spray 0.63% x3 and Rainbow at 0.21% (Legendary
-	-- is the paint ceiling, so Rainbow is simply the rarest of them); then the 13 ability skins from
-	-- 0.20% (Rare) to 0.0095% (Mythic) and the 8 kart skins from 0.14% to 0.019%.
+	-- SPRAYS (73.7%), TEMPORARY ABILITIES (24.5%) and the skin tail (1.83%). Weights are out of 947310.
+	--
+	-- A QUARTER OF THE WHEEL IS AN ABILITY YOU GET TO DRIVE. Sprays used to be 98% of it, which made
+	-- every pull the same pull: a colour for a kart, on a wheel most people open in tens. A rental is
+	-- the opposite -- it is time on something they do not own, and it is a TOKEN, so a pull they cannot
+	-- use is a pull they can trade (docs/trading.md). Nothing was taken off the table to fit it; the
+	-- spray band was thinned by a quarter and the tail was left exactly as it was.
+	--
+	-- Sprays: Common 10.3% x5, Rare 3.9% x4, Epic 1.6% x3, Legendary 0.48% x3, Rainbow 0.16%
+	-- (Legendary is the paint ceiling, so Rainbow is simply the rarest of them).
+	-- Rentals: 15 min at 10.6% (Rare) and 6.3% (Epic), 30 min at 4.2% / 2.1% / 0.95% (Legendary), and
+	-- the hour of a Legendary at 0.32% -- rarer than every spray but Rainbow, and the pull this wheel
+	-- is now opened for.
+	-- Then the 13 ability skins from 0.20% (Rare) to 0.0095% (Mythic) and the 8 kart skins from 0.14%
+	-- to 0.019%.
 	--
 	-- THE WHOLE TAIL IS UNDER 2% -- 1.83%, or a skin every 55 pulls. This is a SPRAY wheel that can drop
 	-- a skin, not a skin wheel: at 1 in 10 the Basic Wheel was handing out Legendaries faster than the
@@ -115,26 +125,35 @@ CrateConfig.Crates = {
 	-- Whichever way it moves, the Chances panel follows (CrateConfig.oddsFor reads this table), so what
 	-- the player is shown is always what the server rolls.
 	crate_basic = {
-		{ weight = 130000, paints = { "Crimson" } },
-		{ weight = 130000, paints = { "Citrus" } },
-		{ weight = 130000, paints = { "Emerald" } },
-		{ weight = 130000, paints = { "Cobalt" } },
-		{ weight = 130000, paints = { "Amethyst" } },
+		{ weight = 98000, paints = { "Crimson" } },
+		{ weight = 98000, paints = { "Citrus" } },
+		{ weight = 98000, paints = { "Emerald" } },
+		{ weight = 98000, paints = { "Cobalt" } },
+		{ weight = 98000, paints = { "Amethyst" } },
 
-		{ weight = 50000, paints = { "Studs" } },
-		{ weight = 50000, paints = { "Fabricator" } },
-		{ weight = 50000, paints = { "Timber" } },
-		{ weight = 50000, paints = { "Hazard" } },
+		{ weight = 37000, paints = { "Studs" } },
+		{ weight = 37000, paints = { "Fabricator" } },
+		{ weight = 37000, paints = { "Timber" } },
+		{ weight = 37000, paints = { "Hazard" } },
 
-		{ weight = 20000, paints = { "Error404" } },
-		{ weight = 20000, paints = { "Malachite" } },
-		{ weight = 20000, paints = { "Glacier" } },
+		{ weight = 15000, paints = { "Error404" } },
+		{ weight = 15000, paints = { "Malachite" } },
+		{ weight = 15000, paints = { "Glacier" } },
 
-		{ weight = 6000, paints = { "SugarRush" } },
-		{ weight = 6000, paints = { "Nether" } },
-		{ weight = 6000, paints = { "Diamond" } },
+		{ weight = 4500, paints = { "SugarRush" } },
+		{ weight = 4500, paints = { "Nether" } },
+		{ weight = 4500, paints = { "Diamond" } },
 
-		{ weight = 2000, paints = { "Rainbow" } },
+		{ weight = 1500, paints = { "Rainbow" } },
+
+		-- The ability is rolled PER PLAYER at pay time, preferring one they do not own, so these six
+		-- rows cover the whole roster without naming any of it (TempAbilityService.rollRental).
+		{ weight = 100000, rentals = { { rarity = "Rare", minutes = 15 } } },
+		{ weight = 60000, rentals = { { rarity = "Epic", minutes = 15 } } },
+		{ weight = 40000, rentals = { { rarity = "Rare", minutes = 30 } } },
+		{ weight = 20000, rentals = { { rarity = "Epic", minutes = 30 } } },
+		{ weight = 9000, rentals = { { rarity = "Legendary", minutes = 30 } } },
+		{ weight = 3000, rentals = { { rarity = "Legendary", minutes = 60 } } },
 
 		{ weight = 1900, abilitySkins = { "NitroBoost_Blue" } },
 		{ weight = 1900, abilitySkins = { "Magnetizer_Voidpull" } },
@@ -226,7 +245,12 @@ do
 				warn(`[CrateConfig] {crateId} has a Volts drop; wheels roll cosmetics only`)
 				drop.volts = nil
 			end
-			if cosmetics == 0 and not (drop.items or drop.fn) then
+			-- RENTALS COUNT. They are the one payout that is neither a cosmetic nor an item, and a purge
+			-- that only knew the other two silently deleted every rental row at require time -- the wheel
+			-- then rolled sprays alone, and the Chances panel read the same pruned table, so what it
+			-- printed agreed with what the server handed out.
+			local hands = cosmetics > 0 or drop.items ~= nil or drop.fn ~= nil or #(drop.rentals or {}) > 0
+			if not hands then
 				table.remove(drops, i)
 			end
 		end

@@ -22,6 +22,7 @@ local RateLimit = require(Shared.RateLimit)
 local ItemConfig = require(Config.ItemConfig)
 local CrateConfig = require(Config.CrateConfig)
 local CatalogKinds = require(Config.CatalogKinds)
+local TokenConfig = require(Config.TokenConfig)
 local KartSkinConfig = require(Config.KartSkinConfig)
 local RarityConfig = require(Config.RarityConfig)
 local AnalyticsConfig = require(Config.AnalyticsConfig)
@@ -128,14 +129,90 @@ function InventoryService:RemoveItem(player: Player, itemId: string, qty: number
 	return true
 end
 
--- Consume one consumable: grant its Volt value. Returns false if not owned / not consumable.
-function InventoryService:UseItem(player: Player, itemId: string): boolean
-	local item = ItemConfig.get(itemId)
-	if not item or item.kind ~= "consumable" then
+-- Mint a spare copy of something the player already owns. Every duplicate lands here -- a wheel roll,
+-- a bundle, a second buy off the stock shelf -- so a duplicate is one tradeable object rather than a
+-- refund rule per path. Returns false only when the token could not be stored (stack cap, no profile).
+function InventoryService:AddToken(player: Player, kind: string, id: string, source: string?): boolean
+	return self:AddItem(player, TokenConfig.idFor(kind, id), 1, source or AnalyticsConfig.RewardSource.Crate) > 0
+end
+
+-- A RENTAL as an object: 15m / 30m / 1h of an ability, sitting in the inventory until it is used. The
+-- clock only starts at USE, so one can be held indefinitely or handed to someone else first.
+function InventoryService:AddTempAbility(player: Player, abilityId: string, seconds: number, source: string?): boolean
+	local itemId = TokenConfig.tempIdFor(abilityId, seconds)
+	if not itemId then
+		warn(`[Inventory] {seconds}s is not one of the rental lengths; see TokenConfig.Durations`)
 		return false
 	end
+	return self:AddItem(player, itemId, 1, source or AnalyticsConfig.RewardSource.Token) > 0
+end
+
+-- Cash a token in. Refuses -- WITHOUT spending it -- when the player already owns the thing: the
+-- token stays tradeable rather than being burnt on something they can't use.
+--
+-- The copy is taken BEFORE the grant, so a grant that yields can't be run twice off one token; a
+-- grant that then refuses puts it back, the same way a failed gift does.
+function InventoryService:RedeemToken(player: Player, itemId: string, token: TokenConfig.Token): (boolean, string?, any?)
+	local seconds = token.seconds
+	if seconds then
+		if Catalog.ownsOutright(player, "Abilities", token.id) then
+			return false, "already-owned"
+		end
+		if not self:RemoveItem(player, itemId, 1) then
+			return false, "none-owned"
+		end
+		local ok, why = Import("TempAbilityService").grant(player, token.id, seconds, AnalyticsConfig.RewardSource.Token)
+		if not ok then
+			self:AddItem(player, itemId, 1, AnalyticsConfig.RewardSource.Token)
+			return false, why
+		end
+		return true, nil, { kind = token.kind, id = token.id, seconds = seconds }
+	end
+
+	-- OUTRIGHT: an ability the player is only holding through a Disco Party or a forced loadout is not
+	-- one they own, and refusing the token for the length of the event would strand it. Redeeming it
+	-- settles the loan into ownership, which is the whole point of spending it.
+	if Catalog.ownsOutright(player, token.kind, token.id) then
+		return false, "already-owned"
+	end
+	-- A spray unlocks on ONE kart, exactly as it does out of the wheel that minted the token: the shop
+	-- is still the only place that paints the whole garage. Unlike the wheel this one steers AWAY from
+	-- karts that already wear it -- the token is in hand and unlocking is all it does, so rolling onto a
+	-- painted kart is a USE that does nothing. No spot left is refused here rather than at the grant: a
+	-- Paints grant with no kart unlocks the spray outright.
+	local kart: string? = nil
+	if token.kind == "Paints" then
+		local KartShop = Import("KartShopService")
+		if #KartShop.ownedDrivableKarts(player) > 0 then
+			kart = KartShop.rollSprayKart(player, token.id)
+			if not kart then
+				return false, "already-owned"
+			end
+		end
+	end
 	if not self:RemoveItem(player, itemId, 1) then
-		return false
+		return false, "none-owned"
+	end
+	if not Catalog.grant(player, token.kind, token.id, AnalyticsConfig.RewardSource.Token, kart) then
+		self:AddItem(player, itemId, 1, AnalyticsConfig.RewardSource.Token)
+		return false, "already-owned"
+	end
+	return true, nil, { kind = token.kind, id = token.id, kart = kart }
+end
+
+-- Consume one item: a token is cashed in, a consumable pays its Volt value. The reason is the
+-- client's to show -- "you already have that skin" is the whole point of pressing USE on a spare.
+function InventoryService:UseItem(player: Player, itemId: string): (boolean, string?, any?)
+	local token = TokenConfig.parse(itemId)
+	if token then
+		return self:RedeemToken(player, itemId, token)
+	end
+	local item = ItemConfig.get(itemId)
+	if not item or item.kind ~= "consumable" then
+		return false, "not-usable"
+	end
+	if not self:RemoveItem(player, itemId, 1) then
+		return false, "none-owned"
 	end
 	if item.value > 0 then
 		DataService:Increment(player, "Coins", item.value)
@@ -228,7 +305,16 @@ local function rollOne(self, player: Player, crateId: string, drops): { [string]
 	local owns = function(candidate: CrateConfig.Drop): boolean
 		return ownsDrop(player, candidate)
 	end
-	local drop = CrateConfig.roll(drops, nil, owns)
+	-- THE ONBOARDING WHEEL PAYS A SPRAY. One open, while the lobby guide is standing on its wheel beat:
+	-- the beat after it points at the garage and asks them to wear what came out, and every other row in
+	-- the table is a fine pull with nothing to put on a kart. Falls through to the real table if the
+	-- crate somehow holds no paint row at all.
+	local drop = if Import("LobbyGuideService").guaranteedSpray(player)
+		then CrateConfig.rollWhere(drops, function(candidate)
+			return (candidate :: any).paints ~= nil
+		end, nil, owns)
+		else nil
+	drop = drop or CrateConfig.roll(drops, nil, owns)
 	drop = drop and redirectModelSkin(player, drops, drop, owns)
 	if not drop then
 		return nil
@@ -238,8 +324,9 @@ local function rollOne(self, player: Player, crateId: string, drops): { [string]
 	-- the shop is still what covers every kart -- that split is what keeps the shop worth using.
 	local report = Grants.apply(player, drop, crateId, AnalyticsConfig.Transaction.CratePayout, true)
 
-	-- Anything the grant couldn't land -- a skin already owned, an item at its stack cap -- is paid
-	-- back, or the roll is simply lost and the reveal celebrates nothing.
+	-- Anything the grant couldn't land -- an item at its stack cap -- is paid back, or the roll is
+	-- simply lost and the reveal celebrates nothing. A skin already owned is no longer one of those: it
+	-- mints a spare in the backpack (Grants), which is the payout.
 	local refund = 0
 	for _, _missed in report.missed do
 		refund += CrateConfig.refundFor(crateId)
@@ -356,7 +443,10 @@ function InventoryService:Start()
 		if type(itemId) ~= "string" or not useLimit:CheckRate(player) then
 			return
 		end
-		reply(player, "use", self:UseItem(player, itemId), nil, { itemId = itemId })
+		local ok, why, got = self:UseItem(player, itemId)
+		local extra = if type(got) == "table" then table.clone(got) else {}
+		extra.itemId = itemId
+		reply(player, "use", ok, why, extra)
 	end)
 
 	Network.OnServerEvent("ItemGiftRequest"):Connect(function(player, itemId, targetUserId)

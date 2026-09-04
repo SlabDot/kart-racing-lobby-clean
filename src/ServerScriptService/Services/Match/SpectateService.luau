@@ -220,12 +220,22 @@ end
 function SpectateService.stopWatching(player: Player)
 	following[player] = nil
 	-- Cover before anything visible, and the focus counts: dropping ReplicationFocus starts the arena
-	-- unloading around a camera still pointed at the racer. The client releases the screen once its
-	-- camera is home.
+	-- unloading around a camera still pointed at the racer.
 	Import("ZoneService").coverAndWait({ player })
-	player.ReplicationFocus = nil
+	-- Same guard as MatchStreaming.unpinAll: `nil` does not mean "no focus", it means "use the
+	-- character's root", and a drawn rider (PlayerRider) has none -- clearing it leaves them no
+	-- streaming anchor at all. The reconcile this triggers re-answers it either way.
+	if player.Character then
+		player.ReplicationFocus = nil
+	end
 	player:SetAttribute(MatchLayer.VIEW_KART_ATTR, 0)
 	player:SetAttribute(MatchLayer.VIEW_ATTR, player:GetAttribute(MatchLayer.KART_ATTR))
+	-- WHOEVER COVERS SETTLES. A spectator is on no roster, so the landing that fires this for everyone
+	-- else (LobbySpawnService.returnHome) never runs for them -- and the client's own release cannot
+	-- cover for us, because coverAndWait raises a NEWER cover generation than the token it is holding,
+	-- so its settle is discarded as superseded. Left unsent, the screen sat up for the client's 8s
+	-- failsafe with the Matches board -- the way back into spectate -- behind it.
+	Import("ZoneService").settleCover(player)
 end
 
 -- WATCH ONE PERSON, wherever they are. In a match this is ordinary spectate; out of one it is a lobby

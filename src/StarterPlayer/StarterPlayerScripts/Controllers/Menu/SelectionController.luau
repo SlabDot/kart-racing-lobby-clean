@@ -143,6 +143,24 @@ local function loansAllowed(): boolean
 		Players.LocalPlayer:GetAttribute("InTutorial") == true)
 end
 
+-- The temporary abilities still running: abilityId -> the instant it ends. Rented out of the
+-- inventory (Config/TokenConfig), and refused in exactly the places a stock loan is -- so this is
+-- read behind the same `loansAllowed` gate, which is what keeps a rental out of ranked.
+local function rentals(): { [string]: number }
+	local raw = DataController:Get("TempAbilities")
+	if type(raw) ~= "table" then
+		return {}
+	end
+	local now = StockAccess.now()
+	local out: { [string]: number } = {}
+	for id, endsAt in raw do
+		if type(id) == "string" and type(endsAt) == "number" and endsAt > now then
+			out[id] = endsAt
+		end
+	end
+	return out
+end
+
 -- A tile's clock, or nil. Only for an ability the player does NOT own: a shelved one they bought is
 -- theirs for good, and putting a countdown on it would say the opposite.
 local function loanStamp(id: string): number?
@@ -150,7 +168,16 @@ local function loanStamp(id: string): number?
 	if type(o) == "table" and table.find(o, id) then
 		return nil
 	end
-	return if StockAccess.has(id) and loansAllowed() then StockAccess.resetsAt() else nil
+	if not loansAllowed() then
+		return nil
+	end
+	-- A RENTAL runs to its own instant, not to the shelf reset: the two clocks are unrelated, and a
+	-- rented ability wearing the shelf's countdown expires on screen an hour before it really does.
+	local rental = rentals()[id]
+	if rental then
+		return rental
+	end
+	return if StockAccess.has(id) then StockAccess.resetsAt() else nil
 end
 
 -- ...plus whatever the stock shelf is LENDING this cycle. The server gates equip and cast on the same
@@ -161,6 +188,11 @@ local function owned(): { string }
 	local list = if type(o) == "table" then table.clone(o) else {}
 	if loansAllowed() then
 		for _, id in StockAccess.ids() do
+			if not table.find(list, id) then
+				table.insert(list, id)
+			end
+		end
+		for id in rentals() do
 			if not table.find(list, id) then
 				table.insert(list, id)
 			end

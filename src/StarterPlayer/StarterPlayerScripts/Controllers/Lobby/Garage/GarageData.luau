@@ -160,6 +160,42 @@ function GarageData.ownsOutright(kind: string, id: string): boolean
 	return GarageData.owns(kind, id) and not onLoan(kind, id)
 end
 
+-- The karts a per-kart unlock may land on. Mirrors KartShopService.ownedDrivableKarts, and has to
+-- keep mirroring it: OwnedKarts also carries the stat preset and the admin shells, which are not
+-- karts a spray can be won for.
+local function drivableKarts(): { string }
+	local owned = GarageData.ownedKartSet()
+	local out: { string } = {}
+	for _, kartId in CatalogKinds.Kinds.Karts.ids() do
+		if owned[kartId] then
+			table.insert(out, kartId)
+		end
+	end
+	return out
+end
+
+-- Karts you own that do not wear this spray yet (KartShopService.spraySpots).
+function GarageData.spraySpots(skinId: string): { string }
+	local out: { string } = {}
+	for _, kartId in drivableKarts() do
+		if not GarageData.ownsSkin(skinId, kartId) then
+			table.insert(out, kartId)
+		end
+	end
+	return out
+end
+
+-- Is a SPARE of this thing dead -- nothing left for USE to do with it, so the card offers Sell? The
+-- same question the server asks before it mints one (Grants.bornDead) and before it redeems one
+-- (InventoryService:RedeemToken), and it has to keep giving the same answer or the card offers a sell
+-- the server refuses. Paints are the exception ownership alone gets wrong: a spray unlocks per KART.
+function GarageData.spareIsDead(kind: string, id: string): boolean
+	if kind == "Paints" then
+		return #drivableKarts() > 0 and #GarageData.spraySpots(id) == 0
+	end
+	return GarageData.ownsOutright(kind, id)
+end
+
 -- Per-kart progression + play data (server-owned maps keyed by kart id; missing = 0/level 1).
 function GarageData.mapGet(key: string, kartId: string): number
 	local m = DataController:Get(key)

@@ -18,6 +18,7 @@ local Config = ReplicatedStorage.Config
 local Network = require(Shared.Network)
 local ItemConfig = require(Config.ItemConfig)
 local ItemShopConfig = require(Config.ItemShopConfig)
+local TokenConfig = require(Config.TokenConfig)
 local PolicyConfig = require(Config.PolicyConfig)
 local AnalyticsConfig = require(Config.AnalyticsConfig)
 
@@ -78,15 +79,26 @@ local function sell(player: Player, itemId: string)
 		return reply(player, "sell", false, itemId, "no-profile")
 	end
 	local item = ItemConfig.get(itemId)
-	if not item or item.value <= 0 then
+	if not item then
+		return reply(player, "sell", false, itemId, "cant-sell")
+	end
+	-- A SPARE sells only once it is DEAD -- USE can no longer do anything with it (Catalog.spareIsDead,
+	-- the same test that decides whether one is minted at all). While it can still be redeemed it is a
+	-- trade good and nothing else: a sale price on that would print Volts out of a duplicate. Asked here
+	-- rather than trusted from the card, because the sell is a remote.
+	local token = TokenConfig.parse(itemId)
+	local value = if token then TokenConfig.sellValue(itemId) else math.floor(item.value * ItemShopConfig.SellRate)
+	if token and not Import("Catalog").spareIsDead(player, token.kind, token.id) then
+		return reply(player, "sell", false, itemId, "still-usable")
+	end
+	if value <= 0 then
 		return reply(player, "sell", false, itemId, "cant-sell")
 	end
 	if not InventoryService:RemoveItem(player, itemId, 1) then
 		return reply(player, "sell", false, itemId, "none-owned")
 	end
-	local payout = math.floor(item.value * ItemShopConfig.SellRate)
-	DataService:Increment(player, "Coins", payout)
-	Analytics.earnedVolts(player, payout, AnalyticsConfig.Transaction.ItemSold, itemId)
+	DataService:Increment(player, "Coins", value)
+	Analytics.earnedVolts(player, value, AnalyticsConfig.Transaction.ItemSold, itemId)
 	reply(player, "sell", true, itemId)
 end
 

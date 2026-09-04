@@ -305,7 +305,7 @@ return Runtime.compile({
 	Icon = "🟢",
 	Image = CONFIG.SlimeImage,
 	Description = "Splatters slime across the nearest opponent's screen.",
-	Cooldown = 15.0,
+	Cooldown = 17.0,
 	Shape = "nearest",
 	Range = CONFIG.Range,
 	-- NOT requireTarget. With Range 80 in a spread-out race the nearest opponent is usually further

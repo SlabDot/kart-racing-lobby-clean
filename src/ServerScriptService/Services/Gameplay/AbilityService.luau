@@ -998,6 +998,15 @@ function AbilityService.normalizeLoadout(player: Player): ({ string }, { { lost:
 			end
 		end
 	end
+	-- A rental is reachable on exactly the same terms, and stops being reachable the moment it runs
+	-- out -- which is what takes it back out of the rack (TempAbilityService's sweep calls this).
+	if loanCounts(player) then
+		for _, id in Import("TempAbilityService").activeIds(player) do
+			if not table.find(reachable, id) then
+				table.insert(reachable, id)
+			end
+		end
+	end
 	for _, id in reachable do
 		if castableId(id) and not AbilityService.isBanned(player, id) then
 			ownsIt[id] = true
@@ -1134,6 +1143,9 @@ function AbilityService.hasAccess(player: Player, abilityId: string): boolean
 	if not loanCounts(player) then
 		return false -- ranked / tutorial: a rented ability is not a loadout here
 	end
+	if Import("TempAbilityService").has(player, abilityId) then
+		return true -- a 15m/30m/1h rental redeemed out of the inventory
+	end
 	local ok, loaned = pcall(function()
 		return Import("StockShopService").isLoaned(player, abilityId)
 	end)
@@ -1208,9 +1220,9 @@ function AbilityService.BuyWithVolts(player: Player, abilityId: string): (boolea
 	-- grant, a forced pick), and the event pins it to the shelf precisely so the people who do NOT own
 	-- it can buy it. Refusing them as already-owned made that shelf unsellable for the whole event.
 	local loaned = Import("AdminLoan").holds(player, "OwnedAbilities", abilityId)
-	if table.find(owned, abilityId) and not loaned then
-		return false, "already-owned"
-	end
+	-- Owning it is no longer a refusal: the second one is bought as a TOKEN -- a spare copy in the
+	-- inventory to gift or trade. Which is why the shelf is worth watching once you own what is on it.
+	local spare = table.find(owned, abilityId) ~= nil and not loaned
 	local price = AbilityShopConfig.priceOf(abilityId)
 	if price <= 0 then
 		return false, "not-for-sale" -- priced means sellable; see KartShopService.buySkin
@@ -1233,6 +1245,16 @@ function AbilityService.BuyWithVolts(player: Player, abilityId: string): (boolea
 	})
 	DataService:Increment(player, "Coins", -price)
 	Analytics.spentVolts(player, price, AnalyticsConfig.Transaction.AbilityPurchase, abilityId)
+	if spare then
+		-- The mint is what they paid for, so a full backpack is a refund rather than a lost purchase.
+		if not Import("InventoryService"):AddToken(player, "Abilities", abilityId, AnalyticsConfig.RewardSource.Purchase) then
+			DataService:Increment(player, "Coins", price)
+			return false, "inventory-full"
+		end
+		Analytics.funnel(player, "Purchase", "PaymentFinished")
+		Analytics.funnel(player, "Purchase", "ItemGranted")
+		return true, "token"
+	end
 	-- Paid for: the loan is settled rather than closed, so the ownership already standing becomes
 	-- theirs and the event's own revoke leaves it alone when the party ends.
 	if loaned then
@@ -1245,7 +1267,32 @@ function AbilityService.BuyWithVolts(player: Player, abilityId: string): (boolea
 	Analytics.funnel(player, "Purchase", "PaymentFinished")
 	Analytics.funnel(player, "Purchase", "ItemGranted")
 	Analytics.reward(player, AnalyticsConfig.RewardKind.Ability, abilityId, AnalyticsConfig.RewardSource.Purchase)
+	-- A first buy goes straight onto the kart. Buying an ability and then having to find the rack to
+	-- use it is the step everyone misses; the spare copies above deliberately do not do this.
+	AbilityService.autoEquip(player, abilityId)
 	return true, "ok"
+end
+
+-- Put a newly obtained ability in the player's hand: slot 1 (Q) unless it is already racked. Only the
+-- FIRST copy of a thing does this -- see BuyWithVolts.
+function AbilityService.autoEquip(player: Player, abilityId: string): boolean
+	if not DataService:GetProfile(player) or not castableId(abilityId) then
+		return false
+	end
+	if AbilityService.isBanned(player, abilityId) or AbilityConfigs.isAdminOnly(abilityId) then
+		return false
+	end
+	local current = DataService:Get(player, "EquippedAbilities")
+	current = if type(current) == "table" then table.clone(current) else {}
+	if table.find(current, abilityId) then
+		return false
+	end
+	current[1] = abilityId
+	DataService:Set(player, "EquippedAbilities", current)
+	DataService:Set(player, "EquippedAbility", abilityId)
+	AbilityService.normalizeLoadout(player)
+	AbilityService.stampLoadout(player)
+	return true
 end
 
 function AbilityService:Init()

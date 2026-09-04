@@ -1,7 +1,7 @@
 --!strict
 --@title: LobbyGuideConfig
 --[[@description:
-	The two beats a player is walked through after their first race, and the look of the arrow beam
+	The beats a player is walked through after their first race, and the look of the arrow beam
 	that walks them there. Read by Services/Round/Tutorial/LobbyGuideService (server, picks the beat)
 	and Controllers/Tutorial/LobbyGuideController (client, draws it).
 
@@ -37,11 +37,28 @@ LobbyGuideConfig.ShopItem = "MiniMode"
 -- 1 Volt short of the beat they are being pointed at, with the top-up already spent.
 LobbyGuideConfig.MinVolts = 100
 
--- HOW MANY SESSIONS MAY OPEN THE BEATS. A beat is deferred rather than spent when the player gives it
--- up (PLAY AGAIN), leaves mid-guide, or reaches the game loop the long way round -- most first-timers
--- never saw the shelf at all because every one of those used to mark the guide walked. Deferring with
--- no ceiling is the other failure: an arrow that comes back on the tenth join is nagging somebody who
--- has already answered by not answering. Three offers is that line.
+-- The wheel the SECOND race pays (LevelRewardConfig[2]) and the one the third beat sends them to open.
+-- Its drop is forced to a spray for this one open (LobbyGuideService.guaranteedSpray): the beat after
+-- it points at the garage and asks them to wear the thing, and a rental or a skin they cannot see on
+-- a kart leaves that beat pointing at nothing.
+LobbyGuideConfig.WheelItem = "crate_basic"
+
+-- HOW LONG THE KART GETS THE SCREEN once the spray goes on. The last beat is the payoff -- it is the
+-- first time the player changes something about their own kart -- and an arrow arriving on top of it
+-- is onboarding talking over the thing it just spent four beats setting up. Nothing is pointed at for
+-- this long; they are looking at the kart, which is the point.
+LobbyGuideConfig.SprayLookDelay = 5
+
+-- HOW MANY OFFERS MAY BE IGNORED. A beat is deferred rather than spent when the player gives it up
+-- (PLAY AGAIN), leaves mid-guide, or reaches the game loop the long way round -- most first-timers never
+-- saw the shelf at all because every one of those used to mark the guide walked. Deferring with no
+-- ceiling is the other failure: an arrow that comes back on the tenth join is nagging somebody who has
+-- already answered by not answering. Three is that line.
+--
+-- IGNORED, not "joined". The run spans two races, so a session can end having done real work with half
+-- the beats still ahead of it -- and a counter that spent one per join would cut off the players who
+-- were answering, before the half that pays. LobbyGuideService.settle hands the offer back on the way
+-- out whenever the session answered a beat, or never got to ask for one (it sat waiting on a gate).
 LobbyGuideConfig.MaxSessions = 3
 
 -- Once the purchase lands the wall is a dead end, so the guide points at the panel's close plate and
@@ -89,7 +106,10 @@ LobbyGuideConfig.QueueMode = "1v1"
 -- standing in the lobby. The queue card / ready check is the cue that something is happening; a
 -- first-timer's first two queues fill instantly (BotConfig onboarding), so the wait is seconds.
 -- Off restores the arrow-at-PLAY beat unchanged.
-LobbyGuideConfig.AutoQueue = true
+-- OFF: the beat points at PLAY and the player presses it. Pressing the button IS the lesson -- it is
+-- the one control every later session starts with, and a round that arrives on its own teaches
+-- nothing about how to ask for the next one. On restores the server-side auto-queue unchanged.
+LobbyGuideConfig.AutoQueue = false
 LobbyGuideConfig.AutoQueueDelay = 3
 
 -- ...and what PLAY AGAIN queues, which is NOT the same answer. That press is somebody who has just
@@ -124,6 +144,21 @@ export type Step = {
 	-- ...unless the beat answers that menu itself. Set here, `allowMenu` is INTERCEPTED rather than
 	-- allowed: the open is refused and this mode is queued instead, so the panel never appears.
 	queueMode: string?,
+	-- WHAT THE BEAT NEEDS BEFORE IT CAN BE ASKED FOR, named for LobbyGuideService.ready. A beat with a
+	-- gate is not skipped when the gate is shut -- the guide goes QUIET and waits, because the thing it
+	-- is waiting for arrives in a race ("you now hold a wheel", "you now own a spray"). Without it the
+	-- wheel beat would point a level-1 player at an empty backpack the moment they left their first
+	-- match.
+	needs: string?,
+	-- The inventory item the beat is about, the way `shopItem` is the shelf item: while the backpack is
+	-- open the icon walks from the hotbar onto this item's tile rather than sitting on a button behind
+	-- the panel.
+	item: string?,
+	-- ...and the same for the garage's SPRAYS strip, which is two panels deep: the icon walks from the
+	-- hotbar button onto the SPRAYS door and then onto the spray itself, and stops there -- the kart
+	-- gets the screen after that. A boolean rather than a strip name because there is one such beat and
+	-- inventing a strip vocabulary for it would be a config nobody asked for.
+	sprays: boolean?,
 }
 
 LobbyGuideConfig.Steps = {
@@ -150,6 +185,44 @@ LobbyGuideConfig.Steps = {
 		label = "Press Play to race",
 		allowMenu = "PlayMenu",
 		queueMode = LobbyGuideConfig.QueueMode,
+	},
+	-- THE SECOND RACE PAYS A WHEEL. Level 2 is the first level anybody reaches (the first race lands
+	-- half way to it on purpose, Match.payout), and it hands over a Basic Wheel -- so this beat can only
+	-- open once that race is over, which is what `needs` says. It points at the BACKPACK button; the
+	-- controller walks the icon onto the wheel's own tile and then its Open button once the panel is up.
+	{
+		id = "wheel",
+		ui = { screen = "BottomHotbar", node = "Backpack" },
+		label = "Open your wheel",
+		banner = "You won a wheel -- open it!",
+		item = LobbyGuideConfig.WheelItem,
+		allowMenu = "Backpack",
+		needs = "wheel",
+	},
+	-- ...and the spray it paid is the reason for the next one. Wearing it is the first time the player
+	-- changes something about their own kart, and the kart they are looking at is the one they are about
+	-- to race -- which is the whole point of the beat after it.
+	{
+		id = "spray",
+		ui = { screen = "BottomHotbar", node = "Garage" },
+		label = "Wear your new spray",
+		banner = "Put your new spray on your kart!",
+		sprays = true,
+		allowMenu = "Garage",
+		needs = "spray",
+	},
+	-- AND BACK OUT TO A RACE, which is the whole reason the spray was worth putting on. Gated on the
+	-- kart having had the screen to itself for SprayLookDelay: the arrow must not arrive over the moment
+	-- it exists to cause. There is no beat for the garage's X -- PLAY is not drawn behind an open panel,
+	-- so the icon simply appears where the player is once they have looked their fill and closed it.
+	{
+		id = "race",
+		ui = { screen = "LobbyHUD", node = "Play" },
+		label = "Race with your new look",
+		banner = "Take it out for a race!",
+		allowMenu = "PlayMenu",
+		queueMode = LobbyGuideConfig.QueueMode,
+		needs = "look",
 	},
 } :: { Step }
 

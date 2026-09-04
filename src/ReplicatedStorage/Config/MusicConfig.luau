@@ -18,10 +18,15 @@ return {
 	-- The settings panel overrides it per category below.
 	Volume = 0.10,
 
+	-- Ceiling for the two settings sliders. The saved pref IS the group level, so an uncapped 0..1
+	-- track topped out 10x above Volume -- loud enough that the top of the slider was unusable.
+	MaxVolume = 0.5,
+
 	-- Set name -> which volume the player controls it with ("lobby" / "game"). The settings panel
 	-- ships one slider per category, so a set added here without an entry rides DefaultCategory.
 	SetCategory = {
 		Lobby = "lobby",
+		Garage = "lobby",
 	} :: { [string]: string },
 	DefaultCategory = "game",
 
@@ -74,6 +79,12 @@ return {
 		Lobby = {
 			"rbxassetid://70585660195571", -- Lobby theme
 			{ track = "rbxassetid://109104310033261", after = 240 }, -- Race Lobby loop
+		},
+		-- The garage owns the music while it is open (GarageAudio.holdMusic), so this replaces the
+		-- lobby track rather than layering under it. "sunder_garabe_noBass" (77606276138666) is the
+		-- same theme without the low end, if the podium cues need more room.
+		Garage = {
+			"rbxassetid://83038722190500", -- Garage theme
 		},
 		-- Fallback race set for maps without a MapSets entry (e.g. Default):
 		-- a generic mix of the available race tracks instead of silence.

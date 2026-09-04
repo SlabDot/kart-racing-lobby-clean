@@ -1137,6 +1137,19 @@ function AbilitySlots.mount(ctx: any)
 		end
 	end)
 
+	-- A RENTAL ran out (Gameplay/TempAbilityService), which repairs the rack the same way a shelf reset
+	-- does. Ambient for the same reason: it can only land where the swap is allowed to happen.
+	bindRemote("TempAbilityChanged", function(abilityId, secondsLeft)
+		if type(abilityId) ~= "string" or type(secondsLeft) ~= "number" then return end
+		renderAll()
+		if secondsLeft > 0 then
+			return -- the redeem already said so, on the card the player pressed
+		end
+		Notice.toast(NoticeConfig.fill(NoticeConfig.Say.RentalOver, {
+			name = AbilityIcon.name(abilityId) or abilityId,
+		}), { ambient = true })
+	end)
+
 	bindRemote("AbilityActivateResult", function(success, abilityId, reason, cdRemain, castId)
 		if type(abilityId) ~= "string" or #abilityId == 0 then return end
 		local wasPredicted = AbilityPredict.wasPredicted(castId)

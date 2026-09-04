@@ -344,6 +344,18 @@ function CatalogKinds.look(reward: Reward): Look
 	if reward.kind == "Volts" then
 		return { name = `{reward.qty or 0} Volts`, rarity = "Common", icon = KIND_ICON.Volts }
 	end
+	-- A RENTAL is a promise of a tier, not of an ability: which one it pays is rolled per player when
+	-- it lands (docs/trading.md), so the id it is previewed under is "<rarity>:<minutes>" and this is
+	-- the only place that has to know that.
+	if reward.kind == "Rentals" then
+		local rarity, minutes = string.match(reward.id, "^(.-):(%d+)$")
+		return {
+			name = `{rarity or "Random"} Ability ({minutes or "?"} min)`,
+			-- "Random" is not a tier, and RarityConfig.rank is asked for one downstream.
+			rarity = if rarity == nil or rarity == "Random" then "Common" else rarity,
+			icon = KIND_ICON.Abilities,
+		}
+	end
 	if reward.kind == "Items" then
 		local item = ItemConfig.get(reward.id)
 		local count = if (reward.qty or 1) > 1 then ` ×{reward.qty}` else ""
@@ -376,6 +388,9 @@ function CatalogKinds.rewardsOf(grant: any): { Reward }
 		for itemId, qty in grant.items do
 			table.insert(out, { kind = "Items", id = itemId, qty = qty })
 		end
+	end
+	for _, rental in grant.rentals or {} do
+		table.insert(out, { kind = "Rentals", id = `{rental.rarity or "Random"}:{rental.minutes}` })
 	end
 	for _, kind in CatalogKinds.List do
 		local ids = grant[CatalogKinds.Kinds[kind].grantField]

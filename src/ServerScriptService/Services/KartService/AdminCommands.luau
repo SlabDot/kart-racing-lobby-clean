@@ -32,6 +32,7 @@ local Enums = require(ReplicatedStorage.Scripts.Enums)
 local KartConfigs = require(ReplicatedStorage.Scripts.Kart.Config.KartConfigs)
 local AbilityConfigs = require(ReplicatedStorage.Scripts.Abilities)
 local ItemConfig = require(ReplicatedStorage.Config.ItemConfig)
+local TokenConfig = require(ReplicatedStorage.Config.TokenConfig)
 local CatalogKinds = require(ReplicatedStorage.Config.CatalogKinds)
 local MatchModes = require(ReplicatedStorage.Config.MatchModes)
 local CrateConfig = require(ReplicatedStorage.Config.CrateConfig)
@@ -701,7 +702,7 @@ end
 -- flips the flag behind it.
 --
 -- With it on, a join is the arrival: the boot screen holds instead of lifting, streams and preloads
--- the track around the grid, and the first race starts immediately — no StartDelay, no profile check,
+-- the track around the grid, and the first race starts immediately — no profile check,
 -- and the profile is left untouched so the next join does it again.
 --
 -- ONE THING IT CANNOT FAKE: the MatchOnly services were gated at boot, so the race runs as an in-lobby
@@ -1026,6 +1027,10 @@ local function cmdListItems(_deps: Deps, player: Player, _args: { string })
 	for id, item in ItemConfig.Items do
 		print(string.format("  %-16s %s  %s [%s]", id, item.icon, item.name, item.kind))
 	end
+	-- TOKENS have no rows: their id IS the thing they hand over, so /additem takes one straight
+	-- (Config/TokenConfig). Printed here because there is nowhere else to find the spelling.
+	print("  token:<Kind>:<id>          a spare to gift or redeem, e.g. token:Abilities:UFO")
+	print(`  tempab:<{table.concat(TokenConfig.Durations, "|")}>:<abilityId>   a rental, e.g. tempab:1800:UFO`)
 end
 
 -- /grantabilityskin <skinId> [player] — the only acquisition path for ability skins today; the garage
@@ -2153,6 +2158,34 @@ local function stripCatalogue(deps: Deps, player: Player, all: boolean): { strin
 	-- Dropping the unowned ids leaves a SHORT rack, which reads as a HUD full of dead cards. Widen it
 	-- back out of what the player still owns.
 	Import("AbilityService").normalizeLoadout(player)
+
+	-- A TOKEN is an unlock in a box (Config/TokenConfig) and a rental is live access to one, so a strip
+	-- that only reads the Owned* lists leaves the player holding the means to grant it all back --
+	-- press USE, and the thing that was just taken away is theirs again.
+	--
+	-- Only on a FULL strip: /lock half is a dev tool for looking at locked states, and half a backpack
+	-- is not one of them.
+	if all then
+		local inv = deps.DataService:Get(player, "Inventory")
+		if type(inv) == "table" then
+			local kept: { [string]: number } = {}
+			local dropped = 0
+			for itemId, qty in inv do
+				if type(itemId) == "string" and TokenConfig.isToken(itemId) then
+					dropped += 1
+				else
+					kept[itemId] = qty
+				end
+			end
+			if dropped > 0 then
+				deps.DataService:Set(player, "Inventory", kept)
+				print(string.format("%s dropped %d spare/rental token(s) from the backpack", tag(player), dropped))
+			end
+		end
+		if next(deps.DataService:Get(player, "TempAbilities") or {}) ~= nil then
+			deps.DataService:Set(player, "TempAbilities", {})
+		end
+	end
 
 	-- An equipped kart that just became unowned would leave the player driving something they do not
 	-- have, so the equip falls back to the first kart still on the list.
@@ -3443,6 +3476,83 @@ end
 --
 -- A loan with NO event running is the leak this is looking for, and it is called out as one rather
 -- than left for the reader to spot: during an event, every line here is expected.
+-- /rental [player]                          what is RUNNING, and how long is left
+-- /rental <abilityId> <minutes> [player]    start one now, skipping the token
+-- /rental clear [abilityId|all] [player]    end one / all of them
+--
+-- The token half needs nothing of its own: `/additem tempab:900:Rocket` and `/give item <id>` already
+-- hand one over, because a token IS an item id (Config/TokenConfig). This is the other half -- the
+-- clock, which nothing could see or stop.
+local function cmdRental(_deps: Deps, player: Player, args: { string })
+	local Temp = Import("TempAbilityService")
+	local first = string.lower(args[1] or "")
+	local clearing = first == "clear" or first == "stop" or first == "end"
+
+	if clearing then
+		-- The middle word is optional and can be either thing, so it is read for what it IS: an ability
+		-- id names one rental, anything else is the player whose lot is being ended.
+		local which = if args[2] and AbilityConfigs.get(args[2]) then args[2] else nil
+		local whoArg = if which or (args[2] and string.lower(args[2]) == "all") then args[3] else args[2]
+		local target = resolveTarget(player, whoArg)
+		if not target then
+			warn(string.format("%s /rental clear: no player matching %q", tag(player), tostring(whoArg)))
+			return
+		end
+		local ended = 0
+		for _, id in Temp.activeIds(target) do
+			if which == nil or id == which then
+				ended += if Temp.revoke(target, id) then 1 else 0
+			end
+		end
+		print(string.format("%s /rental clear%s → %s: ended %d", tag(player),
+			if which then " " .. which else "", target.DisplayName, ended))
+		return
+	end
+
+	local minutes = tonumber(args[2])
+	if minutes then
+		local abilityId = args[1]
+		local target = resolveTarget(player, args[3])
+		if not target then
+			warn(string.format("%s /rental: no player matching %q", tag(player), tostring(args[3])))
+			return
+		end
+		if not AbilityConfigs.get(abilityId) then
+			warn(string.format("%s /rental unknown ability %q (see /listabilities)", tag(player), abilityId))
+			return
+		end
+		local ok, why = Temp.grant(target, abilityId, math.max(1, math.floor(minutes * 60)),
+			AnalyticsConfig.RewardSource.Admin)
+		print(string.format("%s /rental %s %d min → %s: %s", tag(player), abilityId, minutes,
+			target.DisplayName, if ok then "running" else tostring(why)))
+		return
+	end
+
+	local who = args[1]
+	local targets: { Player } = {}
+	if who == nil or string.lower(who) == "all" or string.lower(who) == "everyone" then
+		targets = Players:GetPlayers()
+	else
+		local one = resolveTarget(player, who)
+		if not one then
+			warn(string.format("%s /rental: no player matching %q", tag(player), tostring(who)))
+			return
+		end
+		targets = { one }
+	end
+	local total = 0
+	for _, target in targets do
+		for _, id in Temp.activeIds(target) do
+			total += 1
+			print(string.format("%s   %s: %s — %ds left", tag(player), target.DisplayName, id,
+				Temp.secondsLeft(target, id)))
+		end
+	end
+	if total == 0 then
+		print(string.format("%s /rental — nobody is renting anything", tag(player)))
+	end
+end
+
 local function cmdLoans(_deps: Deps, player: Player, args: { string })
 	local AdminLoan = Import("AdminLoan")
 	local Force = Import("AdminForceLoadout")
@@ -3590,6 +3700,9 @@ local HELP: { { title: string, lines: { string } } } = {
 		"/disco [minutes] [here]        DISCO PARTY: ball out of the lobby hole, everyone gets Dance",
 		"                               Party and it stays on the shelf. EVERY server unless you say here",
 		"/disco stop|status             call it off / report it",
+		"/rental [player|all]           TEMPORARY abilities running right now, and how long is left",
+		"/rental <abilityId> <minutes> [player]   start one without a token (1 min = watch it expire)",
+		"/rental clear [abilityId|all] [player]   end it now",
 		"/loans [player|all]            what admins have LENT people: forced karts + abilities",
 		"/loans clean [player|all]      take them back by hand (the event end does it on its own)",
 	} },
@@ -3977,6 +4090,8 @@ handlers = {
 	task = cmdTask,
 	tasks = cmdTask,
 	additem = cmdAddItem,
+	rental = cmdRental,
+	rentals = cmdRental,
 	giveitem = cmdAddItem,
 	removeitem = cmdRemoveItem,
 	listitems = cmdListItems,

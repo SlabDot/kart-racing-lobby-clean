@@ -12,6 +12,8 @@ local Config = ReplicatedStorage.Config
 local CrateConfig = require(Config.CrateConfig)
 local CatalogKinds = require(Config.CatalogKinds)
 local AbilitySkinConfig = require(Config.AbilitySkinConfig)
+local AbilityShopConfig = require(Config.AbilityShopConfig)
+local AbilityConfigs = require(ReplicatedStorage.Scripts.Abilities)
 local IconConfig = require(Config.IconConfig)
 local ItemConfig = require(Config.ItemConfig)
 local RarityConfig = require(Config.RarityConfig)
@@ -23,6 +25,7 @@ local UIAnim = require(SharedUI:WaitForChild("UIAnim"))
 local RarityPaint = require(SharedUI:WaitForChild("RarityPaint"))
 local ShadowText = require(SharedUI:WaitForChild("ShadowText"))
 local MenuManager = require(SharedUI:WaitForChild("MenuManager"))
+local Loop = require(SharedUI:WaitForChild("Loop"))
 local PrizeModel = require(Controllers:WaitForChild("Rewards"):WaitForChild("PrizeModel"))
 local SprayPreview = require(Controllers:WaitForChild("Lobby"):WaitForChild("Garage"):WaitForChild("SprayPreview"))
 
@@ -86,6 +89,10 @@ type Row = {
 	emoji: string,
 	image: string?,
 	spray: string?,
+	-- A rental row shows the whole TIER rather than one picture: its icon walks these, and the clock
+	-- badge says how long it lasts.
+	cycle: { string }?,
+	timer: string?,
 }
 
 -- WHAT a drop is, in the words the game uses for it elsewhere. A name alone doesn't say whether
@@ -100,6 +107,7 @@ local KIND_LABEL = {
 	ModelSkins = "kart skin",
 	AbilitySkins = "ability skin",
 	Items = "item",
+	Rentals = "temporary ability, yours to trade",
 }
 
 -- A wheel scopes a spray to ONE kart, and WHICH one is not decided until you pull it: the server rolls
@@ -123,6 +131,22 @@ local function ownerOf(reward): string?
 	return nil
 end
 
+-- A rental promises a TIER, not an ability: which one it pays is rolled when it lands. So the row
+-- shows every ability it could be, one after another -- the same pool TempAbilityService.rollRental
+-- draws from, minus the ownership preference it can only apply per player.
+local function rentalPool(rarity: string?): { string }
+	local out: { string } = {}
+	for _, id in AbilityConfigs.playerIds() do
+		if rarity == nil or rarity == "Random" or AbilityShopConfig.rarityOf(id) == rarity then
+			local ability = AbilityConfigs.get(id)
+			if ability and ability.Image then
+				table.insert(out, ability.Image)
+			end
+		end
+	end
+	return out
+end
+
 local function rowsFor(crateId: string): { Row }
 	local drops = CrateConfig.dropsFor(crateId)
 	if not drops then
@@ -137,8 +161,14 @@ local function rowsFor(crateId: string): { Row }
 			continue
 		end
 		local look = CatalogKinds.look(first)
+		-- The tier and the length are both DRAWN on this row -- the icon walks the tier, the badge counts
+		-- the minutes -- so the name drops the "(15 min)" every other surface has to spell out.
+		local rentalRarity, rentalMinutes = nil, nil
+		if first.kind == "Rentals" then
+			rentalRarity, rentalMinutes = string.match(first.id, "^(.-):(%d+)$")
+		end
 		-- A drop can hand over several things at once ("a skin AND 250 Volts"), so the row names them all.
-		local names = { look.name }
+		local names = { if rentalRarity then `{rentalRarity} Ability` else look.name }
 		for i = 2, #rewards do
 			table.insert(names, CatalogKinds.look(rewards[i]).name)
 		end
@@ -149,8 +179,13 @@ local function rowsFor(crateId: string): { Row }
 			owner = ownerOf(first),
 			rarity = look.rarity,
 			emoji = look.icon,
-			image = PrizeModel.icon(first) or (if first.kind == "Volts" then IconConfig.VOLTS else nil),
+			image = PrizeModel.icon(first)
+				or (if first.kind == "Volts" then IconConfig.VOLTS
+					elseif first.kind == "Rentals" then IconConfig.ABILITY
+					else nil),
 			spray = if first.kind == "Paints" then first.id else nil,
+			cycle = if rentalMinutes then rentalPool(rentalRarity) else nil,
+			timer = if rentalMinutes then `{rentalMinutes}:00` else nil,
 		})
 	end
 	-- Sorted on the ODDS, longest shot first, not on the tier: the two disagree (a Legendary spray at
@@ -165,10 +200,90 @@ local function rowsFor(crateId: string): { Row }
 	return rows
 end
 
+-- Every rental icon on screen, and where each one is in its tier. Cleared with the rows.
+local spinners: { { slot: ImageLabel, images: { string }, at: number } } = {}
+
+-- Slow enough to read one ability before the next, fast enough that a row reads as "any of these"
+-- rather than as a picture that happens to change.
+local CYCLE_STEP = 0.5
+
+local TIMER_HEIGHT = 0.3
+local TIMER_PLATE = Color3.fromRGB(10, 11, 16)
+
+-- The clock badge across the foot of a rental's icon: how long the ability is yours. Built here rather
+-- than authored -- the template is one shared row and only this kind of drop wears one.
+local function paintTimer(slot: ImageLabel, text: string?)
+	local badge = slot:FindFirstChild("Timer") :: Frame?
+	if not text then
+		if badge then
+			badge.Visible = false
+		end
+		return
+	end
+	if not badge then
+		local made = Instance.new("Frame")
+		made.Name = "Timer"
+		made.AnchorPoint = Vector2.new(0.5, 1)
+		made.Position = UDim2.fromScale(0.5, 1)
+		made.Size = UDim2.fromScale(1, TIMER_HEIGHT)
+		made.BackgroundColor3 = TIMER_PLATE
+		made.BackgroundTransparency = 0.25
+		made.BorderSizePixel = 0
+		local corner = Instance.new("UICorner")
+		corner.CornerRadius = UDim.new(0.35, 0)
+		corner.Parent = made
+		local layout = Instance.new("UIListLayout")
+		layout.FillDirection = Enum.FillDirection.Horizontal
+		layout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+		layout.VerticalAlignment = Enum.VerticalAlignment.Center
+		layout.Padding = UDim.new(0.04, 0)
+		layout.Parent = made
+		local mark = Instance.new("ImageLabel")
+		mark.Name = "Mark"
+		mark.BackgroundTransparency = 1
+		mark.Size = UDim2.fromScale(0.32, 0.85)
+		mark.SizeConstraint = Enum.SizeConstraint.RelativeYY
+		mark.Image = IconConfig.HOURGLASS
+		mark.LayoutOrder = 1
+		mark.Parent = made
+		local label = Instance.new("TextLabel")
+		label.Name = "Value"
+		label.BackgroundTransparency = 1
+		label.Size = UDim2.fromScale(0.6, 0.9)
+		label.Font = Enum.Font.GothamBold
+		label.TextColor3 = Color3.new(1, 1, 1)
+		label.TextScaled = true
+		label.LayoutOrder = 2
+		label.Parent = made
+		made.Parent = slot
+		badge = made
+	end
+	local live = badge :: Frame
+	live.Visible = true
+	local value = live:FindFirstChild("Value") :: TextLabel?
+	if value then
+		value.Text = text
+	end
+end
+
 -- A spray is SOLD as a can, and its Pattern is a tiling wrap that reads as noise at row size, so it
 -- gets the same viewport can the garage tiles show. The authored Icon is an ImageLabel, so the emoji
 -- fallback is a label built inside it.
 local function paintIcon(slot: ImageLabel, row: Row)
+	paintTimer(slot, row.timer)
+	-- A tier, not a thing: the icon walks the abilities this rental could turn out to be. Started at a
+	-- random one so two rows of the same tier are not in step.
+	if row.cycle and #row.cycle > 0 then
+		local at = math.random(#row.cycle)
+		slot.Image = row.cycle[at]
+		slot.ImageTransparency = 0
+		local glyph = slot:FindFirstChild("Glyph") :: TextLabel?
+		if glyph then
+			glyph.Visible = false
+		end
+		table.insert(spinners, { slot = slot, images = row.cycle, at = at })
+		return
+	end
 	local glyph = slot:FindFirstChild("Glyph") :: TextLabel?
 	if row.spray then
 		-- The can IS the icon. The authored ImageLabel is only the box it stands in, so its own picture
@@ -213,6 +328,7 @@ local function clearRows()
 	if not holder then
 		return
 	end
+	table.clear(spinners)
 	for _, child in holder:GetChildren() do
 		if child.Name == "Drop" then
 			child:Destroy()
@@ -300,6 +416,17 @@ function ChancesController:Init()
 	else
 		warn("[Chances] List.Slot missing; there is no row to clone")
 	end
+
+	-- Parked whenever the table is closed, which is nearly always: the gate is the panel, not the rows,
+	-- so a wheel with no rental in it costs one wakeup a second and nothing else.
+	Loop.every(CYCLE_STEP, function()
+		for _, spin in spinners do
+			spin.at = spin.at % #spin.images + 1
+			spin.slot.Image = spin.images[spin.at]
+		end
+	end, { active = function()
+		return #spinners > 0 and MenuManager.isOpen(MENU_ID)
+	end })
 
 	local exit = panel:FindFirstChild("ExitButton")
 	if exit and exit:IsA("GuiButton") then

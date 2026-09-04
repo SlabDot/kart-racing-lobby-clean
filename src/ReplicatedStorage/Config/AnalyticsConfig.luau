@@ -90,6 +90,9 @@ AnalyticsConfig.Funnels = {
 			"Returned",
 			"Bought", -- they bought Mini Mode: they now own something they chose
 			"Queued", -- they queued; onboarding has handed off to the game loop
+			"Opened", -- the second race paid a wheel and they opened it: a spray they now own
+			"Wore", -- ...and put it on the kart. The last beat, and the reason to race a third time
+			"Raced", -- ...and took it out. Onboarding is over: they are in the loop by their own hand
 		},
 	},
 
@@ -291,6 +294,7 @@ AnalyticsConfig.RewardSource = table.freeze({
 	Social = "social", -- the lobby TV's group reward
 	Rank = "rank", -- a ranked tier reached for the first time
 	Level = "level", -- an account level reached for the first time (LevelRewardConfig)
+	Token = "token", -- a spare copy redeemed out of the inventory (Config/TokenConfig)
 })
 
 -- Which SOURCE the non-currency half of a grant is, given the transaction its Volts half was logged

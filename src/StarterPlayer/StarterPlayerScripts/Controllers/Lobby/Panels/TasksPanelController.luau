@@ -81,6 +81,9 @@ type Row = {
 	spray: string?,
 	crate: string?,
 	crateQty: number?,
+	-- A rental step promises a TIER and a clock; which ability it pays is rolled at claim time, so the
+	-- row can only ever name those two.
+	rental: { rarity: string?, minutes: number }?,
 	claimed: boolean,
 }
 
@@ -149,6 +152,7 @@ local function ladderRows(): { Row }
 			spray = tier.spray,
 			crate = tier.crate,
 			crateQty = tier.crateQty,
+			rental = tier.rental,
 			-- A claimed step is never the next one, so a ladder row is always live.
 			claimed = false,
 		})
@@ -223,6 +227,10 @@ local function prizeOf(row: Row): Prize?
 		local qty = math.max(1, row.crateQty or 1)
 		local name = WHEEL_TEXT[row.crate :: string] or crate.name
 		return { text = if qty > 1 then `×{qty} {name}` else name, image = crate.image }
+	end
+	if row.rental then
+		local rental = row.rental
+		return { text = `{rental.rarity or "Random"} {rental.minutes}m`, image = IconConfig.ABILITY }
 	end
 	if row.volts > 0 then
 		return { text = `+{Format.comma(row.volts)}`, image = IconConfig.VOLTS }

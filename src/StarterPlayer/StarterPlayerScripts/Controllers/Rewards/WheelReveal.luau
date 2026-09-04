@@ -650,7 +650,9 @@ function WheelReveal.play(reward, owner: Player?, info: Info?): boolean
 	-- you need to know is WHICH kart already had it, or the refund looks arbitrary.
 	-- A refund is the loudest thing on the plate, not a caption: the prize above it is one you already
 	-- own, so the Volts ARE what you got and they have to be readable from where the wheel lands.
-	local state = if refund > 0 then `Refunded +{refund} Volts` elseif duplicate then "Already Owned" else nil
+	-- A duplicate is no longer a dead end: it lands in the backpack as a spare to gift or trade, and
+	-- the plate has to say where it went or the roll still reads as nothing.
+	local state = if refund > 0 then `Refunded +{refund} Volts` elseif duplicate then "Spare in Backpack" else nil
 	-- THE TIER, ALONE. The kind is already legible from the thing standing on the plate -- you can see
 	-- that it is a kart, and the name above says which -- so pairing it with the tier spent the biggest
 	-- line of the payoff restating what was already on screen. The tier is the part the reveal is

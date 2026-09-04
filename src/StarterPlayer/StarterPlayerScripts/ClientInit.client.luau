@@ -188,16 +188,29 @@ end)
 -- teleport lands and a client-set attribute never replicates, so "this client will act on a phase" is
 -- a fact only this line carries. MatchHost and Match both hold the map vote on it.
 --
--- OFF A DIFFERENT MOMENT ON A MATCH SERVER. There the boot screen holds until the match's first phase
--- lands (ReplicatedFirst/LoadingScreen) and the host holds that phase until every client reports in --
--- reporting off BootScreenDone would be the two sides waiting on each other for their full timeouts.
--- ClientBootReady is the fact the server actually needs: the controllers are up, so the ballot is
--- received and replayed by the BootGate resync as the screen lifts. In the lobby nothing holds the
--- screen for a race, so it stays the stricter signal -- a menu opened under that overlay is unseen.
+-- OFF A DIFFERENT MOMENT WHENEVER THE SCREEN IS HELD FOR A RACE. The boot screen holds until the
+-- match's first phase lands (ReplicatedFirst/LoadingScreen) and the host holds that phase until every
+-- client reports in -- reporting off BootScreenDone would be the two sides waiting on each other for
+-- their full timeouts, which is 25s of loading screen on a first race. ClientBootReady is the fact the
+-- server actually needs: the controllers are up, so the phase is received and replayed by the BootGate
+-- resync as the screen lifts. Otherwise BootScreenDone stays the stricter signal -- a menu opened under
+-- that overlay is unseen.
+--
+-- BOTH are polled rather than one being picked up front: MatchExpected is stamped when the server
+-- decides this join gets a race (TutorialService), which can land either side of this line.
 task.spawn(function()
 	local player = Players.LocalPlayer
-	local attr = if isMatchServer then "ClientBootReady" else "BootScreenDone"
-	while player:GetAttribute(attr) ~= true do
+	local attr
+	while true do
+		if player:GetAttribute("BootScreenDone") == true then
+			attr = "BootScreenDone"
+			break
+		end
+		local heldForRace = isMatchServer or player:GetAttribute("MatchExpected") == true
+		if heldForRace and player:GetAttribute("ClientBootReady") == true then
+			attr = "ClientBootReady"
+			break
+		end
 		task.wait(0.25) -- polled, not signalled: a set that races the connect would never be seen
 	end
 	bootLine("client ready after %.1fs (%s); telling the server", os.clock() - bootClock, attr)

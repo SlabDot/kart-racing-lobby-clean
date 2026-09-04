@@ -85,7 +85,7 @@ local function boom(pos: Vector3)
 		Debris:AddItem(att, 2)
 	end
 
-	Assets.playSoundWithFallback(ABILITY_ID, "Boom", anchor, 1.0, FALLBACK_BOOM_ID, 1.0)
+	Assets.playSoundWithFallback(ABILITY_ID, "Boom", anchor, 0.55, FALLBACK_BOOM_ID, 0.55)
 end
 
 local function watch(inst: Instance)

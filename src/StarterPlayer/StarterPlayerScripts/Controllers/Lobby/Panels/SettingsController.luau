@@ -110,6 +110,19 @@ local function controlRows(): { any }
 	-- reported as the boost firing off at random. Mapped onto Kart_DriftExitBias in applyAll, which
 	-- Tick already reads over the stat default.
 	table.insert(rows, { kind = "slider", inst = "DriftExit", pref = "DriftExit", default = 0 })
+	-- Steering pulled toward the map's RoadNodes line (Shared/MobileAssist), so no applyAll entry --
+	-- the sim that reads it runs on this client. Light only fills the lock the player left unused and
+	-- can never argue with a deliberate steer; Strong and Full keep authority against one, which is
+	-- what actually holds a phone on the road. The pref keeps its old "MobileAssist" name from when
+	-- this was a staff-tab touch knob, so nobody's saved level resets.
+	table.insert(rows, { kind = "dropdown", inst = "SteerAssist", pref = "MobileAssist",
+		default = KartTuning.MobileDefaults.assist,
+		options = {
+			{ label = "Off", value = "off" },
+			{ label = "Light", value = "light" },
+			{ label = "Strong", value = "strong" },
+			{ label = "Full", value = "full" },
+		} })
 	group("HeaderMovement", "movement")
 	group("HeaderAbilities", "ability")
 	return rows
@@ -125,11 +138,13 @@ end
 local TABS = {
 	{ name = "Audio", rows = {
 		{ kind = "header", inst = "Header" },
-		{ kind = "toggle", inst = "MusicEnabled", pref = "MusicEnabled", default = true },
-		{ kind = "slider", inst = "LobbyMusicVolume", pref = "LobbyMusicVolume", default = MusicConfig.Volume },
-		{ kind = "slider", inst = "RaceMusicVolume", pref = "RaceMusicVolume", default = MusicConfig.Volume },
 		{ kind = "toggle", inst = "SFXEnabled", pref = "SFXEnabled", default = true },
 		{ kind = "slider", inst = "SFXVolume", pref = "SFXVolume", default = SFX_DEFAULT },
+		{ kind = "toggle", inst = "MusicEnabled", pref = "MusicEnabled", default = true },
+		{ kind = "slider", inst = "LobbyMusicVolume", pref = "LobbyMusicVolume", default = MusicConfig.Volume,
+			max = MusicConfig.MaxVolume },
+		{ kind = "slider", inst = "RaceMusicVolume", pref = "RaceMusicVolume", default = MusicConfig.Volume,
+			max = MusicConfig.MaxVolume },
 		{ kind = "toggle", inst = "MuteAll", pref = "MuteAll", default = false },
 	} },
 	{ name = "Video", rows = {
@@ -533,6 +548,12 @@ local function sliderParts(frame: Instance): (GuiObject?, GuiObject?)
 	return dragger, track :: GuiObject
 end
 
+-- A slider's pref is the raw value it controls, not a 0..1 position, so a row that tops out below 1
+-- (the music groups, whose pref IS the SoundGroup level) names its ceiling here.
+local function sliderMax(row: any): number
+	return row.max or 1
+end
+
 -- `immediate` is what a drag passes: a spring chasing the cursor reads as lag, not polish. Everything
 -- else (build, Mute All repaints) springs the dragger across.
 local function paintSlider(frame: Instance, frac: number, immediate: boolean?)
@@ -628,7 +649,7 @@ local function repaintRow(entry: any, immediate: boolean?)
 	if entry.row.kind == "toggle" then
 		paintToggle(entry.frame, getBool(entry.row.pref, entry.row.default), immediate)
 	elseif entry.row.kind == "slider" then
-		paintSlider(entry.frame, getNumber(entry.row.pref, entry.row.default), immediate)
+		paintSlider(entry.frame, getNumber(entry.row.pref, entry.row.default) / sliderMax(entry.row), immediate)
 	elseif entry.row.kind == "keybind" then
 		paintKeybind(entry.frame, entry.row)
 	elseif entry.row.kind == "dropdown" then
@@ -764,7 +785,7 @@ local function wireSlider(frame: Instance, row: any)
 			return
 		end
 		local frac = math.clamp((x - track.AbsolutePosition.X) / w, 0, 1)
-		player:SetAttribute(attrKey(row.pref), frac)
+		player:SetAttribute(attrKey(row.pref), frac * sliderMax(row))
 		paintSlider(frame, frac, true)
 		applyAll()
 	end

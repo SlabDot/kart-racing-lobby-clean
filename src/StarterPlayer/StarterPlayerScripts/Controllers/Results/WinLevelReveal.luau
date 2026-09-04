@@ -23,7 +23,6 @@ local UiSound = require(SharedUI:WaitForChild("UiSound"))
 local Haptics = require(SharedUI:WaitForChild("Haptics"))
 local RarityPaint = require(SharedUI:WaitForChild("RarityPaint"))
 local AbilityCard = require(SharedUI:WaitForChild("AbilityCard"))
-local Celebrate = require(SharedUI:WaitForChild("Celebrate"))
 local CountUp = require(SharedUI:WaitForChild("CountUp"))
 local PlayerData = require(Controllers:WaitForChild("DataController"):WaitForChild("PlayerData"))
 
@@ -63,25 +62,23 @@ local rewardHolder: GuiObject? = nil
 local rewardSlot: GuiObject? = nil
 local rewardTitle: TextLabel? = nil
 
-local CELEBRATE_TIME = 2.4 -- the full-screen word + confetti, raised the instant the level ticks
 local UNLOCK_AT = 0.62 -- after the celebration has peaked, before the card names the prize
 local SLOT_LEAD = 0.26 -- after the card lands, before the socket starts its wait
 local DEAL_GAP = 0.5 -- between one prize being read and the next one's wait beginning
-local UNLOCK_HOLD = 2.4 -- the last prize alone on screen before it all goes (WheelReveal.HOLD)
+local UNLOCK_HOLD = 2.4 -- the last prize alone on screen before the card leaves (WheelReveal.HOLD)
 
--- THE WAIT IS THE TENSION. Lifted from WheelReveal's per-tier table, which is this game's own reveal:
--- the socket sits there EMPTY and pulsing for this long before the prize bursts into it, and a
--- Legendary makes you wait nearly three times as long as a Common. A prize that is simply there when
+-- THE WAIT IS THE TENSION. Lifted from WheelReveal's per-tier table, which is the game's own reveal:
+-- the socket sits there empty and pulsing for this long before the prize bursts into it, and a
+-- Legendary makes you wait nearly three times as long as a Common. A prize that is simply THERE when
 -- the card arrives is not a reveal, it is a label -- which is what this used to be.
 local WAIT = { Common = 0.55, Rare = 0.75, Epic = 1, Legendary = 1.25, Mythic = 1.5 }
 local WAIT_DEFAULT = 0.7
 -- ...and how many shockwaves the burst throws, same source, same reasoning.
 local RINGS = { Common = 1, Rare = 2, Epic = 2, Legendary = 3, Mythic = 4 }
 
--- The PACING tier: `suspense` where a tile has one, its colour tier otherwise. A prize with no colour
--- of its own would be revealed at the default pace, and the one prize with no colour is the top of
--- the ladder. Declared HERE, above levelUpHold, which calls it -- a local declared below its caller is
--- a global read (nil) from up here.
+-- The PACING tier, which is `suspense` where a tile has one and its colour tier otherwise. A prize
+-- with no colour of its own would otherwise be revealed at the default pace -- and the one prize in
+-- the game with no colour is the top of the ladder.
 local function tierOf(tile: LevelRewardConfig.Tile): string?
 	return tile.suspense or tile.rarity
 end
@@ -98,31 +95,31 @@ end
 -- of the screen, which is right for a corner card and far too small to BE the moment -- at this hold
 -- it spans about 0.82 x 0.36, across the middle of the screen. The authored size still rules the
 -- layout; only the moment inflates it, and hideLevelUp parks the scale back on 1.
--- THE AUTHORED CARD IS OFF for a level-up. Once the reward moved to the middle of the screen at
--- screen scale, the card was a second focal object sitting under the first -- it spans 0.318-0.682
--- and the prize tile 0.32-0.62, so they were stacked on each other. The stage carries the whole
--- moment now: the level word, the prize, its name. Flip this back on to use the card as a backing
--- plate behind the prize instead; everything that dresses it is still here and still works.
-local SHOW_CARD = false
 local CARD_HOLD = 2.3
 -- The overshoot ON TOP of that hold, not an absolute size: it arrives 35% past where it settles.
 local CARD_SLAM = 1.35
 local CARD_ROCK = 7 -- degrees the card is tilted at when it lands, rocked out over CARD_ROCK_TIME
 local CARD_ROCK_TIME = 0.5
+local PRIZE_SLAM = 2.1
+local PRIZE_ROCK = 11
+local PRIZE_ROCK_TIME = 0.38
 local SHINE_SLAM = 1.35
 -- The starburst: copies of the authored Shine streak fanned around the card and thrown outward. Its
 -- art is the design's own, so the burst can never look like it came from a different game.
 local RAYS = 9
 local RAY_GROW = 2.4
 local RAY_TIME = 0.55
+-- The shockwave: the prize slot's own halo, thrown out as a ring on every landing.
+local WAVE_GROW = 3.4
+local WAVE_TIME = 0.45
 -- How white the screen goes behind the card. The card's own arrival is the big one; each prize after
 -- it is a smaller pulse, and the last of a hand gets more than the ones before it.
 local FLASH_CARD = 0.62
 local FLASH_PRIZE = 0.26
 local FLASH_LAST = 0.42
 
--- How long the reveal runs for these prizes: every socket's wait plus every gap between them, plus
--- the last one's hold. Read by the reveal AND by revealTime, so the rematch buttons cannot fly in
+-- How long the card is up for these prizes: every socket's wait plus every gap between them, plus the
+-- last prize's own hold. Read by the reveal AND by revealTime, so the rematch buttons cannot fly in
 -- over the third thing a level handed you.
 local function levelUpHold(tiles: { LevelRewardConfig.Tile }): number
 	local total = SLOT_LEAD
@@ -146,10 +143,14 @@ local levelUp: GuiObject? = nil
 local upCard: GuiObject? = nil
 local upTitle: TextLabel? = nil
 local upSlot: GuiObject? = nil
+local upName: TextLabel? = nil
+local upIcon: ImageLabel? = nil
+local upGlow: GuiObject? = nil
 local upRule: GuiObject? = nil
 local upRuleRest: UDim2? = nil -- the authored width the rule grows back out to
 local upShine: UIGradient? = nil -- the sweep behind the card; offset, not colour
 local upStops: { () -> () } = {}
+local slotScroll: (() -> ())? = nil -- the dealt prize's tier ramp; one prize owns it at a time
 local dealSeq = 0 -- bumped per prize: an in-flight count-up belonging to the last one must not
 -- keep writing the label after the next prize has taken the slot
 local upFlash: Frame? = nil
@@ -160,6 +161,10 @@ local function stopUpMotion()
 		stop()
 	end
 	table.clear(upStops)
+	if slotScroll then
+		slotScroll()
+		slotScroll = nil
+	end
 	dealSeq += 1 -- retires any count-up still writing the label
 end
 
@@ -177,6 +182,9 @@ local function resolveCard(screen: Instance)
 	upRule = main:FindFirstChild("Rule") :: GuiObject?
 	upRuleRest = if upRule then upRule.Size else nil
 	upSlot = main:FindFirstChild("Reward") :: GuiObject?
+	upName = (upSlot and upSlot:FindFirstChild("Name")) :: TextLabel?
+	upIcon = (upSlot and upSlot:FindFirstChild("AbilityIcon", true)) :: ImageLabel?
+	upGlow = (upSlot and upSlot:FindFirstChild("Glow")) :: GuiObject?
 	local shine = holder:FindFirstChild("Shine")
 	upShine = (shine and shine:FindFirstChildOfClass("UIGradient")) :: UIGradient?
 	-- BUILT, not authored: WinPanel.LevelUp ships no flash frame of its own, and the garage's unlock
@@ -356,9 +364,29 @@ local function countPrize(label: TextLabel, tile: LevelRewardConfig.Tile, mine: 
 	})
 end
 
--- A drumroll under the empty socket, climbing the whole way. Silence there reads as the screen having
--- finished rather than as something being about to happen: the wait has to SOUND like a wait.
-local function drumroll(live: Live, seconds: number)
+-- THE SOCKET, EMPTY. The slot's frame, its rim and its halo are up and breathing, with nothing in it
+-- -- what the lid is on a wheel. This is the beat the reveal was missing: something has to be visibly
+-- ABOUT to happen, or the prize is just a picture that was always there.
+--
+-- Returns the stop for its pulse. `pulse` drives the same UIScale every frame, so it MUST be stopped
+-- before the burst springs that scale, or the spring is overwritten on the very next frame.
+local function openSocket(live: Live, seconds: number): () -> ()
+	local slot = upSlot
+	if not slot then
+		return function() end
+	end
+	if upIcon then
+		(upIcon :: ImageLabel).Visible = false
+	end
+	if upName then
+		(upName :: TextLabel).Text = ""
+	end
+	slot.Visible = true
+	UIAnim.popIn(slot)
+	local stop = UIAnim.pulse(slot, 1.09, 0.3)
+
+	-- A drumroll under the wait, climbing the whole way. Silence here reads as the screen having
+	-- finished rather than as something being about to happen.
 	task.spawn(function()
 		local t0 = os.clock()
 		while true do
@@ -370,23 +398,83 @@ local function drumroll(live: Live, seconds: number)
 			task.wait(0.075)
 		end
 	end)
+	return stop
 end
 
-local function showLevelUp(level: number, live: Live)
+local function dealPrize(tile: LevelRewardConfig.Tile, index: number, count: number, live: Live,
+	closeSocket: () -> ())
+	local slot = upSlot
+	if not slot or not live() then
+		return
+	end
+	Log.printf("[LevelUp] prize %d/%d: %s x%d (%s)", index, count, tile.label, tile.amount,
+		tostring(tile.rarity))
+	dealSeq += 1
+	local mine = dealSeq
+	closeSocket() -- the pulse owns the slot's scale every frame; it has to let go before the slam
+	if upIcon then
+		local icon = upIcon :: ImageLabel
+		icon.Image = tile.image
+		icon.Visible = true
+	end
+	-- The slot wears each prize's OWN tier, so a Rare wheel and a Legendary Volts drop are not the same
+	-- colour. Stopped first: a scroll still running owns these gradients every frame and would paint the
+	-- previous prize's ramp back over this one.
+	if slotScroll then
+		slotScroll()
+	end
+	slotScroll = UIAnim.scroll(AbilityCard.paint(slot, tile.rarity))
+
+	-- THE BURST. The prize lands oversized and springs down, the screen takes a pulse of white, the rim
+	-- bursts, the halo swells and the card itself recoils -- the card reacting is what makes the prize
+	-- read as dropped INTO it rather than drawn on top of it.
+	local last = index == count
+	UIAnim.punch(slot, PRIZE_SLAM)
+	rock(slot, if index % 2 == 0 then -PRIZE_ROCK else PRIZE_ROCK, PRIZE_ROCK_TIME, live)
+	UIAnim.flash(slot)
+	popFlash(if last then FLASH_LAST else FLASH_PRIZE)
+	-- One ring per tier step, each wider than the last, so a Legendary throws three walls of light and
+	-- a Common throws one.
+	local tier = tierOf(tile)
+	local rings = (tier and RINGS[tier]) or 1
+	for r = 1, rings do
+		throw(upGlow, WAVE_GROW * (1 + (r - 1) * 0.22), 0, WAVE_TIME)
+	end
+	cardPunch(1.06) -- the card recoils as the prize hits it, WITHOUT dropping the hold
+	if upGlow then
+		UIAnim.punch(upGlow :: GuiObject, 1.45)
+	end
+	if upName then
+		UIAnim.slideIn(upName :: TextLabel, Vector2.new(0, 14), { skipFade = true })
+	end
+	Haptics.impulse(if last then 0.6 else 0.35)
+
+	-- A single item has nothing to count -- "x1" climbing from zero is one frame of "x0" and a lie about
+	-- effort -- so it lands on its cue instead. Anything with a quantity rolls, and CountUp brings its
+	-- own rising ticks and its own coin on landing, which is why no cue is played over it here.
+	if upName and tile.amount > 1 then
+		countPrize(upName :: TextLabel, tile, mine, live)
+	else
+		if upName then
+			(upName :: TextLabel).Text = tile.label
+		end
+		-- Each prize is pitched above the last: a hand of two should sound like it is building to
+		-- something rather than like the same reward twice.
+		UiSound.play(UiSound.REWARD, if last then 0.55 else 0.42, 1 + (index - 1) * 0.12)
+	end
+end
+
+-- THE CARD ITSELF, headline and prizes handed in. A level-up is one caller of it (below); the
+-- tutorial's "here is what the shop sells now" tease is the other, and both have to read as the same
+-- object -- it is the only card this screen has.
+local function showCard(title: string, tiles: { LevelRewardConfig.Tile }, live: Live)
 	local root, c = levelUp, upCard
-	local tiles = LevelRewardConfig.tilesFor(level)
 	if not (root and c and tiles[1]) then
-		warn(string.format("[LevelUp] showLevelUp(%d) aborted: root=%s card=%s prizes=%d",
-			level, tostring(root ~= nil), tostring(c ~= nil), #tiles))
 		return
 	end
 	stopUpMotion()
-	root.Visible = true
-	if not SHOW_CARD then
-		c.Visible = false
-	end
 	if upTitle then
-		upTitle.Text = `LEVEL {level} REACHED`
+		upTitle.Text = title
 	end
 	-- The headline wears the tier of the prize the level is REMEMBERED for, which is the first one the
 	-- ladder lists. The slot repaints per prize as they are dealt.
@@ -400,90 +488,75 @@ local function showLevelUp(level: number, live: Live)
 	if upShine then
 		table.insert(upStops, UIAnim.shine({ upShine }, { amount = 0.55, period = 1.6 }))
 	end
+	-- The halo turns for as long as the card is up. Started ONCE here rather than per prize: two swirls
+	-- on one gradient wind it at the sum of their speeds and neither can put it back.
+	local halo = upGlow and upGlow:FindFirstChildOfClass("UIGradient")
+	if halo then
+		table.insert(upStops, UIAnim.swirl({ halo }, { arc = 360, period = 3.4 }))
+	end
 
 	local rest = upRuleRest
 	if upRule and rest then
 		upRule.Size = UDim2.new(UDim.new(0, 0), rest.Y)
 	end
-	if SHOW_CARD then
-		c.Visible = true
-		-- Motion first, fade second: a slide started after the fade cancels it and leaves the card
-		-- parked invisible at the end of its travel. punch sets the scale NOW and springs it to 1;
-		-- scaleTo re-targets that same spring at the hold, so it settles big rather than authored-size.
-		cardPunch(CARD_SLAM)
-		rock(c, CARD_ROCK, CARD_ROCK_TIME, live)
-		UIAnim.fadeTree(c, 0, 0.1) -- fast, or the slam happens behind a fade and is never seen
-		local shine = c:FindFirstChild("Shine")
-		if shine and shine:IsA("GuiObject") then
-			UIAnim.punch(shine, SHINE_SLAM)
-		end
-		if upTitle then
-			UIAnim.slideIn(upTitle, Vector2.new(0, -22), { skipFade = true, scale = 1.45 })
-			table.insert(upStops, (UIAnim.gleam(upTitle, { delay = 0.3, gap = 1.5 })))
-		end
-		-- Grows back out to the width the design drew, so retuning the rule in Studio retunes this.
-		if upRule and rest then
-			UIAnim.springTo(upRule, { Size = rest }, { 0.7, 3.2 })
-		end
-	end
-	-- The white hit belongs to the MOMENT, so it fires either way. The starburst is thrown from the
-	-- CARD's own streak into the card's own frame, so it has nothing to draw into when the card is off
-	-- -- Celebrate throws its own full-screen fan from the same texture instead.
+	root.Visible = true
+	c.Visible = true
+	-- Motion first, fade second: a slide started after the fade cancels it and leaves the card parked
+	-- invisible at the end of its travel.
+	-- punch sets the scale NOW and springs it to 1; scaleTo immediately re-targets that same spring at
+	-- the hold. So the card starts oversized and settles at CARD_HOLD rather than at its authored size.
+	cardPunch(CARD_SLAM)
+	rock(c, CARD_ROCK, CARD_ROCK_TIME, live)
+	UIAnim.fadeTree(c, 0, 0.1) -- fast, or the slam happens behind a fade and is never seen
 	popFlash(FLASH_CARD)
-	if SHOW_CARD then
-		burstRays()
+	burstRays()
+	local shine = c:FindFirstChild("Shine")
+	if shine and shine:IsA("GuiObject") then
+		UIAnim.punch(shine, SHINE_SLAM) -- the streak blows out with the card and settles behind it
 	end
-	-- THE PRIZE IS NOT ON THIS CARD. The card is a strip 0.36 of the screen wide, authored to sit under
-	-- a stat panel -- no amount of scaling makes a strip read as a centrepiece. The reward is what the
-	-- player came for, so it is drawn at SCREEN scale in the middle (Celebrate's stage) and the card
-	-- keeps only the headline.
-	--
-	-- One prize at a time: the socket opens empty and pulses for as long as that prize's tier is worth
-	-- waiting for, then it bursts into it.
+	if upTitle then
+		UIAnim.slideIn(upTitle, Vector2.new(0, -22), { skipFade = true, scale = 1.45 })
+		table.insert(upStops, (UIAnim.gleam(upTitle, { delay = 0.3, gap = 1.5 })))
+	end
+	-- Grows back out to the width the design drew, so retuning the rule in Studio retunes the animation.
+	if upRule and rest then
+		UIAnim.springTo(upRule, { Size = rest }, { 0.7, 3.2 })
+	end
+	-- THE REVEAL, one prize at a time: the socket opens empty and pulses for as long as the prize's
+	-- tier is worth waiting for, then the prize bursts into it. The headline has already named the
+	-- level by then -- everything arriving at once is one busy frame nobody reads.
 	if upSlot then
 		(upSlot :: GuiObject).Visible = false
 		local at = SLOT_LEAD
 		for i, tile in tiles do
 			local hold = waitFor(tile)
-			task.delay(at, function()
-				if not live() then
+			local openAt, burstAt = at, at + hold
+			task.delay(openAt, function()
+				if not (live() and c.Parent) then
 					return
 				end
-				local tier = tierOf(tile)
-				Log.printf("[LevelUp] prize %d/%d: %s (tier %s) — socket opens, waits %.2fs",
-					i, #tiles, tile.label, tostring(tier), hold)
-				local close = Celebrate.socket(tier)
-				drumroll(live, hold)
+				local close = openSocket(live, hold)
 				task.delay(hold, function()
-					close() -- the pulse owns that UIScale every frame; it lets go before the slam
-					if not live() then
-						return
-					end
-					local label = if tile.amount > 1 then `{tile.label} x{tile.amount}` else tile.label
-					Log.printf("[LevelUp] BURST %d/%d: %s  image=%s", i, #tiles, label,
-						if tile.image ~= "" then tile.image else "(none)")
-					local name = Celebrate.prize(tile.image, label, tile.rarity, (tier and RINGS[tier]) or 1)
-					popFlash(if i == #tiles then FLASH_LAST else FLASH_PRIZE)
-					cardPunch(1.06) -- the card behind it recoils, without dropping its hold
-					-- A quantity is EARNED, so it is counted rather than printed. x1 has nothing to
-					-- count: "x1" climbing from zero is one frame of "x0" and a lie about effort.
-					if name and tile.amount > 1 then
-						dealSeq += 1
-						countPrize(name, tile, dealSeq, live)
+					if live() and c.Parent then
+						dealPrize(tile, i, #tiles, live, close)
+					else
+						close()
 					end
 				end)
 			end)
-			at += hold + DEAL_GAP
+			at = burstAt + DEAL_GAP
 		end
 	end
 	UiSound.play(UiSound.OPEN, 0.4, 1.2)
-	-- Matched to the stage's own lifetime (see the `hold` passed to Celebrate.play), not to the
-	-- reveal's: taking the host down first would blank the prize 0.4s before the stage cleared it.
-	task.delay(levelUpHold(tiles) + 0.4, function()
+	task.delay(levelUpHold(tiles), function()
 		if live() then
 			hideLevelUp()
 		end
 	end)
+end
+
+local function showLevelUp(level: number, live: Live)
+	showCard(`LEVEL {level} REACHED`, LevelRewardConfig.tilesFor(level), live)
 end
 
 local function resolveBar(holder: Instance)
@@ -611,22 +684,19 @@ local ROLL_MIN, ROLL_MAX = 0.8, 2 -- a sliver still takes a beat; a triple level
 local ROLL_PER_XP = 1 / 140 -- about a race's worth of XP per second of sweep
 local ROLL_TICK = 0.09
 
--- The Shine's texture, for the full-screen fan. Only the id is borrowed: a card-relative SIZE would
--- mean something else entirely on a screen-sized frame.
-local function rayTexture(): string?
-	local shine = upCard and upCard:FindFirstChild("Shine")
-	return if shine and shine:IsA("ImageLabel") then shine.Image else nil
-end
-
 local function levelRollTime(fromLv: number, fromXp: number, toLv: number, toXp: number): number
 	local span = math.max(absXp(toLv, toXp) - absXp(fromLv, fromXp), 0)
 	return math.clamp(span * ROLL_PER_XP, ROLL_MIN, ROLL_MAX)
 end
 
-function WinLevelReveal.play(entry: any, at: number, live: Live)
+-- A card to play when the race crossed NO level: the same reveal, its own headline and prizes. The
+-- tutorial's is what the shop sells now (WinStatsController), which is where the next arrow points --
+-- a first race that ends on a bar going nowhere is the one result screen with nothing to say.
+export type Teaser = { title: string, tiles: { LevelRewardConfig.Tile } }
+
+function WinLevelReveal.play(entry: any, at: number, live: Live, teaser: Teaser?)
 	local t = top
 	if not t then
-		warn("[LevelUp] play() with no bar bound — nothing will animate")
 		return
 	end
 	local beforeLv, beforeXp, afterLv, afterXp = levelEnds(entry)
@@ -649,7 +719,7 @@ function WinLevelReveal.play(entry: any, at: number, live: Live)
 	UIAnim.riseIn(t, 18, nil, { skipFade = true })
 	UIAnim.fadeTree(t, 0, FADE)
 
-	Log.printf("[LevelUp] play: level %d (%d xp) -> %d (%d xp), gained %d xp, roll starts in %.2fs",
+	Log.printf("[LevelUp] play: level %d (%d xp) -> %d (%d xp), gained %d, roll in %.2fs",
 		beforeLv, beforeXp, afterLv, afterXp, gained, at)
 	local from = absXp(beforeLv, beforeXp)
 	local span = math.max(absXp(afterLv, afterXp) - from, 0)
@@ -675,7 +745,7 @@ function WinLevelReveal.play(entry: any, at: number, live: Live)
 				paintBar(xp / need)
 				setPair(xpLine, `+{gained} XP ({math.floor(xp)}/{need})`)
 				if crossed then
-					Log.printf("[LevelUp] CROSSED into %d — raising the celebration", lv)
+					Log.printf("[LevelUp] CROSSED into %d", lv)
 					-- The instant the bar runs off the end and starts again a level higher. Everything that
 					-- says so fires HERE rather than at the end of the roll, so a double level-up announces
 					-- itself twice.
@@ -691,36 +761,6 @@ function WinLevelReveal.play(entry: any, at: number, live: Live)
 					if levelBar then
 						UIAnim.punch(levelBar :: GuiObject, 1.12)
 					end
-					-- AND THE WHOLE SCREEN. A level is the biggest thing this screen has to say and it was
-					-- being said by a bar an inch tall: the word, the wash, the rays and the confetti go over
-					-- everything, and the card that names the prize lands after them.
-					local prizes = LevelRewardConfig.tilesFor(lv)
-					-- The host must be VISIBLE before anything is drawn into it: showLevelUp turns it
-					-- on, and that does not run until UNLOCK_AT later -- the word and the wash would
-					-- have spent that whole beat inside a hidden frame.
-					if levelUp then
-						(levelUp :: GuiObject).Visible = true
-					end
-					Log.printf("[LevelUp] level %d pays %d prize(s); stage will live %.2fs",
-						lv, #prizes, UNLOCK_AT + levelUpHold(prizes) + 0.4)
-					Celebrate.play({
-						-- Drawn INSIDE WinPanel.LevelUp, not in an overlay of Celebrate's own. The win
-						-- screen raises the `results` exclusive context, which blanks every ScreenGui
-						-- it was not told about -- and PlayerGui.ChildAdded re-runs that pass, so a
-						-- new one created here is blanked on arrival. LevelUp is a full-bleed frame
-						-- WinStatsController already claims, so nothing can take it away.
-						host = levelUp,
-						-- The EVENT, not the number: the card already says "LEVEL 15 REACHED", and two
-						-- labels saying the same thing stacked is how the middle turned into a pile.
-						word = "LEVEL UP!",
-						seconds = CELEBRATE_TIME,
-						-- The stage has to outlive its burst: the prizes are revealed ON it, and the
-						-- last one lands long after the confetti has stopped falling.
-						hold = UNLOCK_AT + levelUpHold(prizes) + 0.4,
-						-- The card's own streak, so the rays are the design's art rather than a texture
-						-- chosen here. Only its IMAGE travels; the size is built at screen scale.
-						rayImage = rayTexture(),
-					})
 					UiSound.play(UiSound.REWARD, 0.45, 1.1)
 					Haptics.impulse(0.45)
 				end
@@ -742,10 +782,16 @@ function WinLevelReveal.play(entry: any, at: number, live: Live)
 			if rewardSlot then
 				UIAnim.punch(rewardSlot, 1.12) -- what the next one pays, nudged as the bar lands under it
 			end
-			if afterLv > beforeLv then
+			-- The level wins where there is one: a card that named the shop over a level-up would be the
+			-- reveal talking across itself.
+			local card: (() -> ())? = if afterLv > beforeLv
+				then function() showLevelUp(afterLv, live) end
+				elseif teaser then function() showCard(teaser.title, teaser.tiles, live) end
+				else nil
+			if card then
 				task.delay(UNLOCK_AT, function()
 					if live() then
-						showLevelUp(afterLv, live)
+						(card :: () -> ())()
 					end
 				end)
 			end
@@ -769,9 +815,9 @@ end
 function WinLevelReveal.bind(holder: Instance, screen: Instance)
 	resolveBar(holder)
 	resolveCard(screen)
-	Log.printf("[LevelUp] bind: bar=%s fillers=%d badges=%d xpLine=%s rewardSlot=%s card=%s",
+	Log.printf("[LevelUp] bind: bar=%s fillers=%d badges=%d xpLine=%s card=%s slot=%s",
 		tostring(top ~= nil), #fillers, #levelBadges, tostring(xpLine ~= nil),
-		tostring(rewardSlot ~= nil), tostring(upCard ~= nil))
+		tostring(upCard ~= nil), tostring(upSlot ~= nil))
 	if not top then
 		warn("[LevelUp] WinPanel.Holder.Top missing — the XP bar and every level beat are disabled")
 	end
@@ -782,10 +828,12 @@ function WinLevelReveal.hide()
 end
 
 -- How long the whole reveal runs from `at`: the sweep, plus the card and every prize it deals.
-function WinLevelReveal.time(entry: any, at: number): number
+function WinLevelReveal.time(entry: any, at: number, teaser: Teaser?): number
 	local beforeLv, beforeXp, afterLv, afterXp = levelEnds(entry)
 	local total = at + levelRollTime(beforeLv, beforeXp, afterLv, afterXp)
-	local prizes = if afterLv > beforeLv then LevelRewardConfig.tilesFor(afterLv) else {}
+	local prizes = if afterLv > beforeLv then LevelRewardConfig.tilesFor(afterLv)
+		elseif teaser then teaser.tiles
+		else {}
 	if #prizes > 0 then
 		total += UNLOCK_AT + levelUpHold(prizes)
 	end

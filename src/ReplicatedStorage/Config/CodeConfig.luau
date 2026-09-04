@@ -18,7 +18,8 @@
 
 		{
 		  "OVERTAKE": { "volts": 150, "note": "launch" },
-		  "SPRAY":    { "paints": ["Crimson"], "expires": "2026-12-31", "maxUses": 500 }
+		  "SPRAY":    { "paints": ["Crimson"], "expires": "2026-12-31", "maxUses": 500 },
+		  "TRYIT":    { "rentals": [{ "rarity": "Epic", "minutes": 30 }] }
 		}
 
 	Codes are matched CASE-INSENSITIVELY and trimmed, so "  overtake " redeems OVERTAKE.

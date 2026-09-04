@@ -17,10 +17,12 @@ local NoticeConfig = require(Config.NoticeConfig)
 local Network = require(Shared.Network)
 local IconConfig = require(Config.IconConfig)
 local ItemConfig = require(Config.ItemConfig)
+local TokenConfig = require(Config.TokenConfig)
 
 local Controllers = script:FindFirstAncestor("Controllers")
 local DataController = require(Controllers.DataController)
 local ItemDetailController = require(script.Parent.ItemDetailController)
+local SprayPreview = require(Controllers:WaitForChild("Lobby"):WaitForChild("Garage"):WaitForChild("SprayPreview"))
 local SharedUI = Controllers:WaitForChild("Shared")
 local UIAnim = require(SharedUI:WaitForChild("UIAnim"))
 local UI = require(SharedUI:WaitForChild("UI"))
@@ -55,6 +57,9 @@ local titleHome: string? = nil
 -- Our own close buttons route through MenuManager, not Close() directly, or its open-state
 -- bookkeeping (and the prompt suppression derived from it) would think we're still up.
 local closeSelf: () -> ()
+-- Where each item's tile ended up on the last paint, for the onboarding guide's click icon
+-- (LobbyGuideController). Rebuilt with the grid, so it can never point at a destroyed slot.
+local tiles: { [string]: GuiObject } = {}
 
 local function pathTo(root: Instance?, ...): any
 	local node: any = root
@@ -82,9 +87,15 @@ local function fillSlot(tile: Frame, itemId: string, item, qty: number)
 	RarityPaint.ramp(tierGradient(tile), item.rarity, { keepAngle = true })
 
 	-- Real art where the item has some, the emoji where it doesn't -- so the authored ImageLabel is
-	-- either the picture itself or the frame the glyph sits in, never both.
+	-- either the picture itself or the frame the glyph sits in, never both. A spray is neither: it goes
+	-- in as the CAN, the same SprayPreview viewport the garage tiles and the shop mount.
+	local token = TokenConfig.parse(itemId)
+	local spray = if token and token.kind == "Paints" then token.id else nil
 	local icon = tile:FindFirstChild("ItemIcon") :: ImageLabel?
-	if icon then
+	if icon and spray then
+		icon.ImageTransparency = 1
+		SprayPreview.mount(icon, spray)
+	elseif icon then
 		icon.Image = item.image or ""
 		icon.ImageTransparency = if item.image then 0 else 1
 		if not item.image then
@@ -110,12 +121,20 @@ local function fillSlot(tile: Frame, itemId: string, item, qty: number)
 	if not btn then
 		return
 	end
+	tiles[itemId] = btn
 	UIAnim.bindButton(btn, {
 		target = icon or tile,
 		hover = ICON_HOVER,
 		press = ICON_PRESS,
 		lift = if icon then ICON_LIFT else nil,
 	})
+	if icon and spray then
+		-- GuiState, not MouseEnter/Leave: the grid scrolls under the pointer and the pair miss the edges.
+		btn:GetPropertyChangedSignal("GuiState"):Connect(function()
+			local state = btn.GuiState
+			SprayPreview.setSpin(icon, state ~= Enum.GuiState.Idle and state ~= Enum.GuiState.NonInteractable)
+		end)
+	end
 	btn.Activated:Connect(function()
 		local to = giftTo
 		if to then
@@ -157,6 +176,7 @@ local function paint()
 	if not (grid and slotTemplate) then
 		return
 	end
+	table.clear(tiles)
 	for _, c in grid:GetChildren() do
 		if c:IsA("GuiObject") then
 			c:Destroy()
@@ -195,6 +215,27 @@ end
 local function applyMode()
 	paint()
 	setTitle(if giftTo then `Gift to {(giftTo :: any).name}` else titleHome or "")
+end
+
+-- ONE ITEM'S TILE, for the onboarding guide: it walks its click icon from the hotbar onto the wheel
+-- the beat is about once the grid is up. nil while the panel is closed or the item is not in it (a
+-- search that filters it out, a stack spent), which the guide reads as "point at the button instead".
+function BackpackController.tileFor(itemId: string): GuiObject?
+	if not BackpackController.IsOpen() then
+		return nil
+	end
+	local tile = tiles[itemId]
+	return if tile and tile.Parent then tile else nil
+end
+
+-- The header X, for the same caller: the way out once the beat is answered.
+function BackpackController.closeNode(): GuiObject?
+	if not BackpackController.IsOpen() then
+		return nil
+	end
+	local close = pathTo(holder, "Header", "Close") :: GuiObject?
+	local hit = close and (close:FindFirstChildWhichIsA("GuiButton") or (if close:IsA("GuiButton") then close else nil))
+	return (hit or close) :: GuiObject?
 end
 
 function BackpackController.Open()

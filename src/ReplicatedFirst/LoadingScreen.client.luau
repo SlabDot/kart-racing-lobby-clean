@@ -313,6 +313,13 @@ local function raceStarting(): boolean
 	return false
 end
 
+-- A RACE IS COMING FOR THIS PLAYER, whichever server hosts it: a reserved one they were teleported to,
+-- or the hub they joined into their own first race. Both want the track warmed and neither wants the
+-- lobby floor waited for -- they are not going to stand on it.
+local function heldForRace(): boolean
+	return raceServer() or player:GetAttribute(EXPECT_ATTR) == true
+end
+
 local mapWarm = false
 local warmStarted = false
 local mapWaitAt: number? = nil -- when the hold started, so it times out rather than trapping anyone
@@ -375,7 +382,7 @@ local GRID_ATTR = "MatchGridPos"
 
 local function tryWarm()
 	local gridPos = player:GetAttribute(GRID_ATTR)
-	if typeof(gridPos) ~= "Vector3" or warmStarted or not raceServer() then
+	if typeof(gridPos) ~= "Vector3" or warmStarted or not heldForRace() then
 		return
 	end
 	task.spawn(warmMap, gridPos)
@@ -541,7 +548,16 @@ local function bootLoop()
 			-- from the join, so a slow boot doesn't spend the warm's budget before the warm has anything
 			-- to do. Workspace has replicated by now (ready() waits on game:IsLoaded), so this is the
 			-- earliest point the answer can be trusted.
-			if not raceServer() then
+			-- THE RACE THIS PLAYER IS OWED, asked before anything about the world: the phase that ends
+			-- the hold is the map vote, and the grid this screen warms for is chosen by that vote, so a
+			-- wait on either above it would hold the ballot shut for its own first seconds. Not gated on
+			-- raceServer(): a first race hosted in the hub (MatchPlaceId 0) is the same arrival, and was
+			-- the one still shown as loading screen, lobby, then match.
+			if raceStarting() then
+				task.wait(0.1)
+				continue
+			end
+			if not heldForRace() then
 				-- THE FLOOR WE ARE ABOUT TO STAND ON. Nothing above this waits for the world: game
 				-- :IsLoaded() means the initial DataModel arrived, which under StreamingEnabled says
 				-- nothing about whether the lobby around the spawn has. Lifting on it alone is how a
@@ -556,13 +572,6 @@ local function bootLoop()
 						.. ` (waited {GROUND_HOLD}s for ground under the character)`)
 					break
 				end
-				task.wait(0.1)
-				continue
-			end
-			-- Before the warm, and it BREAKS rather than falling through to it: the phase that ends the
-			-- hold is the map vote, and the grid this screen warms for is chosen by that vote. Waiting
-			-- on GRID_WAIT here would hold the ballot shut for its own first seconds.
-			if raceStarting() then
 				task.wait(0.1)
 				continue
 			end
@@ -594,10 +603,10 @@ local function bootLoop()
 		warn(`[LoadingScreen] gave up after {FAILSAFE_SECONDS + extra}s (loaded={game:IsLoaded()} `
 			.. `data={player:GetAttribute("DataReady")} intro={loading:GetAttribute(INTRO_ATTR)} `
 			.. `boot={player:GetAttribute(BOOT_ATTR)}); opening anyway`)
-	elseif raceServer() and warmStarted and not mapWarm then
+	elseif heldForRace() and warmStarted and not mapWarm then
 		warn("[LoadingScreen] opening without a warm track; the preload ran over. "
 			.. "The round's own loading gate still waits for it")
-	elseif raceServer() and not mapWarm then
+	elseif heldForRace() and not mapWarm then
 		-- No phase named a grid before GRID_WAIT. Ordinary on a server whose round hasn't reached
 		-- Selection yet, so it is not a fault to report.
 		logPrint("[LoadingScreen] no track to warm (no phase named the grid yet)")

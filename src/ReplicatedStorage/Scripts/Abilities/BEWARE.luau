@@ -26,7 +26,12 @@ local CONFIG = {
 	VfxPath = "VFX/Beware",
 	WallColor = Color3.fromRGB(170, 75, 50),
 	TrimColor = Color3.fromRGB(110, 50, 35),
-	Cooldown = 15.0,
+	Cooldown = 18.0,
+	-- Breaking on contact: the shudder, then the slab sinking back under the road.
+	BreakShudder = 0.12,
+	BreakSink = 0.45,
+	BreakTiltDeg = 5,
+	BreakKick = 0.8,
 	-- Garage resting idle only: the slab is 18 studs, which would tower over the podium and crowd the
 	-- neighbouring pads at full size.
 	IdleScale = 0.4,
@@ -91,6 +96,14 @@ local function animateTapes(root: Instance, anchor: BasePart, tapes: { Tape })
 			tape.part.CFrame = anchor.CFrame * wobble * tape.offset
 		end
 	end)
+end
+
+-- Half-extent of an oriented box along a world axis -- the wall and the kart both sit at arbitrary
+-- yaw, so an overlap test needs their reach along the WALL's axes, not their raw sizes.
+local function extentAlong(rot: CFrame, half: Vector3, axis: Vector3): number
+	return math.abs(rot.RightVector:Dot(axis)) * half.X
+		+ math.abs(rot.UpVector:Dot(axis)) * half.Y
+		+ math.abs(rot.LookVector:Dot(axis)) * half.Z
 end
 
 local function mountBewareVfx(primary: BasePart, skinId: string?)
@@ -343,8 +356,72 @@ return Runtime.compile({
 			CFrame = finalCFrame * spin,
 		}):Play()
 
+		-- One slab, one hit. Every client builds its own copy and runs this same test against the
+		-- REPLICATED karts (not just the local one), so the wall breaks on all of them at once
+		-- instead of only for whoever drove into it.
+		local broken = false
+		local wallHalf = primary.Size * 0.5
+		local wallRot = finalCFrame * spin
+		local halfWidth = extentAlong(wallRot, wallHalf, finalCFrame.RightVector)
+		local halfThick = extentAlong(wallRot, wallHalf, finalCFrame.LookVector)
+		local halfHeight = extentAlong(wallRot, wallHalf, Vector3.yAxis)
+
+		local function breakWall()
+			if broken then return end
+			broken = true
+			primary.CanCollide = false
+			primary.CanQuery = false
+
+			if not Assets.playSound("BEWARE", "Break", primary, 0.9, skinId) then
+				Assets.playSound("BEWARE", "Spawn", primary, 0.6, skinId)
+			end
+			mountBewareVfx(primary, skinId)
+
+			-- Toppled the way the chaser was travelling (toward the caster, the wall's local +Z), then
+			-- riding that pose down: the slab reads as knocked over and swallowed, not switched off.
+			local kicked = finalCFrame
+				* CFrame.new(0, 0, CONFIG.BreakKick)
+				* CFrame.Angles(math.rad(CONFIG.BreakTiltDeg), 0, 0)
+			TweenService:Create(primary, TweenInfo.new(CONFIG.BreakShudder, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {
+				CFrame = kicked * spin,
+			}):Play()
+			task.delay(CONFIG.BreakShudder, function()
+				if not primary.Parent then return end
+				TweenService:Create(primary, TweenInfo.new(CONFIG.BreakSink, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {
+					CFrame = (kicked - Vector3.new(0, riseDist, 0)) * spin,
+				}):Play()
+			end)
+			Debris:AddItem(root, CONFIG.BreakShudder + CONFIG.BreakSink)
+		end
+
+		local watch: RBXScriptConnection
+		watch = RunService.Heartbeat:Connect(function()
+			if broken or not primary.Parent then
+				watch:Disconnect()
+				return
+			end
+			for other in Karts.iterateAll() do
+				-- The caster is 14 studs out in front and driving away; testing them too lets a drop
+				-- made at low speed break on the kart that just placed it.
+				if other == kart or not Karts.isAlive(other) or not Karts.sameLayer(kart, other) then
+					continue
+				end
+				local pos = Karts.getPos(other)
+				if not pos then continue end
+				if pos.Y > centerPos.Y + halfHeight then continue end -- jumped clean over it
+
+				local kartCF, kartHalf = Karts.chassisFootprint(other)
+				local p = finalCFrame:PointToObjectSpace(pos)
+				if math.abs(p.X) <= halfWidth + extentAlong(kartCF, kartHalf, finalCFrame.RightVector)
+					and math.abs(p.Z) <= halfThick + extentAlong(kartCF, kartHalf, finalCFrame.LookVector) then
+					breakWall()
+					break
+				end
+			end
+		end)
+
 		task.delay(CONFIG.Lifetime - CONFIG.DescentTime, function()
-			if not primary.Parent then return end
+			if broken or not primary.Parent then return end
 			TweenService:Create(primary, TweenInfo.new(CONFIG.DescentTime, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {
 				CFrame = startCFrame * spin,
 			}):Play()

@@ -43,6 +43,8 @@ export type Quest = {
 -- One step of a ladder. `spray` is a KartShopConfig paint id granted FOR ONE KART (`sprayKart`) —
 -- not unlocked across the garage, so a spray earned here stays tied to the kart it was won on.
 -- `crate` is an ItemConfig crate id (the wheels) dropped straight into the backpack, unspun.
+-- `rental` is a TEMPORARY ability (docs/trading.md): an ability of that tier, rolled per player, as a
+-- token whose clock only starts when it is used -- so it can be saved, or traded away.
 export type Tier = {
 	target: number,
 	volts: number,
@@ -50,6 +52,7 @@ export type Tier = {
 	sprayKart: string?,
 	crate: string?,
 	crateQty: number?,
+	rental: { rarity: string?, minutes: number }?,
 }
 
 -- A lifetime ladder: one stat, climbing targets, only ever ONE step live at a time. The id of a step
@@ -219,7 +222,9 @@ local QuestConfig = {
 				{ target = 50, volts = 5 },
 				{ target = 150, volts = 12 },
 				{ target = 400, volts = 0, crate = "crate_basic" },
-				{ target = 1200, volts = 100 },
+				-- Fifteen minutes of an Epic for the people who actually cast things: the ladder hands
+				-- them one they probably do not own instead of more Volts on top of the Volts.
+				{ target = 1200, volts = 100, rental = { rarity = "Epic", minutes = 15 } },
 				{ target = 3500, volts = 0, crate = "crate_basic", crateQty = 3 },
 				{ target = 10000, volts = 600 },
 			},
@@ -231,7 +236,7 @@ local QuestConfig = {
 				{ target = 30, volts = 5 },
 				{ target = 90, volts = 12 },
 				{ target = 250, volts = 0, crate = "crate_basic" },
-				{ target = 700, volts = 100 },
+				{ target = 700, volts = 100, rental = { rarity = "Rare", minutes = 30 } },
 				{ target = 2000, volts = 0, spray = "SugarRush", sprayKart = "Kart5" },
 				{ target = 5000, volts = 600 },
 			},

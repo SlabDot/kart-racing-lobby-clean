@@ -50,6 +50,10 @@ local KartService = require(game:GetService("ServerScriptService").Services.Kart
 local TutorialService = {}
 
 local IN_TUTORIAL_ATTR = "InTutorial"
+-- Read by the boot screen (ReplicatedFirst/LoadingScreen), which holds instead of lifting while it is
+-- up. Stamped for a first race hosted on THIS server; a travelling one is covered by MatchLaunch's own
+-- TeleportPending. Either way the lobby this player crosses in seconds is never drawn.
+local MATCH_EXPECTED_ATTR = "MatchExpected"
 -- Client -> server, one bit: "the distance you armed me with has been reached". Everything the report
 -- could affect is re-derived server-side in onClientReached; see the note there.
 local REACHED_REMOTE = "TutorialReached"
@@ -1912,13 +1916,16 @@ local function onPlayer(player: Player)
 		end
 
 		-- THE DEV WALK-THROUGH. Studio can never be reserved, so the tutorial place cannot be joined
-		-- from here at all; this stands in for it. On join, straight into the first race — no StartDelay,
-		-- no profile check — which is what arriving on the real one is: the race is already waiting.
+		-- from here at all; this stands in for it. On join, straight into the first race — no profile
+		-- check — which is what arriving on the real one is: the race is already waiting.
 		-- It runs as an in-lobby match because that is the only kind Studio has, and the coach, the
 		-- pinned map, the lessons and the boot-screen track warm are all the same code either way.
 		if workspace:GetAttribute(SIM_ATTR) == true then
 			Log.print(`[Tutorial] {SIM_ATTR}: starting {player.Name}'s first race on join (profile untouched)`)
-			TutorialService.launch(player, true)
+			player:SetAttribute(MATCH_EXPECTED_ATTR, true)
+			if not TutorialService.launch(player, true) then
+				player:SetAttribute(MATCH_EXPECTED_ATTR, nil)
+			end
 			return
 		end
 
@@ -1926,25 +1933,24 @@ local function onPlayer(player: Player)
 			return
 		end
 		Analytics.funnel(player, "Tutorial", "Offered")
-		-- NEVER SHOW THEM THE LOBBY FIRST. This player is leaving within seconds, so the boot screen
-		-- holds instead of lifting (it reads this attribute) and the lobby they would have been dropped
-		-- into for the length of StartDelay + the reserve round-trip is simply never shown. Raised before
-		-- the wait, not after: the wait is most of what they would have been looking at.
+		-- NEVER SHOW THEM THE LOBBY FIRST. The race takes this player over within seconds, so the boot
+		-- screen holds instead of lifting: TeleportPending for a reserve round-trip, MatchExpected for a
+		-- race hosted here. Both are read by ReplicatedFirst, which has no remotes to hear it on. Raised
+		-- BEFORE the launch, or the screen lifts onto the lobby in the gap.
 		local travelling = MatchLaunch.destination(nil, TutorialConfig.ModeId) ~= MatchLaunch.Lobby
 		if travelling then
 			MatchLaunch.markPending({ player }, true)
-		end
-		-- StartDelay is a beat in the lobby before the game takes over — which is worth having only for
-		-- someone who is actually LOOKING at the lobby. A travelling player is behind a loading screen
-		-- for the whole of it, so it is pure time added to their wait: go straight to the reserve, which
-		-- is the slow part and may as well start now.
-		if not travelling then
-			task.wait(TutorialConfig.StartDelay)
+		else
+			player:SetAttribute(MATCH_EXPECTED_ATTR, true)
 		end
 		if player.Parent == Players and shouldOffer(player) then
-			TutorialService.launch(player)
+			if not TutorialService.launch(player) and not travelling then
+				player:SetAttribute(MATCH_EXPECTED_ATTR, nil)
+			end
 		elseif travelling then
 			MatchLaunch.markPending({ player }, false) -- not going anywhere after all; let the screen lift
+		else
+			player:SetAttribute(MATCH_EXPECTED_ATTR, nil)
 		end
 	end)
 end

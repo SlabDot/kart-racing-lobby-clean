@@ -152,10 +152,10 @@ local function payTiers(player: Player, trophies: number): { string }
 		local sku = "rank:" .. tier.id
 		local report = Grants.apply(player, grant, sku, AnalyticsConfig.Transaction.RankReward)
 		local rewards = Grants.rewardsOf(report)
-		-- A prize that cannot land -- already owned, or an item at its stack cap -- is paid back at its
-		-- own value, since the tier is marked claimed either way and would otherwise pay nothing once
-		-- and forever. An UNPRICED unlock is worth 0 and still pays nothing: World Class's HoverKart
-		-- carries no price, so a player who already pulled it out of a wheel needs a fallback here.
+		-- A prize that cannot land -- an item at its stack cap -- is paid back at its own value, since
+		-- the tier is marked claimed either way and would otherwise pay nothing once and forever. An
+		-- unlock already owned never reaches here any more: it mints a tradeable spare (Grants), which
+		-- is also what replaced the unpriced-unlock hole this refund could never cover.
 		local refund = 0
 		for _, missed in report.missed do
 			refund += Grants.voltsValueOf(missed)

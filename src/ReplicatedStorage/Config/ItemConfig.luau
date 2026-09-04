@@ -40,13 +40,18 @@ ItemConfig.Items = {
 } :: { [string]: Item }
 
 function ItemConfig.get(itemId: string): Item?
-	return ItemConfig.Items[itemId]
+	local item = ItemConfig.Items[itemId]
+	if item then
+		return item
+	end
+	-- Lazily, to break the cycle: TokenConfig reads CatalogKinds, which reads this file.
+	return require(script.Parent.TokenConfig).item(itemId)
 end
 
 -- Stackable stock only. A maxStack-1 cosmetic can't land on someone who already owns it, so gifting
 -- one is a coin flip between arriving and vanishing -- the sender would have to be told which, for a
 -- reward they can't see. Read by the server (the authority) and by the panel that hides the button.
-ItemConfig.GiftableKinds = { crate = true, consumable = true, material = true }
+ItemConfig.GiftableKinds = { crate = true, consumable = true, material = true, token = true }
 
 function ItemConfig.giftable(itemId: string): boolean
 	local item = ItemConfig.get(itemId)

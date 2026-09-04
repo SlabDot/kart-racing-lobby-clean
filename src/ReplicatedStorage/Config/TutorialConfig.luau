@@ -68,13 +68,6 @@ local TutorialConfig = {}
 
 TutorialConfig.Enabled = true
 TutorialConfig.AutoStart = true
--- The beat between joining and the first race taking over. It is NOT part of the lesson sequence and
--- trimming it does not shorten the tutorial -- it is the only moment a brand-new player has to see
--- the lobby, land, and read the screen before the game starts driving them. Only spent by a player
--- who can actually see it: a travelling tutorial skips it entirely (they are behind a loading
--- screen), which is no longer the case here.
-TutorialConfig.StartDelay = 6
-
 TutorialConfig.ModeId = "beginners"
 TutorialConfig.BotTeamIds = { "T1", "T2", "T2" }
 

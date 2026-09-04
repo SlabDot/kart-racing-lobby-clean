@@ -18,6 +18,7 @@
 		MusicController:SetVolume(category: string, scale: number)  -- 0..1 level for "lobby" / "game"
 		MusicController:SetMuted(muted: boolean)
 		MusicController:SetSilenced(key, on, fadeTime)  -- area hold: fades the group out, track keeps running
+		MusicController:SetAreaSet(key, setName?)       -- area music: this set beats the phase's until released
 ]]
 
 local Players = game:GetService("Players")
@@ -197,6 +198,36 @@ local function fadeOutAndStop(sound: Sound)
 	tween:Play()
 end
 
+-- Where a set was when an AREA took the music off it (the garage opening over the lobby). Coming back
+-- to the song a minute in is what makes the two rooms read as one place; only an area handoff stamps
+-- this, so a race still opens its set on the downbeat.
+local resumeAt: { [string]: { index: number, position: number } } = {}
+
+local function stashResume()
+	local sound = currentSound
+	if sound and currentSetName and currentTrackIndex > 0 then
+		resumeAt[currentSetName] = { index = currentTrackIndex, position = sound.TimePosition }
+	end
+end
+
+-- A TimePosition written before the asset has streamed in is thrown away when it lands, so a resume
+-- onto a cold track has to be applied a second time, and clamped: the set may have been edited to a
+-- shorter track since.
+local function seek(sound: Sound, position: number)
+	local function apply()
+		local len = sound.TimeLength
+		sound.TimePosition = if len > 0 then math.min(position, math.max(len - 0.5, 0)) else position
+	end
+	apply()
+	if not sound.IsLoaded then
+		sound.Loaded:Once(function()
+			if sound.Parent then
+				apply()
+			end
+		end)
+	end
+end
+
 -- ONE VOICE. `currentSound` plus whatever is mid-crossfade is the whole of the music we own; any other
 -- Sound on the group is an orphan -- a switch interrupted mid-fade, a track from a client reloaded in
 -- Studio -- and every race set is natively Looped, so it would play under the new one for the rest of
@@ -228,7 +259,14 @@ playTrack = function(setName: string)
 	-- what makes them shuffle -- and what lets a staged sibling join once its window opens.
 	local loopSingle = #tracks == 1
 	stopOrphans()
-	for _, tryIdx in pickOrder(tracks) do
+	-- Consumed on the way in: a resume belongs to the handoff that stamped it, not to every later visit.
+	local resume = resumeAt[setName]
+	resumeAt[setName] = nil
+	local order = pickOrder(tracks)
+	if resume and tracks[resume.index] then
+		table.insert(order, 1, resume.index)
+	end
+	for _, tryIdx in order do
 		local sound = resolveTrack(entryName(tracks[tryIdx]))
 		if sound then
 			currentTrackIndex = tryIdx
@@ -239,6 +277,9 @@ playTrack = function(setName: string)
 			sound.Name = `Music_{setName}_{tryIdx}`
 			sound.Parent = SoundService
 			sound:Play()
+			if resume and tryIdx == resume.index then
+				seek(sound, resume.position)
+			end
 			TweenService:Create(sound, fadeInfo(), { Volume = targetVolume }):Play()
 			currentSound = sound
 			if not loopSingle then
@@ -363,7 +404,17 @@ local function inRace(): boolean
 	return zone == PlayerState.Zone.Match or zone == PlayerState.Zone.Spectate
 end
 
+-- An area that owns the screen can own the music with it (the garage): its set beats whatever the
+-- phase asks for, and leaving hands the phase back. One holder, not a key set like `silencers` --
+-- two areas cannot both own the room, and the second one in wins.
+local areaSet: string? = nil
+local areaKey: string? = nil
+
 local function applyPhaseSet()
+	if areaSet then
+		switchToSet(areaSet)
+		return
+	end
 	switchToSet(if inRace() and hasPhase then phaseSet else MusicConfig.PhaseSets.Intermission)
 end
 
@@ -419,8 +470,10 @@ local function onOvertime()
 	enterFinale()
 end
 
+-- Capped at MaxVolume, not 1: the ceiling has to bind on a level saved before it existed (and on any
+-- caller that isn't the slider), or lowering the slider's top only helps players who touch it again.
 function MusicController:SetVolume(category: string, scale: number)
-	categoryVolume[category] = math.clamp(scale, 0, 1)
+	categoryVolume[category] = math.clamp(scale, 0, MusicConfig.MaxVolume)
 	applyGroupVolume()
 end
 
@@ -445,6 +498,30 @@ function MusicController:SetSilenced(key: string, on: boolean, fadeTime: number?
 	end
 	silenced = want
 	applyGroupVolume(fadeTime or MusicConfig.CrossfadeTime)
+end
+
+-- The area's own music, for as long as it is open. `setName` nil releases it, but only for the key
+-- that took it -- a teardown racing the next area's Open must not pull the music out from under it.
+-- Both directions resume where the outgoing set got to, so the garage and the lobby read as one place
+-- rather than two songs starting over at each other.
+function MusicController:SetAreaSet(key: string, setName: string?)
+	if setName and MusicConfig.Sets[setName] then
+		areaKey, areaSet = key, setName
+	elseif areaKey == key then
+		areaKey, areaSet = nil, nil
+	else
+		-- An area asking for a set that isn't there is silence with nothing to look at, and the
+		-- likeliest cause is a config edited during a live playtest: MusicConfig was required at
+		-- boot, so a set added after that does not exist for this session until it is restarted.
+		if setName and not warnedSets[setName] then
+			warnedSets[setName] = true
+			warn(`[MusicController] area '{key}' asked for set '{setName}', which this session's MusicConfig has no entry for -- restart the playtest if you just added it`)
+		end
+		return
+	end
+	stashResume() -- both directions: the lobby track on the way in, the area's own on the way out
+	applyPhaseSet()
+	applyGroupVolume(true)
 end
 
 function MusicController:Init()

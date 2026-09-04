@@ -117,7 +117,7 @@ local REVERSE_MIN_PITCH = 0.8
 local REVERSE_MAX_PITCH = 1.3
 
 -- ── Skid layer ──────────────────────────────────────────────────────────────
-local SKID_MAX_VOLUME = 0.65
+local SKID_MAX_VOLUME = 0.45
 local MIN_SKID_SPEED_FRAC = 0.1 -- need some motion for the skid to sound
 
 -- ── Ambient bed (per-kart continuous loop: hover hum / siren) ────────────────
@@ -138,7 +138,7 @@ local ROLLOFF_MAX = 90
 -- ── Master level ────────────────────────────────────────────────────────────
 -- ONE knob over every layer below, which keep their values as the BALANCE between each other.
 -- Turn this, not the eight of them. Sound.Volume runs to 10, so >1 is headroom, not a clamp.
-local ENGINE_GAIN = 2.0
+local ENGINE_GAIN = 1.3
 
 -- ── Someone ELSE's kart ─────────────────────────────────────────────────────
 -- Same engine model, different mix. The own-kart field is deliberately flat out to 60 studs, which

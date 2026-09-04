@@ -310,15 +310,37 @@ end
 -- a collection still spreads instead of piling onto whatever is parked under you.
 local SPRAY_EQUIPPED_WEIGHT = 3
 
+-- Karts the player owns that do NOT wear this spray yet. Empty means there is nowhere left to put it,
+-- which is what makes a spare of it dead (Grants converts one rather than minting it). Tell that apart
+-- from owning no kart at all with `ownedDrivableKarts`: a Paints grant with no kart is the OUTRIGHT
+-- unlock, not a no-op.
+function KartShopService.spraySpots(player: Player, skinId: string): { string }
+	local out: { string } = {}
+	for _, kartId in KartShopService.ownedDrivableKarts(player) do
+		if not KartShopService.ownsSkin(player, skinId, kartId) then
+			table.insert(out, kartId)
+		end
+	end
+	return out
+end
+
 -- Which kart a crate-rolled spray unlocks for. Only karts they OWN are candidates: a paint for a kart
 -- you cannot drive is a pull with nothing to show for it.
 --
--- DELIBERATELY BLIND to what is already painted. A kart that already has this spray keeps its full
--- share of the roll, so a duplicate stays possible at the same odds -- steering around painted karts
--- would quietly make the wheel generous, delete the duplicate refund it is supposed to pay, and hand
--- over the whole spray catalogue in a fraction of the pulls it is priced for.
-function KartShopService.rollSprayKart(player: Player): string?
-	local candidates = KartShopService.ownedDrivableKarts(player)
+-- DELIBERATELY BLIND to what is already painted, and the WHEEL must keep calling it that way. A kart
+-- that already has this spray keeps its full share of the roll, so a duplicate stays possible at the
+-- same odds -- steering around painted karts would quietly make the wheel generous, delete the
+-- duplicate refund it is supposed to pay, and hand over the whole spray catalogue in a fraction of the
+-- pulls it is priced for.
+--
+-- `skinId` is the REDEEM path only: a token is already in the player's hands and unlocking is the one
+-- thing it does, so rolling it onto a kart that is already painted is a USE that does nothing. Passing
+-- it narrows the roll to `spraySpots`, and nil then means NO SPOT LEFT -- never fall through to a
+-- nil-kart grant on it, that one unlocks the spray outright.
+function KartShopService.rollSprayKart(player: Player, skinId: string?): string?
+	local candidates = if skinId
+		then KartShopService.spraySpots(player, skinId)
+		else KartShopService.ownedDrivableKarts(player)
 	if #candidates == 0 then
 		return nil
 	end
@@ -423,9 +445,11 @@ local function buyKart(player: Player, kartId: string)
 	if not KartConfigs.exists(kartId) then
 		return reply(player, "buyKart", false, kartId, "unknown")
 	end
-	if KartShopService.ownsKart(player, kartId) then
-		return reply(player, "buyKart", false, kartId, "owned")
-	end
+	-- Owning it is not a refusal: the second one is bought as a spare TOKEN to gift or trade, the same
+	-- deal every duplicate gets (AbilityService.BuyWithVolts). A kart held on ADMIN LOAN (/forcekart, a
+	-- vehicle swap) is in the owned list without having been bought, so that one still buys the kart.
+	local loaned = Import("AdminLoan").holds(player, "OwnedKarts", kartId)
+	local spare = KartShopService.ownsKart(player, kartId) and not loaned
 	local price = KartShopConfig.priceOf(kartId)
 	if not price then
 		return reply(player, "buyKart", false, kartId, "not-for-sale")
@@ -439,11 +463,26 @@ local function buyKart(player: Player, kartId: string)
 		return reply(player, "buyKart", false, kartId, "not-on-shelf")
 	end
 	DataService:Increment(player, "Coins", -price)
-	DataService:Update(player, "OwnedKarts", function(list)
-		list = if type(list) == "table" then table.clone(list) else {}
-		table.insert(list, kartId)
-		return list
-	end)
+	if spare then
+		-- The mint is what they paid for, so a full backpack is a refund rather than a lost purchase.
+		if not Import("InventoryService"):AddToken(player, "Karts", kartId, AnalyticsConfig.RewardSource.Purchase) then
+			DataService:Increment(player, "Coins", price)
+			return reply(player, "buyKart", false, kartId, "inventory-full")
+		end
+		logPurchase(player, AnalyticsConfig.RewardKind.Kart, kartId, price, AnalyticsConfig.Transaction.KartPurchase)
+		return reply(player, "buyKart", true, kartId, "token")
+	end
+	-- Paid for: the loan settles into real ownership rather than a second row in the same list, so the
+	-- event's own revoke leaves it alone when it ends.
+	if loaned then
+		Import("AdminLoan").settle(player, "OwnedKarts", kartId)
+	else
+		DataService:Update(player, "OwnedKarts", function(list)
+			list = if type(list) == "table" then table.clone(list) else {}
+			table.insert(list, kartId)
+			return list
+		end)
+	end
 	logPurchase(player, AnalyticsConfig.RewardKind.Kart, kartId, price, AnalyticsConfig.Transaction.KartPurchase)
 	-- Those writes can yield, and a player who leaves inside that window never receives the kart.
 	if not DataService:GetProfile(player) then
@@ -469,9 +508,8 @@ local function buySkin(player: Player, kartId: string, skinId: string)
 	if not table.find(CatalogKinds.Kinds.Karts.ids(), kartId) then
 		return reply(player, "buySkin", false, skinId, "unknown-kart")
 	end
-	if KartShopService.ownsSkin(player, skinId, kartId) then
-		return reply(player, "buySkin", false, skinId, "owned")
-	end
+	-- Already wearing it on THIS kart buys a spare token instead; see buyKart.
+	local spare = KartShopService.ownsSkin(player, skinId, kartId)
 	-- PRICED means sellable, which is the same rule the Robux door enforces (Catalog.canBuy). Without
 	-- it `coins < 0` is never true, so a crate-only skin — and any id with no PriceConfig row, since
 	-- the default is 0 — could be claimed for nothing by firing the remote straight at the server.
@@ -506,6 +544,14 @@ local function buySkin(player: Player, kartId: string, skinId: string)
 		return reply(player, "buySkin", false, skinId, "not-enough")
 	end
 	DataService:Increment(player, "Coins", -price)
+	if spare then
+		if not Import("InventoryService"):AddToken(player, "Paints", skinId, AnalyticsConfig.RewardSource.Purchase) then
+			DataService:Increment(player, "Coins", price)
+			return reply(player, "buySkin", false, skinId, "inventory-full")
+		end
+		logPurchase(player, AnalyticsConfig.RewardKind.KartSkin, skinId, price, AnalyticsConfig.Transaction.SkinPurchase)
+		return reply(player, "buySkin", true, skinId, "token")
+	end
 	DataService:Update(player, "OwnedKartSkins", function(list)
 		list = if type(list) == "table" then table.clone(list) else {}
 		table.insert(list, `{kartId}:{skinId}`)
@@ -587,6 +633,18 @@ function KartShopService.GrantModelSkin(player: Player, skinId: string, source: 
 		return list
 	end)
 	Analytics.reward(player, AnalyticsConfig.RewardKind.KartModelSkin, skinId, source or AnalyticsConfig.RewardSource.Crate)
+	-- A first copy is WORN, as an ability skin's is: a look you never see is no prize. Only on a kart
+	-- they already own -- there is nothing to put it on otherwise -- and later copies are tokens that
+	-- never reach here.
+	local _, kartId = KartSkinConfig.findSkin(skinId)
+	if kartId and KartShopService.ownsKart(player, kartId) then
+		DataService:Update(player, "EquippedKartModelSkins", function(map)
+			map = if type(map) == "table" then table.clone(map) else {}
+			map[kartId] = skinId
+			return map
+		end)
+		refreshLiveKart(player)
+	end
 	return true
 end
 
@@ -620,9 +678,7 @@ local function buyModelSkin(player: Player, kartId: string, skinId: string)
 	if KartSkinConfig.isPersonal(skin) then
 		return reply(player, "buyModelSkin", false, skinId, "unknown")
 	end
-	if KartShopService.ownsModelSkin(player, skinId) then
-		return reply(player, "buyModelSkin", false, skinId, "owned")
-	end
+	local spare = KartShopService.ownsModelSkin(player, skinId) -- a second copy is a token; see buyKart
 	local price = skin.Price or 0
 	if price <= 0 then
 		return reply(player, "buyModelSkin", false, skinId, "not-for-sale") -- see buySkin
@@ -632,11 +688,18 @@ local function buyModelSkin(player: Player, kartId: string, skinId: string)
 		return reply(player, "buyModelSkin", false, skinId, "not-enough")
 	end
 	DataService:Increment(player, "Coins", -price)
-	DataService:Update(player, "OwnedKartModelSkins", function(list)
-		list = if type(list) == "table" then table.clone(list) else {}
-		table.insert(list, skinId)
-		return list
-	end)
+	if spare then
+		if not Import("InventoryService"):AddToken(player, "ModelSkins", skinId, AnalyticsConfig.RewardSource.Purchase) then
+			DataService:Increment(player, "Coins", price)
+			return reply(player, "buyModelSkin", false, skinId, "inventory-full")
+		end
+		logPurchase(player, AnalyticsConfig.RewardKind.KartModelSkin, skinId, price, AnalyticsConfig.Transaction.SkinPurchase)
+		return reply(player, "buyModelSkin", true, skinId, "token")
+	end
+	if not KartShopService.GrantModelSkin(player, skinId, AnalyticsConfig.RewardSource.Purchase) then
+		DataService:Increment(player, "Coins", price)
+		return reply(player, "buyModelSkin", false, skinId, "refused")
+	end
 	logPurchase(player, AnalyticsConfig.RewardKind.KartModelSkin, skinId, price, AnalyticsConfig.Transaction.SkinPurchase)
 	reply(player, "buyModelSkin", true, skinId)
 end

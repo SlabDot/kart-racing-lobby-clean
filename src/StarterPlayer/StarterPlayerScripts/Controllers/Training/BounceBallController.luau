@@ -54,15 +54,15 @@ type Profile = {
 
 local PROFILES: { Profile } = {
 	{ tag = "KnockBall", contactMargin = 4, transfer = 1.25, base = 38, maxSpeed = 200, up = 0.12, maxUp = 55, hitBoost = 25, maxSpin = 30,
-	  sound = "Ball Hit", soundId = "rbxassetid://97013191587260", volume = 1, bounce = 22 },
+	  sound = "Ball Hit", soundId = "rbxassetid://97013191587260", volume = 0.65, bounce = 22 },
 	{ tag = "KnockBox", contactMargin = 3, transfer = 1.1, base = 30, maxSpeed = 170, up = 0.05, maxUp = 28, hitBoost = 15, maxSpin = 14,
-	  sound = "Crate Hit", soundId = "rbxassetid://81629588521032", volume = 0.45, bounce = 32 },
+	  sound = "Crate Hit", soundId = "rbxassetid://81629588521032", volume = 0.2, bounce = 32 },
 	{ tag = "KnockBarrel", contactMargin = 3, transfer = 1.2, base = 32, maxSpeed = 185, up = 0.05, maxUp = 26, hitBoost = 16, maxSpin = 26,
-	  sound = "Barrel Hit", soundId = "rbxassetid://127217916118875", volume = 0.45, bounce = 30 },
+	  sound = "Barrel Hit", soundId = "rbxassetid://127217916118875", volume = 0.2, bounce = 30 },
 	{ tag = "KnockCone", contactMargin = 3, transfer = 1.1, base = 28, maxSpeed = 150, up = 0.03, maxUp = 20, hitBoost = 14, maxSpin = 16,
-	  sound = "Traffic Cone Hit", soundId = "rbxassetid://95895084690102", volume = 0.45, bounce = 34 },
+	  sound = "Traffic Cone Hit", soundId = "rbxassetid://95895084690102", volume = 0.2, bounce = 34 },
 	{ tag = "KnockWheel", contactMargin = 3, transfer = 1.25, base = 34, maxSpeed = 190, up = 0.06, maxUp = 30, hitBoost = 16, maxSpin = 34,
-	  sound = "Wheel Hit", soundId = "rbxassetid://110398254079899", volume = 0.4, bounce = 28,
+	  sound = "Wheel Hit", soundId = "rbxassetid://110398254079899", volume = 0.18, bounce = 28,
 	  spinSound = "Wheel Spin", spinSoundId = "rbxassetid://86342160093649" },
 }
 
@@ -71,9 +71,9 @@ local PROFILES: { Profile } = {
 -- curve is already down to a third by the time the sound reaches a camera sitting behind the kart.
 local SOUND_GAP = 0.14
 local SOUND_FULL_BOOST = 45 -- a hit this hard plays at the authored volume
-local SOUND_MIN_VOLUME = 0.6
-local ROLL_MIN = 30 -- full volume out to here: roughly where the chase camera sits
-local ROLL_MAX = 320
+local SOUND_MIN_VOLUME = 0.3
+local ROLL_MIN = 20 -- full volume out to here: just inside the chase camera
+local ROLL_MAX = 180
 
 -- SOUND_GAP is per PROP, which only stops one prop hitting twice. Driving through a row of boxes is
 -- one prop each, so it stacked the SAME clip N deep — that reads as one very loud hit, not as N.
@@ -81,8 +81,8 @@ local ROLL_MAX = 320
 -- so a pile-up thickens instead of just getting louder. Past ROLL_MAX the clip is inaudible anyway;
 -- culling there stops props being knocked around the far side of the map spending the budget.
 local VOICE_WINDOW = 0.2
-local MAX_VOICES = 3
-local VOICE_FALLOFF = 0.6 -- applied per voice already sounding
+local MAX_VOICES = 2
+local VOICE_FALLOFF = 0.45 -- applied per voice already sounding
 
 local lastKartPos: Vector3? = nil
 local hitAt = setmetatable({}, { __mode = "k" }) :: any

@@ -389,10 +389,9 @@ TeleportService.TeleportInitFailed:Connect(function(player: Player, result, mess
 	Analytics.custom(player, "TeleportFailed", 1, { "init-failed", tostring(result), "?" })
 end)
 
--- Public: raise the "about to travel" hold before start() is called. For a caller that waits before
--- launching — TutorialService sits on StartDelay first — where the wait itself is time the player
--- would otherwise spend looking at a lobby they are about to be taken out of. start() raises it
--- anyway, and every failure path drops it.
+-- Public: raise the "about to travel" hold before start() is called, so the reserve round-trip is
+-- spent behind the boot screen rather than in a lobby the player is about to be taken out of.
+-- start() raises it anyway, and every failure path drops it.
 function MatchLaunch.markPending(players: { Player }, pending: boolean)
 	setPending(players, pending)
 end

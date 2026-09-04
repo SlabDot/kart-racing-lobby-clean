@@ -47,6 +47,13 @@ local function rewardLine(data): string
 		local qty = math.max(1, tonumber(data.crateQty) or 1)
 		table.insert(parts, if qty > 1 then `×{qty} {crate.name}` else crate.name)
 	end
+	-- A rental names the ability it ROLLED plus its clock: the step promised a tier, and the answer to
+	-- "which one did I get" is the whole reward.
+	if type(data.rental) == "string" then
+		local minutes = tonumber(data.rentalMinutes) or 0
+		local name = CatalogKinds.look({ kind = "Abilities", id = data.rental }).name
+		table.insert(parts, if minutes > 0 then `{name} ({minutes}m)` else name)
+	end
 	return table.concat(parts, " · ")
 end
 
@@ -59,6 +66,9 @@ local function rewardChip(data): (string?, string)
 	end
 	if type(data.spray) == "string" then
 		return IconConfig.KART, ""
+	end
+	if type(data.rental) == "string" then
+		return IconConfig.ABILITY, ""
 	end
 	local volts = tonumber(data.reward) or 0
 	if volts > 0 then

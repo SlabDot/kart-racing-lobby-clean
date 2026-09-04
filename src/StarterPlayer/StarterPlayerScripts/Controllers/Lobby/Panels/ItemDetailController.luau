@@ -1,12 +1,14 @@
 --@title: ItemDetailController
 --[[@description: The item close-up that opens when a BackpackController slot is clicked: the authored
 	StarterGui.ModalUI.GiftingFrame, filled with the item's name, glyph + owned count, blurb, and its
-	three actions — View (a crate's drop table, over in ChancesController), Use (open / use / sell by
-	kind) and Gift, which hands off to GiftPickerController. Layers OVER the backpack rather than
-	replacing it (its own MenuManager id, not the "panel" group), so closing it returns to the grid.
+	TWO actions. The art has two buttons, so each one plays a role the item decides: left is View (a
+	crate's drop table, over in ChancesController) or Gift (off to GiftPickerController), right is
+	Open / Unlock / Use / Sell. A spare copy (Config/TokenConfig) is the pair the whole thing exists for --
+	GIFT and USE. Layers OVER the backpack rather than replacing it (its own MenuManager id, not the
+	"panel" group), so closing it returns to the grid.
 
 	Opened through `OpenForGift` it is instead the confirmation for a gift whose recipient is already
-	known (the backpack in gift mode): View and Use stand down and Gift sends it to them by name.
+	known (the backpack in gift mode): the left button stands down and the right one sends it by name.
 
 	Layout lives in Studio; this fills + wires it. ]]
 
@@ -16,11 +18,17 @@ local Shared = ReplicatedStorage.Scripts
 local Config = ReplicatedStorage.Config
 local Network = require(Shared.Network)
 local ItemConfig = require(Config.ItemConfig)
+local TokenConfig = require(Config.TokenConfig)
+local ItemShopConfig = require(Config.ItemShopConfig)
+local CatalogKinds = require(Config.CatalogKinds)
+local NoticeConfig = require(Config.NoticeConfig)
 
 local Controllers = script:FindFirstAncestor("Controllers")
 local DataController = require(Controllers.DataController)
 local GiftPickerController = require(script.Parent.GiftPickerController)
 local ChancesController = require(script.Parent.ChancesController)
+local GarageData = require(Controllers:WaitForChild("Lobby"):WaitForChild("Garage"):WaitForChild("GarageData"))
+local SprayPreview = require(Controllers:WaitForChild("Lobby"):WaitForChild("Garage"):WaitForChild("SprayPreview"))
 local CurrencyHud = require(Controllers:WaitForChild("Lobby"):WaitForChild("Hud"):WaitForChild("CurrencyHudController"))
 local SharedUI = Controllers:WaitForChild("Shared")
 local UIAnim = require(SharedUI:WaitForChild("UIAnim"))
@@ -29,8 +37,13 @@ local MenuManager = require(SharedUI:WaitForChild("MenuManager"))
 local UI = require(SharedUI:WaitForChild("UI"))
 local UiSound = require(SharedUI:WaitForChild("UiSound"))
 local ShadowText = require(SharedUI:WaitForChild("ShadowText"))
+local Notice = require(SharedUI:WaitForChild("Notice"))
+local RewardNotice = require(SharedUI:WaitForChild("RewardNotice"))
 
 local ItemDetailController = {}
+
+-- What SprayPreview names the viewport it builds, so a card switching off a spray can clear it.
+local SPRAY_VIEWPORT = "SprayViewport"
 
 local MENU_ID = "ItemDetail"
 
@@ -51,16 +64,20 @@ local descLabel: TextLabel?
 local frameStroke: UIStroke?
 
 local iconFrame: GuiObject?
-local viewBtn: GuiButton?
-local useBtn: GuiButton?
-local giftBtn: GuiButton?
+-- The authored row is TWO buttons, and what each one does depends on what is being shown: the left
+-- slot is View on a crate and Gift on anything giftable, the right slot is Open / Use / Sell, or the
+-- confirmation in gift mode. Roles rather than named buttons, because the art has exactly two and a
+-- token needs GIFT and USE standing side by side.
+local leftBtn: GuiButton?
+local rightBtn: GuiButton?
+local leftRole: string?
+local rightRole: string?
 
 local currentId: string? -- the item being shown; nil while closed
 
 -- Gift mode: opened from a player (the leaderboard card's Send Gift) rather than from the backpack,
 -- so the recipient is already known and the card is a confirmation. The whole card becomes that one
--- question — View and Use are hidden, so a crate meant as a present can't be opened by a misclick,
--- and the button row never has to fit three.
+-- question -- View and Use stand down, so a crate meant as a present can't be opened by a misclick.
 local recipient: { userId: number, name: string }? = nil
 local onGifted: (() -> ())? = nil
 
@@ -242,14 +259,33 @@ local function refresh()
 
 	setText(titleLabel, item.name)
 	-- Real art wins over the emoji, and hides it: the authored Icon and the Glyph sit on top of each
-	-- other, so leaving the glyph up draws a 📦 across the middle of the wheel.
+	-- other, so leaving the glyph up draws a 📦 across the middle of the wheel. A spray has
+	-- neither: it shows as the can, and the flat slot underneath would print through it.
+	local token = TokenConfig.parse(id)
+	local spray = if token and token.kind == "Paints" then token.id else nil
+	-- A DEAD SPARE: you own the thing it stands for, so it can never be redeemed (the server refuses
+	-- it) and the card would otherwise offer a Use that only ever fails. It sells instead.
+	local dead = token ~= nil and GarageData.spareIsDead(token.kind, token.id)
+	local payout = if token then TokenConfig.sellValue(id) else math.floor(item.value * ItemShopConfig.SellRate)
 	local art = iconFrame and iconFrame:FindFirstChild("Icon") :: ImageLabel?
-	if art then
+	if art and spray then
+		art.Visible = true
+		art.ImageTransparency = 1
+		SprayPreview.mount(art, spray)
+		SprayPreview.setSpin(art, true)
+	elseif art then
+		local can = art:FindFirstChild(SPRAY_VIEWPORT) -- the card is reused; the last item's can is not this one's
+		if can then
+			can:Destroy()
+		end
+		art.ImageTransparency = 0
 		art.Image = item.image or ""
 		art.Visible = item.image ~= nil
 	end
-	setText(glyphLabel, if item.image then "" else item.icon)
-	setText(descLabel, item.desc)
+	setText(glyphLabel, if item.image or spray then "" else item.icon)
+	setText(descLabel, if dead
+		then `You already own this. Sell it for {Money.comma(payout)} Volts, or gift it to someone.`
+		else item.desc)
 	if countLabel then
 		countLabel.Text = "×" .. qty
 		countLabel.Visible = qty > 1
@@ -260,26 +296,47 @@ local function refresh()
 
 	local isCrate = item.kind == "crate"
 	local gifting = recipient ~= nil
-	if viewBtn then
-		viewBtn.Visible = isCrate and not gifting
-	end
 
-	if useBtn then
-		useBtn.Visible = not gifting
+	-- A crate keeps View over Gift: the drop table is what you open the card for, and a crate is still
+	-- giftable from the player side (Send Gift on their card). Everything else that CAN be handed over
+	-- leads with Gift, which is what makes a spare copy a trade.
+	leftRole = if gifting then nil elseif isCrate then "view" elseif ItemConfig.giftable(id) then "gift" else nil
+	rightRole = if gifting then "gift-to"
+		elseif isCrate then "open"
+		elseif dead and payout > 0 then "sell"
+		elseif item.kind == "consumable" or item.kind == "token" then "use"
+		else "sell"
+
+	if leftBtn then
+		leftBtn.Visible = leftRole ~= nil
 		-- The button's OWN label, not the button: ShadowText writes every text-bearing descendant, and
-		-- the bulk chips now live inside UseButton — handing it the button stamps "OPEN" over 1/3/5/10.
-		setText(
-			useBtn:FindFirstChild("Title"),
-			if isCrate then "Open" elseif item.kind == "consumable" then "Use" else `Sell +{Money.comma(item.value)}⚡`
-		)
+		-- the bulk chips live inside the right one — handing it the button stamps "OPEN" over 1/3/5/10.
+		setText(leftBtn:FindFirstChild("Title"), if leftRole == "view" then "View" else "Gift")
 	end
-	refreshChips(qty, isCrate and not gifting)
-	if giftBtn then
-		-- The authored row fits TWO buttons, so Gift stands down for a crate's View outside gift mode —
-		-- a crate is still giftable, just from the player side (Send Gift on their card) rather than here.
-		giftBtn.Visible = ItemConfig.giftable(id) and (gifting or not isCrate)
-		setText(giftBtn, if gifting then `Gift to {(recipient :: any).name}` else "Gift")
+	-- A TOKEN unlocks the thing it is a spare of, and "Use" says nothing about what the press does. On a
+	-- rental it also hides the one fact that decides whether to spend it now: how long it runs.
+	local useWord = if token == nil then "Use"
+		elseif token.seconds then `Unlock for {TokenConfig.durationLabel(token.seconds)}`
+		else "Unlock"
+	if rightBtn then
+		rightBtn.Visible = true
+		setText(rightBtn:FindFirstChild("Title"), if rightRole == "open" then "Open"
+			elseif rightRole == "use" then useWord
+			elseif rightRole == "gift-to" then `Gift to {(recipient :: any).name}`
+			else `Sell +{Money.comma(payout)}⚡`)
 	end
+	refreshChips(qty, rightRole == "open")
+end
+
+-- THE BUTTON THAT DOES THE THING, for the onboarding guide: the card is where its wheel beat ends, and
+-- Open is the press it is asking for. nil unless this exact item's card is up, so the icon can never
+-- be parked on a card that has moved on to something else.
+function ItemDetailController.actionNode(itemId: string): GuiObject?
+	if currentId ~= itemId or not MenuManager.isOpen(MENU_ID) then
+		return nil
+	end
+	local btn = rightBtn
+	return if btn and btn.Visible and btn.Parent then btn else nil
 end
 
 function ItemDetailController.Open(itemId: string)
@@ -340,43 +397,59 @@ function ItemDetailController:Init()
 	local buttons = panel:FindFirstChild("ButtonsHolder")
 	local view = buttons and buttons:FindFirstChild("ViewButton")
 	local use = buttons and buttons:FindFirstChild("UseButton")
-	local gift = buttons and buttons:FindFirstChild("GiftButton")
 
-	if view and view:IsA("GuiButton") then
-		viewBtn = view
-		UIAnim.bindButton(view)
-		view.Activated:Connect(function()
-			local id = currentId
-			if not id then
+	-- Both presses run the role the last refresh() decided, so adding a kind is a line in refresh
+	-- rather than another button nobody drew.
+	local function press(role: string?)
+		local id = currentId
+		if not (id and role) then
+			return
+		end
+		UiSound.play(UiSound.TICK, 0.3, 1.35)
+		if role == "view" then
+			ChancesController.Open(id)
+		elseif role == "gift" then
+			GiftPickerController.Open(id) -- item first: the picker asks who
+		elseif role == "gift-to" then
+			local to = recipient
+			if not to then
 				return
 			end
-			UiSound.play(UiSound.TICK, 0.3, 1.35)
-			ChancesController.Open(id)
+			-- The answer (sent / refused) arrives on InventoryResult, which GiftPickerController toasts
+			-- for every sender — this card doesn't repeat it.
+			Network:FireServer("ItemGiftRequest", id, to.userId)
+			local done = onGifted
+			MenuManager.close(MENU_ID)
+			if done then
+				done()
+			end
+		elseif role == "open" then
+			-- BEFORE the request, not after the answer: the refund lands in the balance ahead of the
+			-- reply that explains it, so this is the last moment the wallet can still be told to sit
+			-- on it. Without it the Volts fly in here, at the button press, and the reveal has
+			-- nothing left to pay out (see CurrencyHudController.expect).
+			CurrencyHud.expect()
+			-- One request for the whole batch; the server clamps it against what is actually owned.
+			Network:FireServer("CrateOpenRequest", id, openQty)
+		elseif role == "use" then
+			Network:FireServer("ItemUseRequest", id)
+		else
+			Network:FireServer("ShopSellRequest", id)
+		end
+	end
+
+	if view and view:IsA("GuiButton") then
+		leftBtn = view
+		UIAnim.bindButton(view)
+		view.Activated:Connect(function()
+			press(leftRole)
 		end)
 	end
 	if use and use:IsA("GuiButton") then
-		useBtn = use
+		rightBtn = use
 		UIAnim.bindButton(use)
 		use.Activated:Connect(function()
-			local id = currentId
-			local item = if id then ItemConfig.get(id) else nil
-			if not (id and item) then
-				return
-			end
-			UiSound.play(UiSound.TICK, 0.3, 1.35)
-			if item.kind == "crate" then
-				-- BEFORE the request, not after the answer: the refund lands in the balance ahead of the
-				-- reply that explains it, so this is the last moment the wallet can still be told to sit
-				-- on it. Without it the Volts fly in here, at the button press, and the reveal has
-				-- nothing left to pay out (see CurrencyHudController.expect).
-				CurrencyHud.expect()
-				-- One request for the whole batch; the server clamps it against what is actually owned.
-				Network:FireServer("CrateOpenRequest", id, openQty)
-			elseif item.kind == "consumable" then
-				Network:FireServer("ItemUseRequest", id)
-			else
-				Network:FireServer("ShopSellRequest", id)
-			end
+			press(rightRole)
 		end)
 	end
 	-- The bulk chips: authored INSIDE the Use button as 1/2/3/4, each labelled with the count it opens
@@ -411,31 +484,6 @@ function ItemDetailController:Init()
 		if not pickedLook then
 			warn("[ItemDetail] UsesHold draws every chip alike; the picked one can only be dimmed apart")
 		end
-	end
-
-	if gift and gift:IsA("GuiButton") then
-		giftBtn = gift
-		UIAnim.bindButton(gift)
-		gift.Activated:Connect(function()
-			local id = currentId
-			if not id then
-				return
-			end
-			UiSound.play(UiSound.TICK, 0.3, 1.35)
-			local to = recipient
-			if not to then
-				GiftPickerController.Open(id) -- item first: the picker asks who
-				return
-			end
-			-- The answer (sent / refused) arrives on InventoryResult, which GiftPickerController toasts
-			-- for every sender — this card doesn't repeat it.
-			Network:FireServer("ItemGiftRequest", id, to.userId)
-			local done = onGifted
-			MenuManager.close(MENU_ID)
-			if done then
-				done()
-			end
-		end)
 	end
 
 	local exit = panel:FindFirstChild("ExitButton")
@@ -474,6 +522,10 @@ function ItemDetailController:Init()
 				p.Visible = true
 				UIAnim.riseIn(p)
 			else
+				local art = iconFrame and iconFrame:FindFirstChild("Icon")
+				if art and art:IsA("GuiObject") then
+					SprayPreview.setSpin(art, false) -- the spin is a RenderStepped loop; a hidden card must not hold one
+				end
 				-- No cue of its own, on either edge. MenuManager owns both and — unlike a panel — knows
 				-- WHY it is closing: pressing Open on a crate takes the whole screen down silently, and a
 				-- whoosh with a click layered in it fires straight into the wheel leaving your hand.
@@ -501,6 +553,28 @@ function ItemDetailController:Start()
 	if not panel then
 		return
 	end
+	-- A token's USE is the one action on this card that can be REFUSED for a reason the player has to
+	-- hear: pressing it on a spare you already own must say so rather than silently doing nothing.
+	Network.onClient("InventoryResult", function(action, ok, reason, extra)
+		if action ~= "use" or type(extra) ~= "table" or not TokenConfig.isToken(tostring(extra.itemId)) then
+			return
+		end
+		if ok then
+			if extra.seconds then
+				Notice.ok(NoticeConfig.fill(NoticeConfig.Say.RentalStarted, {
+					name = CatalogKinds.look({ kind = extra.kind, id = extra.id }).name,
+					time = TokenConfig.durationLabel(extra.seconds),
+				}))
+			else
+				RewardNotice.one(extra.kind, extra.id)
+			end
+		else
+			Notice.fail(if reason == "already-owned"
+				then NoticeConfig.Text.AlreadyHaveThat
+				else NoticeConfig.Text.PurchaseFailed)
+		end
+	end)
+
 	local function onInvChange()
 		if not MenuManager.isOpen(MENU_ID) or not currentId then
 			return

@@ -63,7 +63,8 @@ end
 -- Grant a skin into the global OwnedAbilitySkins set. Called on a crate drop / premium unlock.
 -- `source` is an AnalyticsConfig.RewardSource. Returns true if it was newly granted.
 function AbilitySkinService.GrantAbilitySkin(player: Player, skinId: string, source: string?): boolean
-	if not AbilitySkinConfig.findSkin(skinId) then
+	local _, abilityId = AbilitySkinConfig.findSkin(skinId)
+	if not abilityId then
 		return false
 	end
 	if AbilitySkinService.ownsAbilitySkin(player, skinId) then
@@ -75,6 +76,13 @@ function AbilitySkinService.GrantAbilitySkin(player: Player, skinId: string, sou
 		return list
 	end)
 	Analytics.reward(player, AnalyticsConfig.RewardKind.AbilitySkin, skinId, source or AnalyticsConfig.RewardSource.Crate)
+	-- A first copy is WORN straight away -- the wheel that pays out a look you never see is the whole
+	-- reason this exists. Later copies arrive as tokens and never reach here.
+	DataService:Update(player, "EquippedAbilitySkins", function(map)
+		local copy = if type(map) == "table" then table.clone(map) else {}
+		copy[abilityId] = skinId
+		return copy
+	end)
 	return true
 end
 
@@ -152,9 +160,8 @@ local function buyAbilitySkin(player: Player, skinId: string)
 	if skin.AdminOnly then
 		return reply(player, "buyAbilitySkin", false, skinId, "unknown")
 	end
-	if AbilitySkinService.ownsAbilitySkin(player, skinId) then
-		return reply(player, "buyAbilitySkin", false, skinId, "owned")
-	end
+	-- Owning it buys a spare TOKEN instead, to gift or trade (AbilityService.BuyWithVolts).
+	local spare = AbilitySkinService.ownsAbilitySkin(player, skinId)
 	local price = PriceConfig.voltsOr("AbilitySkins", skinId)
 	if price <= 0 then
 		return reply(player, "buyAbilitySkin", false, skinId, "not-for-sale")
@@ -164,9 +171,18 @@ local function buyAbilitySkin(player: Player, skinId: string)
 		return reply(player, "buyAbilitySkin", false, skinId, "not-enough-volts")
 	end
 	DataService:Increment(player, "Coins", -price)
+	if spare then
+		-- The mint is what they paid for, so a full backpack is a refund rather than a lost purchase.
+		if not Import("InventoryService"):AddToken(player, "AbilitySkins", skinId, AnalyticsConfig.RewardSource.Purchase) then
+			DataService:Increment(player, "Coins", price)
+			return reply(player, "buyAbilitySkin", false, skinId, "inventory-full")
+		end
+		Analytics.spentVolts(player, price, AnalyticsConfig.Transaction.SkinPurchase, skinId)
+		return reply(player, "buyAbilitySkin", true, skinId, "token")
+	end
 	Analytics.spentVolts(player, price, AnalyticsConfig.Transaction.SkinPurchase, skinId)
 	-- Through the grant rather than writing the list here, so a purchase and a crate drop land the
-	-- skin exactly the same way (and both are no-ops on a skin already owned).
+	-- skin exactly the same way -- including wearing the first copy.
 	AbilitySkinService.GrantAbilitySkin(player, skinId, AnalyticsConfig.RewardSource.Purchase)
 	reply(player, "buyAbilitySkin", true, skinId)
 end

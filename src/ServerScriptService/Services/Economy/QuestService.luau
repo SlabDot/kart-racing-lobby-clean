@@ -215,6 +215,17 @@ local function payAchievement(player: Player, ladder: QuestConfig.Ladder, tier: 
 	if tier.crate and crateQty > 0 then
 		Import("InventoryService"):AddItem(player, tier.crate, crateQty, AnalyticsConfig.RewardSource.Quest)
 	end
+	-- A RENTAL is a token, so it is granted like the wheel above rather than through Grants: which
+	-- ability it turns out to be is rolled here, from what this player does not own.
+	local rented: string? = nil
+	if tier.rental then
+		local rental = tier.rental :: any
+		rented = Import("TempAbilityService").rollRental(player, rental.rarity)
+		if rented then
+			Import("InventoryService"):AddTempAbility(
+				player, rented, math.floor(rental.minutes * 60), AnalyticsConfig.RewardSource.Quest)
+		end
+	end
 	Network:FireClient("QuestCompleted", player, {
 		id = id,
 		title = QuestConfig.ladderTitle(ladder, tier),
@@ -223,6 +234,8 @@ local function payAchievement(player: Player, ladder: QuestConfig.Ladder, tier: 
 		sprayKart = tier.sprayKart,
 		crate = tier.crate,
 		crateQty = if crateQty > 0 then crateQty else nil,
+		rental = rented,
+		rentalMinutes = if rented and tier.rental then tier.rental.minutes else nil,
 		achievement = true,
 		target = tier.target,
 		before = math.clamp(before, 0, tier.target),

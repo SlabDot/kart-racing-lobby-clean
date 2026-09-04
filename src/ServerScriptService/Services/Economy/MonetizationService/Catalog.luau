@@ -185,6 +185,37 @@ function Catalog.owns(player: Player, kind: string, id: string): boolean
 	return verbs ~= nil and verbs.owns(player, id)
 end
 
+-- OWNS IT FOR REAL. An admin's temporary grant -- a Disco Party ability, a forced kart -- is written
+-- into the same OwnedKarts / OwnedAbilities list a purchase is (AdminLoan, which is what survives the
+-- granting server dying), so `owns` answers yes for something the player is only holding. Every path
+-- that asks "is there anything left to give this player" has to ask THIS instead, or the event makes
+-- its own ability unbuyable and unredeemable for as long as it runs.
+--
+-- The grant paths already know what to do about it: GrantAbility settles the loan into real ownership
+-- rather than refusing, so handing one over during an event is what makes it permanent.
+function Catalog.ownsOutright(player: Player, kind: string, id: string): boolean
+	if not Catalog.owns(player, kind, id) then
+		return false
+	end
+	local spec = CatalogKinds.Kinds[kind]
+	return not (spec ~= nil and Import("AdminLoan").holds(player, spec.ownedField, id))
+end
+
+-- Would a SPARE of this be dead in the player's hands -- nothing left for USE to do with it? Asked
+-- before one is minted (Grants), before one is redeemed (InventoryService:RedeemToken), and before one
+-- is sold (ShopService), so all three agree on what a spare is still good for.
+--
+-- Paints are the exception ownership alone gets wrong: a spray unlocks per KART, so a spare is still
+-- good while any owned kart is missing it. Owning no kart at all is not dead either -- that is the
+-- outright-unlock fallback a nil-kart Paints grant takes.
+function Catalog.spareIsDead(player: Player, kind: string, id: string): boolean
+	if kind == "Paints" then
+		local KartShop = Import("KartShopService")
+		return #KartShop.ownedDrivableKarts(player) > 0 and #KartShop.spraySpots(player, id) == 0
+	end
+	return Catalog.ownsOutright(player, kind, id)
+end
+
 -- Hand it over. False means the player already had it -- the caller pays that back rather than
 -- taking Robux for nothing.
 --

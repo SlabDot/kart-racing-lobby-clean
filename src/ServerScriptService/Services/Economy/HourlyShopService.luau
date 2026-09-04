@@ -403,11 +403,10 @@ local function buy(player: Player, row: string, slot: number)
 	if offer.volts <= 0 then
 		return refuse(player, "buy", offer.id, "not-for-volts", `{offer.kind} is Robux-or-crate`)
 	end
+	-- `owned` is not a refusal here: a card you already hold sells a spare TOKEN instead (below), which
+	-- is what makes a repeat shelf worth looking at. Every other reason still stands.
 	local allowed, why = Catalog.canBuy(player, offer.kind, offer.id)
-	if not allowed then
-		-- `owned` here is the WHOLE-GARAGE unlock, which a per-kart sale cannot narrow. Worth spelling
-		-- out: a dev top-up grants sprays outright, and every spray card is then unbuyable forever with
-		-- nothing on screen saying why.
+	if not allowed and why ~= "owned" then
 		return refuse(player, "buy", offer.id, why or "refused",
 			`{offer.kind}{if offer.kart then " for " .. offer.kart else ""}`)
 	end
@@ -427,15 +426,18 @@ local function buy(player: Player, row: string, slot: number)
 	-- kart comes off the OFFER rather than being re-rolled here, so what was on the card is what is
 	-- bought -- re-deciding at buy time is how a player ends up with a spray on a kart they were not
 	-- looking at.
-	if not Catalog.grant(player, offer.kind, offer.id, AnalyticsConfig.RewardSource.Purchase, offer.kart) then
-		return refuse(player, "buy", offer.id, "owned", "the grant refused it; nothing was charged")
+	-- Owned already: the sale still happens, as a spare copy in the backpack to gift or sell. A full
+	-- backpack is the one thing that can still refuse it, and nothing has been charged yet.
+	local spare = not Catalog.grant(player, offer.kind, offer.id, AnalyticsConfig.RewardSource.Purchase, offer.kart)
+	if spare and not Import("InventoryService"):AddToken(player, offer.kind, offer.id, AnalyticsConfig.RewardSource.Purchase) then
+		return refuse(player, "buy", offer.id, "inventory-full")
 	end
 	DataService:Increment(player, "Coins", -offer.volts)
 	Import("Analytics").spentVolts(player, offer.volts, AnalyticsConfig.Transaction.ShopPurchase, offer.id)
 	-- No push. The shelf has NOT changed -- the same five things are still on it, one of them is now
 	-- yours -- and re-sending it would make the client crossfade the whole row for a single card. The
 	-- reply is enough: the client stamps that one card OWNED off it.
-	reply(player, true, "buy", offer.id)
+	reply(player, true, "buy", offer.id, if spare then "token" else nil)
 end
 
 local function reroll(player: Player)
