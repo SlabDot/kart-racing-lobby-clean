@@ -22,6 +22,7 @@ local TokenConfig = require(Config.TokenConfig)
 local ItemShopConfig = require(Config.ItemShopConfig)
 local CatalogKinds = require(Config.CatalogKinds)
 local NoticeConfig = require(Config.NoticeConfig)
+local IconConfig = require(Config.IconConfig)
 
 local Controllers = script:FindFirstAncestor("Controllers")
 local DataController = require(Controllers.DataController)
@@ -37,6 +38,10 @@ local MenuManager = require(SharedUI:WaitForChild("MenuManager"))
 local UI = require(SharedUI:WaitForChild("UI"))
 local UiSound = require(SharedUI:WaitForChild("UiSound"))
 local ShadowText = require(SharedUI:WaitForChild("ShadowText"))
+local RentalBadge = require(SharedUI:WaitForChild("RentalBadge"))
+local IconBadge = require(SharedUI:WaitForChild("IconBadge"))
+local RarityPaint = require(SharedUI:WaitForChild("RarityPaint"))
+local RarityText = require(SharedUI:WaitForChild("RarityText"))
 local Notice = require(SharedUI:WaitForChild("Notice"))
 local RewardNotice = require(SharedUI:WaitForChild("RewardNotice"))
 
@@ -64,6 +69,13 @@ local descLabel: TextLabel?
 local frameStroke: UIStroke?
 
 local iconFrame: GuiObject?
+-- The card's tier art: the plate's own ramp and its rim's, both authored NAMED for a rarity (the sheet
+-- ships one sample card, so they carry whichever tier that card was drawn as).
+local tierArt: { UIGradient } = {}
+-- The plate's tiled watermark. The card shows the item's own icon through it; the authored texture is
+-- what a spray -- which has no picture, only a can -- falls back to.
+local bodyPlate: ImageLabel?
+local bodyHome: string?
 -- The authored row is TWO buttons, and what each one does depends on what is being shown: the left
 -- slot is View on a crate and Gift on anything giftable, the right slot is Open / Use / Sell, or the
 -- confirmation in gift mode. Roles rather than named buttons, because the art has exactly two and a
@@ -257,11 +269,12 @@ local function refresh()
 	end
 	local qty = countOf(id)
 
-	setText(titleLabel, item.name)
 	-- Real art wins over the emoji, and hides it: the authored Icon and the Glyph sit on top of each
 	-- other, so leaving the glyph up draws a 📦 across the middle of the wheel. A spray has
 	-- neither: it shows as the can, and the flat slot underneath would print through it.
 	local token = TokenConfig.parse(id)
+	-- The clock over the icon says how long a rental runs, so the name is just the name.
+	setText(titleLabel, TokenConfig.untimed(item.name, if token then token.seconds else nil))
 	local spray = if token and token.kind == "Paints" then token.id else nil
 	-- A DEAD SPARE: you own the thing it stands for, so it can never be redeemed (the server refuses
 	-- it) and the card would otherwise offer a Use that only ever fails. It sells instead.
@@ -282,6 +295,11 @@ local function refresh()
 		art.Image = item.image or ""
 		art.Visible = item.image ~= nil
 	end
+	if art then
+		-- The length on a rental, PERM on a spare: the badge is what says which of the two this is, and
+		-- it is the reason neither the name nor the button repeats the duration.
+		RentalBadge.apply(art, if token then token.seconds or RentalBadge.PERM else nil)
+	end
 	setText(glyphLabel, if item.image or spray then "" else item.icon)
 	setText(descLabel, if dead
 		then `You already own this. Sell it for {Money.comma(payout)} Volts, or gift it to someone.`
@@ -292,6 +310,18 @@ local function refresh()
 	end
 	if frameStroke then
 		frameStroke.Color = ItemConfig.rarityColor(item.rarity)
+	end
+	-- The gradient IS handed over, not the node: passing the plate would whiten it, and the card's body
+	-- is authored dark on purpose -- the ramp is meant to bloom through it, not replace it. Every one of
+	-- these scrolls its tier's stops on the shared rail, so the card reads as lit rather than printed.
+	for _, gradient in tierArt do
+		RarityPaint.ramp(gradient, item.rarity, { keepAngle = true })
+	end
+	-- The name is the one gradient that runs FLAT: it is text, and a raked ramp crosses a short word
+	-- diagonally instead of reading as the tier (RarityText).
+	RarityText.paint(titleLabel, item.rarity)
+	if bodyPlate then
+		(bodyPlate :: ImageLabel).Image = item.image or bodyHome or ""
 	end
 
 	local isCrate = item.kind == "crate"
@@ -313,17 +343,23 @@ local function refresh()
 		-- the bulk chips live inside the right one — handing it the button stamps "OPEN" over 1/3/5/10.
 		setText(leftBtn:FindFirstChild("Title"), if leftRole == "view" then "View" else "Gift")
 	end
-	-- A TOKEN unlocks the thing it is a spare of, and "Use" says nothing about what the press does. On a
-	-- rental it also hides the one fact that decides whether to spend it now: how long it runs.
-	local useWord = if token == nil then "Use"
-		elseif token.seconds then `Unlock for {TokenConfig.durationLabel(token.seconds)}`
-		else "Unlock"
 	if rightBtn then
 		rightBtn.Visible = true
-		setText(rightBtn:FindFirstChild("Title"), if rightRole == "open" then "Open"
-			elseif rightRole == "use" then useWord
+		-- The payout wears the real bolt, parked against the digits by IconBadge -- the emoji renders as
+		-- the system's own drawing, which is a different yellow from the one the wallet uses. Every
+		-- other word goes through the same call with no image, so switching roles clears the mark.
+		local word = if rightRole == "open" then "Open"
+			elseif rightRole == "use" then "Use"
 			elseif rightRole == "gift-to" then `Gift to {(recipient :: any).name}`
-			else `Sell +{Money.comma(payout)}⚡`)
+			else `Sell +{Money.comma(payout)}`
+		local selling = rightRole == "sell"
+		local title = rightBtn:FindFirstChild("Title") :: TextLabel?
+		IconBadge.suffix(
+			title,
+			if selling then IconConfig.VOLTS else nil,
+			if selling then IconConfig.VOLTS_GLYPH else nil,
+			word
+		)
 	end
 	refreshChips(qty, rightRole == "open")
 end
@@ -392,6 +428,14 @@ function ItemDetailController:Init()
 	local plate = panel:FindFirstChild("Background")
 	if plate and plate:IsA("GuiObject") then
 		plate.Visible = true
+		local body = plate:FindFirstChild("Body")
+		bodyPlate = if body and body:IsA("ImageLabel") then body else nil
+		bodyHome = if bodyPlate then (bodyPlate :: ImageLabel).Image else nil
+		for _, node in plate:GetDescendants() do
+			if node:IsA("UIGradient") and ItemConfig.Rarities[node.Name] then
+				table.insert(tierArt, node)
+			end
+		end
 	end
 
 	local buttons = panel:FindFirstChild("ButtonsHolder")
@@ -525,6 +569,15 @@ function ItemDetailController:Init()
 				local art = iconFrame and iconFrame:FindFirstChild("Icon")
 				if art and art:IsA("GuiObject") then
 					SprayPreview.setSpin(art, false) -- the spin is a RenderStepped loop; a hidden card must not hold one
+				end
+				-- Every ramp on the card scrolls, and the card outlives them: a hidden panel must not hold
+				-- a place on the shared rail.
+				for _, gradient in tierArt do
+					RarityPaint.release(gradient)
+				end
+				local word = titleLabel and titleLabel:FindFirstChildOfClass("UIGradient")
+				if word then
+					RarityPaint.release(word)
 				end
 				-- No cue of its own, on either edge. MenuManager owns both and — unlike a panel — knows
 				-- WHY it is closing: pressing Open on a crate takes the whole screen down silently, and a

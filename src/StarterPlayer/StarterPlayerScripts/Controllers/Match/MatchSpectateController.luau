@@ -41,6 +41,11 @@ local spectating = false
 local currentTargetId: number? = nil
 local currentMatchId: string? = nil
 local spectateGen = 0 -- bumped on each (re)entry so a stale "wait for karts" task can't hijack
+-- When we last ASKED to be watching. The Zone attribute that drives the exit hook is a full round trip
+-- behind that intent (Leave is acked by the server's cover before it clears ViewMatchId), so the exit
+-- for a session we already left can land after the player has clicked back in -- see the exit hook.
+local lastEnterAt = -math.huge
+local STALE_EXIT_GRACE = 3
 -- The racer a caller asked for BY NAME (the admin panel's roster rows). Consumed by the first
 -- stream-in that finds them, because until their kart arrives there is nobody to point the camera at.
 local pendingFocus: number? = nil
@@ -300,6 +305,7 @@ local function beginSpectate(matchId: string?, action: string?)
 		bindCycle()
 	end
 	spectating = true
+	lastEnterAt = os.clock()
 	currentMatchId = matchId
 	LightingController.setSpectating(true) -- arena look while watching (we're in the lobby zone)
 	UI.setContext("spectate", true, "MatchSpectate") -- show the spectate bar, hide lobby chrome
@@ -514,6 +520,15 @@ function MatchSpectateController:Start()
 	Transitions.register("Spectate", {
 		zones = { Transitions.Zone.Spectate },
 		exit = function(_zone: string, next: string)
+			-- STALE EXIT. This zone edge belongs to the spectate we already left: the server only writes
+			-- the attribute behind it once its cover ack comes back, so it can arrive AFTER the player
+			-- has clicked the panel again. Acting on it tore the fresh session down and told the server
+			-- to unpin the match it had just pinned -- "I can't spectate again after leaving". A real
+			-- exit inside the grace (the match ended under us) is still caught: the entry's own wait
+			-- gives up with no targets, and the kart-gone backstop runs every frame.
+			if spectating and os.clock() - lastEnterAt < STALE_EXIT_GRACE then
+				return
+			end
 			stop()
 			releaseCover(next)
 		end,

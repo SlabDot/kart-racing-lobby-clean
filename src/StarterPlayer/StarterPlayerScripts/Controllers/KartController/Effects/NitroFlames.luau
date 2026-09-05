@@ -2,8 +2,8 @@
 -- Copyright (c) 2026 Catalinz9. All Rights Reserved. Part of the proprietary kart system -- unauthorized use prohibited. See LICENSE.
 --@title: NitroFlames
 --[[@description:
-	Per-kart pipe-flame controller, driven by kart STATE, not any one ability. A live boost
-	(state.boostTimer > 0) burns the nitro VFX in the skin's own colours; a drift instead
+	Per-kart pipe-flame controller, driven by kart STATE, not any one ability. A boost that is
+	actually being applied (state.boostActive) burns the nitro VFX in the skin's colours; a drift instead
 	burns a small steady jet that goes blue once the charge is worth releasing, and the boost
 	that follows within RELEASE_WINDOW wears that blue. The chosen VFX is cloned+welded onto
 	both pipe mounts (PipeLeft / PipeRight); when it ends the emitters cut and the clones
@@ -407,9 +407,9 @@ function NitroFlames.attach(kartModel: Model, state: Types.KartState, isSelf: bo
 			return
 		end
 
-		local tier = math.clamp(state.driftTier or 0, 0, 3)
+		local tier = math.clamp(state.driftTier or 0, 0, 4)
 		local wantKind: string?
-		if (state.boostTimer or 0) > 0 then
+		if state.boostActive then
 			wantKind = "boost"
 		elseif state.drift and state.onGround and math.abs(state.velocity) > DRIFT_MIN_SPEED then
 			wantKind = "drift"

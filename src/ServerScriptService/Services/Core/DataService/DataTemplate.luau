@@ -96,9 +96,9 @@ return {
 	-- The biggest streak a non-win has wiped and not been bought back yet: it survives later races and
 	-- only ever moves UP, so a 50 stays on the table after a fresh streak of 3 dies. Cleared by buying
 	-- it back (StreakRecoverService) or by rebuilding it -- a WinStreak that reaches it wins it outright.
-	-- Recoveries is a lifetime stat; Rung is what the price is read off and resets on the next win.
+	-- The rung is how many buy-backs this account has EVER paid for, and it only climbs: a win used to
+	-- put it back to the first rung, which made a 50 recoverable for 25 Volts as often as they liked.
 	LostStreak = 0,
-	StreakRecoveries = 0,
 	StreakRecoverRung = 0,
 
 	-- The ranked ladder (Config.RankConfig; Round/Ranked/RankService is the only writer). Trophies is

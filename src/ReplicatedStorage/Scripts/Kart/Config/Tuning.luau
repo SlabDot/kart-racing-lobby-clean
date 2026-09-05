@@ -33,6 +33,13 @@ export type World = {
 	KartBumpSpeedKeep: number,
 	KartBumpMaxRedirect: number,
 	KartBumpMaxSpeedGain: number,
+	KartPushRate: number,
+	KartPushSelfBleed: number,
+	KartPushMaxGainPerSec: number,
+	KartPushMaxRedirect: number,
+	KartRubSpeedKeep: number,
+	KartSlidePushPerSec: number,
+	KartRubFullClosing: number,
 	KartHitboxScale: number,
 	WallBounceMinSine: number,
 	WallBounceMinApproach: number,
@@ -172,6 +179,36 @@ local World: World = {
 	-- ceiling, trading paint down a bot's flank pays out like a boost pad. Sized to
 	-- read as a shove: noticeable, never a lap-winning shortcut.
 	KartBumpMaxSpeedGain = 12,
+	-- SOFT contact (the KartBumpForce = false path). CLOSING SPEED IS THE WHOLE HIT: two karts at
+	-- the same speed barely feel each other, and one arriving 40 studs/s faster moves the other
+	-- 40 studs/s worth. How much of that gap the pair closes each tick -- a fraction, not an
+	-- impulse, so contact converges over a few ticks instead of landing in one.
+	KartPushRate = 0.3,
+	-- ...and how much of its OWN share the kart that drove in takes. Well under 1: running into
+	-- someone should cost you a little speed, never park you behind them. The kart in front still
+	-- takes its full share, so the shove reads as a shove.
+	KartPushSelfBleed = 0.25,
+	-- Ceiling (studs/sec) on how fast being shoved may PAY you. A SAFETY NET, not the main lever:
+	-- one encounter already self-limits, because the push shrinks to nothing as the pair reaches a
+	-- shared speed (150 into 110 converges on 130 and stops there). This is here for the sustained
+	-- case -- a faster kart parked on your bumper for a whole straight, which the reduced self-bleed
+	-- above no longer pays for out of its own speed.
+	KartPushMaxGainPerSec = 200,
+	-- Ceiling on how far one tick of shove may swing the MOTION heading. Past ~90deg off yaw the
+	-- throttle branch reads the kart as reversing and brakes it to a stop.
+	KartPushMaxRedirect = math.rad(8),
+	-- Floor on the speed contact may leave you with, as a fraction of what you arrived at. Only a
+	-- near head-on meeting removes enough to reach it; without it two karts nose-to-nose in a
+	-- hairpin both stop dead.
+	KartRubSpeedKeep = 0.9,
+	-- Ceiling on the separation push, in studs/SEC rather than per tick. MaxSeparationPush bounds
+	-- one contact's penetration; this bounds what the whole tick may move you, so being squeezed
+	-- between two karts leans you out instead of popping. 90 = 1.5 studs/tick at 60Hz.
+	KartSlidePushPerSec = 110,
+	-- Closing speed (studs/s) a rub is FULL loudness at, for the sustained scrape + haptics.
+	-- Low, because a rub is by definition the gentle half of contact: the hard half is gated
+	-- off at KartBumpMinClosing and never reaches this.
+	KartRubFullClosing = 22,
 	-- Head-on collapse: when a wall slide retains less than this fraction of the
 	-- pre-slide motion, drop the leftover so the kart doesn't crumb perpendicular to
 	-- the wall. Lower = keeps sliding on more head-on hits (only a near-perpendicular

@@ -28,7 +28,11 @@ return {
 	-- Effective racer cap is min(MaxPlayers, #SpawnLocations); excess players sit out in the lobby.
 	MaxPlayers = 12,
 	IntermissionTime = 5,
-	VoteTime = 10,
+	-- Generous on purpose. The server's clock starts when OpenVote is FIRED, so a client on a bad
+	-- connection loses its whole head start to the trip: the ballot is already several seconds old by
+	-- the time the tiles draw. Costs nothing when the lobby is quick -- VoteHurryTime below cuts the
+	-- tail the moment every member has picked.
+	VoteTime = 25,
 	-- What's left on the ballot clock once EVERY member has voted. Nobody is being waited for at that
 	-- point, so the rest of the vote is dead time — most visible in a 1v1, where both votes are usually
 	-- in within a second or two. Kept above zero so the last tally still lands on screen.

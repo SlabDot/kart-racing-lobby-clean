@@ -40,6 +40,8 @@ local BOOST_MAX = 0.6
 -- is beside you. Held while contact keeps re-firing, faint enough to live under an impact.
 local WALL_LEVEL = 0.20
 local WALL_HOLD = 0.12
+-- Rubbing another kart is softer than grinding a wall: it is a body you can push back on.
+local RUB_LEVEL = 0.16
 
 -- OFF-ROAD -- surfaceSpeedMult below 1 IS "you are off the racing line". The faintest thing here on
 -- purpose: it should register as texture under the wheels, not as an alarm.
@@ -115,6 +117,14 @@ function KartHaptics.attach(kartModel: Model, state: Types.KartState): Handle
 			Haptics.clearSustain("kartWall")
 		end
 
+		-- KART RUB. Already a smooth 0..1 from the sim, so it needs no hold of its own.
+		local rub = state.rubIntensity or 0
+		if rub > 0.02 then
+			Haptics.sustain("kartRub", RUB_LEVEL * rub)
+		else
+			Haptics.clearSustain("kartRub")
+		end
+
 		-- OFF-ROAD.
 		local mult = state.surfaceSpeedMult or 1
 		if grounded and mult < OFFROAD_AT then
@@ -139,6 +149,7 @@ function KartHaptics.attach(kartModel: Model, state: Types.KartState): Handle
 			-- Every sustain this module can raise. A held level does not decay, so a kart that
 			-- despawns mid-grind would leave the pad buzzing with nothing on screen to explain it.
 			Haptics.clearSustain("kartWall")
+			Haptics.clearSustain("kartRub")
 			Haptics.clearSustain("kartOffroad")
 			Haptics.clearSustain("kartRev")
 		end,

@@ -221,11 +221,13 @@ end
 -- angle between the chord into the halfway point and the chord out of it. This is the corner ahead
 -- expressed as one number: divided into `studs` it gives the bend's radius, which is what BotPilot
 -- turns into a corner speed. Two chords rather than per-node tangents so node jitter doesn't read as
--- a corner.
-function RoadPath.bendAhead(path: Path, idx: number, studs: number): number
+-- a corner. The second return is the average GRADE over the same window (rise/run, negative
+-- downhill): a corner speed solved without it is a flat-road answer, and gravity down a 20 degree
+-- descent is most of a kart's brake authority.
+function RoadPath.shapeAhead(path: Path, idx: number, studs: number): (number, number)
 	local here = path.positions[idx]
 	if not here then
-		return 0
+		return 0, 0
 	end
 	-- ONE walk for both points. Two lookahead calls meant the second re-walked everything the first
 	-- had already stepped over, and BotPilot re-solves this per bot per tick in the tutorial.
@@ -256,10 +258,16 @@ function RoadPath.bendAhead(path: Path, idx: number, studs: number): number
 	mid = mid or far
 	local aX, aZ = mid.X - here.X, mid.Z - here.Z
 	local bX, bZ = far.X - mid.X, far.Z - mid.Z
+	local run = math.sqrt(aX * aX + aZ * aZ) + math.sqrt(bX * bX + bZ * bZ)
+	local grade = if run > 1e-3 then (far.Y - here.Y) / run else 0
 	if (aX * aX + aZ * aZ) < 1e-4 or (bX * bX + bZ * bZ) < 1e-4 then
-		return 0
+		return 0, grade
 	end
-	return math.atan2(aX * bZ - aZ * bX, aX * bX + aZ * bZ)
+	return math.atan2(aX * bZ - aZ * bX, aX * bX + aZ * bZ), grade
+end
+
+function RoadPath.bendAhead(path: Path, idx: number, studs: number): number
+	return (RoadPath.shapeAhead(path, idx, studs))
 end
 
 return RoadPath

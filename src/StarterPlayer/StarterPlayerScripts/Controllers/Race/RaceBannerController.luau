@@ -153,7 +153,16 @@ end
 -- banner's rule spans the same span whatever the upload's proportions (and whatever the screen's).
 -- Recomputed per reveal rather than cached: it depends on the frame's pixel size, which moves with
 -- the window and with HudScale.
+-- Settings > Interface. Off (the default) is the small corner pose the config authors; on restores the
+-- full-frame banner the art was drawn at. Read per reveal, so a flip lands on the next lap.
+local function bigBanners(): boolean
+	return player:GetAttribute("Setting_BigBanners") == true
+end
+
 local function restScale(art: any): number
+	if bigBanners() and art.bigScale then
+		return art.bigScale
+	end
 	return tonumber(art.scale) or 1
 end
 
@@ -179,6 +188,7 @@ type Ctx = {
 	line: ImageLabel?, -- the rule is optional art; see the bind at the foot of this file
 	scale: UIScale,
 	home: UDim2,
+	linePos: UDim2,
 	lineSize: UDim2,
 	rest: number,
 	hold: number,
@@ -245,7 +255,7 @@ local function openLine(c: Ctx, at: number, info: TweenInfo)
 		return
 	end
 	local anchor = lineAnchor :: Vector2
-	local home = lineHomePos :: UDim2
+	local home = c.linePos
 	local frame = c.gui.AbsoluteSize
 
 	clip.AnchorPoint = Vector2.new(0, anchor.Y)
@@ -327,7 +337,7 @@ end
 -- The rule slashes in, the word streaks after it from the left and punches square on top, then the
 -- whole thing breathes on a fast cycle and streaks off right. Nothing about it comes to rest.
 local function playAlert(c: Ctx)
-	c.word.Position = c.home + UDim2.fromScale(ALERT_ENTER_X, 0)
+	c.word.Position = c.home + UDim2.fromScale(ALERT_ENTER_X * c.rest, 0)
 	c.word.ImageTransparency = 1
 	c.word.Rotation = ALERT_TILT
 	c.scale.Scale = c.rest
@@ -367,7 +377,7 @@ local function playAlert(c: Ctx)
 		UIAnim.tween(c.word, STREAK_OUT, {
 			ImageTransparency = 1,
 			Rotation = -ALERT_TILT,
-			Position = c.home + UDim2.fromScale(ALERT_EXIT_X, 0),
+			Position = c.home + UDim2.fromScale(ALERT_EXIT_X * c.rest, 0),
 		})
 		task.delay(ALERT_OUT, function()
 			if generation == c.gen then
@@ -478,13 +488,25 @@ local function play(kind: string)
 	-- whether banners worked at all — exactly the fault the countdown overlay had.
 	gui.Visible = true
 
+	local home = wordHome :: UDim2
+	local linePos = lineHomePos or UDim2.new()
+	local at = if bigBanners() and art.bigScale then nil else art.pos
+	if at then
+		local nx = tonumber(at.x) or home.X.Scale
+		local ny = tonumber(at.y) or home.Y.Scale
+		local shift = UDim2.fromScale(nx - home.X.Scale, ny - home.Y.Scale)
+		home += shift
+		linePos += shift
+	end
+
 	local profile = PROFILES[tostring(art.motion)] or playSlam
 	profile({
 		gui = gui,
 		word = w,
 		line = l,
 		scale = wordScale :: UIScale,
-		home = wordHome :: UDim2,
+		home = home,
+		linePos = linePos,
 		lineSize = lineSizeFor(art),
 		rest = restScale(art),
 		hold = art.hold or HOLD,

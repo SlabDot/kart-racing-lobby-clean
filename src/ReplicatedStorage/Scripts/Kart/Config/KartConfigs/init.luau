@@ -160,6 +160,7 @@ export type PerKart = {
 	DriftTier1Charge: number,
 	DriftTier2Charge: number,
 	DriftTier3Charge: number,
+	DriftTier4Charge: number,
 	-- Release boost magnitudes (studs/sec added to BaseTopSpeed via the boost
 	-- max-rule) and durations (seconds) per tier.
 	DriftReleaseBoost1Magnitude: number,
@@ -168,10 +169,24 @@ export type PerKart = {
 	DriftReleaseBoost2Duration: number,
 	DriftReleaseBoost3Magnitude: number,
 	DriftReleaseBoost3Duration: number,
+	DriftReleaseBoost4Magnitude: number,
+	DriftReleaseBoost4Duration: number,
 	-- Seconds the release boost takes to reach full magnitude. 0 = instant.
 	DriftReleaseBoostAttack: number,
-	-- Throttle curve used INSTEAD of ACCEL_LAUNCH_MULT/ACCEL_TOP_MULT while a boost is
-	-- live (nitro, panel, drift release), so a boost accelerates as well as raising the cap.
+	-- Share of the boost throttle curve a cap-only release borrows (0..1), gas held only.
+	DriftReleaseAccelBlend: number,
+	-- Chain: seconds a release stays chainable, the magnitude each extra link adds, and the link cap.
+	DriftChainWindow: number,
+	DriftChainBonusPerLink: number,
+	DriftChainMaxLinks: number,
+	-- Seconds of unbroken drift-release boost a kart may hold; a release may not extend the timer past
+	-- it. Magnitude is unaffected, so a chain still climbs -- it just cannot become permanent.
+	DriftBoostMaxHold: number,
+	-- Lowest tier a release must reach to count as a chain link.
+	DriftChainMinTier: number,
+	-- Throttle curve used INSTEAD of ACCEL_LAUNCH_MULT/ACCEL_TOP_MULT while a boost is live, so a
+	-- boost accelerates as well as raising the cap. A drift release (state.boostCapOnly) takes only
+	-- DriftReleaseAccelBlend of it; nitro, panels and the rev launch take all of it.
 	BoostAccelLaunchMult: number,
 	BoostAccelTopMult: number,
 

@@ -69,13 +69,18 @@ local function categoryFor(setName: string?): string
 	return c or MusicConfig.DefaultCategory
 end
 
+local function setScale(setName: string?): number
+	local scale = if setName then (MusicConfig.SetVolumeScale or {})[setName] else nil
+	return if type(scale) == "number" then scale else 1
+end
+
 local function groupVolume(): number
 	if muted or silenced then
 		return 0
 	end
 	local scale = if finale then (MusicConfig.FinaleVolumeScale or 1) else 1
 	local level = categoryVolume[categoryFor(currentSetName)] or MusicConfig.Volume
-	return math.clamp(level * scale, 0, 1)
+	return math.clamp(level * scale * setScale(currentSetName), 0, 1)
 end
 
 -- A fade left running would keep writing Volume over whatever a later call set, so every apply cancels
@@ -126,6 +131,15 @@ local function entryName(entry: any): string
 		return entry.track
 	end
 	return entry
+end
+
+-- Per-entry level for a track mastered hotter (or quieter) than the rest of its set. nil keeps the
+-- resolved sound as-is: the SoundLibrary authored volume, or DefaultTrackVolume for a raw id.
+local function entryVolume(entry: any): number?
+	if type(entry) == "table" and type(entry.volume) == "number" then
+		return entry.volume
+	end
+	return nil
 end
 
 -- A staged entry ({ track =, after = seconds }) joins the rotation only once the session is that
@@ -267,10 +281,11 @@ playTrack = function(setName: string)
 		table.insert(order, 1, resume.index)
 	end
 	for _, tryIdx in order do
-		local sound = resolveTrack(entryName(tracks[tryIdx]))
+		local entry = tracks[tryIdx]
+		local sound = resolveTrack(entryName(entry))
 		if sound then
 			currentTrackIndex = tryIdx
-			local targetVolume = sound.Volume
+			local targetVolume = entryVolume(entry) or sound.Volume
 			sound.Volume = 0
 			sound.Looped = loopSingle
 			sound.SoundGroup = musicGroup

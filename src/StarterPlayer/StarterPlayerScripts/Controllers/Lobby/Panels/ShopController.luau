@@ -20,6 +20,7 @@ local ShopConfig = require(Config.ShopConfig)
 local CatalogKinds = require(Config.CatalogKinds)
 local CrateConfig = require(Config.CrateConfig)
 local RarityConfig = require(Config.RarityConfig)
+local StockText = require(Config.StockText)
 local Log = require(Shared.Log)
 
 local Controllers = script:FindFirstAncestor("Controllers")
@@ -30,6 +31,7 @@ local Monetization = require(Controllers:WaitForChild("Monetization"):WaitForChi
 local GarageData = require(Controllers:WaitForChild("Lobby"):WaitForChild("Garage"):WaitForChild("GarageData"))
 local SharedUI = Controllers:WaitForChild("Shared")
 local Money = require(SharedUI:WaitForChild("Money"))
+local LimitedStock = require(SharedUI:WaitForChild("LimitedStock"))
 local UIAnim = require(SharedUI:WaitForChild("UIAnim"))
 local MenuManager = require(SharedUI:WaitForChild("MenuManager"))
 local UI = require(SharedUI:WaitForChild("UI"))
@@ -225,11 +227,17 @@ local function paintCatalog(store: any, kinds: { string })
 	end
 	for _, row in rows do
 		local look = CatalogKinds.look({ kind = row.kind, id = row.id })
+		-- A sold-out limited item KEEPS its card, which is the one exception to the rule above: it was
+		-- never dropped for being unbuyable but for being owned, and a shelf that quietly loses the item
+		-- everyone was waiting for says nothing about what happened to it. The server refuses the prompt
+		-- either way (Catalog.canBuy), so this is what the player is told instead.
+		local soldOut = LimitedStock.isSoldOut(row.id)
 		makeCard({
 			title = `{look.icon} {look.name}`,
-			price = Money.robux(row.robux),
+			price = if soldOut then StockText.SOLD_OUT else Money.robux(row.robux),
+			dim = soldOut,
 			rarity = look.rarity,
-			onClick = function()
+			onClick = if soldOut then nil else function()
 				Telemetry.step("Purchase", "ItemViewed", { itemId = row.id })
 				Monetization:PromptCatalog(row.kind, row.id)
 			end,
@@ -485,6 +493,7 @@ function ShopController:Start()
 
 	-- The storefront is a round trip; a shop opened before it lands shows "Loading" and needs telling.
 	Monetization.onStorefront(repaint)
+	LimitedStock.onChange(repaint)
 	Monetization.OnPaymentFinished:Connect(repaint)
 
 	-- The server sends WHY a Volts purchase was refused; repainting alone made a refusal look

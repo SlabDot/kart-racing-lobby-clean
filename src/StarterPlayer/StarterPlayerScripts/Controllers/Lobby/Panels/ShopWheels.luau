@@ -744,6 +744,27 @@ function ShopWheels.focus(crateId: string)
 	end)
 end
 
+-- Buy ONE from outside the shelf -- the wheel pads press this instead of opening the panel. Robux where
+-- the crate is sold that way, Volts otherwise: the same fork the buy chips take, so a pad and a card
+-- can never charge differently for the same wheel. A refusal is answered on ShopResult like any other
+-- buy, and the Robux half puts Roblox's own confirmation between the press and the spend.
+function ShopWheels.buyOne(crateId: string)
+	if PolicyConfig.restricted(Players.LocalPlayer) then
+		ShopAudio.denied()
+		Notice.fail(NoticeConfig.Text.PolicyBlocked, { icon = IconConfig.LOCK })
+		return
+	end
+	UiSound.play(UiSound.TICK, 0.45, 1.6)
+	local product = (CRATE_PRODUCT[crateId] or {})[1]
+	if product then
+		Telemetry.step("Purchase", "ItemViewed", { itemId = product })
+		Monetization:PromptProduct(product)
+		return
+	end
+	Telemetry.step("Purchase", "ItemViewed", { itemId = crateId })
+	Network:FireServer("ShopBuyRequest", crateId, 1)
+end
+
 -- The storefront is a round trip and can be republished under an open panel, so prices are painted on
 -- arrival rather than at bind.
 function ShopWheels.refreshPrices()

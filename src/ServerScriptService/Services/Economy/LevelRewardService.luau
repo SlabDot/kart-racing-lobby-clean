@@ -102,6 +102,7 @@ function LevelRewardService.pay(player: Player, level: number): { number }
 			-- A prize that can't land -- an item at its stack cap -- is paid back at its own value: the
 			-- level is claimed either way and would otherwise pay nothing once and forever. An unlock
 			-- already owned never reaches here any more; it mints a tradeable spare instead (Grants).
+			-- A SPRAY is the exception that still does: it has no spare, so a duplicate converts here.
 			local refund = 0
 			for _, missed in report.missed do
 				refund += Grants.voltsValueOf(missed)

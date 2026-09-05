@@ -113,6 +113,7 @@ function Integrator.step(
 	state.pendingSeparation = Vector3.zero
 	state.collidedThisTick = false
 	state.collisionImpactSpeed = 0
+	state.rubIntensity = 0
 	if state.bounceStunTicksRemaining > 0 then
 		state.bounceStunTicksRemaining -= 1
 	end
@@ -233,10 +234,19 @@ function Integrator.step(
 		end
 	end
 	if state.boostTimer > 0 then
+		-- GroundedStep owns boostActive, and in the air it never runs -- a nitro cast off a ramp would
+		-- have shown no flames until the wheels touched down. Nothing on the ground can be braking or
+		-- coasting a boost away up here, so airtime is unconditionally active.
+		if not state.onGround then
+			state.boostActive = true
+		end
 		state.boostTimer = math.max(0, state.boostTimer - dt)
 		if state.boostTimer == 0 then
 			state.boostMagnitude = 0
 			state.boostRamp = 1
+			state.boostCapOnly = false
+			state.boostActive = false
+			state.driftBoostHeld = 0
 			state.boostAttack = 0
 			state.boostRampMag = 0
 			-- Or the surrendered drift bonus would go on propping up the next panel boost's cap.

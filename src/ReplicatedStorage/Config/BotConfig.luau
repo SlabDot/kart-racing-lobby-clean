@@ -16,7 +16,15 @@ export type Tier = {
 	-- and Round/Bots/BotSkill). Not a difficulty multiplier — purely a position, so a player rated 0.7
 	-- meets mostly `solid` karts. `weight` still decides the shape of the draw within reach of it.
 	level: number,
-	-- Fraction of BaseTopSpeed this bot asks for on a straight.
+	-- Fraction of the kart's SUSTAINED ceiling (base + sustain boost, or a live boost where that is
+	-- higher) this bot asks for on a straight -- BotPilot.paceCeiling.
+	--
+	-- EVERY TIER IS 1.0, and that is the point: a straight is a held throttle, and nobody is worse at
+	-- holding a throttle. A field that was slower ON THE STRAIGHT was a field the player simply drove
+	-- away from, however good its corners were. What separates the tiers is everything below --
+	-- corner speed, reaction, line, mistakes, launch and how fast they get their abilities back.
+	-- The GOVERNOR still scales this (form < 1), which is the one thing that should ever make a bot
+	-- slower in a straight line: it is a leash on a runaway, not a skill level.
 	pace: number,
 	-- Fraction of the kart's yaw authority it dares spend in a corner. Under 1 = leaves margin and
 	-- corners slower than the kart could; over 1 = carries too much and scrubs the exit.
@@ -31,6 +39,11 @@ export type Tier = {
 	mistakeRate: number,
 	-- Seconds after GO before it lets go of the brake. A launch nobody blows is a launch nobody made.
 	launchDelay: NumberRange,
+	-- Multiplier on every wait between this bot's casts -- the ability's own cooldown and the floor
+	-- between any two. Under 1 = a driver who is on the button the moment it comes back; over 1 = one
+	-- who forgets they have it. This is where the tiers differ on ABILITIES, which is most of what
+	-- separates two players driving the same kart.
+	castScale: number,
 }
 
 local BotConfig = {}
@@ -41,27 +54,27 @@ local BotConfig = {}
 BotConfig.Tiers = {
 	{
 		id = "rookie", weight = 2, level = 0.10,
-		pace = 0.86, corner = 0.82, steerGain = 2.0, reaction = 0.26,
-		lineOffset = 7, mistakeRate = 0.07,
-		launchDelay = NumberRange.new(0.2, 0.6),
+		pace = 1.0, corner = 0.86, steerGain = 2.1, reaction = 0.24,
+		lineOffset = 6.5, mistakeRate = 0.06,
+		launchDelay = NumberRange.new(0.2, 0.6), castScale = 1.2,
 	},
 	{
 		id = "casual", weight = 3, level = 0.38,
-		pace = 0.94, corner = 0.92, steerGain = 2.4, reaction = 0.18,
-		lineOffset = 4.5, mistakeRate = 0.032,
-		launchDelay = NumberRange.new(0.1, 0.34),
+		pace = 1.0, corner = 0.96, steerGain = 2.5, reaction = 0.165,
+		lineOffset = 4.5, mistakeRate = 0.028,
+		launchDelay = NumberRange.new(0.1, 0.34), castScale = 1.05,
 	},
 	{
 		id = "solid", weight = 3, level = 0.64,
-		pace = 1.0, corner = 0.99, steerGain = 2.8, reaction = 0.12,
-		lineOffset = 3.5, mistakeRate = 0.02,
-		launchDelay = NumberRange.new(0.05, 0.18),
+		pace = 1.0, corner = 1.02, steerGain = 2.9, reaction = 0.11,
+		lineOffset = 3.5, mistakeRate = 0.016,
+		launchDelay = NumberRange.new(0.05, 0.18), castScale = 0.92,
 	},
 	{
 		id = "ace", weight = 3, level = 0.86,
-		pace = 1.0, corner = 1.0, steerGain = 3.0, reaction = 0.09,
-		lineOffset = 2.2, mistakeRate = 0.008,
-		launchDelay = NumberRange.new(0.03, 0.1),
+		pace = 1.0, corner = 1.05, steerGain = 3.2, reaction = 0.075,
+		lineOffset = 2.0, mistakeRate = 0.006,
+		launchDelay = NumberRange.new(0.03, 0.1), castScale = 0.82,
 	},
 	-- The one tier allowed past the notional ceiling. `pace` above 1 buys nothing (it is a fraction of
 	-- the kart's LIVE top speed, boost included, so 1.0 is already flat out), so the extra comes out of
@@ -70,9 +83,9 @@ BotConfig.Tiers = {
 	-- about where an AI kart tops out against a player who does.
 	{
 		id = "elite", weight = 2, level = 1.0,
-		pace = 1.0, corner = 1.06, steerGain = 3.3, reaction = 0.06,
-		lineOffset = 1.4, mistakeRate = 0.003,
-		launchDelay = NumberRange.new(0.02, 0.07),
+		pace = 1.0, corner = 1.08, steerGain = 3.5, reaction = 0.05,
+		lineOffset = 1.2, mistakeRate = 0.002,
+		launchDelay = NumberRange.new(0.02, 0.07), castScale = 0.72,
 	},
 } :: { Tier }
 
@@ -190,11 +203,25 @@ BotConfig.SkinTones = {
 --   { shirt = "rbxassetid://123", pants = "rbxassetid://456" }
 BotConfig.Outfits = {} :: { { shirt: string?, pants: string? } }
 
+-- WHAT A BOT IS PAID FOR NEVER DRIFTING. A player's cruising speed is not BaseTopSpeed + sustain: it
+-- is that plus the drift bonus they are carrying through every corner, and a bot that never drifts
+-- (deliberate -- see BotPilot) can never earn it. Left unpaid, "1:1" was a field permanently a dozen
+-- studs/s down on anyone using the mechanic the game is built around.
+--
+-- So it is handed back as a flat top-speed term, sized off the KART'S OWN drift numbers at this tier
+-- (DriftTopSpeedBonus + DriftTopSpeedBonusPerTier * tier), which means retuning drift retunes the
+-- field with it. It rides in the same additive slot the chase uses and stacks under the anti-cheat
+-- ceiling (KartRegistry.plausibleTopSpeed, ~317 on the default kart) with room to spare.
+-- 0 = bots race the no-drift speed they used to.
+BotConfig.DriftMatchTier = 3
+
 -- ABILITY CADENCE. Floor between casts (the ability's own BaseCooldown wins when longer), the
 -- opening grace after GO, and the jitter that stops a grid of bots firing on the same beat.
-BotConfig.CastFloor = 3.0
-BotConfig.CastGrace = 8
-BotConfig.CastJitter = NumberRange.new(0, 4)
+-- Scaled per bot by its tier's `castScale`, so the field is not on one cadence: an elite is back on
+-- the button in three quarters of the time a rookie takes.
+BotConfig.CastFloor = 1.8
+BotConfig.CastGrace = 3.5
+BotConfig.CastJitter = NumberRange.new(0, 2.5)
 
 -- STAGGER, which is what stops the grid casting in unison. CastJitter alone could not: it is added to
 -- an ability's cooldown AFTER a cast, so it only ever separated the SECOND cast onward. The first one
@@ -207,7 +234,7 @@ BotConfig.CastJitter = NumberRange.new(0, 4)
 BotConfig.CastStagger = NumberRange.new(0, 7)
 -- ...and within one bot's own rack, slot N waits this much longer than slot N-1. Three abilities that
 -- all come up together are three casts in six seconds and then a quiet minute.
-BotConfig.RackStagger = 3.5
+BotConfig.RackStagger = 2.5
 -- A targeted ability is only worth a cast with someone to aim it at. Studs -- and only a CEILING on
 -- how far a bot looks: each ability is then held to its own `Range` (BotDriver's rack), because a bot
 -- names its victim and force-casts, which skips the CanActivate range check a player's cast goes through.
@@ -498,40 +525,63 @@ BotConfig.Profiles = {
 	-- not pay it -- the chase did nothing until the player was ~390 studs clear and only reached full
 	-- strength at ~780, by which point the field was gone from the screen and the abilities had nobody
 	-- to be used on.
-	--   deadzone   ~31 studs of a 3900 stud lap where the governor does nothing whatsoever
-	--   minForm    0.97, so the most a leading bot ever gives up is 3% of its pace
-	--   maxForm    1.5 and full chase by ~117 studs behind: the chase engages while the bot is still
+	--   deadzone   ~23 studs of a 3900 stud lap where the governor does nothing whatsoever
+	--   minForm    0.75 by ~234 studs clear: a runaway bot is reelable rather than gone
+	--   maxForm    1.95 and full chase by ~70 studs behind: the chase engages while the bot is still
 	--              in the mirror, not once it is a dot
+	--   enemyGap   an opponent's station is ~20 studs BEHIND you, not level with you
 	default = {
 		tiers = {},
 		abilities = {},
-		-- ASYMMETRIC ON PURPOSE. The band is the half of the difficulty a player can SEE -- a bot easing
-		-- off mid-corner is the tell -- so the AHEAD side stays nearly free: a leading bot gives up 3% of
-		-- its pace at the very worst. BotSkill carries the difficulty by picking the field before the
-		-- lights; the band's job is only to keep somebody in the mirror.
-		deadzone = 0.008,
-		full = 0.45,
-		-- The BEHIND side is the tight one. A dropped bot closing back up is a race, and it costs the
-		-- player nothing they had already won -- so it starts closing a couple of kart lengths back
-		-- rather than half a straight.
-		fullBehind = 0.03,
-		-- A leading bot now barely gives anything up: the field is meant to be won off, not handed over.
-		-- What was loosened instead is the CHASE -- a dropped bot presses harder and gets there sooner,
-		-- because the race worth remembering is the one still on at the flag.
-		minForm = 0.97,
-		maxForm = 1.5,
-		-- Full chase in ~1.7s. Faster than this and the assist is a surge you can watch.
-		slew = 0.3,
+		-- STILL ASYMMETRIC -- pressing engages sooner and harder than easing, because a dropped bot has
+		-- to be visibly chasing -- but BOTH sides now do work. A leash on the ahead side only is a field
+		-- that vanishes over the horizon the moment the player fluffs one corner, and no amount of
+		-- chasing from behind fixes a race whose leader is off the screen.
+		-- All in LAPS, so every number here is that fraction of whatever lap the map is (~3900 studs on
+		-- Desert, ~6600 on Underwater). The figures in comments are the Desert ones.
+		--
+		-- ~23 studs of genuinely free racing either side. Anything narrower and the band starts SHOWING:
+		-- a car matching you stride for stride is more obvious than one that drifts a little.
+		deadzone = 0.004,
+		-- Full ease-off by ~234 studs clear, down from ~1750. That number was the whole problem: a bot
+		-- was never more than a few percent off its own pace no matter how far up the road it got, so a
+		-- leader simply left. Now a bot that pulls out a straight's worth of daylight is being reeled.
+		full = 0.05,
+		-- The BEHIND side is tighter still. A dropped bot closing back up is a race, and it costs the
+		-- player nothing they had already won -- so it starts closing about a straight back, not half
+		-- a lap back.
+		fullBehind = 0.014,
+		-- A quarter off a runaway leader's pace, and BotPilot.applyForm spends it across corner
+		-- speed, line and mistakes rather than top speed alone -- a bot that only lost speed on the
+		-- straight and then nailed the apex reads as scripted. It is a leash, not a handover: the
+		-- player still has to catch a car that is driving, and BotSkill still picks how fast that car
+		-- is. The tutorial runs 0.62 and does not read as broken, so this has room either way.
+		minForm = 0.80,
+		maxForm = 1.95,
+		-- Full swing in ~1.2s. Faster than this and the band is a surge you can watch.
+		slew = 0.45,
 		allyGap = 0,
-		enemyGap = 0,
-		jitter = 0.03,
+		-- Opponents sit ~20 studs BEHIND rather than exactly level. Level means the pack drifts either
+		-- side of you at random; just behind means the mirror is never empty, which is the thing that
+		-- actually reads as a close race. It is a target, not a rule -- they still come past.
+		enemyGap = -0.004,
+		-- Halved. This is each bot's own fixed scatter around its station, and at 0.03 it was +/-117
+		-- studs: three bots "holding station" spread over a quarter of a straight, which is most of why
+		-- the field never felt near. Kept non-zero so they don't ease off as one visible block.
+		jitter = 0.012,
 		-- Sized against what a PLAYER actually runs, which is the thing this used to miss: a bot never
 		-- drifts, so its honest ceiling is BaseTopSpeed while a drifting player sits 12-24 above it and
 		-- a boosting one far higher. At 38 a full chase did not even cover the drift bonus, so a bot
 		-- "pressing" still lost ground every lap.
-		chaseBonus = 62,
-		chaseAccel = 1.0,
+		chaseBonus = 90,
+		chaseAccel = 1.3,
 		bendEvery = 4,
+		-- A CAP ON THEIR COOLDOWNS, which normal modes used to leave off entirely. Live cooldowns are
+		-- balanced for a player who chooses their moment; a bot on a 35s Magnetizer uses it twice in a
+		-- race, and a field you never feel is a field you are not racing. 16s is still slower than the
+		-- floor between any two of a bot's own casts, so a rack is spent across a lap rather than
+		-- dumped -- and each tier's castScale moves it again (an elite lands on ~11.5s, a rookie ~19).
+		castCooldownCap = 16,
 		roster = {},
 	},
 } :: { [string]: Profile }
@@ -554,14 +604,17 @@ BotConfig.Pressure = {
 	-- Seconds of sustained gain to reach full pressure, and seconds without it to fall back to none.
 	-- Falls slower than it rises: a player who is quick is still quick through the one corner they
 	-- fluffed, and a field that relaxed there would be re-earning the chase every lap.
-	RiseSeconds = 4,
+	RiseSeconds = 3.5,
 	FallSeconds = 14,
 	-- What full pressure turns the chase into. Read against the profile's own numbers, which is what a
 	-- rated field already races at -- these are the ceiling, not the norm.
-	MaxForm = 1.75,
-	FullBehind = 0.02,
-	ChaseBonus = 88,
-	ChaseAccel = 1.25,
+	MaxForm = 2.1,
+	FullBehind = 0.018,
+	-- Held under what the anti-cheat calls a plausible instant (KartRegistry.plausibleTopSpeed ~276
+	-- on the default kart): the chase is added to a ceiling that already carries the sustain boost,
+	-- and a bot past that number has its own lap progress refused by the teleport test.
+	ChaseBonus = 105,
+	ChaseAccel = 1.5,
 }
 
 -- ADAPTIVE DIFFICULTY. One 0..1 rating per player, kept on the profile and moved by where they
@@ -602,8 +655,8 @@ BotConfig.Skill = {
 	-- SPICE. Now and then a grid is drawn hotter than the rating asks, so "how hard is this one" is a
 	-- question the player still has at the lights. Only ever upward: a randomly EASY race is a race
 	-- nobody remembers.
-	SpikeChance = 0.18,
-	SpikeBoost = NumberRange.new(0.10, 0.30),
+	SpikeChance = 0.22,
+	SpikeBoost = NumberRange.new(0.12, 0.34),
 }
 
 function BotConfig.profileFor(modeId: string?): Profile
@@ -651,11 +704,12 @@ BotConfig.Lanes = {
 --   "bots"    bots are pushed by EACH OTHER, never by a player. Two bots are simulated by the same
 --             server on the same tick, so the instant-mismatch below does not apply to that half.
 --   "all"     everything pushes everything.
--- Currently "bots": a bot is never pushed by a PLAYER, because that half resolves each side against a
--- different instant (yours on a predicted kart, theirs on your last pose) and read worse than no
--- contact at all. Bot-on-bot has no such split, and without it a field sharing one racing line simply
--- occupies the same studs -- see BotConfig.Lanes, which keeps them apart before it comes to this.
-BotConfig.BotContact = "bots" :: "off" | "players" | "bots" | "all"
+-- Was "bots" -- a player could never push a bot -- because the old contact model landed as a one-shot
+-- IMPULSE, and the two sides resolving it against different instants (yours on a predicted kart,
+-- theirs on your last pose) kept that error for good. Soft contact closes a FRACTION of the closing
+-- speed per tick instead (Tuning.KartPushRate), so a tick read late is corrected by the next one and
+-- the split no longer compounds. Hence "all": a shove now works against a bot and a training dummy.
+BotConfig.BotContact = "all" :: "off" | "players" | "bots" | "all"
 
 local function skillWeight(tier: Tier, skill: number?): number
 	if not skill then

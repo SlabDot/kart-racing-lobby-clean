@@ -89,6 +89,7 @@ function KartEffects.apply.topSpeedAdd(boostMagnitude: number, dur: number?)
 	return function(state: any, _act: any)
 		if boostMagnitude > (state.boostMagnitude or 0) then
 			state.boostMagnitude = boostMagnitude
+			state.boostCapOnly = false
 		end
 		local d = dur or 4
 		if d > (state.boostTimer or 0) then

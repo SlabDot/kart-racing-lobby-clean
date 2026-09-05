@@ -46,8 +46,15 @@ AnalyticsConfig.Funnels = {
 		steps = {
 			"Offered", -- a first-timer's profile was seen in the lobby
 			"Launched", -- the match request was accepted
-			"TeleportIssued", -- the party was actually sent; splits "refused" from "never arrived"
-			"Arrived", -- they are in the race server (a drop here is a failed teleport)
+			-- The race has them: their coach attached, on whichever server is running it. A drop here is
+			-- a launch that was refused or a teleport that never landed, and the two are told apart by
+			-- the TutorialLaunchRefused event rather than by a step of their own.
+			--
+			-- `TeleportIssued` used to sit above this and reported 100.00% for every run: the tutorial
+			-- does not travel (MatchmakingConfig.TutorialPlaceId is 0), so its match answers inside
+			-- start() and the step fired in the same breath as `Launched`, with `Arrived` following it
+			-- one call later. Three steps, one gate. Same trap as LobbyGuide's `Merchant` below.
+			"Arrived", -- they are in the race (a drop here is a launch that never produced one)
 			"Started", -- their kart exists and the coach attached
 			"Countdown", -- they are parked on the grid with the lights running
 			"Go", -- the lights went green; a drop here means they never left the grid
@@ -91,7 +98,11 @@ AnalyticsConfig.Funnels = {
 			"Bought", -- they bought Mini Mode: they now own something they chose
 			"Queued", -- they queued; onboarding has handed off to the game loop
 			"Opened", -- the second race paid a wheel and they opened it: a spray they now own
-			"Wore", -- ...and put it on the kart. The last beat, and the reason to race a third time
+			"Wore", -- ...and put it on the kart. The reason to race a third time
+			-- ...and came back OUT of the garage. A real gate, unlike the arrows going up: the spray goes
+			-- on inside the garage, so nobody is here in the same tick as `Wore`, and a player who never
+			-- finds the X stalls in a panel the last arrow cannot be drawn behind.
+			"Left",
 			"Raced", -- ...and took it out. Onboarding is over: they are in the loop by their own hand
 		},
 	},
@@ -295,6 +306,7 @@ AnalyticsConfig.RewardSource = table.freeze({
 	Rank = "rank", -- a ranked tier reached for the first time
 	Level = "level", -- an account level reached for the first time (LevelRewardConfig)
 	Token = "token", -- a spare copy redeemed out of the inventory (Config/TokenConfig)
+	Tutorial = "tutorial", -- handed over by onboarding (the guide's first spray)
 })
 
 -- Which SOURCE the non-currency half of a grant is, given the transaction its Volts half was logged

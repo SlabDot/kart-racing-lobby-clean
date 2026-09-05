@@ -79,7 +79,28 @@ local MAX_TICKS_PER_FRAME = 2
 local FALL_BELOW_NODE = 150
 local ROAD_SAMPLE_TICKS = 15 -- fixed steps between grounded-pose samples (see Bot.lastRoadCF)
 local STUCK_TICKS = 60 -- fixed steps (~1s) nose-in-a-wall before we reverse to peel off (no teleport)
+-- WEDGED ON THE SAME THING AGAIN. Reversing clears a wall, because a wall is something you back along.
+-- It does not clear a POST: the reverse backs the kart off it and the pilot's own aim -- which still
+-- points at the racing line straight through it -- drives it back on, at which point the bot has a
+-- pillar for the rest of the race. Cycles this close together are the same obstacle; the escape steer
+-- flips side each time, and after WEDGE_GIVE_UP tries the bot is put back on the road instead.
+local WEDGE_MEMORY = 4 -- seconds within which a fresh wedge counts as the same one
+local WEDGE_GIVE_UP = 3
 local FALL_BELOW = 150 -- studs under the track before a genuinely-fallen bot is set back on its pad
+-- OFF THE ROAD, which a fall plane cannot see. A plane only ever asks HOW LOW, and on a map whose
+-- scenery sits just under the track it never fires: Underwater's seabed is ~26 studs below the lowest
+-- road node, so a bot that missed a corner into the water landed, stayed GROUNDED, and drove around
+-- down there for the rest of the race -- while the grounded sampler below quietly re-anchored its own
+-- recovery to the seabed, so even the plane could not have saved it. Distance from the node it is
+-- tracking answers it instead: half a node span plus a road's width of slack, so a 19-stud map and a
+-- 75-stud one both get the same margin.
+-- The DROP is the test that does the work, and it is measured: 90 studs off the road at Underwater's
+-- danger nodes the seabed sits 68 to 229 studs down, while half a span of the steepest authored
+-- gradient only accounts for ~17. The lateral test is the loose backstop -- deliberately wider than
+-- any road on the roster, because the start pad is wider still and a bot on it must never trip this.
+local OFF_ROAD_SLACK = 110 -- studs either side of the road centre that still count as on it
+local OFF_ROAD_DROP = 45 -- ...or this far under its own node, whichever it breaks first
+local OFF_ROAD_TICKS = 90 -- fixed steps (~1.5s) out there before it is put back
 -- Seconds between one bot's rider being built and the next's. Spreads the avatar work over frames
 -- instead of stacking a whole grid's worth onto one.
 local RIDER_STAGGER = 0.12
@@ -90,6 +111,18 @@ local CAST_CORNER_RETRY = 0.8
 
 local function rollRange(range: NumberRange): number
 	return range.Min + math.random() * (range.Max - range.Min)
+end
+
+-- The drift bonus this kart's driver would be carrying. A bot never drifts, so without this it races
+-- a straight a dozen studs/s down on anyone who does -- see BotConfig.DriftMatchTier.
+local function driftMatchFor(stats: any): number
+	local tier = BotConfig.DriftMatchTier or 0
+	if type(stats) ~= "table" or tier <= 0 then
+		return 0
+	end
+	local flat = tonumber(stats.DriftTopSpeedBonus) or 0
+	local perTier = tonumber(stats.DriftTopSpeedBonusPerTier) or 0
+	return math.max(flat + perTier * tier, 0)
 end
 -- PARKED DUMMY REST. A training dummy runs the same full sim step a racer does -- surface raycasts,
 -- wall casts, the lot -- to hold a pose it never leaves. After this many settled steps it stops
@@ -136,6 +169,9 @@ type Bot = {
 	-- frame by stepBot and written quantized and rarely, which is the whole reason they are not polled.
 	catchupBonus: number,
 	catchupAccel: number,
+	-- Studs/s this bot is paid for never drifting (BotConfig.DriftMatchTier), off its own kart's drift
+	-- numbers. Constant for the bot's life, so it is measured once here rather than per frame.
+	driftMatch: number,
 	-- The pose entry handed to PoseBatcher, reused. The batcher keys pending entries by slot and
 	-- overwrites (latest-wins), so the newest values in ONE table are exactly what it wants -- and the
 	-- alternative is a fresh table per bot per frame.
@@ -165,6 +201,14 @@ type Bot = {
 	-- Last pose sampled while grounded. The fall recovery searches the road path from HERE, not
 	-- from where the bot ended up, so a fling forward can't pay it the track it skipped.
 	lastRoadCF: CFrame?,
+	-- ...and the node index that pose was on. The recovery follows the CHAIN from here rather than
+	-- asking which node is nearest: nearest is an XZ question, and on a track that runs back alongside
+	-- itself (Underwater) it hands back a leg from most of a lap ahead. Same rule as the player
+	-- rescue's anchor -- see KartService noteRoadNode.
+	lastRoadIdx: number?,
+	offRoad: number, -- consecutive fixed steps spent away from the road (OFF_ROAD_TICKS)
+	wedges: number, -- unwedge attempts against what looks like the same obstacle (WEDGE_MEMORY)
+	wedgeAt: number?, -- os.clock of the last one, so a bot that got away starts over
 	fellOnce: boolean?, -- has the fall recovery already been logged for this bot
 	home: CFrame?, -- set for permanently-parked training dummies; resetDummy snaps back to it
 	pushAngle: number?, -- direction a dummy was last shoved in, held until it settles (see stepBot)
@@ -535,6 +579,7 @@ local function addBot(layer: string, cf: CFrame, locked: boolean, teamId: string
 		kartId = kartId,
 		catchupBonus = 0,
 		catchupAccel = 0,
+		driftMatch = driftMatchFor(inst.stats),
 		teamId = teamId or "FFA",
 		abilities = rack,
 		abilityId = rack[1] and rack[1].id,
@@ -555,6 +600,8 @@ local function addBot(layer: string, cf: CFrame, locked: boolean, teamId: string
 		nextCast = os.clock() + BotConfig.CastGrace + castOffset,
 		castOffset = castOffset,
 		stuck = 0,
+		offRoad = 0,
+		wedges = 0,
 		locked = locked,
 		poseEntry = {
 			slot = inst.poseSlot,
@@ -657,6 +704,41 @@ local function addBot(layer: string, cf: CFrame, locked: boolean, teamId: string
 	return bot
 end
 
+-- Half the map's node spacing, cached per layer: the reach of the "am I still on the road" test
+-- below. Walking the whole chain to find it is a per-map constant, not a per-tick one.
+local roadReachByLayer: { [string]: number } = {}
+
+local function roadReach(layer: string, path: RoadPath.Path): number
+	local reach = roadReachByLayer[layer]
+	if not reach then
+		reach = RoadPath.meanSpacing(path) * 0.5 + OFF_ROAD_SLACK
+		roadReachByLayer[layer] = reach
+	end
+	return reach
+end
+
+-- Is this bot still on the track? Measured against the node it is TRACKING (RoadPath.track creeps it
+-- along the chain, so it is the node the bot is driving past, not whichever one happens to be
+-- closest). Anything further out sideways than half a span plus a road's width, or further under the
+-- node than a steep span can account for, is scenery.
+local function onRoad(b: Bot, pos: Vector3): boolean
+	local mind = b.mind
+	local path = nodePathByLayer[b.layer]
+	if not (mind and path) then
+		return true -- no chain to be off: the fall plane is the only guard this layer has
+	end
+	local node = path.positions[mind.nodeIdx]
+	if not node then
+		return true
+	end
+	if pos.Y < node.Y - OFF_ROAD_DROP then
+		return false
+	end
+	local dx, dz = pos.X - node.X, pos.Z - node.Z
+	local reach = roadReach(b.layer, path)
+	return (dx * dx + dz * dz) <= reach * reach
+end
+
 -- The Y below which this bot counts as fallen: mostly relative to the road node it is on (see
 -- FALL_BELOW_NODE), never below the plane the players on this layer are rescued at.
 local function fallYFor(b: Bot): number
@@ -686,7 +768,10 @@ local function recoverToTrack(b: Bot, toPad: boolean?)
 	local path = nodePathByLayer[b.layer]
 	local target: CFrame? = nil
 	if anchor and not toPad and path and #path.positions >= 2 then
-		local idx = RoadPath.nearestIndex(path, anchor.Position)
+		-- The index the anchor pose was TRACKING wins over a proximity search: nearest is XZ-only, and
+		-- Underwater's legs run back over each other. Proximity is the fallback for a bot that has not
+		-- had a grounded sample yet (recovered before it ever drove).
+		local idx = b.lastRoadIdx or RoadPath.nearestIndex(path, anchor.Position)
 		local node = path.positions[idx]
 		local heading = RoadPath.headingAt(path, node)
 		local _, anchorYaw = anchor:ToOrientation()
@@ -695,6 +780,7 @@ local function recoverToTrack(b: Bot, toPad: boolean?)
 		if b.mind then
 			b.mind.nodeIdx = idx
 		end
+		b.lastRoadIdx = idx
 	end
 	target = target or anchor
 	if not target then
@@ -821,6 +907,20 @@ local function stepBot(b: Bot)
 		-- A held bot goes back to its own pad, not to the nearest road node: the grid order is the
 		-- hold. Recovering it at all matters because nothing else ever will — it would fall forever.
 		recoverToTrack(b, b.locked)
+		b.offRoad = 0
+	elseif not b.locked and b.home == nil and not onRoad(b, state.position) then
+		-- Off the road but not below anything: the water on Underwater, a ledge, the scenery behind a
+		-- barrier. Given OFF_ROAD_TICKS to drive itself back on before the recovery does it, because a
+		-- bot that clips a verge and rejoins should never be teleported for it.
+		b.offRoad += 1
+		if b.offRoad >= OFF_ROAD_TICKS then
+			b.offRoad = 0
+			Log.printf("[BotDriver] %s left the road (y=%.0f) -- put back on the track",
+				tostring(b.persona and b.persona.user or b.ownerId), state.position.Y)
+			recoverToTrack(b)
+		end
+	else
+		b.offRoad = 0
 	end
 
 	b.tick += 1
@@ -830,6 +930,14 @@ local function stepBot(b: Bot)
 	local reversing = false
 	if not b.locked and math.abs(state.velocity) < 3 then
 		b.stuck += 1
+		-- Only a RACER counts a wedge. A parked dummy is stopped by definition, and a bot being held
+		-- still by an ability is not stuck on anything -- both would otherwise bank three "wedges" and
+		-- be set back on the road for standing where they were told to.
+		if b.stuck == STUCK_TICKS and b.mind and not b.home and b.effectCount == 0 then
+			local now = os.clock()
+			b.wedges = if b.wedgeAt and now - b.wedgeAt < WEDGE_MEMORY then b.wedges + 1 else 0
+			b.wedgeAt = now
+		end
 		if b.stuck >= STUCK_TICKS then
 			reversing = true
 			if b.stuck >= STUCK_TICKS + 24 then
@@ -838,6 +946,19 @@ local function stepBot(b: Bot)
 		end
 	else
 		b.stuck = 0
+	end
+
+	-- Backing off it and steering away has not worked three times running, so it is not something the
+	-- pilot can drive around: it is a post it re-aims at, or a slot between two props. Put it back on
+	-- the road -- a bot parked against scenery for a whole race is worse than a set-back nobody saw.
+	if b.wedges >= WEDGE_GIVE_UP then
+		b.wedges = 0
+		b.wedgeAt = nil
+		b.stuck = 0
+		reversing = false
+		Log.printf("[BotDriver] %s wedged on the same thing %d times -- put back on the track",
+			tostring(b.persona and b.persona.user or b.ownerId), WEDGE_GIVE_UP)
+		recoverToTrack(b)
 	end
 
 	-- A settled training dummy is doing nothing that needs simulating. Woken by any shove
@@ -863,7 +984,7 @@ local function stepBot(b: Bot)
 		DUMMY_INPUT.tick = b.tick
 		input = DUMMY_INPUT
 	elseif reversing then
-		input = BotPilot.unwedge(mind, b.tick)
+		input = BotPilot.unwedge(mind, b.tick, if b.wedges % 2 == 0 then 1 else -1)
 	else
 		input = BotPilot.step(mind, state, inst.stats, nodePathByLayer[b.layer], b.tick, b.locked, b.peers)
 	end
@@ -932,8 +1053,11 @@ local function stepBot(b: Bot)
 
 	-- Grounded sample for the fall recovery. Every quarter second: it only has to be a place the bot
 	-- was legitimately driving, and a CFrame per bot per tick is allocation for nothing.
-	if b.mind and state.onGround and (b.tick % ROAD_SAMPLE_TICKS) == 0 then
+	-- ON THE ROAD is the condition, not merely grounded: the seabed under a water map is grounded too,
+	-- and sampling it anchors the recovery to the place the bot has to be rescued FROM.
+	if b.mind and state.onGround and (b.tick % ROAD_SAMPLE_TICKS) == 0 and onRoad(b, state.position) then
 		b.lastRoadCF = CFrame.new(state.position) * CFrame.fromOrientation(0, state.yaw, 0)
+		b.lastRoadIdx = b.mind.nodeIdx
 	end
 end
 
@@ -976,12 +1100,15 @@ local function writeBot(b: Bot, simNow: number)
 	-- a straggler's assist on the one lap it is meant to be giving away.
 	local layerProfile = concededByLayer[b.layer or ""] or pressedByLayer[b.layer or ""]
 		or profileByLayer[b.layer or ""] or BotConfig.profileFor(nil)
+	-- The no-drift payment rides UNDER both branches: it is not an assist and it is not a band, it is
+	-- the speed the driver of this kart would have had. A conceding bot keeps it too -- the concession
+	-- is supposed to be a driver easing off, not one that suddenly cannot reach the field's pace.
 	if b.governed then
 		local chase = math.clamp(((b.mind and b.mind.form or 1) - 1) / math.max(layerProfile.maxForm - 1, 1e-3), 0, 1)
-		state.catchupBonus = (layerProfile.chaseBonus or 0) * chase
+		state.catchupBonus = b.driftMatch + (layerProfile.chaseBonus or 0) * chase
 		state.catchupAccel = (layerProfile.chaseAccel or 0) * chase
 	else
-		state.catchupBonus = b.catchupBonus or 0
+		state.catchupBonus = b.driftMatch + (b.catchupBonus or 0)
 		state.catchupAccel = b.catchupAccel or 0
 	end
 	if gates.writeBody then
@@ -1137,11 +1264,12 @@ local function ensureRunning()
 		-- Each bot's neighbours: what it steers around (BotConfig.Lanes) and what may push it. Built
 		-- whatever BotContact says, because the pilot reads the same list -- capture() decides per mode
 		-- which of them actually push. Membership (not position) is what changes slowly, so this is per
-		-- Heartbeat rather than per substep, and staggered across four frames on top of that. Dummies are
-		-- parked scenery and resolve contact on the RAMMING player's client, so they need none.
+		-- Heartbeat rather than per substep, and staggered across four frames on top of that. Training
+		-- DUMMIES need one too: soft contact gives each side only its own half, so a dummy that resolves
+		-- nothing is a dummy nothing can shove -- you would slow against it and it would not move.
 		frameCount += 1
 		for i, b in bots do
-			if not b.home and not isGhost(b)
+			if not isGhost(b)
 				and (#b.peers == 0 or (frameCount + i) % PEERS_REBUILD_EVERY == 0) then
 				b.peers = BotContact.peers(b.layer, b.inst)
 			end
@@ -1248,7 +1376,12 @@ local function ensureRunning()
 				if type(cap) == "number" and cap > 0 then
 					declared = math.min(declared, cap)
 				end
-				local cd = math.max(BotConfig.CastFloor, declared)
+				-- THE TIER IS READ HERE TOO, not just in the driving. Two players in the same kart are
+				-- mostly told apart by what they do with their abilities, so a better bot is back on the
+				-- button sooner (Tier.castScale). Read off the HONEST tier, never the governed copy: a
+				-- bot easing off should not also stop using the thing the player is meant to see.
+				local scale = (b.mind and b.mind.tier and b.mind.tier.castScale) or 1
+				local cd = math.max(BotConfig.CastFloor, declared) * scale
 				-- Jitter so a grid doesn't fire on one shared beat, which is the cadence tell.
 				cd += rollRange(BotConfig.CastJitter)
 				-- Two clocks: this ability's own recharge, and the bot's floor between ANY two casts, so
@@ -1256,7 +1389,7 @@ local function ensureRunning()
 				pickCast.readyAt = now + cd
 				-- Jittered too: two bots whose racks happen to drift into step would otherwise stay
 				-- there, both held by the same fixed floor between casts.
-				b.nextCast = now + BotConfig.CastFloor + rollRange(BotConfig.CastJitter) * 0.5
+				b.nextCast = now + BotConfig.CastFloor * scale + rollRange(BotConfig.CastJitter) * 0.5
 				-- OFF the Heartbeat. forceActivate runs the ability's server half AND multicasts to
 				-- every client; doing that inline made the frame a bot cast on measurably longer than
 				-- the frames around it, which is exactly the hitch "it spikes when they use abilities"
@@ -1857,6 +1990,7 @@ function BotDriver.clearLayer(layer: string)
 	Wallcast.clearCurrentKart()
 	waypointsByLayer[layer] = nil
 	nodePathByLayer[layer] = nil
+	roadReachByLayer[layer] = nil
 	fallYByLayer[layer] = nil
 	mapFallYByLayer[layer] = nil
 	castLiveByLayer[layer] = nil
@@ -1908,6 +2042,7 @@ function BotDriver.clearAll()
 	Wallcast.clearCurrentKart()
 	table.clear(waypointsByLayer)
 	table.clear(nodePathByLayer)
+	table.clear(roadReachByLayer)
 	table.clear(fallYByLayer)
 	table.clear(mapFallYByLayer)
 	table.clear(castLiveByLayer)

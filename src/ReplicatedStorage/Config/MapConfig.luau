@@ -47,6 +47,16 @@ local Maps = {
 		LightingPreset = "Forest",
 		MinLapTime = 10,
 	},
+	-- Point-to-point: its RoadNodes carry Loop = false, so LapTracker banks the run on the finish
+	-- plane and Match ends the race on the first racer there. 6.7k studs of hallway, so the clock
+	-- below is only the cap for a field that never arrives.
+	LongHallway = {
+		DisplayName = "Long Hallway",
+		ImageId = "rbxassetid://77229676533894",
+		LightingPreset = "LongHallway",
+		RaceDuration = 180,
+		MinLapTime = 10,
+	},
 }
 
 -- Map that takes the first vote slot whenever it is on the ballot.

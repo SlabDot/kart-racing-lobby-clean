@@ -43,6 +43,19 @@ export type Report = {
 -- them -- what a crate pays out. Buying a spray outright still covers the whole garage, which is the
 -- difference between the two: the shop sells the paint, the wheel gives you it on a kart. The kart is
 -- rolled per spray (KartShopService.rollSprayKart) and reported back, so the reveal can name it.
+-- What a DUPLICATE becomes: a spare copy in the inventory, a tradeable token rather than a second
+-- unlock the player already has. Every path that can hand over something already owned asks this --
+-- a crate roll, a bundle, a Robux buy off the stock shelf -- so the answer is the same one everywhere.
+--
+-- SPRAYS ARE THE EXCEPTION: a spray unlocks ON a kart rather than being a thing you hold, so a spare
+-- one is a backpack row that means nothing. False here is the caller's cue to pay it back instead.
+function Grants.spare(player: Player, kind: string, id: string, source: string?): boolean
+	if kind == "Paints" then
+		return false
+	end
+	return Import("InventoryService"):AddToken(player, kind, id, source)
+end
+
 function Grants.apply(
 	player: Player,
 	grant: ShopConfig.Grant,
@@ -107,10 +120,10 @@ function Grants.apply(
 					then Import("KartShopService").rollSprayKart(player)
 					else nil
 				local granted = Catalog.grant(player, kind, id, source, kart)
-				-- Already owned is not a miss and never converts to Volts: it mints a TOKEN, a spare copy
-				-- that stacks in the inventory. USE on it stays refused -- it is there to be gifted or sold,
-				-- which is what makes a duplicate worth having at all.
-				local duplicate = not granted and Import("InventoryService"):AddToken(player, kind, id, source)
+				-- Already owned mints a TOKEN (Grants.spare). USE on it stays refused -- it is there to be
+				-- gifted or sold, which is what makes a duplicate worth having. A spray has no spare, so it
+				-- stays a MISS and the caller pays it out in Volts instead.
+				local duplicate = not granted and Grants.spare(player, kind, id, source)
 				-- `id` stays BARE and the kart rides alongside it. Folding them into "Kart3:Crimson" would
 				-- reach voltsValueOf as an id no price table has ever heard of, and the duplicate refund
 				-- would silently fall to the wheel-share floor instead of half the paint's real price.

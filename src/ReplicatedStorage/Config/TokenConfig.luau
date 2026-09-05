@@ -14,6 +14,7 @@
 
 local CatalogKinds = require(script.Parent.CatalogKinds)
 local CrateConfig = require(script.Parent.CrateConfig)
+local PriceConfig = require(script.Parent.PriceConfig)
 local AbilitySkinConfig = require(script.Parent.AbilitySkinConfig)
 local AbilityConfigs = require(game:GetService("ReplicatedStorage").Scripts.Abilities)
 
@@ -119,7 +120,7 @@ end
 -- in the game that mints any.
 local SPARE_WHEEL = "crate_basic"
 
--- Half a wheel, whatever it is a spare OF. A token is normally traded, never sold -- while it can
+-- Half a wheel for everything an ability is not (see AbilitySellShare below). A token is normally traded, never sold -- while it can
 -- still be redeemed a sale price would print Volts out of a duplicate. One for something you ALREADY
 -- OWN can never be redeemed though (InventoryService:RedeemToken refuses it outright), so this is
 -- what is left to do with it, and the CALLER is what decides it is dead.
@@ -130,11 +131,37 @@ local SPARE_WHEEL = "crate_basic"
 -- more Volts than any kart is sold for.
 TokenConfig.SellShare = 0.5
 
+-- A permanent ABILITY spare is the exception: an ability carries a price of its own, so a duplicate is
+-- worth most of it rather than a slice of the cheapest wheel. The gap is the sink -- buying one you
+-- already own and selling the spare back costs you the remainder, so it can never be farmed.
+-- A RENTAL is not an unlock and stays on the wheel price.
+TokenConfig.AbilitySellShare = 0.7
+
 function TokenConfig.sellValue(itemId: string): number
-	if not TokenConfig.isToken(itemId) then
+	local token = TokenConfig.parse(itemId)
+	if not token then
 		return 0
 	end
+	if token.kind == "Abilities" and not token.seconds then
+		-- A starter is priced 0 because it is not for sale, not because it is worthless: a spare of one
+		-- falls back to the wheel rather than offering "Sell +0".
+		local price = PriceConfig.voltsOr("Abilities", token.id)
+		if price > 0 then
+			return math.floor(price * TokenConfig.AbilitySellShare)
+		end
+	end
 	return math.floor(CrateConfig.wheelWorth(SPARE_WHEEL) * TokenConfig.SellShare)
+end
+
+-- The name without its "(15m)" tail, for a surface that already shows the clock: the backpack tile and
+-- the item card both wear a loan badge, and the suffix beside one is a stutter. The full form stays on
+-- everything that has no badge to read -- a notice, a gift line, the trade log.
+function TokenConfig.untimed(name: string, seconds: number?): string
+	local label = if seconds then DURATION_LABEL[seconds] else nil
+	if not label then
+		return name
+	end
+	return (name:gsub(`%s*%({label}%)$`, ""))
 end
 
 function TokenConfig.durationLabel(seconds: number): string

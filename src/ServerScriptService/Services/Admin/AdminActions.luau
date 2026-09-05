@@ -93,6 +93,7 @@ local AdminRocketRain = require(script.Parent.AdminRocketRain)
 local AdminMothership = require(script.Parent.AdminMothership)
 local AdminVehicleSwap = require(script.Parent.AdminVehicleSwap)
 local AdminForceLoadout = require(script.Parent.AdminForceLoadout)
+local PollTally = require(script.Parent.PollTally)
 local AdminLoan = require(script.Parent.AdminLoan)
 local AdminGifts = require(script.Parent.AdminGifts)
 local RoleService = require(script.Parent.RoleService)
@@ -859,21 +860,30 @@ end
 -- prompt, each player answers once, and the counts everyone watches are the WHOLE game's.
 --
 -- Cross-server tallying is a sum of SUBTOTALS, not a shared counter: each server owns the votes cast
--- on it and publishes its own pair, and every server adds up what it has heard. Nothing has to agree
--- on an order, a lost message costs one refresh rather than a wrong total, and a server that dies
--- simply stops contributing. The cost is small and honest: a vote cast elsewhere appears within about
--- a second, while a vote cast HERE repaints immediately.
+-- on it and writes its own pair into MemoryStore (Admin/PollTally), and every server reads the lot and
+-- adds them up. Nothing has to agree on an order, a lost write costs one refresh rather than a wrong
+-- total, and a server that dies simply stops contributing. The cost is small and honest: a vote cast
+-- elsewhere appears within about two seconds, while a vote cast HERE repaints immediately.
+--
+-- IT IS A PULL, and it has to be. Subtotals went out over MessagingService until 2026-09-05, whose
+-- receive quota is per SERVER and scales with that server's own player count -- so fifty live servers
+-- each publishing once a second put every one of them over the cap, and the closing burst was the
+-- most likely thing to be dropped. A 2.5k-player poll reported about two hundred votes. See PollTally.
 --
 -- The deadline travels with the poll, so every server closes on its own clock and none has to be told.
 local POLL_TTL = 30
 local POLL_MIN_SECONDS, POLL_MAX_SECONDS = 5, 300
 local POLL_TOPIC = "AdminPollAsk"
-local POLL_TALLY_TOPIC = "AdminPollCount"
--- Cross-server pushes are throttled to this: a vote storm must not become a MessagingService storm.
-local POLL_PUSH_INTERVAL = 1
--- After the deadline, how long to keep listening for other servers' final subtotals before declaring
--- the result. Each of them sends its last push the instant it closes, which is this same instant.
-local POLL_SETTLE = 1.5
+-- How often a running poll writes its own subtotal and reads everyone else's. Two requests per tick
+-- against a per-server budget of thousands a minute, so the interval is about how live the counts feel
+-- rather than about the budget.
+local POLL_PUSH_INTERVAL = 2
+-- How often a server with NO poll running asks whether one is. This is what covers a server that
+-- missed the nudge, or started after it -- the case where fifty players simply never saw the card.
+local POLL_SCAN_INTERVAL = 4
+-- After the deadline, how long to keep reading other servers' final subtotals before declaring the
+-- result. Each of them writes its last row the instant it closes, which is this same instant.
+local POLL_SETTLE = 2.5
 
 type Poll = {
 	id: string,
@@ -882,8 +892,8 @@ type Poll = {
 	endsAt: number,
 	-- Votes cast on THIS server, by userId. One entry per player, so changing your mind overwrites.
 	votes: { [number]: number },
-	-- What every OTHER server has said it holds, by their JobId. Replaced wholesale on each push.
-	remote: { [string]: { number } },
+	-- Every OTHER server's votes, summed, as of the last MemoryStore read. Replaced wholesale.
+	remote: { number },
 	-- Only the server the admin asked on has one; it is who the closing summary goes back to.
 	admin: Player?,
 	global: boolean,
@@ -1172,11 +1182,7 @@ end
 
 local function countAll(poll: Poll): (number, number)
 	local a, b = countVotes(poll)
-	for _, pair in poll.remote do
-		a += pair[1] or 0
-		b += pair[2] or 0
-	end
-	return a, b
+	return a + (poll.remote[1] or 0), b + (poll.remote[2] or 0)
 end
 
 local function pushTally(poll: Poll, closed: boolean)
@@ -1184,14 +1190,22 @@ local function pushTally(poll: Poll, closed: boolean)
 	ensureRemote("AdminPollTally"):FireAllClients(a, b, closed)
 end
 
--- Tell the other servers what we hold. Nothing is sent for a local poll, and nothing can leave Studio
--- in any case: Broadcast keeps a Studio publish local, which is exactly the isolation wanted there.
-local function pushSubtotal(poll: Poll)
+-- Write what we hold, then read what everyone else does. Both halves every tick and in that order: a
+-- server reading a total it has not yet contributed to would show a number lower than the votes it can
+-- see on its own screen. Nothing happens for a local poll, which never leaves this server.
+--
+-- Yields (two MemoryStore calls), so it runs on the poll's own thread and never on a vote.
+local function syncSubtotals(poll: Poll)
 	if not poll.global then
 		return
 	end
 	local a, b = countVotes(poll)
-	Broadcast.publish(POLL_TALLY_TOPIC, { id = poll.id, from = game.JobId, a = a, b = b })
+	PollTally.report(poll.id, poll.endsAt, a, b)
+	local ra, rb = PollTally.sum(poll.id)
+	if ra ~= poll.remote[1] or rb ~= poll.remote[2] then
+		poll.remote = { ra, rb }
+		pushTally(poll, poll.closed)
+	end
 end
 
 -- Run the poll on THIS server: show it, keep the counts moving, close it on its own deadline. Every
@@ -1207,10 +1221,10 @@ local function runPoll(poll: Poll)
 			if livePoll ~= poll then
 				return
 			end
-			if poll.dirty then
-				poll.dirty = false
-				pushSubtotal(poll)
-			end
+			-- Every tick, not only when OUR count moved: the read half is how votes cast elsewhere
+			-- reach this screen, and a server nobody on it voted on still has to show them.
+			poll.dirty = false
+			syncSubtotals(poll)
 		end
 	end)
 
@@ -1220,11 +1234,20 @@ local function runPoll(poll: Poll)
 			return
 		end
 		poll.closed = true
-		-- Our final count leaves BEFORE we settle, so every other server is doing the same thing at the
-		-- same moment and each of them hears the rest.
-		pushSubtotal(poll)
+		-- Our final count is written BEFORE we settle, so every other server is doing the same thing at
+		-- the same moment and the read after the wait sees all of them.
+		syncSubtotals(poll)
 		if poll.global then
 			task.wait(POLL_SETTLE)
+			if livePoll ~= poll then
+				return
+			end
+			syncSubtotals(poll)
+			-- The asking server takes the question down so a late-scanning server cannot raise a card
+			-- for a poll that has already been read out. Everyone else leaves it to expire.
+			if poll.admin then
+				PollTally.clearAsk()
+			end
 		end
 		if livePoll ~= poll then
 			return
@@ -1267,7 +1290,7 @@ local function pollOp(admin: Player, payload: any): (string, boolean?)
 		options = { a, b },
 		endsAt = os.time() + seconds,
 		votes = {},
-		remote = {},
+		remote = { 0, 0 },
 		admin = admin,
 		global = global,
 		dirty = false,
@@ -1279,6 +1302,17 @@ local function pollOp(admin: Player, payload: any): (string, boolean?)
 		return string.format("🗳 poll asked here — results in %ds%s", seconds,
 			if wanted and studio then " (Studio: a poll cannot leave this server)" else ""), true
 	end
+	-- The durable half, written FIRST: the nudge below is what makes a poll appear inside a second, and
+	-- the record is what a server that never hears it finds on its next scan. Written before the nudge
+	-- so a server woken by the nudge can already read it back.
+	PollTally.publishAsk({
+		id = rec.id,
+		text = text,
+		optionA = a,
+		optionB = b,
+		endsAt = rec.endsAt,
+		askedBy = admin.UserId,
+	})
 	-- Dispatches locally before it leaves, so this server runs it through the same subscriber.
 	Broadcast.publish(POLL_TOPIC, {
 		id = rec.id,
@@ -1939,7 +1973,30 @@ function AdminActions:Start()
 		end
 	end)
 
-	-- The receiving end of a global poll: every server shows the same question, on the same deadline.
+	-- The receiving end of a global poll, whichever way it arrived: the nudge below, or the scan that
+	-- follows it. One starter for both, so a poll that reaches a server twice raises one card.
+	local function joinPoll(id: string, text: string, optionA: string, optionB: string, endsAt: number, askedBy: number?)
+		if os.time() >= endsAt then
+			return -- already over by the time it got here
+		end
+		if livePoll then
+			return -- one at a time; a second question would replace a card people are still answering
+		end
+		runPoll({
+			id = id,
+			text = string.sub(text, 1, 120),
+			options = { string.sub(optionA, 1, 40), string.sub(optionB, 1, 40) },
+			endsAt = math.floor(endsAt),
+			votes = {},
+			remote = { 0, 0 },
+			-- Only the server the asker is actually ON owes them a summary; everywhere else this is nil.
+			admin = if askedBy then Players:GetPlayerByUserId(askedBy) else nil,
+			global = true,
+			dirty = false,
+			closed = false,
+		})
+	end
+
 	Broadcast.subscribe(POLL_TOPIC, function(msg)
 		if type(msg) ~= "table" or type(msg.id) ~= "string" then
 			return
@@ -1948,46 +2005,32 @@ function AdminActions:Start()
 			return
 		end
 		local endsAt = tonumber(msg.endsAt)
-		if not endsAt or os.time() >= endsAt then
-			return -- already over by the time it got here
+		if not endsAt then
+			return
 		end
-		if livePoll then
-			return -- one at a time; a second question would replace a card people are still answering
-		end
-		runPoll({
-			id = msg.id,
-			text = string.sub(msg.text, 1, 120),
-			options = { string.sub(msg.optionA, 1, 40), string.sub(msg.optionB, 1, 40) },
-			endsAt = math.floor(endsAt),
-			votes = {},
-			remote = {},
-			-- Only the server the asker is actually ON owes them a summary; everywhere else this is nil.
-			admin = if type(msg.askedBy) == "number" then Players:GetPlayerByUserId(msg.askedBy) else nil,
-			global = true,
-			dirty = false,
-			closed = false,
-		})
+		joinPoll(msg.id, msg.text, msg.optionA, msg.optionB, endsAt,
+			if type(msg.askedBy) == "number" then msg.askedBy else nil)
 	end)
 
-	-- Another server's subtotal. Stored by THEIR JobId and replaced wholesale, so a duplicate or an
-	-- out-of-order push is worth nothing more than a repaint -- there is no counter to corrupt.
-	Broadcast.subscribe(POLL_TALLY_TOPIC, function(msg)
-		local poll = livePoll
-		if not poll or type(msg) ~= "table" then
-			return
+	-- THE SELF-HEAL. A nudge is one best-effort message: a server that was throttled, whose subscribe
+	-- failed, or that simply started after the poll did would otherwise show its players nothing at all
+	-- for the whole poll -- fifty people who could not vote, per server it missed. This is the only
+	-- thing that catches that, so it runs for the life of the server and not just around a poll.
+	-- One MemoryStore read every few seconds against a budget of thousands a minute.
+	local lastAskId: string? = nil
+	task.spawn(function()
+		while true do
+			task.wait(POLL_SCAN_INTERVAL)
+			if not livePoll then
+				local ask = PollTally.liveAsk()
+				-- Not the one we have already run: a finished poll's record can outlive it by the grace
+				-- window, and re-raising it would ask everyone the same question twice.
+				if ask and ask.id ~= lastAskId then
+					lastAskId = ask.id
+					joinPoll(ask.id, ask.text, ask.optionA, ask.optionB, ask.endsAt, ask.askedBy)
+				end
+			end
 		end
-		if msg.id ~= poll.id or type(msg.from) ~= "string" then
-			return -- a straggler from the previous poll
-		end
-		if msg.from == game.JobId then
-			return -- our own, dispatched back to us; `votes` already holds it
-		end
-		local a, b = tonumber(msg.a), tonumber(msg.b)
-		if not a or not b then
-			return
-		end
-		poll.remote[msg.from] = { math.max(0, math.floor(a)), math.max(0, math.floor(b)) }
-		pushTally(poll, poll.closed)
 	end)
 	AdminVehicleSwap.configure({ KartService = KartService, DataService = DataService })
 	-- Before AdminForceLoadout.attach: the boot sweep must be listening for ProfileLoaded before a
@@ -2069,6 +2112,18 @@ function AdminActions:Start()
 	Players.PlayerAdded:Connect(function(p)
 		for uid, scale in sizeUsers do
 			ensureRemote("AdminSize"):FireClient(p, uid, scale)
+		end
+		-- Same reasoning for a poll: the question is fired once, at the start, so joining a second later
+		-- meant no card and no vote. Given the remaining seconds, not the original ttl, so their clock
+		-- ends when everyone else's does.
+		local poll = livePoll
+		if poll and not poll.closed then
+			local left = poll.endsAt - os.time()
+			if left > 1 then
+				ensureRemote("AdminPoll"):FireClient(p, poll.text, poll.options[1], poll.options[2], left)
+				local a, b = countAll(poll)
+				ensureRemote("AdminPollTally"):FireClient(p, a, b, false)
+			end
 		end
 	end)
 

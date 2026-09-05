@@ -25,6 +25,7 @@ local Services = ServerScriptService.Services
 local Network = require(Shared.Network)
 local RateLimit = require(Shared.RateLimit)
 local MatchLayer = require(Shared.MatchLayer)
+local MatchmakingConfig = require(ReplicatedStorage.Config.MatchmakingConfig)
 local Zones = require(Shared.Zones)
 local KartService = require(Services.KartService.Main)
 local Import = require(script:FindFirstAncestor("Services").Import)
@@ -368,6 +369,13 @@ end
 local function enterTraining(player: Player): (boolean, string)
 	if isTraining(player) then
 		return false, "already in training"
+	end
+	-- NOR ONTO A RESERVED MATCH SERVER AT ALL. It ships the whole lobby build, this pad included, and
+	-- everyone on it was teleported here for one race and is sent home after it. MatchId is not stamped
+	-- until the match begins, so the check below cannot see the window between landing and the grid --
+	-- which is exactly where a party stands while MatchHost waits for the rest of the roster.
+	if MatchmakingConfig.IsMatchServer() then
+		return false, "reserved match server: there is no training here"
 	end
 	-- Don't pull a player into training out of an active (instanced) match.
 	local matchId = player:GetAttribute("MatchId")

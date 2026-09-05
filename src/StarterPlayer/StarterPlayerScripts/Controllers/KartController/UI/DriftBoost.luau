@@ -28,7 +28,7 @@ local function multiplier(tier: number): string
 end
 -- The highlight travels faster at each tier: the pace is the urgency, the same reading the flames'
 -- breath uses. Index 0 (charging, nothing banked yet) is the slow one.
-local SHINE_PERIOD = { 2.2, 1.5, 1.1, 0.75 }
+local SHINE_PERIOD = { 2.2, 1.5, 1.1, 0.75, 0.55 }
 -- Chasing rather than snapping: the charge climbs smoothly, but a stun or a release drops it in one
 -- tick and a spring makes that read as a fall instead of a cut.
 local BAR_SPRING = { 1, 9 }
@@ -71,14 +71,16 @@ function DriftBoost.attach(gui: GuiObject, tiers: { number }): Handle
 	local boxHome = box.Visible
 	local fillHome = if fill then fill.Size else nil
 	local countHome = if count then count.Text else nil
+	-- Driven by however many thresholds the caller passes, not a fixed three: the roster gained a
+	-- fourth drift tier and a hardcoded loop silently dropped it off the meter.
 	local marks: { number } = {}
-	for i = 1, 3 do
+	for i = 1, #tiers do
 		local v = tiers[i]
 		marks[i] = if typeof(v) == "number" and v > (marks[i - 1] or 0) then v else (marks[i - 1] or 0) + 1
 	end
 
-	-- Progress inside the CURRENT tier: 0 at the rung just banked, 1 at the next one. Past tier 3 there
-	-- is nothing left to fill toward, so it stays pinned.
+	-- Progress inside the CURRENT tier: 0 at the rung just banked, 1 at the next one. Past the top tier
+	-- there is nothing left to fill toward, so it stays pinned.
 	local function fillAlpha(charge: number): number
 		local lo = 0
 		for _, mark in marks do

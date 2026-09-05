@@ -36,7 +36,7 @@ AbilityShopConfig.RarityBands = {
 	{ maxPrice = 0, rarity = "Common" }, -- starters: everyone owns them, so they read as the base tier
 	{ maxPrice = 150, rarity = "Rare" }, -- MiniMode, Magnetizer, SlimeThrow, CloneCar
 	{ maxPrice = 350, rarity = "Epic" }, -- Jump, BEWARE, DiscoFever, GiantMode
-	{ maxPrice = 1200, rarity = "Legendary" }, -- BalloonBoost, Invisibility, Rocket, DiveStomp
+	{ maxPrice = 1200, rarity = "Legendary" }, -- BalloonBoost, Invisibility, OilSpill, Rocket, DiveStomp
 	{ maxPrice = math.huge, rarity = "Mythic" }, -- UFO (pinned Legendary below), BlackHole
 }
 

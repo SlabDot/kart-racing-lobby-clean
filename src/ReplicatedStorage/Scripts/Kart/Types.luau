@@ -36,7 +36,7 @@ export type KartState = {
 	drift: boolean,
 	-- Mario-Kart drift state. driftDir: locked steer direction (+1 right / -1 left /
 	-- 0 not armed). driftCharge accumulates while drifting, weighted by steer
-	-- alignment; driftTier (0..3) reflects the crossed charge threshold. A clean
+	-- alignment; driftTier (0..4) reflects the crossed charge threshold. A clean
 	-- release with driftTier > 0 fires a boost via the max-rule.
 	driftDir: number,
 	driftCharge: number,
@@ -50,6 +50,15 @@ export type KartState = {
 	-- closed by rotating the BODY onto the travel line rather than whipping the motion
 	-- onto the nose. Set on drift end, counts down in Tick.
 	driftExitTicks: number,
+	-- Chain: releases landing inside DriftChainWindow of each other stack a flat magnitude bonus.
+	-- driftChainTimer counts the window down (Tick); driftChainLinks is how many links deep the run
+	-- is, capped at DriftChainMaxLinks. Both reset when the window lapses.
+	driftChainLinks: number,
+	driftChainTimer: number,
+	-- Seconds of UNBROKEN drift-release boost held so far, against DriftBoostMaxHold. Accumulates only
+	-- while a cap-only boost is live and resets the moment one lapses, so it bounds a chain without
+	-- ever touching nitro, panels or a driver who is not chaining.
+	driftBoostHeld: number,
 	boostTimer: number,
 	boostMagnitude: number,
 	-- Boost onset envelope. Effective boost is boostMagnitude * boostRamp; boostAttack is
@@ -57,6 +66,15 @@ export type KartState = {
 	-- lands whole. Integrator drops the ramp the moment boostMagnitude stops matching
 	-- boostRampMag -- that means a nitro overrode the drift's boost and must not be eased.
 	boostRamp: number,
+	-- A drift release raises the CAP only: GroundedStep skips the boost throttle curve while this is
+	-- set, so the kart climbs to the higher top speed on its own accel instead of being shoved there.
+	-- Owned by whoever last raised boostMagnitude; nitro, panels and the rev launch all clear it.
+	boostCapOnly: boolean,
+	-- Is the live boost actually DOING anything this tick? A boost never cancels on brake or reverse,
+	-- the timer just runs out, so every cosmetic reading boostTimer kept burning through a full-brake
+	-- reverse. Written by GroundedStep (it owns the brake/throttle branch), held through airtime,
+	-- cleared with the rest of the boost fields. Cosmetics read THIS; the cap still reads boostTimer.
+	boostActive: boolean,
 	boostAttack: number,
 	boostRampMag: number,
 	-- Floor under the eased boost, in studs/s: the top-speed bonus the drift release HANDED OVER.
@@ -94,6 +112,9 @@ export type KartState = {
 	-- Closing speed (studs/s) of the hardest kart-vs-kart contact this tick. Drives
 	-- FX loudness so a paint-trade isn't as loud as a full-speed ram.
 	collisionImpactSpeed: number?,
+	-- 0..1 loudness of a SOFT contact (a rub down someone's flank), separate from
+	-- collisionImpactSpeed: a rub sustains for seconds and drives a held scrape, not a one-shot thud.
+	rubIntensity: number?,
 	verticalVel: number,
 	airHorizontalVel: Vector3?,
 	-- The kart's true 3D along-surface velocity, recomputed each grounded tick (= velocity * the
@@ -122,7 +143,8 @@ export type KartState = {
 	-- slower surface bleeds the cap instead of stepping it. Rises snap.
 	surfaceSpeedMult: number,
 	-- Rubber-band catch-up: studs/s added to top speed, mirrored from the server-set
-	-- CatchupBonus kart attribute (scaled by the gap to the pack). Never negative -- 0 out in front.
+	-- CatchupBonus kart attribute. Positive behind (scaled by the gap AND by how far down the order you
+	-- are); NEGATIVE for a leader far enough clear of second that the race is over. See Round/Catchup.
 	catchupBonus: number,
 	-- Same rubber-band, on acceleration: fraction added to BaseAccel (mirrored from CatchupAccel),
 	-- so a trailing racer also RECOVERS speed faster, not just carries a higher cap. 0 out in front.

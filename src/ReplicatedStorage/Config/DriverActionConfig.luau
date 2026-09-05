@@ -25,11 +25,13 @@ DriverActionConfig.DefaultGripStyle = "SteeringWheel" :: GripStyle
 DriverActionConfig.GripStyleByKart = {
 	Kart1 = "ATV", -- off-road ATV / handlebars
 	Kart4 = "Truck", -- V8 truck
-	-- Neither has a throw clip: the skater has no wheel or bars to hold and the tank driver is inside
-	-- the hull. Playing one of the three authored grips on them mimed a throw against nothing, so
-	-- they get no overlay and no windup — the prop leaves on the cast.
+	-- None of these has a throw clip: the skater has no wheel or bars to hold, the tank driver is
+	-- inside the hull and the trolley is pushed two-handed off its bar. Playing one of the three
+	-- authored grips on them mimed a throw against nothing, so they get no overlay and no windup —
+	-- the prop leaves on the cast.
 	Skate = "None",
 	Tank = "None",
+	ShoppingKart = "None",
 } :: { [string]: GripStyle }
 
 -- action (MOTION) name -> { gripStyle -> AnimationId }. Named for the motion, not an ability, so

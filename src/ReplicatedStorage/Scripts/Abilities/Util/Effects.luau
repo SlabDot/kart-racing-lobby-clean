@@ -574,6 +574,7 @@ register({
 		end
 		if (state.boostMagnitude or 0) < mag then
 			state.boostMagnitude = mag
+			state.boostCapOnly = false
 		end
 		local remaining = until_ - now()
 		if (state.boostTimer or 0) < remaining then

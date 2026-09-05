@@ -242,7 +242,9 @@ function Storefront.Start(analytics: any)
 		if not promptLimit:CheckRate(player) then
 			return
 		end
-		local allowed, reason = Catalog.canBuy(player, kind, id)
+		-- Buying for YOURSELF: a second copy of something you own is a spare in the backpack, so owning
+		-- it is not a refusal here. The gift door asks without this, since a duplicate is not a present.
+		local allowed, reason = Catalog.canBuy(player, kind, id, true)
 		if not allowed then
 			Network:FireClient("ShopPaymentFinished", player, false)
 			Log.print(`[Storefront] {player.Name} cannot buy {kind}/{id}: {reason}`)

@@ -62,6 +62,7 @@ local EngineAudio = Import("EngineAudio")
 local BoostAudio = Import("BoostAudio")
 local KartHUD = Import("KartHUD")
 local CollisionFX = Import("CollisionFX")
+local RubFX = Import("RubFX")
 local KartFace = Import("KartFace")
 local KartFumes = Import("KartFumes")
 local TankSlam = Import("TankSlam")
@@ -233,6 +234,7 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 	-- Forward-declared so publishContactAttributes captures it as an upvalue;
 	-- without this it resolves as nil global and indexing .trigger errors.
 	local collisionFxHandle: CollisionFX.Handle? = nil
+	local rubFxHandle: RubFX.Handle? = nil
 	local faceHandle: KartFace.Handle? = nil
 
 	local lastImpactAt = 0
@@ -300,7 +302,7 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 		setIfChanged("Speed", math.round(state.velocity))
 		setIfChanged("Drifting", state.drift)
 		setIfChanged("OnGround", state.onGround)
-		setIfChanged("BoostActive", state.boostTimer > 0)
+		setIfChanged("BoostActive", state.boostActive)
 		-- Wall-ride state for cosmetics and spectator mirroring; normal is the wall face.
 		setIfChanged("WallRide", state.wallRideActive)
 		setIfChanged("WallRideNormal", state.wallRideNormal)
@@ -333,6 +335,9 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 				Log.print("[CollisionFX] KART HIT → trigger()")
 			end
 		end
+		-- Soft contact: a held scrape rather than a hit, so it is driven every tick (including the
+		-- ticks with no contact, which is what releases it) instead of on an edge.
+		if rubFxHandle then rubFxHandle.set(state.rubIntensity or 0) end
 		-- Latch a collision landing on any tick so the throttle below can't drop it.
 		if state.collidedThisTick == true then
 			collidedPending = true
@@ -362,11 +367,12 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 			WorldVel = worldVel,
 			Drift = state.drift,
 			OnGround = state.onGround,
-			BoostActive = state.boostTimer > 0,
+			BoostActive = state.boostActive,
 			Collided = collidedPending,
 			Ramming = state.ramUntil ~= nil and workspace:GetServerTimeNow() < (state.ramUntil :: number),
-			-- DriftTier is u8(0..3) in the Blink schema — clamp so a transient out-of-range never asserts.
-			DriftTier = math.clamp(math.floor((state.driftTier or 0) + 0.5), 0, 3),
+			-- DriftTier is a u8 in the Blink schema — clamp so a transient out-of-range never asserts.
+			-- 4, not 3: clamping to the old top tier made every tier-4 drift replicate as a tier 3.
+			DriftTier = math.clamp(math.floor((state.driftTier or 0) + 0.5), 0, 4),
 			Seq = outSeq,
 			-- The instant this pose DESCRIBES, which is not `now`: this runs inside the fixed-step loop,
 			-- so `accumulator` seconds of real time are still unsimulated and the state is up to one sim
@@ -414,6 +420,8 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 		state.prevDriftInput = false
 		state.driftFlipTicks = 0
 		state.driftExitTicks = 0
+		state.driftChainLinks = 0
+		state.driftChainTimer = 0
 		state.wallHitFlag = false
 		state.pendingImpulse = Vector3.zero
 		state.pendingSeparation = Vector3.zero
@@ -751,6 +759,7 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 	-- Speedometer — drives the authored StarterGui.KartHUD.
 	local speedHudHandle = KartHUD.attach(state, stats)
 	collisionFxHandle = CollisionFX.attach(kartModel)
+	rubFxHandle = RubFX.attach(kartModel)
 	faceHandle = KartFace.attach(kartModel, state)
 	local abilityHandle = AbilityClient.attach(state)
 	KartCamera.start(kartModel, state, stats)
@@ -774,6 +783,7 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 	viewTrove:Add(function() boostAudioHandle.detach() end)
 	viewTrove:Add(function() speedHudHandle.detach() end)
 	viewTrove:Add(function() if collisionFxHandle then collisionFxHandle.detach() end end)
+	viewTrove:Add(function() if rubFxHandle then rubFxHandle.detach() end end)
 	viewTrove:Add(function() if faceHandle then faceHandle.detach() end end)
 	viewTrove:Add(function() abilityHandle.detach() end)
 	viewTrove:Add(function() KartCamera.stop() end)

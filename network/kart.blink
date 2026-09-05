@@ -29,7 +29,10 @@ struct KartInput {
 	BoostActive: boolean,
 	Collided: boolean,
 	Ramming: boolean,
-	DriftTier: u8(0..3),
+	-- 0..4, matching Sim/Tick's five drift tiers (Types.KartState). At 0..3 a tier-4 mini-turbo
+	-- threw on read for every pose the driver sent, which is a console full of BlinkServer asserts and
+	-- a kart whose pose stops updating for everyone else mid-drift.
+	DriftTier: u8(0..4),
 	Seq: u32,
 	SendTime: f64,
 }
@@ -50,9 +53,10 @@ struct KartInput {
 --   Pos   = i16 offsets from the kart's PoseOrigin (spawn) at MathUtil.POSE_POS_SCALE units/stud,
 --           decoded via MathUtil.decodePoseOffset.
 --   Yaw   = u16 (heading quantized to 2pi/65535 ~= 0.005deg) instead of f32.
---   Flags = bit0 Collided, bits1-2 DriftTier(0..3). Both ride the culled unreliable stream rather than
---           global reliable SetAttributes (they churn / are spectator-only). The rarely-flipping bools
---           (Boost/Ramming/Drift/OnGround) stay as attributes -- dedup'd on change.
+--   Flags = bit0 Collided, bits1-3 DriftTier(0..7, five in use). Both ride the culled unreliable
+--           stream rather than
+--           global reliable SetAttributes (they churn / are spectator-only). Bits 4-6 carry
+--           Drift/OnGround/Boost; see PoseBatcher, which owns the layout.
 --   DTime = ms this pose predates the batch Base (0..255). Seq is dropped: the client orders by the
 --           reconstructed send time (Base - DTime), one server clock for every kart.
 --   Vel   = i16 world velocity at MathUtil POSE_VEL_SCALE units/stud-per-second (+-8191 studs/s at

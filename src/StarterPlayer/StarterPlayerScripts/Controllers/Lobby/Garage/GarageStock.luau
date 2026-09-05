@@ -26,6 +26,8 @@ local HourlyShopConfig = require(Config.HourlyShopConfig)
 -- Lazy, like the GarageRefresh require below: GarageData reaches back into this module's neighbours.
 local Data = require(script.Parent:WaitForChild("GarageData"))
 local AbilityConfigs = require(Shared.Abilities)
+local Controllers = script:FindFirstAncestor("Controllers")
+local LimitedStock = require(Controllers:WaitForChild("Shared"):WaitForChild("LimitedStock"))
 
 local S = require(script.Parent:WaitForChild("GarageState"))
 -- Already loaded by GarageState above; GarageShowroom takes THIS module lazily so the loop stays open.
@@ -132,6 +134,7 @@ end
 --
 --   "parent"   you do not own the kart / ability it goes on -- go and get that first
 --   "stock"    you do, but the hourly shelf is not carrying it today
+--   "soldout"  every copy that will ever exist has been sold; there is nowhere to send them
 --
 -- `parentKind`/`parentId` come back with "parent" so the caller can send the player at the right tab
 -- without working out what a skin belongs to a second time.
@@ -140,6 +143,10 @@ export type SkinBlock = { reason: string, parentKind: string?, parentId: string?
 function GarageStock.skinBlocked(kind: string, id: string?): SkinBlock?
 	if not id or id == "Default" then
 		return nil
+	end
+	-- Outranks every shelf answer below: a shelf says "not today", this says "never again".
+	if LimitedStock.isSoldOut(id) then
+		return { reason = "soldout" }
 	end
 	local parentKind, parentId = HourlyShopConfig.parentOf({ kind = kind, id = id } :: any)
 	if HourlyShopConfig.RequireParentOwned and parentKind and parentId then
@@ -233,6 +240,9 @@ function GarageStock.start()
 	follow("HourlyShelfUpdate", "HourlyShelf", "hourly", function(payload)
 		hourlyShelf = payload
 	end)
+	-- Not a shelf: LimitedStock keeps its own subscription (the shop card reads it too) and this only
+	-- repaints when a copy sells somewhere. It starts itself, so no fetch belongs here.
+	LimitedStock.onChange(repaint)
 end
 
 return GarageStock

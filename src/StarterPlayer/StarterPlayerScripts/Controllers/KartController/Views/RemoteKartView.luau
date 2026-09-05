@@ -26,6 +26,7 @@ local Tick = require(Kart:WaitForChild("Sim"):WaitForChild("Tick"))
 local KartConfigs = require(Kart:WaitForChild("Config"):WaitForChild("KartConfigs"))
 local KartSkinConfig = require(ReplicatedStorage:WaitForChild("Config"):WaitForChild("KartSkinConfig"))
 local Types = require(Kart:WaitForChild("Types"))
+local DriverSeat = require(Kart:WaitForChild("Util"):WaitForChild("DriverSeat"))
 local SurfaceFollow = require(Kart:WaitForChild("Sim"):WaitForChild("Surface"):WaitForChild("SurfaceFollow"))
 local ModuleUtils = require(Utilities:WaitForChild("ModuleUtils"))
 local MathUtil = require(Kart:WaitForChild("Util"):WaitForChild("MathUtil"))
@@ -552,6 +553,9 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 		state.drift = latestDrift
 		state.onGround = latestOnGround
 		state.boostTimer = if latestBoost then 1 else 0
+		-- BoostActive now means "the boost is being applied", so it maps to both: the driver already
+		-- dropped it on brake/reverse, and a remote kart has no input to re-derive that from.
+		state.boostActive = latestBoost
 		state.driftTier = latestTier
 		-- Wall-ride: mirror the driver's roll-onto-wall (ChassisTilt reads these).
 		state.wallRideActive = wallRideActive
@@ -742,6 +746,11 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 		local lastPinLodCheck = 0
 		local pinInterval = 0
 		local lastPinAt = 0
+		-- This kart's own two-pose blend. Timed off the pin's own clock rather than a frame delta: the
+		-- pin throttles to 15Hz past PIN_LOD_DIST, so a per-frame step would slide a distant driver in
+		-- at a fraction of the rate.
+		local pushT = 1
+		local lastPushAt = 0
 
 		local function pinDriver()
 			local weld = seatWeld
@@ -764,7 +773,14 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 			-- turned onto the turret's bearing on a kart that has one (riderC0 is a no-op
 			-- otherwise). The weld's own C0 stays the server's, so this reads the same base every
 			-- frame however far the turret has swung.
+			-- Two-pose karts (the Shopping Cart) slide their driver between pushing and riding. Same
+			-- ease and same thresholds the driver's own client runs, so both machines land him in the
+			-- same place. Identity on every other kart.
+			local pushDt = if lastPushAt > 0 then math.min(now - lastPushAt, 0.25) else 0
+			lastPushAt = now
+			pushT = DriverSeat.easePush(pushT, state.velocity, pushDt)
 			local c0 = TurretAnimator.riderC0(kartModel, seatPart, weld.C0)
+				* DriverSeat.pushDelta(kartModel, pushT)
 			local target = seatPart.CFrame * c0 * c1Inverse
 			-- Assigning hrp.CFrame moves a whole ~15-part character assembly through the engine, and
 			-- it is the single most expensive thing this view does per frame. It is also usually a

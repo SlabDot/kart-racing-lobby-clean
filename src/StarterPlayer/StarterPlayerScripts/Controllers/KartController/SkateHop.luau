@@ -28,6 +28,8 @@ local SkateHop = {}
 -- Opt-in by MODEL name, like TankSlam/KartFumes.
 local HOPPERS: { [string]: boolean } = {
 	Skate = true,
+	-- Neither has a handbrake to lose, which is the whole cost of taking Space.
+	ShoppingKart = true,
 }
 
 -- Deliberately well under the Jump ability's 110: this is an ollie over a kerb, not a launch, and

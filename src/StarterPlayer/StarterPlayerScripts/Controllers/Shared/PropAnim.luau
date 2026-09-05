@@ -42,15 +42,20 @@ end
 
 local eyePart: BasePart? = nil -- held; this is asked every frame
 
--- Where the player is standing, falling back to the camera so a cutscene framing a prop still animates it.
+-- Where the player is standing, falling back to the camera -- which is also the eye of a player with no
+-- body at all: a drawn rider's character is destroyed for the whole of training and every match.
+--
+-- IN WORKSPACE, not merely parented. A character destroyed on the server unparents the MODEL, so its
+-- root part keeps a parent on the client and a `.Parent` test holds that dead body forever: the eye
+-- froze where the player last stood, and every prop further than `cull` from it stopped animating.
 function PropAnim.eye(): Vector3?
 	local held = eyePart
-	if held and held.Parent then
+	if held and held:IsDescendantOf(Workspace) then
 		return held.Position
 	end
 	local character = Players.LocalPlayer.Character
 	local root = character and (character.PrimaryPart or character:FindFirstChild("HumanoidRootPart"))
-	eyePart = if root and root:IsA("BasePart") then root :: BasePart else nil
+	eyePart = if root and root:IsA("BasePart") and root:IsDescendantOf(Workspace) then root :: BasePart else nil
 	if eyePart then
 		return (eyePart :: BasePart).Position
 	end

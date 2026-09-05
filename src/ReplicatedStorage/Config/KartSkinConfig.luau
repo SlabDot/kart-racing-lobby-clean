@@ -83,6 +83,12 @@ export type KartSkin = {
 	-- Never sold, never dropped, never handed out by a dev top-up.
 	-- Deliberately NOT AdminAuth: that returns true for everyone in Studio, and these are personal.
 	Owners: { number }?,
+	-- Total copies that will EVER be sold, game-wide. The count lives in one cross-server DataStore
+	-- key (Economy/LimitedStockService) rather than on the shelf clock, because this is the one kind
+	-- of scarcity a server hop must not reset -- every other shelf in this game runs on TIME (see
+	-- KartStockConfig). Set it and the shop refuses a prompt once they are gone; unset means
+	-- unlimited, which is every other skin.
+	Limited: number?,
 }
 
 -- [kartId] = skins offered on that kart. Ids must be globally unique (ownership is global).
@@ -229,6 +235,29 @@ local SKINS: { [string]: { KartSkin } } = {
 				BoostPop = "Kart7_RoadHog BoostPop",
 			},
 		},
+		-- The only finite thing in the game. Robux-only on purpose: a Volts price would let the shelf
+		-- economy drain a supply that never comes back.
+		{
+			Id = "Kart7_AmethystTruck",
+			Name = "Amethyst Truck",
+			Description = "Purple and gold, and two hundred and fifty of them, ever.",
+			Icon = "rbxassetid://131815311003145",
+			Rarity = "Mythic",
+			Price = 0,
+			Model = "Kart7_AmethystTruck",
+			Source = "Garage",
+			Limited = 250,
+			-- Borrowed from Road Hog rather than named "<SkinId> <Role>" like every other row here,
+			-- and deliberately: the base Truck ships NO Sounds block, so a skin that stays quiet
+			-- inherits the shared car engine. Road Hog's is the only truck voice authored, and this
+			-- is the same truck. Give Kart7 its own and these four can go.
+			Sounds = {
+				EngineIdle = "Kart7_RoadHog EngineIdle",
+				EngineDrive = "Kart7_RoadHog EngineDrive",
+				EngineReverse = "Kart7_RoadHog EngineReverse",
+				BoostPop = "Kart7_RoadHog BoostPop",
+			},
+		},
 	},
 }
 
@@ -280,6 +309,27 @@ end
 
 function KartSkinConfig.isPersonal(skin: KartSkin): boolean
 	return skin.Owners ~= nil
+end
+
+-- How many copies of this skin exist in total, or nil for the unlimited ones. Both halves of the
+-- supply gate ask this, so a skin becomes limited by gaining one field and nothing else.
+function KartSkinConfig.limitOf(skinId: string): number?
+	local skin = KartSkinConfig.findSkin(skinId)
+	return if skin then skin.Limited else nil
+end
+
+-- Every limited skin id, for the service that publishes their remaining counts.
+function KartSkinConfig.limitedIds(): { string }
+	local out: { string } = {}
+	for _, list in SKINS do
+		for _, s in list do
+			if s.Limited then
+				table.insert(out, s.Id)
+			end
+		end
+	end
+	table.sort(out)
+	return out
 end
 
 -- True for a skin this player is BORN with — no Owners list (public), or their id on it. This is the

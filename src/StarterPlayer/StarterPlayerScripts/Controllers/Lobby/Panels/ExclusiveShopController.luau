@@ -40,6 +40,7 @@ local ShopAudio = require(script.Parent:WaitForChild("ShopAudio"))
 local ShopCodes = require(script.Parent:WaitForChild("ShopCodes"))
 local ShopWheels = require(script.Parent:WaitForChild("ShopWheels"))
 local ShopBundles = require(script.Parent:WaitForChild("ShopBundles"))
+local ShopLimited = require(script.Parent:WaitForChild("ShopLimited"))
 local ShopHourly = require(script.Parent:WaitForChild("ShopHourly"))
 local ShopGift = require(script.Parent:WaitForChild("ShopGift"))
 
@@ -64,6 +65,9 @@ local TAB_ANCHOR: { [string]: string } = {
 	Volts = "VoltsText",
 	Codes = "CodesText",
 	Hourly = "HourlyText",
+	-- Anchor only: Limited has no rail button (see TAB_ORDER). It is what an OpenTo("Limited") would
+	-- scroll to -- nothing calls one today, and the shelf is reached by scrolling past the bundles.
+	Limited = "LimitedText",
 }
 -- The bundles BODY is authored as "Bundle" (singular) while its tab and heading are "Bundles". Listed
 -- rather than renamed in Studio: the art is the designer's, and a section this code cannot find is a
@@ -71,10 +75,13 @@ local TAB_ANCHOR: { [string]: string } = {
 local BUNDLE_SECTION = "Bundle"
 -- Rail order, which is also the authored child order. A tab whose section the art doesn't ship stays
 -- hidden rather than lighting up and going nowhere.
+-- The Limited shelf is deliberately NOT a tab: the authored rail is full (five tabs plus the gift and
+-- close chips), so it is reached by scrolling past the bundles. Give it a rail button and it wants a
+-- TAB_ANCHOR ("LimitedText") and its name here; nothing else changes.
 local TAB_ORDER = { "Wheels", "Bundles", "Hourly", "Volts", "Codes" }
 local SECTION_NAMES = {
-	"WheelsText", "Wheels", "BundlesText", BUNDLE_SECTION, "HourlyText", "Hourly",
-	"VoltsText", "Volts", "CodesText", "Codes",
+	"WheelsText", "Wheels", "BundlesText", BUNDLE_SECTION, "LimitedText", "Limited",
+	"HourlyText", "Hourly", "VoltsText", "Volts", "CodesText", "Codes",
 }
 local DEFAULT_TAB = "Wheels"
 
@@ -348,7 +355,8 @@ end
 --   Volts   -- a full-card wash, not a halo behind an item; breathing it reads as the row flickering.
 --   Bundle  -- the card's own silhouette one size up, sitting behind it, so only a thin ring shows.
 --             Pulsing it just thickens and thins that ring.
-local STILL_GLOWS = { "Volts", BUNDLE_SECTION }
+-- Limited is a bundle card with two extra lines, so its Glow is the same silhouette.
+local STILL_GLOWS = { "Volts", BUNDLE_SECTION, "Limited" }
 
 local function glowIsStill(node: Instance): boolean
 	for _, name in STILL_GLOWS do
@@ -829,6 +837,7 @@ local function applyGiftMode()
 	paint("prices", repaintPrices)
 	paint("wheel prices", ShopWheels.refreshPrices)
 	paint("bundle prices", ShopBundles.refreshPrices)
+	paint("limited shelf", ShopLimited.refresh)
 	paint("hourly shelf", ShopHourly.repaintOffers)
 	-- Standing on a shelf that just went: the rail would keep a tab lit for a section the page no
 	-- longer has, and pressing it scrolls nowhere.
@@ -893,6 +902,7 @@ local function setOpen(open: boolean)
 		paint("prices", repaintPrices)
 		paint("wheel prices", ShopWheels.refreshPrices)
 		paint("bundle prices", ShopBundles.refreshPrices)
+		paint("limited shelf", ShopLimited.refresh)
 		paint("hourly shelf", ShopHourly.refresh)
 		paint("glows", startGlows)
 		paint("wheel motion", function()
@@ -900,6 +910,9 @@ local function setOpen(open: boolean)
 		end)
 		paint("bundle motion", function()
 			ShopBundles.setActive(true)
+		end)
+		paint("limited motion", function()
+			ShopLimited.setActive(true)
 		end)
 		paint("hourly motion", function()
 			ShopHourly.setActive(true)
@@ -929,6 +942,9 @@ local function setOpen(open: boolean)
 		end)
 		paint("bundle motion", function()
 			ShopBundles.setActive(false)
+		end)
+		paint("limited motion", function()
+			ShopLimited.setActive(false)
 		end)
 		paint("hourly motion", function()
 			ShopHourly.setActive(false)
@@ -1037,6 +1053,9 @@ function ExclusiveShopController:Init()
 		if sections[BUNDLE_SECTION] then
 			ShopBundles.bind(sections[BUNDLE_SECTION])
 		end
+		if sections.Limited then
+			ShopLimited.bind(sections.Limited)
+		end
 		if sections.Hourly then
 			ShopHourly.bind(sections.Hourly)
 		end
@@ -1135,6 +1154,7 @@ function ExclusiveShopController:Start()
 		repaintPrices()
 		ShopWheels.refreshPrices()
 		ShopBundles.refreshPrices()
+		ShopLimited.refresh()
 	end)
 
 	DataController:OnReady(function()
@@ -1161,6 +1181,9 @@ function ExclusiveShopController:Start()
 				if path[1] == "OwnedGamepasses" then
 					repaintPrices()
 					ShopBundles.refreshPrices()
+				end
+				if path[1] == "OwnedKartModelSkins" then
+					ShopLimited.refresh()
 				end
 				ShopHourly.refreshOwned()
 			end)

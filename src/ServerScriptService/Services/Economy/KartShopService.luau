@@ -508,8 +508,12 @@ local function buySkin(player: Player, kartId: string, skinId: string)
 	if not table.find(CatalogKinds.Kinds.Karts.ids(), kartId) then
 		return reply(player, "buySkin", false, skinId, "unknown-kart")
 	end
-	-- Already wearing it on THIS kart buys a spare token instead; see buyKart.
-	local spare = KartShopService.ownsSkin(player, skinId, kartId)
+	-- Already wearing it on THIS kart ends the sale. A spray has no spare copy to fall back on the way
+	-- a kart does (Grants mints none, and a duplicate one converts to Volts), so a second buy could
+	-- only take Volts and hand back fewer.
+	if KartShopService.ownsSkin(player, skinId, kartId) then
+		return reply(player, "buySkin", false, skinId, "already-owned")
+	end
 	-- PRICED means sellable, which is the same rule the Robux door enforces (Catalog.canBuy). Without
 	-- it `coins < 0` is never true, so a crate-only skin — and any id with no PriceConfig row, since
 	-- the default is 0 — could be claimed for nothing by firing the remote straight at the server.
@@ -544,14 +548,6 @@ local function buySkin(player: Player, kartId: string, skinId: string)
 		return reply(player, "buySkin", false, skinId, "not-enough")
 	end
 	DataService:Increment(player, "Coins", -price)
-	if spare then
-		if not Import("InventoryService"):AddToken(player, "Paints", skinId, AnalyticsConfig.RewardSource.Purchase) then
-			DataService:Increment(player, "Coins", price)
-			return reply(player, "buySkin", false, skinId, "inventory-full")
-		end
-		logPurchase(player, AnalyticsConfig.RewardKind.KartSkin, skinId, price, AnalyticsConfig.Transaction.SkinPurchase)
-		return reply(player, "buySkin", true, skinId, "token")
-	end
 	DataService:Update(player, "OwnedKartSkins", function(list)
 		list = if type(list) == "table" then table.clone(list) else {}
 		table.insert(list, `{kartId}:{skinId}`)

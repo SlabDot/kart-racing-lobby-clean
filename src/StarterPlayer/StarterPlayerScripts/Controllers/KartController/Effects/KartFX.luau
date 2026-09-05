@@ -123,9 +123,14 @@ function KartFX.attach(
 
 	-- Tier-specific list when authored and non-empty, else the base list, so tiers
 	-- can be opted into one at a time.
+	-- Walks DOWN to the best authored set rather than straight to baseDrift. Tier 4 has no
+	-- Drifting4 emitters authored, and dropping it to the plain sparks made the highest tier look
+	-- weaker than the one below it. A new tier is a config row; its VFX is a model change.
 	local function listForTier(tier: number): { Emitter }
-		local t = tierDrift[tier]
-		if t and #t > 0 then return t end
+		for i = tier, 1, -1 do
+			local t = tierDrift[i]
+			if t and #t > 0 then return t end
+		end
 		return baseDrift
 	end
 

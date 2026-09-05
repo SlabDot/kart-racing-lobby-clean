@@ -154,9 +154,9 @@ local ATTEMPT_FRAC = 0.18
 -- BAR'S HEIGHT, never pixels: the speedo is scaled per device, and a fixed 3px that reads right on a
 -- monitor is a slab on a phone.
 local EDGE_THICK_MIN, EDGE_THICK_MAX = 0.16, 0.4
-local EDGE_BREATH_PERIOD = { 0.75, 0.6, 0.45 } -- faster at each tier: the pace is the urgency
+local EDGE_BREATH_PERIOD = { 0.75, 0.6, 0.45, 0.34 } -- faster at each tier: the pace is the urgency
 local EDGE_BREATH = 0.35
-local DEFAULT_TIER_CHARGE = { 60, 240, 520 } -- the Default kart's thresholds; a fallback only
+local DEFAULT_TIER_CHARGE = { 60, 240, 520, 800 } -- the Default kart's thresholds; a fallback only
 
 local function rampColor(frac: number): Color3
 	local f = math.clamp(frac, 0, 1)
@@ -394,11 +394,11 @@ function KartHUD.attach(state: any, stats: any): Handle
 		local v = if type(stats) == "table" then tonumber(stats["DriftTier" .. tier .. "Charge"]) else nil
 		return if v and v > 0 then v else DEFAULT_TIER_CHARGE[tier]
 	end
-	local tier1, tier3 = tierCharge(1), tierCharge(3)
+	local tier1, tierTop = tierCharge(1), tierCharge(4)
 	local driftMinSpeed = (if type(stats) == "table" then tonumber(stats.DriftMinSpeed) else nil) or 4
 
 	-- The charge/tier readout is its own widget and its own module; this file owns the speedometer.
-	local drift = DriftBoost.attach(gui, { tier1, tierCharge(2), tier3 })
+	local drift = DriftBoost.attach(gui, { tier1, tierCharge(2), tierCharge(3), tierTop })
 
 	-- THE EDGE ITSELF: a ring frame laid over the bar's track, carrying a stroke of our own masked by a
 	-- gradient. The mask is opaque up to the charge and invisible past it, so the outline is DRAWN as
@@ -584,7 +584,7 @@ function KartHUD.attach(state: any, stats: any): Handle
 
 		-- BOOSTING? The sim's own flag, not "faster than usual": a kart dragged past its base speed
 		-- downhill has not been boosted, and colouring that blue would teach the wrong thing.
-		local boosting = (state.boostTimer or 0) > 0
+		local boosting = state.boostActive == true
 		tint += ((if boosting then 1 else 0) - tint) * (1 - math.exp(-math.min(dt, 0.25) / TINT_TAU))
 		-- The core's clock runs whenever there is a wash to carry, INDEPENDENT of whether a gradient
 		-- exists to draw it — the number and the bar breathe on it too, and tying it to the gradient
@@ -646,7 +646,7 @@ function KartHUD.attach(state: any, stats: any): Handle
 			-- Thickness rides the bar's own height, so it holds its proportion at any HUD scale.
 			local unit = math.max(ring.AbsoluteSize.Y, 6)
 			if drifting then
-				local drawn = math.clamp(charge / tier3, 0, 1)
+				local drawn = math.clamp(charge / tierTop, 0, 1)
 				local swell = 0
 				if driftTier >= 1 then
 					local period = EDGE_BREATH_PERIOD[math.min(driftTier, #EDGE_BREATH_PERIOD)]

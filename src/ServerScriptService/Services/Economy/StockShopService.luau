@@ -324,7 +324,9 @@ local function buyWithVolts(player: Player, slot: number)
 	if not ok then
 		return reply(player, false, offer.abilityId, reason)
 	end
-	reply(player, true, offer.abilityId)
+	-- The reason travels on a SUCCESS too: "token" is how the client knows a duplicate went to the
+	-- backpack instead of flipping the card to owned.
+	reply(player, true, offer.abilityId, reason)
 end
 
 -- Paid with Robux, so this is called from the RECEIPT (ShopConfig's "Ability Restock" grant) and never

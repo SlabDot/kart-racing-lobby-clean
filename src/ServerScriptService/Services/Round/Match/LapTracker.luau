@@ -215,6 +215,9 @@ function LapTracker.new(mapName: string, gameLogic: Instance?, lapPart: BasePart
 	local racers: { [number]: RacerState } = {} -- keyed by userId (negative = a bot)
 	local checkpoints: { Vector3 } = {}
 	local nodePath: RoadPath.Path? = nil
+	-- An OPEN road chain (RoadNodes.Loop = false) is a point-to-point track: there is no seam to wrap
+	-- back over, so the run is banked on the finish plane at the far end instead.
+	local sprint = false
 	local lastAdvanceAt = 0
 	local finishPos: Vector3?, finishFwd: Vector3?, finishRight: Vector3? = nil, nil, nil
 	local raceStartedAt = 0
@@ -406,9 +409,11 @@ function LapTracker.new(mapName: string, gameLogic: Instance?, lapPart: BasePart
 					end
 				end
 				local curS = RoadPath.progress(nodePath, p, state.nodeIdx)
-				local prevRel = (state.prevS - state.seamS) % nodes
-				local curRel = (curS - state.seamS) % nodes
-				local step = loopDelta(curS, state.prevS, nodes)
+				-- Absolute on an open chain: seam-relative coordinates wrap, so a sprinter who reversed
+				-- behind the grid would read as one node short of the finish instead of last.
+				local prevRel = if sprint then state.prevS else (state.prevS - state.seamS) % nodes
+				local curRel = if sprint then curS else (curS - state.seamS) % nodes
+				local step = if sprint then curS - state.prevS else loopDelta(curS, state.prevS, nodes)
 
 				-- Moved further than the kart could have driven: something repositioned it. Re-seed and
 				-- mark no nodes -- the jump bought no road.
@@ -426,11 +431,16 @@ function LapTracker.new(mapName: string, gameLogic: Instance?, lapPart: BasePart
 					-- already driven and made them run the whole thing again. Withholding the node marks is
 					-- what keeps this honest: the gate below still demands LAP_NODE_FRACTION of the chain
 					-- visited on the road, which a jump can never supply.
-					local jumpedSeam = step >= 0 and curRel < prevRel
-					local fellBackOverSeam = step < 0 and curRel > prevRel
+					local jumpedSeam = not sprint and step >= 0 and curRel < prevRel
+					local fellBackOverSeam = not sprint and step < 0 and curRel > prevRel
 					state.prevS = curS
 					state.prevPos = p
 					state.progress = state.lap * nodes + curRel
+					if sprint then
+						-- Re-seeded past the line by a rescue: the plane test below must not read the jump
+						-- as a crossing it drove.
+						state.prevFwd = signedFwd(p)
+					end
 					if jumpedSeam then
 						creditCrossing(state, now, curRel, nodes, ", repositioned over the line")
 					elseif fellBackOverSeam and state.lap > 0 then
@@ -456,7 +466,16 @@ function LapTracker.new(mapName: string, gameLogic: Instance?, lapPart: BasePart
 
 				-- Forward crossing of the seam: travelling forward, the seam-relative coordinate climbs and
 				-- wraps back to ~0 as it passes. Reversing over the line steps it backward and counts nothing.
-				if step >= 0 and curRel < prevRel then
+				if sprint then
+					-- Forward crossing of the authored LapDetection plane at the end of the chain. No
+					-- lateral gate: the racer is tracked ON the chain, and creditCrossing's node-visited
+					-- gate is what rejects a cut.
+					local fwd = signedFwd(p)
+					if state.prevFwd ~= nil and state.prevFwd < 0 and fwd >= 0 then
+						creditCrossing(state, now, curRel, nodes, ", finish plane")
+					end
+					state.prevFwd = fwd
+				elseif step >= 0 and curRel < prevRel then
 					creditCrossing(state, now, curRel, nodes, "")
 				end
 				continue
@@ -586,6 +605,7 @@ function LapTracker.new(mapName: string, gameLogic: Instance?, lapPart: BasePart
 		end
 
 		nodePath = RoadPath.read(gameLogic)
+		sprint = nodePath ~= nil and not nodePath.loop
 		lastAdvanceAt = raceStartedAt
 
 		finishPos = lapPart and lapPart.Position or nil
@@ -646,7 +666,7 @@ function LapTracker.new(mapName: string, gameLogic: Instance?, lapPart: BasePart
 		end
 
 		lapLog("start '%s': mode=%s nodes=%d checkpoints=%d racers=%d (+%d bots)", mapName,
-			if nodePath then "node-loop" else "finish-plane(fallback)",
+			if not nodePath then "finish-plane(fallback)" elseif sprint then "point-to-point" else "node-loop",
 			if nodePath then #nodePath.positions else 0, #checkpoints, #players, #(bots or {}))
 
 		running = true
@@ -677,6 +697,11 @@ function LapTracker.new(mapName: string, gameLogic: Instance?, lapPart: BasePart
 
 	function self.onStandings(cb: ({ { userId: number, lapsDone: number? } }) -> ())
 		table.insert(standingsListeners, cb)
+	end
+
+	-- Point-to-point map: the race is over as soon as a run is banked (Match ends it there).
+	function self.isSprint(): boolean
+		return sprint
 	end
 
 	function self.isComplete(): boolean

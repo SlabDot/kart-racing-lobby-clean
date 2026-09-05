@@ -73,11 +73,25 @@ local CORNER_DISTANCE = BEND_STUDS * 0.5
 -- Fraction of the kart's real brake authority the AI trusts itself to use. Under 1 so it brakes a
 -- little early rather than sailing through the apex — the margin a human leaves.
 local BRAKE_USE = 0.72
+-- GRADIENT. Downhill, gravity is pulling the kart INTO the corner (GroundedStep adds
+-- Gravity*sin(theta) past RampRollbackMinAngle), so the braking distance the solve above assumes is
+-- not there. Underwater is where this bites: 25-degree descents that end in a 35-degree turn, and a
+-- flat-road answer put the field in the sea every lap. Uphill the same term lets a bot carry more,
+-- because gravity is doing the braking for it.
+local SLOPE_GRAVITY = 175 -- studs/s^2; Kart/Config/Tuning.Gravity, for stats that carry none
+local SLOPE_MIN_GRADE = 0.21 -- ~12 degrees: Tuning.RampRollbackMinAngle, under which the sim adds nothing
+-- Floor under the effective braking authority: a cliff must not solve to "no braking at all" and hand
+-- back an infinite approach speed.
+local BRAKE_FLOOR = 18
+-- Studs/s per second the held corner target may CLIMB back. Falling is instant.
+local TARGET_RECOVER = 90
 
 -- How often the wander on top of the lane resamples.
 local LINE_RESAMPLE = NumberRange.new(2.5, 6)
 local MISTAKE_SECONDS = 0.6
 local MISTAKE_STEER_BIAS = 0.45
+-- How hard a bot cranks the wheel while backing off something it is wedged on (see unwedge).
+local UNWEDGE_STEER = 0.85
 
 -- Road-sensing fallback (no RoadNodes): feelers probing for drivable ground ahead.
 local SENSE_LOOKAHEAD = 30
@@ -98,8 +112,16 @@ local FORM_CORNER_FLOOR = 0.82
 -- its full form just sent it into the wall, and a bot recovering from a crash is slower than one that
 -- never over-drove the corner in the first place. A chase is won on the straights.
 local FORM_CORNER_CEIL = 1.1
+-- ...and an absolute ceiling on the PRODUCT. The top tiers now over-drive the corner on their own
+-- (elite asks for 1.08), so tier * form is what has to stay under the yaw rate a kart can hold --
+-- scaling both together is how a chasing elite found the wall.
+local FORM_CORNER_MAX = 1.14
 -- Mistakes and reaction lag scale INVERSELY: an easing bot is sloppy, not just slow.
 local FORM_SLOP_MAX = 2.2
+-- Throttle hysteresis for a bot that is NOT flat out: once it has lifted it stays off until it has
+-- lost this fraction of its target, so a handicapped tier settles on its pace instead of switching
+-- the throttle every frame -- which is also what the sustain boost punishes hardest.
+local THROTTLE_RESUME = 0.97
 
 export type Mind = {
 	tier: BotConfig.Tier,
@@ -110,13 +132,20 @@ export type Mind = {
 	bendEvery: number,
 	nodeIdx: number,
 	bend: number, -- last solved corner ahead (radians over BEND_STUDS)
+	grade: number, -- ...and its average gradient, rise/run, negative downhill
 	bendTick: number,
+	-- The corner target actually being driven to. Held, because the bend window is measured from the
+	-- node AHEAD: the instant a bot noses into a corner the window has stepped past it and reads
+	-- straight, which on a coarse-node map (Underwater is 75 studs a node) is full throttle at the
+	-- apex. It may drop instantly and may only climb back at TARGET_RECOVER.
+	speedTarget: number?,
 	-- This bot's own lane, studs off the road centre, held for the race. See BotConfig.Lanes.
 	lane: number,
 	-- Lateral aim shift away from whoever is in the way, slewed toward avoidTarget.
 	avoid: number,
 	avoidTarget: number,
 	steer: number, -- lagged steering output, the thing reaction time acts on
+	throttling: boolean, -- held: the throttle has hysteresis (see THROTTLE_RESUME)
 	lineOffset: number,
 	lineNextAt: number,
 	mistakeUntil: number,
@@ -161,6 +190,24 @@ local function liveTopSpeed(state: any, stats: any): number
 	return TopSpeed.live(state, stats)
 end
 
+-- THE CEILING A TIER'S PACE IS A FRACTION OF, and it is not the live cap on its own. The sustain
+-- boost (+28 studs/s on the default kart, and every player is holding it) only builds once the kart
+-- is already at SustainBoostSpeedThreshold of BASE top speed -- so a tier whose pace put its target
+-- under that gate could never earn it, and never would: at 0.94 a casual bot lifted at 130, which is
+-- under the 137 the gate wants, and spent the race 36 studs/s down on a field it is meant to be a few
+-- percent behind. The ladder is read off what the kart could HOLD instead, so every tier races on the
+-- ceiling a player cruises at and the differences between them are the ones the table asks for.
+-- max() with live, because a bot sitting on a nitro must not throttle off in the middle of it.
+local function paceCeiling(state: any, stats: any): number
+	local base = (type(stats) == "table" and tonumber(stats.BaseTopSpeed)) or 0
+	local sustain = if type(stats) == "table" and stats.SustainBoostEnabled
+		then (tonumber(stats.SustainBoostMagnitude) or 0)
+		else 0
+	local surface = state and state.surfaceSpeedMult
+	surface = if type(surface) == "number" then surface else 1
+	return math.max(liveTopSpeed(state, stats), (base + sustain) * surface)
+end
+
 -- The bot's tier as its CURRENT form makes it drive. Every number BotPilot reads about skill comes
 -- through here, so there is exactly one place where "easing off" is defined.
 --
@@ -181,12 +228,13 @@ local function applyForm(mind: Mind, form: number): BotConfig.Tier
 	out.id = tier.id
 	out.weight = tier.weight
 	out.pace = tier.pace * form
-	out.corner = tier.corner * math.clamp(form, FORM_CORNER_FLOOR, FORM_CORNER_CEIL)
+	out.corner = math.min(tier.corner * math.clamp(form, FORM_CORNER_FLOOR, FORM_CORNER_CEIL), FORM_CORNER_MAX)
 	out.steerGain = tier.steerGain
 	out.reaction = tier.reaction * slop
 	out.lineOffset = tier.lineOffset * slop
 	out.mistakeRate = math.min(tier.mistakeRate * slop * slop, 0.5)
 	out.launchDelay = tier.launchDelay
+	out.castScale = tier.castScale
 	mind.formTier = out
 	mind.formAt = form
 	return out
@@ -200,11 +248,14 @@ function BotPilot.newMind(tier: BotConfig.Tier, yaw: number, sense: RaycastParam
 		bendEvery = bendEvery or BEND_EVERY_TICKS,
 		nodeIdx = nodeIdx,
 		bend = 0,
+		grade = 0,
+		speedTarget = nil,
 		bendTick = -math.huge,
 		lane = math.clamp(lane or 0, -LANES.Max, LANES.Max),
 		avoid = 0,
 		avoidTarget = 0,
 		steer = 0,
+		throttling = true,
 		lineOffset = (math.random() * 2 - 1) * tier.lineOffset * LANES.Wander,
 		lineNextAt = now + randIn(LINE_RESAMPLE),
 		mistakeUntil = 0,
@@ -311,7 +362,7 @@ local function lineSteer(mind: Mind, state: any, path: RoadPath.Path, tick: numb
 	-- STEERING that uses them still runs every tick.
 	if tick - mind.bendTick >= mind.bendEvery then
 		mind.bendTick = tick
-		mind.bend = RoadPath.bendAhead(path, mind.nodeIdx, BEND_STUDS)
+		mind.bend, mind.grade = RoadPath.shapeAhead(path, mind.nodeIdx, BEND_STUDS)
 		mind.avoidTarget = avoidTarget(mind, pos, dir, side, peers)
 	end
 	local slew = LANES.AvoidSlew * dt
@@ -331,18 +382,25 @@ end
 
 -- The speed this corner allows: a bend of `bend` radians over BEND_STUDS is a radius, and a kart
 -- holds a radius at v = radius * yawRate. Straight road solves to the tier's flat-out pace.
-local function cornerSpeed(bend: number, topSpeed: number, tier: BotConfig.Tier, brakeAccel: number): number
-	local flat = topSpeed * tier.pace
+local function cornerSpeed(bend: number, grade: number, ceiling: number, tier: BotConfig.Tier,
+	brakeAccel: number, gravity: number): (number, number)
+	local flat = ceiling * tier.pace
 	local turn = math.abs(bend)
 	if turn < 0.06 or flat <= MIN_CORNER_SPEED then
-		return flat
+		return flat, flat
 	end
 	local radius = BEND_STUDS / turn
 	local yawRate = CORNER_YAW_RATE * tier.corner
 	local vCorner = math.max(radius * yawRate, MIN_CORNER_SPEED)
+	-- Gravity along the road, the same term GroundedStep adds to the kart. Downhill it eats the
+	-- braking; uphill it adds to it.
+	local decel = brakeAccel * BRAKE_USE
+	if math.abs(grade) > SLOPE_MIN_GRADE then
+		decel += gravity * math.sin(math.atan(grade))
+	end
 	-- What it may be doing NOW and still make that speed by the time it gets there.
-	local allowed = math.sqrt(vCorner * vCorner + 2 * brakeAccel * BRAKE_USE * CORNER_DISTANCE)
-	return math.clamp(allowed, MIN_CORNER_SPEED, flat)
+	local allowed = math.sqrt(vCorner * vCorner + 2 * math.max(decel, BRAKE_FLOOR) * CORNER_DISTANCE)
+	return math.clamp(allowed, MIN_CORNER_SPEED, flat), flat
 end
 
 -- One step of driving. `state` is the bot's live sim state, `stats` its kart stats, `path` the map's
@@ -391,7 +449,16 @@ function BotPilot.step(mind: Mind, state: any, stats: any, path: RoadPath.Path?,
 	end
 
 	local speed = math.abs(state.velocity)
-	local target = cornerSpeed(bend, liveTopSpeed(state, stats), tier, stats.BrakeAccel or 100)
+	local target, flat = cornerSpeed(bend, mind.grade, paceCeiling(state, stats), tier,
+		stats.BrakeAccel or 100, stats.Gravity or SLOPE_GRAVITY)
+	-- Held: see Mind.speedTarget. Dropping is immediate (the corner is real now); climbing back out of
+	-- one is rate-limited, so a window that has already stepped past the apex cannot be answered with
+	-- full throttle mid-turn.
+	local held = mind.speedTarget
+	if held and target > held then
+		target = math.min(target, held + TARGET_RECOVER * (stats.FixedDt or 1 / 60))
+	end
+	mind.speedTarget = target
 
 	-- Reaction: the raw steer is a target the hand moves toward, never the output.
 	local tau = math.max(tier.reaction, 1e-3)
@@ -399,13 +466,40 @@ function BotPilot.step(mind: Mind, state: any, stats: any, path: RoadPath.Path?,
 	mind.steer += (rawSteer - mind.steer) * alpha
 	local steer = math.clamp(mind.steer + (if now < mind.mistakeUntil then mind.mistakeBias else 0), -1, 1)
 
+	-- THE THROTTLE IS HELD DOWN unless a corner is what is limiting the bot. Nobody feathers the pedal
+	-- on a straight, and here doing it is expensive: the sustain boost ramps DOWN the instant the
+	-- throttle comes up (GroundedStep), so a bot pumping its own ceiling gave away the 28 studs/s the
+	-- player beside it was holding, all race. A tier that is genuinely meant to be slower still
+	-- modulates -- with hysteresis, so it settles at its pace instead of chattering frame to frame.
+	local limited = target < flat - 1e-3
 	-- Slowing is `slow` (eases to 0, never reverses) rather than `brake`, which would put the kart in
 	-- reverse the moment it settled.
-	return emit(mind, tick, steer, speed < target, false, speed > target * BRAKE_MARGIN)
+	local slow = speed > target * BRAKE_MARGIN
+	local throttle
+	if slow then
+		throttle = false -- the sim gives `slow` priority anyway, and both held is a burnout
+	elseif not limited and tier.pace >= 1 then
+		throttle = true
+	elseif mind.throttling then
+		throttle = speed < target
+	else
+		throttle = speed < target * THROTTLE_RESUME
+	end
+	mind.throttling = throttle
+
+	return emit(mind, tick, steer, throttle, false, slow)
 end
 
--- Reverse out of a wedge (nose in a wall, no speed for a while). Still steering, so it peels off.
-function BotPilot.unwedge(mind: Mind, tick: number): any
+-- Reverse out of a wedge (nose in a wall, no speed for a while). `escape` is the side to peel off
+-- toward, -1 or 1: BotDriver flips it every retry, because reversing on the pilot's OWN steer backs a
+-- kart straight off a pillar and then drives it straight back on -- the loop that parks a bot against
+-- a post for a whole race. A couple of studs across is all a post needs.
+function BotPilot.unwedge(mind: Mind, tick: number, escape: number?): any
+	-- The pilot's steer resumes from the escape, not from the aim that wedged it: mind.steer is the
+	-- lagged hand, and leaving it pointed at the obstacle re-wedges within a second of driving off.
+	if escape then
+		mind.steer = escape * UNWEDGE_STEER
+	end
 	return emit(mind, tick, mind.steer, false, true, false)
 end
 

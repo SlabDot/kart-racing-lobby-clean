@@ -869,6 +869,14 @@ function GridSelector.close()
 	GridSelector.highlight(nil) -- never leak an attention pulse into the next thing this widget shows
 	onSelectCb, onTabCb, onCloseCb, onShuffleCb = nil, nil, nil, nil
 	activeTab = 0
+	-- Release the shared scrim HERE, not as a side effect of frame.Visible flipping in
+	-- updateEnabled: this close hides at the ScreenGui level and can early-return below, so on
+	-- both paths the flip never lands and the refcount was left holding the backdrop up over the
+	-- race. hide() is deferred, so a vote -> selection handover still cancels it in the same frame.
+	if backdropShown then
+		backdropShown = false
+		MatchBackdrop.hide()
+	end
 	if shuffleTile and shuffleTile:IsA("GuiObject") then
 		shuffleTile.Visible = false
 	end

@@ -3,7 +3,7 @@
 --[[@description:
 	Buys back the biggest win streak a loss has wiped. Match.payout parks it in `LostStreak`, where it
 	survives later races; this charges the Volts rung for it (PriceConfig.StreakRecover, priced off
-	`StreakRecoverRung` -- recoveries since the last win, so the ladder starts over once they win one)
+	`StreakRecoverRung` -- every buy-back this account has ever paid for, so the ladder only climbs)
 	and puts it back on `WinStreak`. The offer expires only by being bought or rebuilt.
 ]]
 
@@ -49,7 +49,6 @@ local function recover(player: Player)
 		return refuse(player, "not-enough-volts", `has {volts}, needs {cost}`)
 	end
 	DataService:Increment(player, "Coins", -cost)
-	DataService:Increment(player, "StreakRecoveries", 1)
 	DataService:Increment(player, "StreakRecoverRung", 1)
 	DataService:Set(player, "WinStreak", lost)
 	DataService:Set(player, "LostStreak", 0)

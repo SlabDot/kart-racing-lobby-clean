@@ -109,7 +109,8 @@ return {
 		-- These have no direct Assets.playSound call yet, but the scanner SUPPLEMENT
 		-- expects them, so filling them clears the report and they're ready to wire.
 		OilSpill = {
-			Slip = { id = "rbxassetid://88787479437491", volume = 0.5 }, -- "Oil Spill"
+			Spill = { id = "rbxassetid://83142908560059", volume = 0.5 }, -- "Oil Spill" (the cast)
+			Skid = { id = "rbxassetid://126154157919520", volume = 0.5 }, -- "Oil spilling Player Affected"
 		},
 		SlimeThrow = {
 			Throw = { id = "rbxassetid://121676585859035", volume = 0.5 }, -- "Slime Throw"
@@ -377,6 +378,12 @@ return {
 		{ name = "Skate EngineDrive", id = "rbxassetid://84950679033358", folder = "Karts/Skate" },
 		{ name = "Skate EngineReverse", id = "rbxassetid://136037738290842", folder = "Karts/Skate" },
 		{ name = "Skate BoostPop", id = "rbxassetid://130769311446993", folder = "Karts/Skate" },
+
+		-- Shopping cart, likewise its own kart id. No EngineIdle for the same reason as the Skate:
+		-- a parked trolley makes no noise.
+		{ name = "ShoppingKart EngineDrive", id = "rbxassetid://81889483528177", folder = "Karts/ShoppingKart" },
+		{ name = "ShoppingKart EngineReverse", id = "rbxassetid://110743493855753", folder = "Karts/ShoppingKart" },
+		{ name = "ShoppingKart BoostPop", id = "rbxassetid://130732993412981", folder = "Karts/ShoppingKart" },
 	},
 
 	-- ── TODO: asked for by code but with no authored id yet ────────────────────

@@ -473,7 +473,10 @@ function GarageActions.onAction()
 		elseif blocked then
 			-- The button said what was missing; the press goes and gets it. Off-shelf is the one
 			-- case with somewhere to send them that is not a purchase -- the shelf that would carry it.
-			if blocked.reason == "parent" and blocked.parentId then
+			if blocked.reason == "soldout" then
+				-- Nowhere to send them: every copy is gone and no shelf brings one back.
+				refused("Skin buy", "sold out")
+			elseif blocked.reason == "parent" and blocked.parentId then
 				GarageActions.toParent(blocked.parentKind, blocked.parentId)
 			else
 				GarageActions.toHourly()

@@ -216,9 +216,10 @@ Config.KART_ORDER = {
 	"Kart4", -- Formula Car
 	"Kart6", -- Super Car
 	-- Special karts, last in the aisle. Only rostered for a player on their allowlist, so for
-	-- everyone else these two names simply never match anything.
+	-- everyone else these names simply never match anything.
 	"Tank",
 	"Skate",
+	"ShoppingKart",
 }
 
 return Config

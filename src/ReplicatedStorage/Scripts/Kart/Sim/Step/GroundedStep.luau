@@ -144,8 +144,9 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 	local boostBonus = if state.boostTimer > 0
 		then math.max(state.boostMagnitude * (state.boostRamp or 1), state.boostFloor or 0)
 		else 0
-	-- A live boost propels the kart forward on its own (routed through the throttle
-	-- accelerate branch toward the boosted topSpeed), not just raising the cap.
+	-- A nitro or panel boost propels the kart forward on its own (routed through the throttle
+	-- accelerate branch toward the boosted topSpeed). A DRIFT RELEASE does not -- it only raises the
+	-- cap; see the accel curve below.
 	local boosting = state.boostTimer > 0
 	-- Sustain-boost eligibility uses the non-boosted cap so a panel boost can't move
 	-- the threshold and fail an already-qualified driver. Gate (forward throttle, no
@@ -185,7 +186,17 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 	-- Throttle curve: punchy at low speed, easing toward the cap.
 	local speedFrac = if topSpeed > 1e-3 then math.clamp(math.abs(v) / topSpeed, 0, 1) else 0
 	local accelCurve = ACCEL_LAUNCH_MULT + (ACCEL_TOP_MULT - ACCEL_LAUNCH_MULT) * speedFrac
-	if boosting then
+	-- A DRIFT RELEASE (state.boostCapOnly) takes only DriftReleaseAccelBlend of the boost curve, and
+	-- only with the gas held: a full swap made the shove continuous for anyone chaining corners --
+	-- a second accelerator rather than a reward -- but none of it left a ceiling the kart could not
+	-- climb to inside the boost's own duration, which is a reward on paper only. Nitro, panels and
+	-- the rev launch still take the whole curve, throttle or not.
+	local boostCurveShare = if not boosting
+		then 0
+		elseif not state.boostCapOnly then 1
+		elseif input.throttle then DriftTune.num(stats, "DriftReleaseAccelBlend")
+		else 0
+	if boostCurveShare > 0 then
 		-- A boost that only raises the cap is invisible from a standstill -- the kart
 		-- climbs on the same curve, just further. Swap in the boost curve so nitro is a
 		-- shove at any speed.
@@ -195,7 +206,7 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 		-- whole was only ever half a ramp: at racing speed the multiplier stepped 0.3 -> 1.8 in one
 		-- frame, which is the "sudden" in a drift release. boostRamp is 1 for every other boost, so
 		-- nitro and panels still land as a kick.
-		accelCurve += (launch + (top - launch) * speedFrac - accelCurve) * (state.boostRamp or 1)
+		accelCurve += (launch + (top - launch) * speedFrac - accelCurve) * (state.boostRamp or 1) * boostCurveShare
 	end
 	local accel = stats.BaseAccel * accelMult * accelCurve * (1 + state.catchupAccel)
 	if state.drift then
@@ -206,6 +217,14 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 	-- coasts down via rolling friction, never hard-brakes or reverses. Throttle
 	-- still wins if both held.
 	local braking = input.brake and not state.brakesCut
+	-- Mirrors the accelerate branch below: a boost that isn't being applied this tick shouldn't be
+	-- advertised either. Stun, Space, S and (for a cap-only release) being off the gas all mean the
+	-- kart is coasting or reversing, and flames out the back of a reversing kart is the complaint.
+	state.boostActive = boosting
+		and state.bounceStunTicksRemaining == 0
+		and not input.slow
+		and not braking
+		and (input.throttle or not state.boostCapOnly)
 
 	if state.bounceStunTicksRemaining > 0 then
 		-- Throttle/brake muted during post-collision stun so the knockback is visible.
@@ -223,7 +242,12 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 		elseif v < 0 then
 			v = math.min(0, v + stats.BrakeAccel * surfFric * dt)
 		end
-	elseif (input.throttle or boosting) and not braking then
+	-- `boosting` opens this branch with no throttle held, so a nitro or a panel carries you even off
+	-- the gas -- that is what makes them a shove. A DRIFT RELEASE must not: it is a ceiling, and a
+	-- ceiling that drives the kart by itself is the same free acceleration by another name. Off the
+	-- throttle a released drift now coasts exactly like no boost at all; the raised cap only means
+	-- there is room left when you get back on it.
+	elseif (input.throttle or (boosting and not state.boostCapOnly)) and not braking then
 		if math.abs(v) < 1e-3 then
 			state.velDirAngle = state.yaw
 		end
@@ -565,7 +589,8 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 
 	-- Two-pass kart contact (order-independent): accumulate impulse + separation
 	-- against pre-tick velocity, then apply.
-	newX, newZ = KartContact.resolve(state, newX, newZ, prevVelDirAngle, preTickVel, prevYaw, halfL, halfW, stats, world, surface, overlapParams)
+	newX, newZ = KartContact.resolve(state, newX, newZ, prevVelDirAngle, preTickVel, prevYaw, halfL, halfW,
+		stats, world, surface, overlapParams, rcParams, driveNormal)
 
 	if state.simSusp then
 		-- === MKW-style emergent suspension (perpendicular wheel springs -> heave + pitch/roll wrench) ===

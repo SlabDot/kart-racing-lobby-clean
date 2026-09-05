@@ -16,6 +16,10 @@
 ]]
 
 local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local Enums = require(ReplicatedStorage.Scripts.Enums)
+local Network = require(ReplicatedStorage.Scripts.Network)
 
 local MatchBackdrop = {}
 
@@ -84,5 +88,18 @@ function MatchBackdrop.reset()
 		gui.Enabled = false
 	end
 end
+
+-- The scrim belongs to the screens BEFORE the race. Any of them going down without its hide() -- a
+-- ranked ban vote handed to a picker that never opened, a screen torn down by a zone change -- leaves
+-- the count holding a dark tint over the track that nothing else knows how to release. Once the
+-- countdown is up there is no pre-race screen left to own it, so the phase clears it outright.
+Network.onClient("RoundPhase", function(payload)
+	if type(payload) == "table"
+		and (payload.phase == Enums.Phase.Countdown
+			or payload.phase == Enums.Phase.Racing
+			or payload.phase == Enums.Phase.PostRace) then
+		MatchBackdrop.reset()
+	end
+end)
 
 return MatchBackdrop

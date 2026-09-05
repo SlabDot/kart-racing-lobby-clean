@@ -17,6 +17,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Config = ReplicatedStorage.Config
 local PriceConfig = require(Config.PriceConfig)
 local CatalogKinds = require(Config.CatalogKinds)
+local KartSkinConfig = require(Config.KartSkinConfig)
 local AnalyticsConfig = require(Config.AnalyticsConfig)
 local Import = require(script:FindFirstAncestor("Services").Import)
 
@@ -34,6 +35,11 @@ export type Verbs = {
 	-- Optional gate for the PROMPT only: a model skin is useless without its kart. Receipts never
 	-- consult it -- by then the money is spent, and refusing the grant would be theft.
 	requires: ((Player, string) -> (boolean, string?))?,
+	-- Optional SUPPLY: how many copies of this id will ever exist, or nil for the unlimited ones.
+	-- Unlike `requires` the receipt does consult this one (through LimitedStockService.claim), because
+	-- the cap is only real if the last copy can be refused -- and a refused receipt is paid back in
+	-- Volts rather than kept, the same way a duplicate is.
+	limitOf: ((string) -> number?)?,
 }
 
 -- Services load after this module, so every one of them is reached lazily. Import caches, so the
@@ -85,6 +91,7 @@ Catalog.Kinds = {
 		revoke = function(player, id)
 			return Import("KartShopService").RevokeModelSkin(player, id)
 		end,
+		limitOf = KartSkinConfig.limitOf,
 		-- No `requires`. A skin is bought once and worn on whatever you own now or later, so needing the
 		-- kart first only meant the shop refused to sell a look for a kart the player was saving up for.
 		-- EQUIPPING still needs the kart (KartShopService.equipModelSkin): there is nothing to put it on.
@@ -159,7 +166,12 @@ end
 -- Can this player be shown a purchase prompt for it? Refusing here is the ONLY protection against
 -- paying Robux for something already owned -- a developer product is consumable and Roblox will sell
 -- the same one twice without complaint.
-function Catalog.canBuy(player: Player, kind: string, id: string): (boolean, string?)
+--
+-- `spareOk` says the caller is happy for a second copy to land as a SPARE: buying an ability you own
+-- off the stock shelf mints a tradeable token, the same object a Volts duplicate mints, so ownership
+-- is not a refusal there. It stays one for a spray, which has no spare to mint, and for a GIFT, where
+-- an owner would receive nothing they can see.
+function Catalog.canBuy(player: Player, kind: string, id: string, spareOk: boolean?): (boolean, string?)
 	local verbs = Catalog.Kinds[kind]
 	if not verbs then
 		return false, "unknown-kind"
@@ -168,8 +180,11 @@ function Catalog.canBuy(player: Player, kind: string, id: string): (boolean, str
 	if not (sellableIds[kind] and sellableIds[kind][id]) then
 		return false, "not-for-sale"
 	end
-	if verbs.owns(player, id) then
+	if verbs.owns(player, id) and not (spareOk and kind ~= "Paints") then
 		return false, "owned"
+	end
+	if Catalog.isLimited(kind, id) and Import("LimitedStockService").isSoldOut(id) then
+		return false, "sold-out"
 	end
 	if verbs.requires then
 		local ok, reason = verbs.requires(player, id)
@@ -178,6 +193,13 @@ function Catalog.canBuy(player: Player, kind: string, id: string): (boolean, str
 		end
 	end
 	return true, nil
+end
+
+-- Does this id have a finite supply? Asked by the prompt gate and by the receipt handler, which has
+-- to claim a copy before it grants one.
+function Catalog.isLimited(kind: string, id: string): boolean
+	local verbs = Catalog.Kinds[kind]
+	return verbs ~= nil and verbs.limitOf ~= nil and verbs.limitOf(id) ~= nil
 end
 
 function Catalog.owns(player: Player, kind: string, id: string): boolean

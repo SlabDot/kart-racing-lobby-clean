@@ -427,41 +427,15 @@ local function pressKeybind(slot: Slot, accepted: boolean)
 	end
 end
 
--- The cue and the squash answer every refused press; the toast only names the reason once in a while.
--- Mashing a key while a 20s ability recharges is ordinary play, and a card per press would paper the
--- screen with news the player already has.
-local COOLDOWN_TOAST_GAP = 5
-local lastCooldownToast = -math.huge
+-- A refused press is answered by the deny cue, the squash and the seconds ALREADY on the card -- so
+-- the timer kicks instead of a toast spelling out the number the player is looking at. Mashing a key
+-- while a 20s ability recharges is ordinary play, and a card per press papered the screen with it.
+local TIMER_PUNCH = 1.35
 
-local function isHeldAbility(abilityId: string?): boolean
-	for _, slot in slots do
-		if slot.abilityId == abilityId and slot.held then
-			return true
-		end
+local function nudgeTimer(slot: Slot)
+	if slot.veilText and slot.veilText.Text ~= "" then
+		UIAnim.punch(slot.veilText, TIMER_PUNCH)
 	end
-	return false
-end
-
-local function cooldownToast(abilityId: string?, remain: number?)
-	-- A TUTORIAL HOLD SAYS NOTHING, and it is tested before the throttle so a silent refusal does not
-	-- spend the window a real cooldown line needs. Cd*Held is only ever set by a lesson, so this is the
-	-- first race and nowhere else — and there the coach is already on screen naming the ability this
-	-- beat is for, so a card is a second voice for a press the squash, the red flash and the deny cue
-	-- have all answered. It must not fall through to the line below either: a lesson lock is not a
-	-- cooldown, and the seconds the server would report are the current top-up rather than a wait the
-	-- player can plan around.
-	if isHeldAbility(abilityId) then
-		return
-	end
-	local now = os.clock()
-	if now - lastCooldownToast < COOLDOWN_TOAST_GAP then
-		return
-	end
-	lastCooldownToast = now
-	local name = AbilityIcon.name(abilityId) or "That ability"
-	Notice.fail((if remain and remain > 0
-		then NoticeConfig.fill(NoticeConfig.Say.AbilityReady, { name = name, time = string.format("%.1f", remain) })
-		else NoticeConfig.fill(NoticeConfig.Say.AbilityNotReady, { name = name })), { icon = IconConfig.HOURGLASS })
 end
 
 -- A press the local gate dropped before the server ever heard it: no AbilityActivateResult is coming to
@@ -503,6 +477,7 @@ local function denyCard(abilityId: string)
 			pressKeybind(slot, false)
 			punchCard(slot, 0.94)
 			UIAnim.flash(slot.frame, DENY_COLOR)
+			nudgeTimer(slot)
 		end
 	end
 	if owned then
@@ -510,16 +485,18 @@ local function denyCard(abilityId: string)
 	end
 end
 
-function AbilitySlots.deny(abilityId: string?, remain: number?)
+-- `remain` is the caller's reason, not a number this shows: the veil is already counting the same
+-- clock down, and a second readout of it would only argue with the first.
+function AbilitySlots.deny(abilityId: string?, _remain: number?)
 	castCue(false)
 	for _, slot in slots do
 		if slot.abilityId ~= nil and (abilityId == nil or slot.abilityId == abilityId) then
 			pressKeybind(slot, false)
 			punchCard(slot, 0.94)
 			UIAnim.flash(slot.frame, DENY_COLOR)
+			nudgeTimer(slot)
 		end
 	end
-	cooldownToast(abilityId, remain)
 end
 
 local function paintCooling(slot: Slot, on: boolean)
@@ -1150,7 +1127,7 @@ function AbilitySlots.mount(ctx: any)
 		}), { ambient = true })
 	end)
 
-	bindRemote("AbilityActivateResult", function(success, abilityId, reason, cdRemain, castId)
+	bindRemote("AbilityActivateResult", function(success, abilityId, _reason, _cdRemain, castId)
 		if type(abilityId) ~= "string" or #abilityId == 0 then return end
 		local wasPredicted = AbilityPredict.wasPredicted(castId)
 		AbilityPredict.resolve(castId)
@@ -1162,12 +1139,6 @@ function AbilitySlots.mount(ctx: any)
 			else
 				denyCard(abilityId)
 			end
-		end
-		-- The server's own cooldown clock said no. Same toast as the local refusal, sharing its throttle.
-		-- No cooldown is STARTED here: syncOwn already has it from the kart, which the server stamped
-		-- before it sent this. A second writer is what made the card argue with itself.
-		if not success and reason == "cooldown" then
-			cooldownToast(abilityId, tonumber(cdRemain))
 		end
 	end)
 

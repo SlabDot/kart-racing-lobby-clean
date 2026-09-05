@@ -1463,7 +1463,7 @@ function AbilityService:Start()
 	ensureRemote("AbilityBuyRequest").OnServerEvent:Connect(function(player, abilityId)
 		if type(abilityId) ~= "string" or not buyLimit:CheckRate(player) then return end
 		local ok, reason = AbilityService.BuyWithVolts(player, abilityId)
-		shopReply(player, "buy", ok, abilityId, if ok then nil else reason)
+		shopReply(player, "buy", ok, abilityId, reason)
 	end)
 
 	ensureRemote("AbilityEquipRequest").OnServerEvent:Connect(function(player, abilityId, slot)

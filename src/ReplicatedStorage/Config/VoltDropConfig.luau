@@ -118,6 +118,7 @@ VoltDropConfig.LeftAttr = "TrackVoltsLeft"
 export type Place = {
 	Label: string,
 	Spots: string?, -- a folder searched by name under Workspace; every child part is one exact spot
+	Tag: string?, -- a CollectionService tag, tried before Anchors; first tagged instance in Workspace wins
 	Anchors: { string }?, -- searched by name anywhere under Workspace; part, model or folder
 	Radius: number?, -- studs around the anchor
 	Count: number?, -- default when the caller names no number
@@ -138,7 +139,7 @@ VoltDropConfig.Places = {
 	training = { Label = "Training area", Anchors = { "TrainingSpawn" }, Radius = 150, Count = 40 },
 	queue = { Label = "Queue pads", Anchors = { "QUEUE 1", "QueuePads" }, Radius = 70, Count = 30 },
 	shop = { Label = "Shops", Anchors = { "SHOP 1", "Shops" }, Radius = 45, Count = 20 },
-	wheel = { Label = "Golden wheel", Anchors = { "GoldenWheelDisplay", "LobbyWheel" }, Radius = 22, Count = 12 },
+	wheel = { Label = "Golden wheel", Tag = "WheelStand", Radius = 22, Count = 12 },
 	maps = { Label = "Race maps", Maps = true },
 	here = { Label = "Around you", Here = true },
 	hubs = { Label = "Lobby + training", Includes = { "lobby", "training" } },

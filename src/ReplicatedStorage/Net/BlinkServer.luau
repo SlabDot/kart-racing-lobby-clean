@@ -187,7 +187,7 @@ function SerdesFunctions.ReadEVENT_KartPoseUpdate(): ({ Position: Vector3, Yaw: 
 	Value.Ramming = (buffer.readu8(RecieveBuffer, BLOCK_START + 40) == 1)
 	Value.DriftTier = buffer.readu8(RecieveBuffer, BLOCK_START + 41)
 	if Value.DriftTier < 0 then error(`Expected "Value.DriftTier" to be larger than 0, got {Value.DriftTier} instead.`) end
-	if Value.DriftTier > 3 then error(`Expected "Value.DriftTier" to be smaller than 3, got {Value.DriftTier} instead.`) end
+	if Value.DriftTier > 4 then error(`Expected "Value.DriftTier" to be smaller than 4, got {Value.DriftTier} instead.`) end
 	Value.Seq = buffer.readu32(RecieveBuffer, BLOCK_START + 42)
 	Value.SendTime = buffer.readf64(RecieveBuffer, BLOCK_START + 46)
 	return Value

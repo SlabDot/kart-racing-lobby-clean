@@ -72,6 +72,8 @@ return {
 	Text = {
 		PolicyBlocked = "Your account blocks purchases",
 		BundleNotOnSale = "Not on sale yet",
+		-- A LIMITED item, and the one refusal with nowhere to send them: no shelf brings one back.
+		LimitedGone = "Every copy is gone",
 		CantRefresh = "Can't refresh that", -- fallback for Reason.Hourly
 		PurchaseFailed = "That purchase failed", -- fallback for Reason.Stock
 		GiftingOff = "Gifting is off right now",
@@ -92,8 +94,6 @@ return {
 		OwnsEverything = "{who} owns every ability",
 		DuelBusy = "{who} can't 1v1 right now",
 		DuelBlocked = "{who} has 1v1s turned off",
-		AbilityReady = "{name} is ready in {time}s",
-		AbilityNotReady = "{name} isn't ready yet",
 		SpareStored = "{item} went to your backpack, gift it or keep it",
 		RentalStarted = "{name} is yours for {time}",
 		RentalOver = "{name} ran out",

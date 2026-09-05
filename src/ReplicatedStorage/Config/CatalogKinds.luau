@@ -54,7 +54,7 @@ CatalogKinds.Kinds = {
 			end
 			return out
 		end,
-		-- The special karts (Tank/Skate) too: they belong to an allowlist rather than a price, and
+		-- The special karts too: they belong to an allowlist rather than a price, and
 		-- handing one over is the only way anyone off it ever drives one.
 		adminIds = function()
 			local out = {}
@@ -230,6 +230,7 @@ CatalogKinds.ProductIds = {
 	["ModelSkins:Kart4_ApexGT"] = 3612562312, -- Apex GT
 	["ModelSkins:Kart6_Hypercar"] = 3612562386, -- Hypercar
 	["ModelSkins:Kart4_BananaDenis"] = 3710180952, -- denis
+	["ModelSkins:Kart7_AmethystTruck"] = 3711417964, -- Amethyst Truck (250 copies; see docs/skins.md)
 
 	["Abilities:Magnetizer"] = 3612563236, -- Magnetizer
 	["Abilities:MiniMode"] = 3612563274, -- Mini Mode
@@ -245,6 +246,9 @@ CatalogKinds.ProductIds = {
 	["Abilities:Rocket"] = 3612563654, -- Rocket Launcher
 	["Abilities:UFO"] = 3612563697, -- UFO
 	["Abilities:BlackHole"] = 3612563734, -- Black Hole
+	-- Made later than the block above, hence the id jump. It was priced all along but unpinned, so it
+	-- was matching by the "Ability: OilSpill" name alone and showed no Robux button at all.
+	["Abilities:OilSpill"] = 3711368386, -- Oil Spill
 
 	["AbilitySkins:Magnetizer_Voidpull"] = 3612563829, -- Voidpull
 	["AbilitySkins:SlimeThrow_Tomato"] = 3612563864, -- Tomato Throw

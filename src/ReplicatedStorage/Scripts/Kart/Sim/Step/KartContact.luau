@@ -65,7 +65,9 @@ function KartContact.resolve(
 	stats: any,
 	world: any,
 	surface: any,
-	overlapParams: OverlapParams
+	overlapParams: OverlapParams,
+	rcParams: RaycastParams?,
+	driveNormal: Vector3?
 ): (number, number)
 	local getKartContact = world.getKartContact
 	if getKartContact then
@@ -97,6 +99,9 @@ function KartContact.resolve(
 		local seenAnyInfo = false
 		-- A ram is meant to fling, so it opts out of the bump clamps below.
 		local rammed = false
+		-- Accumulated soft-contact velocity change (studs/s along our OWN outward normals) plus the
+		-- hardest closing speed, for the push + scrape below.
+		local rubDvX, rubDvZ, rubClosing = 0, 0, 0
 		for _, part in hits do
 			if not CollectionService:HasTag(part, KART_PROBE_TAG) then continue end
 			seenAnyProbe = true
@@ -168,7 +173,20 @@ function KartContact.resolve(
 			if pen <= 0 and vRelN >= 0 then continue end
 			local sepDist = math.min(pen, stats.MaxSeparationPush) * info.mass / (selfMass + info.mass)
 			state.pendingSeparation = state.pendingSeparation + Vector3.new(nx * sepDist, 0, nz * sepDist)
-			if softContact then continue end
+			if softContact then
+				local closing = -vRelN
+				if closing > 0 then
+					-- The fully-inelastic share of the closing speed that is OURS to give up: the
+					-- heavier the neighbour, the more of it lands on us. Each client runs this same
+					-- line on itself with the same two masses, so the pair splits the closing speed
+					-- exactly once however late either side sees the other.
+					local dv = closing * (info.mass / (selfMass + info.mass))
+					rubDvX = rubDvX + nx * dv
+					rubDvZ = rubDvZ + nz * dv
+					rubClosing = math.max(rubClosing, closing)
+				end
+				continue
+			end
 			-- Skip impulse (keep separation) during post-bounce stun so the relaxed
 			-- gate can't re-fire the bounce on persistent overlap.
 			if state.bounceStunTicksRemaining > 0 then continue end
@@ -259,8 +277,82 @@ function KartContact.resolve(
 				end
 			end
 		end
-		newX = newX + state.pendingSeparation.X
-		newZ = newZ + state.pendingSeparation.Z
+		-- Not collidedThisTick: that fires the one-shot thud + camera punch, and a lean down
+		-- someone's flank lasts seconds. Published even at KartPushRate 0, so tuning the shove out
+		-- still leaves the rub audible.
+		if rubClosing > 0 then
+			state.rubIntensity = math.clamp(rubClosing / (stats.KartRubFullClosing or 1), 0, 1)
+		end
+
+		-- SOFT CONTACT IS A SHOVE, and closing speed is the whole of it: run into someone at your
+		-- speed and nothing happens, run into them 40 studs/s faster and you move them 40 studs/s
+		-- worth. The push always points along our OWN outward normal, which is what makes one rule
+		-- serve both roles -- the kart behind reads it as a brake, the kart in front as a punt --
+		-- with neither client having to agree with the other about who hit whom.
+		--
+		-- Applied as a FRACTION per tick rather than as an impulse, so it converges on the shared
+		-- velocity over a few ticks instead of landing in one. That is what keeps the two screens
+		-- together: closing speed falls as the pair equalises, so a tick either client got wrong
+		-- (it sees the other a round trip late) is corrected by the next one rather than kept.
+		local pushRate = stats.KartPushRate or 0
+		if rubClosing > 0 and pushRate > 0 then
+			local fwd = forwardFromYaw(state.velDirAngle)
+			-- Negative = the shove opposes our travel, i.e. WE drove into them.
+			local along = rubDvX * fwd.X + rubDvZ * fwd.Z
+			local scale = pushRate
+			if along < 0 then
+				-- Hitting someone must not stop you dead -- you lose a little and carry on. The
+				-- car you hit still takes its full share, so the pair trades line, not lap time.
+				scale = scale * (stats.KartPushSelfBleed or 1)
+			else
+				-- Being punted is free speed we did not earn, so cap what one second of it can pay.
+				local cap = (stats.KartPushMaxGainPerSec or math.huge) * stats.FixedDt
+				if along * scale > cap then scale = cap / along end
+			end
+			local v = state.velocity
+			local vx = fwd.X * v + rubDvX * scale
+			local vz = fwd.Z * v + rubDvZ * scale
+			local newSpeed = math.sqrt(vx * vx + vz * vz)
+			if newSpeed > 1e-3 then
+				local newDir = math.atan2(vz, -vx)
+				-- Same reason as the bump path's clamp: past ~90deg off yaw the throttle branch
+				-- reads the kart as reversing and brakes it to a stop, so an unclamped side shove
+				-- is a dead stop wearing a nudge's clothes.
+				local maxTurn = stats.KartPushMaxRedirect
+				if maxTurn then
+					local turn = MathUtil.shortestArcDelta(newDir, state.velDirAngle)
+					if math.abs(turn) > maxTurn then
+						newDir = state.velDirAngle + (if turn > 0 then maxTurn else -maxTurn)
+					end
+				end
+				-- Project onto the heading we actually ended up with: taking the magnitude would
+				-- turn the clamped-away lateral energy into forward speed.
+				local finalFwd = forwardFromYaw(newDir)
+				local speed = vx * finalFwd.X + vz * finalFwd.Z
+				state.velDirAngle = newDir
+				state.velocity = math.max(speed, v * (stats.KartRubSpeedKeep or 0))
+			end
+		end
+
+		local sep = state.pendingSeparation
+		local sepMag = sep.Magnitude
+		if sepMag > 1e-4 then
+			local perSec = stats.KartSlidePushPerSec
+			local maxStep = if perSec then perSec * stats.FixedDt else math.huge
+			if sepMag > maxStep then
+				sep = sep * (maxStep / sepMag)
+			end
+			-- The push lands on the FINAL position -- the step's collide-and-slide already ran further
+			-- up -- so an unswept shove puts a kart through the barrier two of them lean on in a corner.
+			if rcParams then
+				local solved = Wallcast.moveAndSlide(
+					Vector3.new(newX, state.position.Y, newZ), state.yaw, sep, stats, rcParams, driveNormal)
+				newX, newZ = solved.X, solved.Z
+			else
+				newX = newX + sep.X
+				newZ = newZ + sep.Z
+			end
+		end
 	end
 	return newX, newZ
 end

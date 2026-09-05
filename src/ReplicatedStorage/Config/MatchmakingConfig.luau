@@ -129,7 +129,7 @@ local MatchmakingConfig = {
 			"GiftPickerController",
 			"InviteFriendsController",
 			"AbilityShopDisplay",
-			"GoldenWheelDisplay",
+			"WheelStands",
 			"KartStandDisplay",
 			"LikeRewardsBoard",
 			"LobbyNpcLook",
@@ -168,32 +168,52 @@ local MatchmakingConfig = {
 	-- 0 = the Play-menu queue never launches against bots and simply waits for humans.
 	--
 	-- MENU QUEUE ONLY. The pad stations count their own wait off PadBotFillSeconds below.
-	BotFillSeconds = 30,
+	BotFillSeconds = 20,
 
 	-- PER-MODE overrides of that wait, by mode id -- the menu queue's twin of PadWaitSeconds below.
 	-- A twelve-seat grid cannot gather in the same half minute a 1v1 does, so ffa holds the queue open
 	-- long enough for a lobby to walk over. Read through MenuWaitFor, never directly.
 	ModeBotFillSeconds = {
-		ffa = 90,
+		ffa = 60,
 	},
 
 	-- LAUNCH EARLY, by mode id: once this many HUMANS are queued the match forms immediately with bots
 	-- in the seats still empty, rather than sitting out the rest of the wait for a full grid that a
 	-- lobby this size is never going to produce. Absent = a mode only launches early when it is full.
 	-- Capped at the mode's own seat count by EarlyLaunchFor.
+	-- Roughly two thirds of the grid, per mode: a 3v3 that has gathered four races those four with two
+	-- bots behind them rather than holding the queue open for a sixth this population does not have.
+	--
+	-- RANKED IS IN TOO, on the same fraction. A ladder queue that never fills is worth less to the
+	-- ladder than a short grid: the humans present still race each other for rating, the AI only
+	-- dresses the seats nobody was going to take. ranked1v1 has no entry because two thirds of two
+	-- seats IS the full grid -- an early launch there would be one human against a bot, which is the
+	-- one ranked match that would actually be worthless.
 	EarlyLaunchHumans = {
+		["1v1v1"] = 2,
+		["2v2"] = 3,
+		["2v2v2"] = 4,
+		["3v3"] = 4,
+		["4v4"] = 5,
+		["5v5"] = 6,
 		ffa = 8,
+		ranked2v2 = 3,
+		ranked3v3 = 4,
 	},
 
 	-- HOW MANY bots a fill may add, per human in the match. This is a CEILING, never a target: it can
-	-- only shrink a grid the mode already defines, so at 10 every mode up to 5v5 (nine empty seats for
-	-- a lone queuer) forms at its authored size and this stops binding at all.
+	-- only shrink a grid the mode already defines. At 1 a grid is never more than half AI, which is
+	-- what makes the SMALL FORMATS reachable: two players who queued 3v3 and found nobody else race a
+	-- real 2v2 (two humans, two bots) instead of a 3v3 that is four fifths robots. Four of them get
+	-- the authored 3v3, because four humans can carry two bots.
 	--
-	-- It was 1, which shrank a solo queuer's 5v5 to a 1v1 -- and two karts is also exactly the count
-	-- `Match.abandoned` calls a dead race. Every respawn destroys a kart model for a beat (a death, a
-	-- fall, /unstuck, a Selection kart swap), so that grid had no slack: one blink and the race called
-	-- itself off mid-way. The abort now has to see it twice, but a grid this thin is worth avoiding on
-	-- its own -- a 1v1 against one bot is not the mode anybody queued for.
+	-- It was 10, which is high enough that it never bound at all -- every mode formed at its authored
+	-- size however few people turned up, so a lone queuer's 5v5 was nine bots and a lap around an
+	-- empty-feeling grid. It sat there because at 1 a SOLO queuer drops to a 1v1 against one bot, and
+	-- two karts is exactly the count `Match.abandoned` calls a dead race: every respawn destroys a kart
+	-- model for a beat (a death, a fall, /unstuck, a Selection kart swap) and the race used to call
+	-- itself off on whichever poll landed in the dip. `abandonedForReal` now holds a 6s grace over that,
+	-- so a thin grid survives the blink and the cap can do its job.
 	--
 	-- Shrinking keeps the mode's number of SIDES wherever the seat count allows it and only then drops
 	-- one (BotFill.shape). The mode id, its rewards and its race clock are unchanged: the player
@@ -204,7 +224,7 @@ local MatchmakingConfig = {
 	--
 	-- The TUTORIAL is exempt: its one-human-three-bots grid is a scripted lesson, built by
 	-- TutorialConfig.BotTeamIds and launched without going through a queue.
-	MaxBotsPerHuman = 10,
+	MaxBotsPerHuman = 1,
 
 	-- SKILL BANDING: who a queue is willing to seat together. Ranked bands on the ladder TIER
 	-- (RankConfig.Tiers, 1..14); everything else on account level in LevelsPerStep-sized steps. A party
@@ -225,7 +245,7 @@ local MatchmakingConfig = {
 		-- bot fill, whichever comes first (SkillBand.openFor). Opening after the fill would mean it never
 		-- opened at all -- the bots would have taken the players first, and an off-band human is a better
 		-- race than an AI grid. So this binds only where the fill is switched off (humans-only), and every
-		-- other queue opens off its own wait: 30s casual, 45..90s up the ranked ladder (RankConfig.BotFill).
+		-- other queue opens off its own wait: 20s casual, 45..90s up the ranked ladder (RankConfig.BotFill).
 		OpenAfter = 120,
 		-- How long the band stays open before the bots arrive. The whole point of widening is to find an
 		-- off-band human rather than an AI grid, and it needs a beat in which to actually do it.
@@ -239,17 +259,17 @@ local MatchmakingConfig = {
 	-- empty seats become AI racers rather than launching a smaller format. 0 = the pads launch
 	-- human-only. Either way a station needs two occupied pads — a real opponent — before its timer
 	-- counts at all: nobody watches a countdown to a lobby of AI.
-	PadBotFillSeconds = 20,
+	PadBotFillSeconds = 15,
 
 	-- PER-MODE overrides of that wait, by mode id. A 1v1 station has one empty seat to dress and a 5v5
 	-- has nine, so one number cannot be right for both: the small formats start fast, the big ones stay
 	-- open long enough for the rest of the lobby to walk over. Anything absent falls back to the number
 	-- above.
 	PadWaitSeconds = {
-		["1v1"] = 15,
-		["2v2"] = 30,
-		["3v3"] = 30,
-		["5v5"] = 45,
+		["1v1"] = 12,
+		["2v2"] = 20,
+		["3v3"] = 25,
+		["5v5"] = 35,
 	},
 
 	-- ONBOARDING. A player's first few trips through the Play menu skip the wait entirely: the match

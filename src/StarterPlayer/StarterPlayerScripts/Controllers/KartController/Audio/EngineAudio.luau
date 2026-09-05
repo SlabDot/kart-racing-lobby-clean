@@ -306,7 +306,10 @@ function EngineAudio.attach(kartModel: Model, state: any, stats: any, remote: bo
 		-- Signed: > 0 forward, < 0 reversing.
 		local v = if typeof(state.velocity) == "number" then state.velocity else 0
 		local onGround = state.onGround ~= false
-		local boosting = (if typeof(state.boostTimer) == "number" then state.boostTimer else 0) > 0
+		-- boostActive, not boostTimer: this pins the RPM floor and adds the scream on top, and coasting
+		-- or reversing through the tail of a boost had the engine screaming at a kart slowing down.
+		-- liveTopSpeed above deliberately stays on boostTimer -- the CAP really is still raised.
+		local boosting = state.boostActive == true
 		local topSpeed = liveTopSpeed(state, stats, baseTopSpeed)
 		local fwdFrac = math.clamp(v / topSpeed, 0, 1)
 		local revFrac = math.clamp(-v / reverseTop, 0, 1)

@@ -43,11 +43,26 @@ LobbyGuideConfig.MinVolts = 100
 -- a kart leaves that beat pointing at nothing.
 LobbyGuideConfig.WheelItem = "crate_basic"
 
+-- HOW LONG THE WHEEL GETS TO FINISH OPENING. Owning the spray is true the instant the crate is
+-- spent, which is while the reveal is still playing: the garage arrow used to go up over the card the
+-- player is reading. So the beat after the wheel waits this long from the moment the spray lands.
+LobbyGuideConfig.WheelRevealDelay = 4
+
 -- HOW LONG THE KART GETS THE SCREEN once the spray goes on. The last beat is the payoff -- it is the
 -- first time the player changes something about their own kart -- and an arrow arriving on top of it
 -- is onboarding talking over the thing it just spent four beats setting up. Nothing is pointed at for
 -- this long; they are looking at the kart, which is the point.
 LobbyGuideConfig.SprayLookDelay = 5
+
+-- THE SPRAY THE BEAT FALLS BACK ON. The wheel is meant to pay one, and usually does -- but its
+-- guaranteed roll skips paints already owned and lands on ONE kart picked by weight, so a player can
+-- reach the beat with nothing to wear on the kart the garage opens on. That used to leave the guide
+-- standing on a beat nobody could answer, with every beat behind it gated on it.
+--
+-- A plain Common colour on purpose: it is the tier the starter set is priced at, so this owes nothing
+-- and teaches the same thing a rare one would. Set it to nil to turn the fallback off -- the beat is
+-- then PASSED when there is nothing to wear, never held.
+LobbyGuideConfig.StarterSpray = "Cobalt"
 
 -- HOW MANY OFFERS MAY BE IGNORED. A beat is deferred rather than spent when the player gives it up
 -- (PLAY AGAIN), leaves mid-guide, or reaches the game loop the long way round -- most first-timers never
@@ -159,6 +174,10 @@ export type Step = {
 	-- gets the screen after that. A boolean rather than a strip name because there is one such beat and
 	-- inventing a strip vocabulary for it would be a config nobody asked for.
 	sprays: boolean?,
+	-- The way OUT of the garage, once the spray is on and the kart has had its look: the icon goes on
+	-- the garage's own X. Same reason `sprays` is a boolean and not a node path -- there is one such
+	-- beat, and the button is found where the garage actually is.
+	garageExit: boolean?,
 }
 
 LobbyGuideConfig.Steps = {
@@ -169,7 +188,7 @@ LobbyGuideConfig.Steps = {
 		landmark = "AbilityShop",
 		part = "GroupRing",
 		label = "Buy Mini Mode",
-		banner = "Go buy a new ability!",
+		banner = "Armin is selling an ability. Go grab it!",
 		shopItem = LobbyGuideConfig.ShopItem,
 		allowMenu = "StockShop",
 	},
@@ -194,7 +213,7 @@ LobbyGuideConfig.Steps = {
 		id = "wheel",
 		ui = { screen = "BottomHotbar", node = "Backpack" },
 		label = "Open your wheel",
-		banner = "You won a wheel -- open it!",
+		banner = "You won a wheel! Open it up.",
 		item = LobbyGuideConfig.WheelItem,
 		allowMenu = "Backpack",
 		needs = "wheel",
@@ -206,20 +225,29 @@ LobbyGuideConfig.Steps = {
 		id = "spray",
 		ui = { screen = "BottomHotbar", node = "Garage" },
 		label = "Wear your new spray",
-		banner = "Put your new spray on your kart!",
+		banner = "That spray is yours. Put it on your kart!",
 		sprays = true,
 		allowMenu = "Garage",
 		needs = "spray",
 	},
-	-- AND BACK OUT TO A RACE, which is the whole reason the spray was worth putting on. Gated on the
-	-- kart having had the screen to itself for SprayLookDelay: the arrow must not arrive over the moment
-	-- it exists to cause. There is no beat for the garage's X -- PLAY is not drawn behind an open panel,
-	-- so the icon simply appears where the player is once they have looked their fill and closed it.
+	-- THE WAY OUT. Gated on the kart having had the screen to itself for SprayLookDelay, so the arrow
+	-- arrives after the payoff rather than over it. PLAY is not drawn behind an open panel, so without
+	-- this beat a player who does not recognise the X sits in the garage with nothing pointing anywhere.
+	-- Answered by the garage being shut, however they shut it.
+	{
+		id = "leave",
+		garageExit = true,
+		label = "Close the garage",
+		banner = "Looking good. Head back out when you are done.",
+		allowMenu = "Garage",
+		needs = "look",
+	},
+	-- AND BACK OUT TO A RACE, which is the whole reason the spray was worth putting on.
 	{
 		id = "race",
 		ui = { screen = "LobbyHUD", node = "Play" },
 		label = "Race with your new look",
-		banner = "Take it out for a race!",
+		banner = "Now take it out for a race!",
 		allowMenu = "PlayMenu",
 		queueMode = LobbyGuideConfig.QueueMode,
 		needs = "look",

@@ -65,11 +65,15 @@ export type Entry = {
 -- and jump flip, because a missing OnGround attribute reads as "grounded" and gates the trick off.
 -- Same reasoning that already moved Speed and DriftTier off attributes: cosmetics belong on the
 -- match-culled stream that carries the pose they decorate.
-local F_COLLIDED = 1
-local F_DRIFT_TIER = 2 -- bits 1-2 (tier 0..3)
-local F_DRIFT = 8
-local F_ONGROUND = 16
-local F_BOOST = 32
+-- Flags is a u8. The tier owns THREE bits (0..7), not two: at two bits a tier-4 drift packed as 8,
+-- which is exactly the old F_DRIFT bit -- it arrived as "tier 0, drifting" and the mini-turbo
+-- vanished on every screen but the driver's. Decoded in Views/RemoteKartNet; the two must move
+-- together.
+local F_COLLIDED = 1 -- bit 0
+local F_DRIFT_TIER = 2 -- bits 1-3 (tier 0..7)
+local F_DRIFT = 16 -- bit 4
+local F_ONGROUND = 32 -- bit 5
+local F_BOOST = 64 -- bit 6
 
 local PoseBatcher = {}
 

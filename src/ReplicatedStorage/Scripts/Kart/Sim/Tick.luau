@@ -53,9 +53,14 @@ function Tick.initialState(rootCFrame: CFrame, coins: number?): Types.KartState
 		prevDriftInput = false,
 		driftFlipTicks = 0,
 		driftExitTicks = 0,
+		driftChainLinks = 0,
+		driftChainTimer = 0,
+		driftBoostHeld = 0,
 		boostTimer = 0,
 		boostMagnitude = 0,
 		boostRamp = 1,
+		boostCapOnly = false,
+		boostActive = false,
 		boostAttack = 0,
 		boostRampMag = 0,
 		boostFloor = 0,
@@ -171,7 +176,10 @@ function Tick.run(
 			local mag = surface.boostPower
 			local dur = surface.boostDuration
 			if mag > 0 and dur > 0 then
-				if mag > state.boostMagnitude then state.boostMagnitude = mag end
+				if mag > state.boostMagnitude then
+					state.boostMagnitude = mag
+					state.boostCapOnly = false -- a panel is a shove, not just a ceiling
+				end
 				if dur > state.boostTimer then state.boostTimer = dur end
 				state.padBoostFlag = true
 			end
@@ -268,7 +276,9 @@ function Tick.run(
 			else 1.0 + aligned * (1.0 - DriftTune.num(stats, "DriftChargeOutwardScale"))
 		state.driftCharge = state.driftCharge + DriftTune.num(stats, "DriftChargeRate") * alignment * dt
 		-- Latch tier from charge thresholds.
-		if state.driftCharge >= DriftTune.num(stats, "DriftTier3Charge") then
+		if state.driftCharge >= DriftTune.num(stats, "DriftTier4Charge") then
+			state.driftTier = 4
+		elseif state.driftCharge >= DriftTune.num(stats, "DriftTier3Charge") then
 			state.driftTier = 3
 		elseif state.driftCharge >= DriftTune.num(stats, "DriftTier2Charge") then
 			state.driftTier = 2
@@ -310,7 +320,21 @@ function Tick.run(
 				mag, dur = DriftTune.num(stats, "DriftReleaseBoost2Magnitude"), DriftTune.num(stats, "DriftReleaseBoost2Duration")
 			elseif state.driftTier == 3 then
 				mag, dur = DriftTune.num(stats, "DriftReleaseBoost3Magnitude"), DriftTune.num(stats, "DriftReleaseBoost3Duration")
+			elseif state.driftTier == 4 then
+				mag, dur = DriftTune.num(stats, "DriftReleaseBoost4Magnitude"), DriftTune.num(stats, "DriftReleaseBoost4Duration")
 			end
+		end
+		-- Chain BEFORE the max-rule, because the max-rule is exactly what swallowed a chain: a second
+		-- tier-2 release on top of a live tier-2 is not a bigger magnitude, so it changed nothing but
+		-- the timer and every corner after the first paid nothing. The bonus is what makes the run of
+		-- corners worth more than the best corner in it.
+		if mag > 0 and tierAtRelease >= DriftTune.num(stats, "DriftChainMinTier") then
+			local links = if state.driftChainTimer > 0
+				then math.min(state.driftChainLinks + 1, DriftTune.num(stats, "DriftChainMaxLinks"))
+				else 0
+			state.driftChainLinks = links
+			state.driftChainTimer = DriftTune.num(stats, "DriftChainWindow")
+			mag = mag + DriftTune.num(stats, "DriftChainBonusPerLink") * links
 		end
 		if mag > 0 and dur > 0 then
 			-- What the SLIDE was already carrying on the cap, surrendered this frame because
@@ -330,8 +354,20 @@ function Tick.run(
 				state.boostRamp = if state.boostAttack > 0 then math.clamp(live / mag, 0, 1) else 1
 				state.boostRampMag = mag
 				state.boostFloor = carried
+				-- CAP ONLY. This is the whole point of a drift release now: it raises the ceiling and
+				-- leaves the throttle curve alone, so the kart climbs to the new top speed on its own
+				-- accel. Set here rather than inferred, because the owner of boostMagnitude is who
+				-- decides -- every other writer clears it (nitro, panels, the rev launch).
+				state.boostCapOnly = true
 			end
-			if dur > state.boostTimer then state.boostTimer = dur end
+			-- The timer may be topped up only as far as the hold budget still allows. Without this the
+			-- max-rule refreshed it to a full duration on every release, and since a tier costs less
+			-- sliding than it pays boosting, drift-tap-drift-tap held the timer above zero forever --
+			-- the boost stopped being an event and became a speed setting. Magnitude is untouched, so
+			-- a chain still climbs; it just cannot outlast DriftBoostMaxHold.
+			local holdLeft = math.max(0, DriftTune.num(stats, "DriftBoostMaxHold") - state.driftBoostHeld)
+			local grant = math.min(dur, holdLeft)
+			if grant > state.boostTimer then state.boostTimer = grant end
 		end
 		state.driftDir = 0
 		state.driftCharge = 0
@@ -340,6 +376,19 @@ function Tick.run(
 	end
 
 	state.prevDriftInput = input.drift
+	-- The chain window measures the GAP BETWEEN corners, so it is frozen while a slide is armed: a
+	-- long hairpin is the chain, not a break in it. Decaying through the drift meant a corner that
+	-- took longer than the window to charge could never be a link, which punishes exactly the corners
+	-- the tiers were widened for.
+	if state.boostCapOnly and state.boostTimer > 0 then
+		state.driftBoostHeld = state.driftBoostHeld + dt
+	end
+	if state.driftChainTimer > 0 and state.driftDir == 0 then
+		state.driftChainTimer = math.max(0, state.driftChainTimer - dt)
+		if state.driftChainTimer == 0 then
+			state.driftChainLinks = 0
+		end
+	end
 	if state.landingRegripTicks > 0 then
 		state.landingRegripTicks -= 1
 	end
@@ -406,7 +455,10 @@ function Tick.run(
 			end
 			-- Plus the boost cap + NitroFlames so you keep surging past the kick.
 			local mag = LAUNCH_BOOST_MAX * state.revCharge
-			if mag > state.boostMagnitude then state.boostMagnitude = mag end
+			if mag > state.boostMagnitude then
+				state.boostMagnitude = mag
+				state.boostCapOnly = false
+			end
 			if LAUNCH_BOOST_DURATION > state.boostTimer then state.boostTimer = LAUNCH_BOOST_DURATION end
 		end
 		state.revCharge = 0

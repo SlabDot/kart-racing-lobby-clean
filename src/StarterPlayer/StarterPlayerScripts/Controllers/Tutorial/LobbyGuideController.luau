@@ -287,19 +287,27 @@ local function itemNode(item: string): GuiObject?
 	return Backpack and Backpack.tileFor(item)
 end
 
--- THE SPRAY BEAT IS TWO PANELS DEEP: the hotbar button, the SPRAYS door inside the garage, then the
--- spray itself on the strip. Each stage is read off where the garage actually IS rather than off
--- anything this file was told, so a player who walks half of it themselves is picked up wherever they
--- stopped.
+-- Which strip the spray tiles were last brought into view for, so the guide scrolls once per visit
+-- rather than every recheck -- the player is allowed to scroll the strip themselves after that.
+local sprayShown: Instance? = nil
+
+-- THE SPRAY BEAT IS TWO BUTTONS DEEP: the hotbar button, then the SPRAYS door inside the garage. It
+-- stops there. Each stage is read off where the garage actually IS rather than off anything this file
+-- was told, so a player who walks half of it themselves is picked up wherever they stopped.
 --
--- AND IT STOPS THE MOMENT THE SPRAY GOES ON. No icon on the X, no walk to the way out: the kart they
--- just painted is the payoff, and an arrow over it is onboarding talking across the one moment it
--- spent four beats building. The server holds the next beat back for SprayLookDelay for the same
--- reason, and PLAY is not drawn behind an open panel anyway -- so the last arrow appears where the
--- player is, once they have looked their fill and closed the garage themselves.
+-- THE TILE ITSELF IS NEVER POINTED AT. An icon parked on one tile of a strip reads as "this exact
+-- square is the answer" for a beat whose answer is really "put a colour on your kart" -- and it sat on
+-- top of the art it was asking them to look at. The strip is SCROLLED to their spray instead, which
+-- says the same thing without covering it.
+--
+-- AND IT STOPS THE MOMENT THE SPRAY GOES ON. No icon on the X yet: the kart they just painted is the
+-- payoff, and an arrow over it is onboarding talking across the one moment it spent four beats
+-- building. The way out is its own beat (`garageExit`), which the server holds back for SprayLookDelay
+-- so it arrives after the look rather than over it.
 local function sprayNode(): GuiObject?
 	local Showcase = Import("KartShowcaseController")
 	if not (Showcase and Showcase.IsOpen()) then
+		sprayShown = nil -- garage shut: the next open scrolls again
 		return nil
 	end
 	local S = Import("GarageState")
@@ -313,19 +321,41 @@ local function sprayNode(): GuiObject?
 	end
 	local onStrip = S.card and S.card.stage == "customise" and S.subMode == "paint"
 	if not onStrip then
+		sprayShown = nil -- they left the strip; the next visit scrolls again
 		return S.railPaint
 	end
-	-- The spray they own and are not wearing. Scoped to the FOCUSED kart because that is what the strip
-	-- is listing -- a wheel spray is unlocked on one kart (docs/trading.md), and the roll is weighted
-	-- toward the one they drive, which is the one the garage opens on. Nothing to point at on a kart it
-	-- did not land on, and the banner still says what to do.
-	for _, tile in S.kartTiles do
-		local id = tile.paintId
-		if type(id) == "string" and id ~= "Default" and GarageData.ownsSkin(id, kartId) then
-			return tile.slot or tile.btn
+	-- ON THE STRIP: no icon, just bring their spray into view. Scoped to the FOCUSED kart because that
+	-- is what the strip is listing -- a wheel spray is unlocked on one kart (docs/trading.md), and the
+	-- guide grants one on the equipped kart when the wheel did not (LobbyGuideService.ensureSprayToWear).
+	if sprayShown ~= S.kartScroll then
+		for _, tile in S.kartTiles do
+			local id = tile.paintId
+			if type(id) == "string" and id ~= "Default" and GarageData.ownsSkin(id, kartId) then
+				sprayShown = S.kartScroll
+				Import("GarageRefresh").scrollToTile(tile.btn or tile.slot)
+				break
+			end
 		end
 	end
 	return nil
+end
+
+-- ...AND THEN THE WAY OUT, once that look is over. The garage's own X, found where the garage is
+-- rather than through resolveUiNode: a UI beat is dropped while any menu is open, and this one is only
+-- ever asked with the garage up. nil once it is shut, which is also how the beat answers.
+local function garageExitNode(): GuiObject?
+	local Showcase = Import("KartShowcaseController")
+	if not (Showcase and Showcase.IsOpen()) then
+		return nil
+	end
+	local screen = UI.get("KartsGarage")
+	local widget = screen and screen:FindFirstChild("CloseButton", true)
+	if not (widget and widget:IsA("GuiObject") and widget.Visible) then
+		return nil
+	end
+	-- The authored X is a FRAME wrapping the real ImageButton (GarageHud binds `Main`, not the frame).
+	local main = widget:FindFirstChild("Main")
+	return if main and main:IsA("GuiObject") and main.Visible then main else widget
 end
 
 local function updatePointer()
@@ -383,6 +413,10 @@ local function updatePointer()
 	-- ...and the garage beat, which is the same shape one panel deeper.
 	if not node and step and step.sprays then
 		node = sprayNode()
+		inShelf = inShelf or node ~= nil
+	end
+	if not node and step and step.garageExit then
+		node = garageExitNode()
 		inShelf = inShelf or node ~= nil
 	end
 	-- A UI beat, once nothing louder wants the icon. Dropped while ANY menu is up: the picker opens

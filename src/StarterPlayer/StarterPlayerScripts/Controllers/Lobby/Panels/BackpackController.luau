@@ -1,9 +1,9 @@
 --@title: BackpackController
 --[[@description: Drives the authored StarterGui.LobbyUI.BackpackPanel: a grid of item slots filled
 	from the replicated Inventory — ONE tile per item you own, wearing its tier, the icon, the name and
-	xCount, acting on click (open crate / use consumable / sell). The header search box
-	filters by item name. Registered with MenuManager as "Backpack" in the "panel" group (hotbar, the X
-	key, or a sibling panel opening all drive it). Reads via DataController and talks to ShopService/
+	xCount, acting on click (open crate / use consumable / sell). The header search box filters by item
+	name and the Categories row narrows to abilities / skins / wheels. Registered with MenuManager as
+	"Backpack" in the "panel" group (hotbar, the X key, or a sibling panel opening all drive it). Reads via DataController and talks to ShopService/
 	InventoryService over the existing remotes. Layout lives in Studio; this fills + wires it.
 
 	`OpenForGift` is the same grid as an item picker for one player (their Send Gift): only what can be
@@ -29,6 +29,7 @@ local UI = require(SharedUI:WaitForChild("UI"))
 local MenuManager = require(SharedUI:WaitForChild("MenuManager"))
 local Notice = require(SharedUI:WaitForChild("Notice"))
 local RarityPaint = require(SharedUI:WaitForChild("RarityPaint"))
+local RentalBadge = require(SharedUI:WaitForChild("RentalBadge"))
 local ShadowText = require(SharedUI:WaitForChild("ShadowText"))
 
 local BackpackController = {}
@@ -48,6 +49,22 @@ local emptyHome: string? = nil
 local slotTemplate: Frame?
 local searchBox: TextBox?
 local filter = ""
+-- Holder.Categories: All / Abilities / Skins / Wheels, narrowing the same grid the search box does.
+local CATEGORIES = { "All", "Abilities", "Skins", "Wheels" }
+local SKIN_KINDS = { Paints = true, ModelSkins = true, AbilitySkins = true }
+local category = "All"
+local catButtons: { [string]: GuiObject } = {}
+-- The tab's two looks are one authored property apart (a lit fill against a black one), so they are
+-- read off the art at bind time instead of being spelled here.
+local catOn: Color3?
+local catOff: Color3?
+local catHover: string? = nil
+-- Scale alone reads as nothing on a wide flat tab, so the fill answers too: under the pointer an
+-- unselected tab travels part of the way to the selected look, which is also what pressing it will do.
+local TAB_HOVER, TAB_PRESS, TAB_TINT = 1.09, 0.9, 0.4
+local TAB_SPRING = { 0.6, 14 }
+local popNextPaint = false
+local POP_TILES = 18
 -- Gift mode: opened from a player rather than from the hotbar (their card's Send Gift), so the grid
 -- is narrowed to what can actually be sent and a slot leads to the confirm card instead of the
 -- item's own actions. Cleared on every close, including one caused by another panel opening.
@@ -109,8 +126,20 @@ local function fillSlot(tile: Frame, itemId: string, item, qty: number)
 			glyph.Parent = icon
 		end
 	end
+	-- Every spare wears the badge -- the length on a rental, PERM on a permanent unlock -- so the two
+	-- read apart from the grid without opening either. It is the PICKER's clock, the one the selector
+	-- and the race HUD wear, not a second drawing of the same idea: the tile's authored `Timer` is left
+	-- hidden under it.
+	local seconds = if token then token.seconds else nil
+	local timer = tile:FindFirstChild("Timer")
+	if timer and timer:IsA("GuiObject") then
+		timer.Visible = false
+	end
+	if icon then
+		RentalBadge.apply(icon, if token then seconds or RentalBadge.PERM else nil)
+	end
 
-	ShadowText.set(tile:FindFirstChild("Title"), item.name)
+	ShadowText.set(tile:FindFirstChild("Title"), TokenConfig.untimed(item.name, seconds))
 	local amount = tile:FindFirstChild("Amount") :: TextLabel?
 	if amount then
 		ShadowText.set(amount, "x" .. qty)
@@ -145,6 +174,21 @@ local function fillSlot(tile: Frame, itemId: string, item, qty: number)
 	end)
 end
 
+-- A tab reads the ITEM, not a stored category: a spare and a rental of the same ability both belong
+-- under Abilities, and neither carries a field saying so.
+local function inCategory(itemId: string, item: any): boolean
+	if category == "All" then
+		return true
+	end
+	local token = TokenConfig.parse(itemId)
+	if category == "Abilities" then
+		return token ~= nil and token.kind == "Abilities"
+	elseif category == "Skins" then
+		return token ~= nil and SKIN_KINDS[token.kind] == true
+	end
+	return item.kind == "crate" -- Wheels
+end
+
 local function entries(): { { id: string, item: any, qty: number } }
 	local inv = DataController:Get("Inventory")
 	if type(inv) ~= "table" then
@@ -154,6 +198,9 @@ local function entries(): { { id: string, item: any, qty: number } }
 	for itemId, qty in inv do
 		local item = ItemConfig.get(itemId)
 		local matches = filter == "" or string.find(string.lower(item and item.name or ""), filter, 1, true) ~= nil
+		if matches and item and not inCategory(itemId, item) then
+			matches = false
+		end
 		if giftTo and not ItemConfig.giftable(itemId) then
 			matches = false -- a slot you can't send is a dead slot while gifting
 		end
@@ -184,6 +231,7 @@ local function paint()
 	end
 
 	local list = entries()
+	local fresh: { GuiObject } = {}
 	for i, e in list do
 		local tile = (slotTemplate :: Frame):Clone()
 		tile.Name = "Slot"
@@ -191,12 +239,60 @@ local function paint()
 		tile.Visible = true
 		fillSlot(tile, e.id, e.item, e.qty)
 		tile.Parent = grid
+		if popNextPaint and i <= POP_TILES then
+			table.insert(fresh, tile)
+		end
+	end
+	-- Only the first screenful is dealt: past that the stagger is running behind rows nobody is
+	-- looking at, and the last of them would still be arriving seconds after the click.
+	if popNextPaint then
+		popNextPaint = false
+		UIAnim.staggerIn(fresh, 0.022, { scale = 0.86 })
 	end
 
 	if emptyLabel then
 		emptyLabel.Visible = #list == 0
-		emptyLabel.Text = if filter ~= "" then "No items match your search" else emptyHome or ""
+		emptyLabel.Text = if filter ~= ""
+			then "No items match your search"
+			elseif category ~= "All" then `No {string.lower(category)} yet`
+			else emptyHome or ""
 	end
+end
+
+local function styleCats(instant: boolean?)
+	local on, off = catOn, catOff
+	if not (on and off) then
+		return
+	end
+	for name, btn in catButtons do
+		local goal = if name == category
+			then on :: Color3
+			elseif name == catHover then (off :: Color3):Lerp(on :: Color3, TAB_TINT)
+			else off :: Color3
+		if instant then
+			UIAnim.reseat(btn, "BackgroundColor3")
+			btn.BackgroundColor3 = goal
+		else
+			UIAnim.springTo(btn, { BackgroundColor3 = goal }, TAB_SPRING)
+		end
+	end
+end
+
+local function setCategory(name: string)
+	if category == name then
+		return
+	end
+	category = name
+	styleCats()
+	-- The LABEL takes the pop, not the tile: the tile's UIScale is the one bindButton is holding at
+	-- hover scale, and punching it would settle the tab back to rest under the pointer.
+	local btn = catButtons[name]
+	local word = btn and btn:FindFirstChild("Title")
+	if word and word:IsA("GuiObject") then
+		UIAnim.punch(word, 1.18)
+	end
+	popNextPaint = true -- the grid it just swapped is the answer to the click; deal it in
+	paint()
 end
 
 -- The header word is a LABEL INSIDE the `Title` frame, next to its icon; ShadowText writes whatever
@@ -255,6 +351,9 @@ function BackpackController.OpenForGift(userId: number, name: string)
 	end
 	giftTo = { userId = userId, name = name }
 	filter = ""
+	category = "All"
+	catHover = nil
+	styleCats(true)
 	if searchBox then
 		(searchBox :: TextBox).Text = "" -- a search left over from the last visit hides half the list
 	end
@@ -281,6 +380,9 @@ function BackpackController.Close()
 	if searchBox then
 		searchBox.Text = ""
 	end
+	category = "All"
+	catHover = nil
+	styleCats(true)
 	-- sinkOut hides `holder`; drop the panel with it, since a Visible full-bleed frame still takes
 	-- the hover even with nothing drawn in it.
 	UIAnim.sinkOut(holder, nil, function()
@@ -368,6 +470,49 @@ function BackpackController:Start()
 			end
 		end)
 	end
+
+	-- The row ships every tab at LayoutOrder 1, which leaves a UIListLayout sorting them by name --
+	-- Abilities would come first. The reading order is the one listed here.
+	local cats = pathTo(holder, "Categories")
+	for i, name in CATEGORIES do
+		local btn = cats and cats:FindFirstChild(name) :: GuiObject?
+		if not btn then
+			warn(`[Backpack] Categories.{name} missing; that tab is unavailable`)
+			continue
+		end
+		btn.LayoutOrder = i
+		catButtons[name] = btn
+		if name == category then
+			catOn = btn.BackgroundColor3
+		else
+			catOff = catOff or btn.BackgroundColor3
+		end
+		-- The tile is drawn art with a transparent `Main` over it; older art is the button itself.
+		local main = btn:FindFirstChild("Main")
+		local hit = (if main and main:IsA("GuiButton")
+			then main
+			elseif btn:IsA("GuiButton") then btn
+			else btn:FindFirstChildWhichIsA("GuiButton")) :: GuiButton?
+		if hit then
+			UIAnim.bindButton(hit, { target = btn, hover = TAB_HOVER, press = TAB_PRESS })
+			-- GuiState, not MouseEnter/Leave: the pair miss the edges between two tabs a padding
+			-- apart, and this covers the press (and a touch tap, which has no hover at all) too.
+			hit:GetPropertyChangedSignal("GuiState"):Connect(function()
+				local state = hit.GuiState
+				local on = state == Enum.GuiState.Hover or state == Enum.GuiState.Press
+				if on then
+					catHover = name
+				elseif catHover == name then
+					catHover = nil
+				end
+				styleCats()
+			end)
+			hit.Activated:Connect(function()
+				setCategory(name)
+			end)
+		end
+	end
+	styleCats(true)
 
 	Network.onClient("InventoryResult", function()
 		if BackpackController.IsOpen() then

@@ -199,7 +199,10 @@ function Network.attach(ctx: Context)
 		if velocity ~= velocity or velDirAngle ~= velDirAngle then return end
 		local collidedBool = data.Collided
 		local drift = data.Drift == true
-		local driftTier = data.DriftTier
+		-- Client-supplied, so bounded here like everything else on this packet. It is packed into three
+		-- bits of the pose Flags byte (PoseBatcher); an out-of-range value would overflow into the
+		-- drift/ground/boost bits beside it and scramble them for every viewer of this kart.
+		local driftTier = math.clamp(math.floor(tonumber(data.DriftTier) or 0), 0, 4)
 		local boostActive = data.BoostActive == true
 		local worldVel = data.WorldVel
 		local inst = ctx.karts[player]

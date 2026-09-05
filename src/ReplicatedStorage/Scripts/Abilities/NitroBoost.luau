@@ -186,9 +186,12 @@ return Runtime.compile({
 			on = "driver",
 			fn = function(state: Types.KartState)
 				if state.drift and state.driftDir ~= 0 then
-					local tier = math.clamp(state.driftTier or 0, 0, 3)
+					local tier = math.clamp(state.driftTier or 0, 0, 4)
 					local mag = DRIFT_NITRO_MAG_BASE + DRIFT_NITRO_MAG_PER_TIER * tier
-					if mag > state.boostMagnitude then state.boostMagnitude = mag end
+					if mag > state.boostMagnitude then
+						state.boostMagnitude = mag
+						state.boostCapOnly = false
+					end
 					if DRIFT_NITRO_DURATION > state.boostTimer then state.boostTimer = DRIFT_NITRO_DURATION end
 					KartAnim.stage(state, {
 						name = "DriftSpin",
@@ -199,7 +202,10 @@ return Runtime.compile({
 					-- cross-client: use shared server clock
 					state.ramUntil = workspace:GetServerTimeNow() + DRIFT_NITRO_DURATION
 				else
-					if BOOST_MAGNITUDE > state.boostMagnitude then state.boostMagnitude = BOOST_MAGNITUDE end
+					if BOOST_MAGNITUDE > state.boostMagnitude then
+						state.boostMagnitude = BOOST_MAGNITUDE
+						state.boostCapOnly = false
+					end
 					if BOOST_DURATION > state.boostTimer then state.boostTimer = BOOST_DURATION end
 				end
 			end,

@@ -59,6 +59,9 @@ PriceConfig.Volts = {
 		GiantMode = 350,
 		BalloonBoost = 500,
 		Invisibility = 700,
+		-- Three seconds of road the whole field has to pick its way through, and the caster
+		-- never has to aim it.
+		OilSpill = 849,
 		Rocket = 1100, -- "Rocket Launcher"
 		UFO = 1600,
 		BlackHole = 2500,
@@ -136,15 +139,18 @@ PriceConfig.Robux = {
 		GiantMode = 349,
 		BalloonBoost = 499,
 		Invisibility = 649,
+		OilSpill = 849,
 		Rocket = 999, -- "Rocket Launcher"
 		UFO = 1499,
 		BlackHole = 2499,
 	} :: { [string]: number },
 	Paints = {} :: { [string]: number },
 
-	-- The ONLY way to buy a skin. Priced by rarity: Rare 399 / Epic 799 / Legendary 1399, and Mythic is
-	-- not sold at all -- the Hover Kart is a leaderboard reward, so it has no row and converts from a 0
-	-- Volts price to nothing sellable. Admin skins are display-only rows elsewhere and stay unpriced.
+	-- The ONLY way to buy a skin. Priced by rarity: Rare 399 / Epic 799 / Legendary 1399. Mythic is
+	-- normally not sold -- the Hover Kart is a leaderboard reward, so it has no row and converts from a
+	-- 0 Volts price to nothing sellable. The Limited Truck is the exception and sits above the ladder
+	-- rather than on it: 250 copies exist and the price is the whole scarcity story
+	-- (KartSkinConfig.Limited). Admin skins are display-only rows elsewhere and stay unpriced.
 	ModelSkins = {
 		Kart7_RoadHog = 399, -- Rare
 		Kart2_Voltquad = 799, -- Epic
@@ -153,6 +159,7 @@ PriceConfig.Robux = {
 		Kart5_HotShot = 1399, -- Legendary
 		Kart6_Hypercar = 1399, -- Legendary
 		Kart4_BananaDenis = 1399, -- Legendary
+		Kart7_AmethystTruck = 1999, -- Mythic, 250 copies
 	} :: { [string]: number },
 
 	-- Same ladder one tier down, because these drop far more often: Rare 299 / Epic 499 / Legendary 999
@@ -176,9 +183,9 @@ PriceConfig.Robux = {
 	} :: { [string]: number },
 }
 
--- Recovering a lost win streak (StreakRecoverService), in Volts. Rung = recoveries since the last
--- win (`StreakRecoverRung`), so buying back twice without winning costs more the second time, and a
--- single win puts the price back at the first rung. Past the end the last rung repeats.
+-- Recovering a lost win streak (StreakRecoverService), in Volts. Rung = every buy-back this account
+-- has ever paid for (`StreakRecoverRung`), so the price only ever climbs -- a win does not put it back
+-- to 25, or a 50 streak is rentable for 25 Volts for ever. Past the end the last rung repeats.
 PriceConfig.StreakRecover = { 25, 50, 100, 200, 500, 1000 }
 
 function PriceConfig.streakRecoverCost(done: number): number

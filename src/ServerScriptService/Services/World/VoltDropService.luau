@@ -28,6 +28,7 @@
 	cheaper: a 300-bolt scatter is one table, not 300 replicated model trees.
 ]]
 
+local CollectionService = game:GetService("CollectionService")
 local DataStoreService = game:GetService("DataStoreService")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -372,6 +373,16 @@ local function anchorOf(key: string, spec: Config.Place): Vector3?
 	local cached = anchors[key]
 	if cached and cached.Parent then
 		return centerOf(cached)
+	end
+	-- A tag beats every name below it: the props it finds are free to be renamed or duplicated.
+	if spec.Tag then
+		for _, found in CollectionService:GetTagged(spec.Tag) do
+			local center = if found:IsDescendantOf(workspace) then centerOf(found) else nil
+			if center then
+				anchors[key] = found
+				return center
+			end
+		end
 	end
 	for _, name in spec.Anchors or {} do
 		local found = workspace:FindFirstChild(name, true)

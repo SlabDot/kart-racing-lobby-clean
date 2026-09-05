@@ -205,6 +205,13 @@ local TABS = {
 		-- Off = 1v1 challenges are refused before the popup is ever built. Nothing local reads it:
 		-- SettingsService mirrors the saved value onto a server attribute that DuelService enforces.
 		{ kind = "toggle", inst = "DuelInvites", pref = "DuelInvites", default = true },
+		-- Names over other karts. Read by KartController/TeammateMarker off the attribute, so there is
+		-- nothing to apply here; the local player's own kart never wore a plate either way.
+		{ kind = "toggle", inst = "HideNames", pref = "HideNames", default = false },
+		-- OVERTIME and +1 LAP fire while you are driving, so they sit small at the left edge by default.
+		-- On puts them back over the middle of the screen at the size the art was drawn. Read by
+		-- RaceBannerController off the attribute; nothing to apply here.
+		{ kind = "toggle", inst = "BigBanners", pref = "BigBanners", default = false },
 	} },
 	{ name = "Controls", rowsFn = controlRows },
 	-- Netcode A/B knobs. `gate` hides the tab BUTTON for anyone who isn't staff; the rows underneath

@@ -2,8 +2,8 @@
 --@title: WheelStands
 --[[@description:
 	The prize wheels over the wheel pads -- the basic one in the lobby, the golden ones in training: each
-	floats, turns on its axle, swings to face whoever walks up, and is kicked into a real spin when its
-	pad opens the Wheels shelf at that stand's card.
+	floats, turns on its axle, swings to face whoever walks up, and is kicked into a real spin by its pad.
+	The lobby pad opens the Wheels shelf at that stand's card; a training pad buys one outright.
 
 	STUDIO CONTRACT -- a stand wears the `WheelStand` tag and a `Crate` attribute naming the crate its pad
 	sells; the disc it turns wears `WheelStandDisc`. Untagged is not part of the display.
@@ -29,8 +29,10 @@ local TAG, DISC_TAG, CRATE_ATTR, SHOP_TAB = "WheelStand", "WheelStandDisc", "Cra
 
 -- The crate is what pairs a pad with the stand standing over it.
 local ACTIONS = {
-	{ action = "shop-wheels", crate = "crate_gold" },
-	{ action = "shop-wheels-basic", crate = "crate_basic" },
+	-- The golden wheels stand in TRAINING, where there is no shelf to walk to and the panel would cover
+	-- the room you came to drive in: the pad IS the buy. Roblox's own purchase dialog is the confirm.
+	{ action = "shop-wheels", crate = "crate_gold", buy = true },
+	{ action = "shop-wheels-basic", crate = "crate_basic", buy = false },
 }
 
 -- Degrees per second. IDLE reads as a prop that is alive rather than as something running; a press sets the
@@ -292,10 +294,14 @@ end
 function WheelStands:Init()
 	for _, def in ACTIONS do
 		InteractionController.registerPanel(def.action, function()
-			-- Asked BEFORE the open, which runs the shelf's own wake-up synchronously and is where a held
-			-- request is consumed.
-			ShopWheels.focus(def.crate)
-			ExclusiveShopController.OpenTo(SHOP_TAB)
+			if def.buy then
+				ShopWheels.buyOne(def.crate)
+			else
+				-- Asked BEFORE the open, which runs the shelf's own wake-up synchronously and is where a
+				-- held request is consumed.
+				ShopWheels.focus(def.crate)
+				ExclusiveShopController.OpenTo(SHOP_TAB)
+			end
 			for _, stand in stands do
 				if stand.crate == def.crate and stand.wheel then
 					stand.rate = PRESS_SPIN

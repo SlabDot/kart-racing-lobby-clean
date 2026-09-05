@@ -32,6 +32,7 @@ local StateArt = require(Controllers:WaitForChild("Shared"):WaitForChild("StateA
 local UIAnim = require(Controllers:WaitForChild("Shared"):WaitForChild("UIAnim"))
 local NewBadge = require(Controllers:WaitForChild("Shared"):WaitForChild("NewBadge"))
 local AbilityPreviews = require(Controllers:WaitForChild("Shared"):WaitForChild("AbilityPreviews"))
+local LimitedStock = require(Controllers:WaitForChild("Shared"):WaitForChild("LimitedStock"))
 local CurrencyHud = require(Controllers:WaitForChild("Lobby"):WaitForChild("Hud"):WaitForChild("CurrencyHudController"))
 local Cfg = require(script.Parent:WaitForChild("KartShowcaseConfig"))
 local Data = require(script.Parent:WaitForChild("GarageData"))
@@ -261,7 +262,11 @@ local function setCta(opts: {
 	-- cluster stands down -- a price beside a button that leaves the garage is two answers to the same
 	-- question. No exceptions, not even a skin whose kart or ability you don't own: the shop is where
 	-- every one of them is bought, and the panel already names what it goes on.
-	local toShop = forSale and opts.shop ~= nil
+	--
+	-- One exception, and it is the only one: a sold-out limited skin. The shop has nothing left to
+	-- hand over, so sending the player there is a dead end -- it falls through to the block below and
+	-- says SOLD OUT on the spot instead.
+	local toShop = forSale and opts.shop ~= nil and not (blocked and blocked.reason == "soldout")
 	S.shopTarget = if toShop then opts.shop else nil
 	if toShop then
 		S.robuxTarget = nil
@@ -306,6 +311,9 @@ local function setCta(opts: {
 	elseif blocked and blocked.reason == "parent" then
 		-- Each block names its own way out. "Can't buy" alone leaves the player with nothing to do.
 		setWordCta(if blocked.parentKind == "Karts" then NEEDS_KART_CTA else NEEDS_ABILITY_CTA)
+	elseif blocked and blocked.reason == "soldout" then
+		-- The one block with no way out: there is no shelf to wait for and no shop to visit.
+		setWordCta(StockText.SOLD_OUT)
 	elseif blocked or toShelf then
 		setWordCta(SHOP_CTA, IconConfig.SHOP)
 	elseif soldOut then
@@ -803,6 +811,31 @@ function GarageRefresh.styleTiles()
 	end
 end
 
+-- Centre ONE tile in the chooser, without selecting it or touching anything else. Split out of
+-- scrollToSelected for the lobby guide's spray beat: that beat stopped pointing at the tile, so the
+-- strip has to be showing it -- an instruction to wear something off screen is not an instruction.
+function GarageRefresh.scrollToTile(tile: GuiObject?)
+	if not (tile and tile:IsA("GuiObject")) then
+		return
+	end
+	task.defer(function()
+		local scroll = S.kartScroll
+		if not (scroll and tile.Parent) then
+			return
+		end
+		local window = scroll.AbsoluteWindowSize.X
+		local canvas = scroll.AbsoluteCanvasSize.X
+		if window <= 0 or canvas <= window then
+			return -- everything fits; nothing to scroll
+		end
+		local left = (tile.AbsolutePosition.X - scroll.AbsolutePosition.X) + scroll.CanvasPosition.X
+		local target = math.clamp(left + tile.AbsoluteSize.X / 2 - window / 2, 0, canvas - window)
+		-- Sprung rather than tweened so holding an arrow re-targets mid-glide instead of restarting a
+		-- fixed 0.32s tween on every step (which is what made fast cycling feel like it was stuttering).
+		UIAnim.springTo(scroll, { CanvasPosition = Vector2.new(target, 0) })
+	end)
+end
+
 -- Slide the chooser so the selected tile is centred (arrows/selection shouldn't leave it off-screen).
 local function scrollToSelected()
 	if not S.kartScroll then
@@ -816,26 +849,7 @@ local function scrollToSelected()
 	end
 	local i = GarageRefresh.selectedTileIndex()
 	local entry = i and S.kartTiles[i]
-	local tile = entry and entry.btn
-	if not (tile and tile:IsA("GuiObject")) then
-		return
-	end
-	task.defer(function()
-		local kartScroll = S.kartScroll
-		if not kartScroll then
-			return
-		end
-		local window = kartScroll.AbsoluteWindowSize.X
-		local canvas = kartScroll.AbsoluteCanvasSize.X
-		if window <= 0 or canvas <= window then
-			return -- everything fits; nothing to scroll
-		end
-		local left = (tile.AbsolutePosition.X - kartScroll.AbsolutePosition.X) + kartScroll.CanvasPosition.X
-		local target = math.clamp(left + tile.AbsoluteSize.X / 2 - window / 2, 0, canvas - window)
-		-- Sprung rather than tweened so holding an arrow re-targets mid-glide instead of restarting a
-		-- fixed 0.32s tween on every step (which is what made fast cycling feel like it was stuttering).
-		UIAnim.springTo(kartScroll, { CanvasPosition = Vector2.new(target, 0) })
-	end)
+	GarageRefresh.scrollToTile(entry and entry.btn)
 end
 
 -- Active state for an authored tab / rail button. The art ships a real UIStroke toggled by .Enabled,
@@ -1131,6 +1145,21 @@ function GarageRefresh.paintStock(owned: boolean, inStock: boolean)
 	end
 end
 
+-- The same readout for a LIMITED item, whose stock is a real remainder counting down to nothing
+-- rather than a rotation. Split from paintStock because the two answer different questions with the
+-- same widget: "is it on the shelf this cycle" against "how many are left, ever".
+function GarageRefresh.paintLimitedStock(left: number)
+	local label = S.stockLabel
+	if label then
+		StateArt.toggle(label, left > 0, StateArt.IN_STOCK, StateArt.OUT_STOCK)
+		label.Text = StockText.limitedReadout(left)
+	end
+	local buy = S.buyWidget
+	if buy then
+		StateArt.toggle(buy, left > 0, StateArt.IN_STOCK, StateArt.NO_STOCK)
+	end
+end
+
 -- BACK shows in customise and nowhere else. Re-run on every refresh so cycling between karts (or
 -- buying one) updates it live.
 function GarageRefresh.updateStageButtons()
@@ -1299,7 +1328,16 @@ function GarageRefresh.refresh()
 	local available = if stockAbility
 		then GarageStock.abilityInStock(stockAbility)
 		else GarageStock.inStock(stockId)
-	GarageRefresh.paintStock(owned, available)
+	-- A limited skin overrides the shelf answer with its own: neither of the two above can say
+	-- anything about a supply, and "In Stock!" over the last of 250 is the wrong sentence.
+	local limitedLeft = if S.subMode == "skins" and not Data.ownsModelSkin(S.selectedModelSkin)
+		then LimitedStock.remaining(S.selectedModelSkin)
+		else nil
+	if limitedLeft then
+		GarageRefresh.paintLimitedStock(limitedLeft)
+	else
+		GarageRefresh.paintStock(owned, available)
+	end
 	-- The level card is the focused KART's progression — its level, its XP bar, its next Volts reward.
 	-- It belongs to the kart view alone: over the ability browser or a paint/skin strip it reads as
 	-- belonging to whatever is on screen, which is something else entirely. Owned here rather than in

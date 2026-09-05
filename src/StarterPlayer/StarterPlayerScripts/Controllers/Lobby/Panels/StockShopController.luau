@@ -1,6 +1,6 @@
 --@title: StockShopController
 --[[@description:
-	Drives the authored StarterGui.Shared.ModalUI.AbilitiesShop: the ability wall. There is a card for
+	Drives the authored StarterGui.Shared.ModalUI.StockShop (or AbilitiesShop): the ability wall. There is a card for
 	EVERY purchasable ability, cloned from one authored template PER TIER (UnitRare..UnitMythic) -- the tier
 	art is drawn, not re-hued from RarityConfig, so nothing here paints a card's ramp, halo or rim.
 	Registered with MenuManager as "StockShop" in the "panel" group. Layout lives in Studio.
@@ -57,8 +57,9 @@ local StockShopController = {}
 
 local TOGGLE_KEY = Enum.KeyCode.U
 -- The authored frame, which is NOT the MenuManager key: the menu, the profile record and every call
--- site still say StockShop, and the art was re-drawn under a new name.
-local PANEL_NAME = "AbilitiesShop"
+-- site still say StockShop. A re-draw renamed the frame to AbilitiesShop and the place still ships the
+-- original name, so both are accepted -- the first one in PlayerGui wins.
+local PANEL_NAMES = { "StockShop", "AbilitiesShop" }
 
 local BUY_CUE = "Purchase"
 local DENY_CUE = "Ability Denied"
@@ -434,7 +435,10 @@ local function paintCard(offer: any)
 	end
 	local robux = buttons:FindFirstChild("Buy2Button")
 	if robux and robux:IsA("GuiObject") then
-		robux.Visible = not owned and price ~= nil and not giftTo
+		-- Owning it is NOT a reason to hide this. The second one is bought as a SPARE -- a permanent
+		-- token in the backpack to gift, trade or sell -- which is the same thing a Volts duplicate
+		-- mints, and the server's own door allows it (Catalog.canBuy `spareOk`).
+		robux.Visible = price ~= nil and not giftTo
 		if price then
 			setLabel(robux:FindFirstChild("Price"), Money.robuxSpaced(price))
 		end
@@ -692,11 +696,6 @@ local function build(ordered: { any })
 		if robux and robux:IsA("GuiButton") then
 			UIAnim.bindButton(robux)
 			robux.Activated:Connect(function()
-				-- bindButton forces Active back on at the first hover, so an owned ability is refused
-				-- here rather than by the Active false paintCard writes.
-				if GarageData.ownsOutright("Abilities", abilityId) then
-					return
-				end
 				Telemetry.step("Purchase", "ItemViewed", { itemId = abilityId })
 				UiSound.play(UiSound.TICK, 0.3, 1.35)
 				Monetization:PromptCatalog("Abilities", abilityId)
@@ -996,9 +995,15 @@ function StockShopController.close()
 end
 
 function StockShopController:Init()
-	local found = UI.wait(PANEL_NAME, 10)
+	local found = UI.wait(PANEL_NAMES[1], 10)
+	for i = 2, #PANEL_NAMES do
+		if found and found:IsA("Frame") then
+			break
+		end
+		found = UI.get(PANEL_NAMES[i])
+	end
 	if not (found and found:IsA("Frame")) then
-		warn(`[StockShop] ModalUI.{PANEL_NAME} missing; the stock shop is disabled`)
+		warn(`[StockShop] ModalUI.{table.concat(PANEL_NAMES, "/")} missing; the stock shop is disabled`)
 		return
 	end
 	panel = found :: Frame
@@ -1183,7 +1188,7 @@ function StockShopController:Start()
 				local ability = AbilityConfigs.get(abilityId)
 				Notice.ok(NoticeConfig.fill(NoticeConfig.Say.SpareStored, {
 					item = if ability then ability.Name else abilityId,
-				}), { icon = IconConfig.ABILITY })
+				}), { icon = IconConfig.BACKPACK })
 			else
 				RewardNotice.one("Abilities", abilityId)
 			end

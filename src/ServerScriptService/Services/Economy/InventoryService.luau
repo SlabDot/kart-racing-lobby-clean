@@ -324,9 +324,10 @@ local function rollOne(self, player: Player, crateId: string, drops): { [string]
 	-- the shop is still what covers every kart -- that split is what keeps the shop worth using.
 	local report = Grants.apply(player, drop, crateId, AnalyticsConfig.Transaction.CratePayout, true)
 
-	-- Anything the grant couldn't land -- an item at its stack cap -- is paid back, or the roll is
-	-- simply lost and the reveal celebrates nothing. A skin already owned is no longer one of those: it
-	-- mints a spare in the backpack (Grants), which is the payout.
+	-- Anything the grant couldn't land -- an item at its stack cap, a spray already on the kart it
+	-- rolled -- is paid back, or the roll is simply lost and the reveal celebrates nothing. A skin
+	-- already owned is no longer one of those: it mints a spare in the backpack (Grants), which is the
+	-- payout. A spray never does, so a duplicate one is worth exactly this refund.
 	local refund = 0
 	for _, _missed in report.missed do
 		refund += CrateConfig.refundFor(crateId)

@@ -100,6 +100,10 @@ local TUNE = table.freeze({
 	TOP_FOV = 104,
 	MAX_FOV = 118,
 	BOOST_FOV_PEAK = 18,
+	-- What fraction of the boost lens/punch a CAP-ONLY boost gets (a drift release: it raises the
+	-- ceiling but never pushes). One knob for the whole reaction so the sustained opening and the
+	-- fire-edge punch below can never disagree about how big a release is.
+	CAP_ONLY_FOV_SCALE = 0.35,
 	SPEED_FEEL_CEILING = 1.2, -- relative term normalizes to this * BaseTopSpeed
 
 	-- A purely relative norm frames a 92-top-speed kart exactly like a 138 one, so raw
@@ -648,7 +652,10 @@ local function step(rawDt: number)
 	Sm.speedLag += (speed - Sm.speedLag) * alpha(dt, TUNE.ACCEL_LAG_TAU)
 	local punchTarget = math.clamp((speed - Sm.speedLag) / TUNE.ACCEL_REF, 0, 1)
 
-	local boosting = s.boostTimer > 0
+	-- boostActive, not boostTimer: the lens must not stay wide while the driver brakes or reverses
+	-- through the tail of a boost. The grant-edge punch below still keys off this same flag's rise,
+	-- which is the moment the boost is both granted and being applied.
+	local boosting = s.boostActive
 	local drifting = s.drift
 	local airborne = not s.onGround
 	local now = os.clock()
@@ -698,7 +705,13 @@ local function step(rawDt: number)
 	local fovTarget = TUNE.IDLE_FOV + (TUNE.TOP_FOV - TUNE.IDLE_FOV) * speedNorm
 		+ (if spectacle then TUNE.SPECTACLE_FOV_BONUS else 0)
 		+ (if giant then TUNE.GIANT_FOV_BONUS else 0)
-	local boostFovTarget = if boosting then TUNE.BOOST_FOV_PEAK else 0
+	-- A cap-only boost (a drift release) gets a FRACTION of the lens opening. The whole stack here
+	-- was tuned against nitro, which shoves the kart forward; a release no longer does that, so the
+	-- full 18 degrees was the camera shouting about an acceleration that is not happening -- which
+	-- reads as the camera lurching rather than as speed.
+	local boostFovTarget = if boosting
+		then TUNE.BOOST_FOV_PEAK * (if s.boostCapOnly then TUNE.CAP_ONLY_FOV_SCALE else 1)
+		else 0
 
 	-- Reframe for this kart's real size. Split deliberately: clear the physical extent 1:1
 	-- (a long kart's rear bumper genuinely is closer to the lens, and its nose genuinely does
@@ -870,10 +883,13 @@ local function step(rawDt: number)
 		if boostStarted then
 			-- Speed is sold by the lens opening and the rig backing off, never by shake: a boost the
 			-- player asked for shouldn't feel like a crash.
-			local ref = math.max(stats.DriftReleaseBoost3Magnitude, 1)
+			-- Reference the TOP tier, which is 4 now -- against tier 3 a tier-4 release read as >1 and
+			-- clamped, so the two biggest drifts punched identically.
+			local ref = math.max(stats.DriftReleaseBoost4Magnitude, stats.DriftReleaseBoost3Magnitude, 1)
 			local strength = math.clamp(s.boostMagnitude / ref, 0, 1)
-			CameraPunch.fov(SHAKE.BOOST_FOV + SHAKE.BOOST_FOV_AT_FULL * strength)
-			CameraPunch.dolly(SHAKE.BOOST_DOLLY)
+			local scale = if s.boostCapOnly then TUNE.CAP_ONLY_FOV_SCALE else 1
+			CameraPunch.fov((SHAKE.BOOST_FOV + SHAKE.BOOST_FOV_AT_FULL * strength) * scale)
+			CameraPunch.dolly(SHAKE.BOOST_DOLLY * scale)
 		end
 		if spectacleStarted then
 			CameraShake.impulse(SHAKE.SPECTACLE)

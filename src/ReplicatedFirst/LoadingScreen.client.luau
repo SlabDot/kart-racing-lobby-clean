@@ -200,14 +200,24 @@ end
 
 local skipped = false
 local skipArmed = false
+-- Declared here, assigned with the race hold further down: the prompt is armed from the poll loop,
+-- which knows about both, but the press is caught by a connection made up here.
+local holdingForRace: () -> boolean
 
 local function offerSkip()
+	local label = skipLabel
 	if skipArmed then
+		-- Withdrawn for a race hold that has since given up. The connection below was never dropped, so
+		-- the only thing owed is the prompt back -- an invisible skip is a worse state than either.
+		if label and not label.Visible then
+			label.TextTransparency = 1
+			label.Visible = true
+			TweenService:Create(label, TweenInfo.new(SKIP_FADE), { TextTransparency = skipRest }):Play()
+		end
 		return
 	end
 	skipArmed = true
 
-	local label = skipLabel
 	if label then
 		label.TextTransparency = 1
 		label.Visible = true
@@ -224,10 +234,27 @@ local function offerSkip()
 			or kind == Enum.UserInputType.Touch
 			or kind == Enum.UserInputType.Keyboard
 			or kind == Enum.UserInputType.Gamepad1 then
+			-- A race can be decided AFTER the prompt is up: TutorialService stamps MatchExpected once the
+			-- profile lands, which is well past SKIP_AFTER. The press is dropped rather than deferred --
+			-- there is nothing on the far side of it but a lobby the player is about to be taken out of.
+			if holdingForRace() then
+				return
+			end
 			skipped = true
 			conn:Disconnect()
 		end
 	end)
+end
+
+-- The offer withdrawn. A prompt that is up and does nothing is worse than no prompt, and it can be
+-- both: the tutorial decides a player gets a race after the profile lands, which is past SKIP_AFTER.
+local function withdrawSkip()
+	local label = skipLabel
+	if not skipArmed or not label or not label.Visible then
+		return
+	end
+	label.Visible = false
+	label.TextTransparency = 1
 end
 
 -- THE TRACK, WARMED WHILE THE SCREEN IS STILL UP.
@@ -298,20 +325,72 @@ local PHASE_ATTR = "MatchPhase"
 -- Ceiling on the hold. MatchHost waits out MatchmakingConfig.ArrivalTimeout (25s) for the rest of the
 -- roster before it starts anything, so anything shorter opens onto the lobby for the tail of a normal
 -- arrival — which is the whole thing this exists to stop.
+-- ...and it is bounded by SILENCE, not by that clock alone. A flat 30s was shorter than the arrival it
+-- covers: MatchHost waits out ArrivalTimeout for the roster, then for every client to report in, and
+-- only then does Match stamp a first phase. A ranked party watched the screen lift onto the reserved
+-- server's lobby mid-wait, walked off it, and turned up in the training area. So the budget is
+-- measured from the last thing the host SAID: one still posting arrival status keeps the screen; one
+-- that has gone quiet loses it. RACE_HOLD_MAX is the backstop for a host that is talking but stuck.
 local RACE_HOLD = 30
+local RACE_HOLD_MAX = 90
+-- What the host is doing while we hold, in its own words ("Waiting for players (2/4)"). MatchHost
+-- writes it; the percentage readout stands aside for it, because a number counting to 100 in front of
+-- a wait on other players is describing nothing.
+local ARRIVAL_ATTR = "MatchArrivalStatus"
+-- Settle.STATUS_ATTR, named again rather than required: that module lives under the screen this script
+-- is about to move into PlayerGui, and nothing on this path may yield.
+local STATUS_ATTR = "StatusText"
 local raceWaitAt: number? = nil
+local raceHeardAt: number? = nil
+local raceHoldOver = false
 
 local function raceStarting(): boolean
 	if player:GetAttribute(EXPECT_ATTR) ~= true or player:GetAttribute(PHASE_ATTR) ~= nil then
 		return false
 	end
-	raceWaitAt = raceWaitAt or os.clock()
-	if os.clock() - (raceWaitAt :: number) < RACE_HOLD then
+	local now = os.clock()
+	raceWaitAt = raceWaitAt or now
+	raceHeardAt = raceHeardAt or now
+	if now - (raceWaitAt :: number) >= RACE_HOLD_MAX then
+		raceHoldOver = true
+		warn(`[LoadingScreen] the hosted match never reached a phase in {RACE_HOLD_MAX}s; opening onto the lobby`)
+		return false
+	end
+	if now - (raceHeardAt :: number) < RACE_HOLD then
 		return true
 	end
-	warn(`[LoadingScreen] no phase from the hosted match in {RACE_HOLD}s; opening onto the lobby`)
+	raceHoldOver = true
+	warn(`[LoadingScreen] no phase and no word from the hosted match in {RACE_HOLD}s; opening onto the lobby`)
 	return false
 end
+
+-- IS THERE STILL A RACE COMING? The skip is refused while there is: what a press would reveal is a
+-- reserved server's lobby, which is not a place the player can do anything in and IS a place they can
+-- walk out of -- into the training area, while the grid they are on is being built. Free of the side
+-- effects raceStarting carries, because the skip asks earlier in the same poll.
+--
+-- Not `heldForRace`, which stays true for the whole boot on a match server: once the hold has given up
+-- on a race that never came, the wait is an ordinary one and deserves its way out like any other.
+holdingForRace = function(): boolean
+	return not raceHoldOver
+		and player:GetAttribute(EXPECT_ATTR) == true
+		and player:GetAttribute(PHASE_ATTR) == nil
+end
+
+-- Mirrored onto the screen for the label, and taken as proof the host is still alive. Cleared with the
+-- attribute, so the percentage comes back if the wait outlives whatever was narrating it.
+local function showArrival()
+	local text = player:GetAttribute(ARRIVAL_ATTR)
+	if type(text) == "string" and text ~= "" then
+		raceHeardAt = os.clock()
+		loading:SetAttribute(STATUS_ATTR, text)
+	else
+		loading:SetAttribute(STATUS_ATTR, nil)
+	end
+end
+
+player:GetAttributeChangedSignal(ARRIVAL_ATTR):Connect(showArrival)
+showArrival()
 
 -- A RACE IS COMING FOR THIS PLAYER, whichever server hosts it: a reserved one they were teleported to,
 -- or the hub they joined into their own first race. Both want the track warmed and neither wants the
@@ -527,7 +606,9 @@ local function bootLoop()
 		-- A sequence that is genuinely mid-flight still holds the offer, so the animation is not cut out
 		-- from under itself -- but only to SKIP_HARD, since a stuck IntroPlaying is the same class of bug.
 		local waited = os.clock() - start
-		if waited >= SKIP_AFTER
+		if holdingForRace() then
+			withdrawSkip()
+		elseif waited >= SKIP_AFTER
 			and (loading:GetAttribute(PLAYING_ATTR) ~= true or waited >= SKIP_HARD) then
 			offerSkip()
 		end
@@ -537,7 +618,7 @@ local function bootLoop()
 		-- The failsafe moves with the hold, or a teleport that is genuinely in flight trips the give-up
 		-- and drops the player into the lobby a moment before it takes them out of it.
 		if os.clock() >= start + FAILSAFE_SECONDS + extra + (if pendingSince then PENDING_HOLD else 0)
-			+ (if raceWaitAt then RACE_HOLD else 0)
+			+ (if raceWaitAt then RACE_HOLD_MAX else 0)
 			+ (if loading:GetAttribute(PLAYING_ATTR) == true then INTRO_GRACE else 0) then
 			timedOut = true
 			break

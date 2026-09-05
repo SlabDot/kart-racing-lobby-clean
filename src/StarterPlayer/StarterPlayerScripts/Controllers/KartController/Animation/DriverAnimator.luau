@@ -34,6 +34,7 @@ local Shared = ReplicatedStorage:WaitForChild("Scripts")
 local Utilities = Shared:WaitForChild("Utilities")
 local Kart = Shared:WaitForChild("Kart")
 local Types = require(Kart:WaitForChild("Types"))
+local DriverSeat = require(Kart:WaitForChild("Util"):WaitForChild("DriverSeat"))
 local ModuleUtils = require(Utilities:WaitForChild("ModuleUtils"))
 local Log = require(Shared:WaitForChild("Log"))
 local DriverActionRegistry = require(Shared:WaitForChild("DriverActionRegistry"))
@@ -581,7 +582,10 @@ function DriverAnimator.attach(
 	local kartSeat = kartModel:FindFirstChildOfClass("Seat")
 	local trackedSeatWeld: Weld? = nil
 	local seatWeldBaseC0: CFrame? = nil
-	trove:Add(RunService.RenderStepped:Connect(function()
+	-- Our own copy of the two-pose blend; RemoteKartView keeps its own for every other kart, since the
+	-- two run on different machines and neither can see the other's.
+	local pushT = 1
+	trove:Add(RunService.RenderStepped:Connect(function(dt)
 		if not alive or not enabled or not loaded then return end
 		local char = player.Character
 		local charScale = if char then char:GetScale() else 1
@@ -601,10 +605,16 @@ function DriverAnimator.attach(
 			end
 			local base = seatWeldBaseC0 :: CFrame
 			local seated = CFrame.new(base.Position * charScale) * base.Rotation
+			-- A kart with two rider poses (the Shopping Cart pushes when stopped, rides when moving)
+			-- slides between them here. Scaled like the base offset above, so a Mini/Giant driver
+			-- still lands in the cart. Identity on every other kart.
+			pushT = DriverSeat.easePush(pushT, state.velocity, dt)
+			local push = DriverSeat.pushDelta(kartModel, pushT)
+			push = CFrame.new(push.Position * charScale) * push.Rotation
 			-- Turret karts turn the rider with the gun; riderC0 is a no-op on every other kart. This
 			-- must stay the ONLY writer of this weld's C0 on our own kart, or the base capture above
 			-- picks up an already-rotated offset and the driver winds up.
-			weld.C0 = TurretAnimator.riderC0(kartModel, seat, seated)
+			weld.C0 = TurretAnimator.riderC0(kartModel, seat, seated) * push
 		end
 
 		-- A legacy Motor6D rig still gets its root pinned, but to identity now that the offset lives

@@ -30,6 +30,13 @@ return {
 	} :: { [string]: string },
 	DefaultCategory = "game",
 
+	-- Set name -> extra scale on top of the slider its category rides, the same lever FinaleVolumeScale
+	-- pulls for the last lap. The garage is a room the player stands still in with the lobby's own
+	-- slider, and at the shared level its theme sat under the panel cues.
+	SetVolumeScale = {
+		Garage = 3,
+	} :: { [string]: number },
+
 	-- Volume used for raw rbxassetid entries that carry no authored Sound.
 	DefaultTrackVolume = 0.5,
 
@@ -68,10 +75,12 @@ return {
 		Desert = "RaceDesert",
 		Forest = "RaceForest",
 		Studs = "RaceStuds",
+		LongHallway = "RaceLongHallway",
 	},
 
 	-- Set name -> track entries. Entries are a SoundLibrary Sound name OR a raw
 	-- "rbxassetid://<id>" (played at DefaultTrackVolume). Multiple entries shuffle.
+	-- An entry may carry volume = <0..1> to trim a track mastered louder than the rest of its set.
 	-- An entry may instead be { track = <entry>, after = <seconds> }: it joins the shuffle only once
 	-- the session is that old. A played track's decoded audio (~10 MB/min) stays resident for the
 	-- session, so staging keeps a short session at one track's cost without losing long-session variety.
@@ -105,8 +114,14 @@ return {
 		RaceStuds = {
 			"rbxassetid://72825310175155", -- Studs Race
 		},
+		-- Same two tracks the generic Race set shuffles, trimmed: they are mastered hotter than the
+		-- per-map songs, so at the shared DefaultTrackVolume this map ran louder than the others.
+		RaceLongHallway = {
+			{ track = "rbxassetid://113532570663121", volume = 0.3 }, -- Water Race
+			{ track = "rbxassetid://121446233265216", volume = 0.3 }, -- Desert Race
+		},
 		RaceFinale = {
 			"rbxassetid://118568009919315", -- Forest Race
 		},
-	} :: { [string]: { string | { track: string, after: number? } } },
+	} :: { [string]: { string | { track: string, after: number?, volume: number? } } },
 }

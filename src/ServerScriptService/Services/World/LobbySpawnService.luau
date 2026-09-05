@@ -225,6 +225,16 @@ local function streamAroundLanding(player: Player, landing: CFrame)
 	end)
 end
 
+-- Same request, started early and off-thread by a caller with its own yield to spend first. The
+-- blocking one in landInto still runs and is still what the pivot waits on -- it just returns at once
+-- when this one already brought the region in.
+local function prefetchLanding(player: Player)
+	local landing = lobbyLandingCFrame()
+	if landing then
+		task.spawn(streamAroundLanding, player, landing)
+	end
+end
+
 -- Landings in flight. The stranding sweep must not adopt one: mid-handover a racer is still 100k studs
 -- out holding no match id, which is precisely its stranded signature -- and "rescuing" that means
 -- despawning a kart and reloading a character in the middle of a handover that was going fine.
@@ -381,11 +391,17 @@ function LobbySpawnService.returnToLobby(player: Player)
 	player:SetAttribute("MatchGridPos", nil)
 
 	local character = player.Character
+	local freshBody = false
 	if not character then
 		-- NOT AN EDGE CASE ANY MORE. A drawn rider's body is stowed for as long as they are in a kart
 		-- (PlayerRider), and the despawn that precedes every exit only ASKS for it back -- LoadCharacter
 		-- is asynchronous, so `Character` is reliably nil on the frame we arrive here. Wait for it:
 		-- everything below needs a body to place, including the settleCover that ends the transition.
+		freshBody = true
+		-- Both waits are seconds long and neither needs the other's result, so run them together: the
+		-- prefetch is a Player call, and the landing it warms is fixed. Serialised, a training exit paid
+		-- for the avatar reload and THEN for the lobby streaming in, behind the same cover.
+		prefetchLanding(player)
 		local deadline = os.clock() + CHARACTER_WAIT
 		repeat
 			task.wait(0.1)
@@ -424,7 +440,10 @@ function LobbySpawnService.returnToLobby(player: Player)
 	-- cleared above are what start the client's cover fading in, which wants to have landed before the
 	-- world moves underneath it. landInto holds the body anchored across both that wait and the streaming
 	-- wait, so nobody returns to the lobby pinned and nobody falls on the way.
-	landInto(player, character, root, LobbySpawnService.PIVOT_DELAY)
+	-- A body we just waited on was LoadCharacter'd seconds ago: there is no unmount from the caller's
+	-- despawn left to be stomped by, and the wait itself already outlasted the cover's fade. Paying the
+	-- delay again is the tail every training exit was sitting through.
+	landInto(player, character, root, if freshBody then 0 else LobbySpawnService.PIVOT_DELAY)
 end
 
 -- THE AREA THIS PLAYER IS ABOUT TO BE LOOKING AT, asked for before they are handed back to it. Which one

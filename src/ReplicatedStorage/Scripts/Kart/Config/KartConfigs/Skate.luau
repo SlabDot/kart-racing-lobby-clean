@@ -46,7 +46,11 @@ cfg.BrakeAccel = 145 -- 120; stopping is control too
 -- The board measures 0.54 half-height and its wall probe 0.45, which framed the camera at deck
 -- level and left it unable to climb anything at all.
 cfg.CameraHalfHeight = 4.5
-cfg.CameraLookDown = 2.5
+-- An ANGLE, not a height, and the arm it works over is PER-KART: the aim point drops
+-- LOOK_DOWN_OFFSET + this + speedNorm * SPEED_LOOK_DOWN over `lookAhead`, which is
+-- KartHalfLength + 4.7 * sizeMul -- only 7.3 studs on a board against a normal kart's ~11. The same
+-- number is therefore a much steeper angle here than on the roster. Tuned to 16 degrees at rest.
+cfg.CameraLookDown = 1.58
 cfg.CameraDistBonus = 5
 cfg.CameraHeightBonus = 3
 cfg.CameraYTauScale = 0.3

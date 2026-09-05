@@ -108,6 +108,9 @@ export type WatchOpts = {
 	onHit: (localKart: Model, hitPos: Vector3) -> (),
 	-- True = destroy the container after the local hit (detonate-and-vanish).
 	destroyOnHit: boolean?,
+	-- Clearance that makes a GROUND-LEVEL trap miss: jump it and it doesn't trip, and it stays armed
+	-- for the landing. Absent = the trap catches the kart at any height.
+	airDodgeStuds: number?,
 }
 
 -- Local player's kart, or nil if they're the activator (can't trip your own trap) or one of
@@ -153,6 +156,7 @@ local function watchLocal(
 		-- Tested per tick, not at resolve time: a shielded kart drives over the trap without
 		-- tripping it, and the trap is still armed for them once the bubble drops.
 		if Karts.isImmune(victimKart) then return end
+		if opts.airDodgeStuds and Karts.airHeight(victimKart) > opts.airDodgeStuds then return end
 		local hit = testHit(victimBody)
 		if not hit then return end
 		fired = true

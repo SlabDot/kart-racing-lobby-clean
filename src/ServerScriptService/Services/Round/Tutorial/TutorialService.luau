@@ -1797,11 +1797,13 @@ function TutorialService.launch(player: Player, simulate: boolean?): boolean
 			-- and refuse every ability equip (AbilityService's tutorial-locked gate) for the session.
 			player:SetAttribute(IN_TUTORIAL_ATTR, nil)
 			warn(string.format("[TutorialService] could not start %s's first race: %s", player.Name, tostring(reason)))
+			-- An EVENT, not a funnel step, and it is the refusal that carries one: the step it replaces
+			-- (`TeleportIssued`) fired for every accepted launch and so reported 100% of them. What the
+			-- Launched -> Arrived drop cannot say on its own is WHICH end lost them, and only the ones
+			-- that failed have anything to report.
+			Analytics.custom(player, "TutorialLaunchRefused", 1, { tostring(reason) })
 			return
 		end
-		-- Something is genuinely going to run now. This is what separates "the launch was refused" from
-		-- "they were sent and never turned up", which `Launched` alone could not tell apart.
-		Analytics.funnel(player, "Tutorial", "TeleportIssued")
 		-- In-lobby: the match is running on THIS server, so coach from here. On a teleport the far side
 		-- picks them up from the plan instead (see Start). "ran-here" is the teleport having failed and
 		-- MatchLaunch having fallen back to an arena on this server — asking destination() again would

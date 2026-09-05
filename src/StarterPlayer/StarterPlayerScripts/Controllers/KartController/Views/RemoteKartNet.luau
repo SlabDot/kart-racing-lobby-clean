@@ -550,11 +550,13 @@ function RemoteKartNet.attach(poseSlot: number, ownerUserId: number, origin: Vec
 		local vel = MathUtil.decodePoseVel(pl.VelX, pl.VelY, pl.VelZ)
 		local yaw = MathUtil.decodeYaw(pl.Yaw)
 		local flags = pl.Flags
+		-- Bit layout is PoseBatcher's; the two must move together. The tier owns bits 1-3 (0..7)
+		-- because at two bits a tier-4 drift packed onto the drift bit and decoded as tier 0.
 		local collided = (flags % 2) == 1
-		tier = math.floor(flags / 2) % 4
-		drifting = math.floor(flags / 8) % 2 == 1
-		onGround = math.floor(flags / 16) % 2 == 1
-		boosting = math.floor(flags / 32) % 2 == 1
+		tier = math.floor(flags / 2) % 8
+		drifting = math.floor(flags / 16) % 2 == 1
+		onGround = math.floor(flags / 32) % 2 == 1
+		boosting = math.floor(flags / 64) % 2 == 1
 
 		local newest = snapshots[#snapshots]
 		if newest and sendTime > newest.t then

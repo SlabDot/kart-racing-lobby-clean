@@ -210,6 +210,7 @@ local function runLoadingText()
 	if not (label and label:IsA("TextLabel")) then
 		return
 	end
+	local screen = UI.Parent
 	local rest = label.TextTransparency
 	label.TextTransparency = 1
 	label.Visible = true
@@ -237,6 +238,13 @@ local function runLoadingText()
 			shown += (ceiling - shown) * math.min(1, dt * rate)
 		else
 			shown = math.min(100, shown + PROGRESS_FINISH_SPEED * dt)
+		end
+		-- A raiser with something real to say owns the line (MatchHost's arrival status, under the hold
+		-- on a match server). The bands keep counting underneath, so clearing it returns the percentage.
+		local status = screen:GetAttribute(Settle.STATUS_ATTR)
+		if type(status) == "string" and status ~= "" then
+			label.Text = status
+			return
 		end
 		label.Text = `Loading ({math.floor(shown)}%)`
 	end)

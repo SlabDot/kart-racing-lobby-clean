@@ -117,7 +117,19 @@ end
 
 -- `target` is the racer the camera is on, when known. Cycling within a match re-sets VIEW_ATTR to the
 -- value it already holds (no change signal), so the target is what actually moves ReplicationFocus.
+-- Bumped by every watch AND every stop, so a stop that yielded (coverAndWait waits on the client) can
+-- tell whether it still owns the view when it wakes up. Leaving spectate and clicking straight back in
+-- is well inside that yield.
+local viewSeq: { [Player]: number } = {}
+
+local function bumpView(player: Player): number
+	local n = (viewSeq[player] or 0) + 1
+	viewSeq[player] = n
+	return n
+end
+
 local function watch(player: Player, layer: string, target: number?)
+	bumpView(player)
 	player:SetAttribute(MatchLayer.VIEW_KART_ATTR, target or 0)
 	player:SetAttribute(MatchLayer.VIEW_ATTR, layer) -- MatchStreaming reacts: pins the match + focuses us
 end
@@ -219,9 +231,17 @@ end
 -- teardown runs off the zone change either way.
 function SpectateService.stopWatching(player: Player)
 	following[player] = nil
+	local seq = bumpView(player)
 	-- Cover before anything visible, and the focus counts: dropping ReplicationFocus starts the arena
 	-- unloading around a camera still pointed at the racer.
 	Import("ZoneService").coverAndWait({ player })
+	-- THIS STOP IS STALE. That ack is a round trip (up to a second), and a watch granted inside it owns
+	-- the view now -- clearing the attributes below would unpin the match the player is already watching
+	-- and leave them in an empty arena. Leaving spectate and clicking the panel straight back in is
+	-- exactly that order. The new session raised its own cover and drops it when its camera lands.
+	if viewSeq[player] ~= seq then
+		return
+	end
 	-- Same guard as MatchStreaming.unpinAll: `nil` does not mean "no focus", it means "use the
 	-- character's root", and a drawn rider (PlayerRider) has none -- clearing it leaves them no
 	-- streaming anchor at all. The reconcile this triggers re-answers it either way.
@@ -348,6 +368,7 @@ function SpectateService:Start()
 	Players.PlayerRemoving:Connect(function(player)
 		filters[player] = nil
 		following[player] = nil
+		viewSeq[player] = nil
 		-- ...and anyone who was watching THEM: the loop above ends on its own, but a watcher left
 		-- pointed at a character that is being destroyed keeps a dead focus until they next spectate.
 		for watcher, target in following do

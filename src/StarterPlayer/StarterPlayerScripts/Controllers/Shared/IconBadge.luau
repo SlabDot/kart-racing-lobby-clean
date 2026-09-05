@@ -149,6 +149,14 @@ local function mark(label: TextLabel?, image: string?, glyph: string?, text: str
 		if not (label and label.Parent) then
 			return
 		end
+		-- A REUSED slot that has gone back to a plain word. This runs off TextBounds, which keeps firing
+		-- long after the mark was taken down, and re-reserving room for a hidden bolt is what leaves the
+		-- next string sitting off its own centre line.
+		if not (badge and badge.Parent and badge.Visible) then
+			room.PaddingLeft = UDim.new(0, 0)
+			room.PaddingRight = UDim.new(0, 0)
+			return
+		end
 		local block = label.AbsoluteSize.Y * MARK_SCALE + GAP
 		local align = label.TextXAlignment
 		-- The room goes on the side the mark sits, and only where the text is free to move: an
@@ -157,9 +165,6 @@ local function mark(label: TextLabel?, image: string?, glyph: string?, text: str
 		local room_ = if align == edge then 0 else block
 		room.PaddingLeft = UDim.new(0, if after then 0 else room_)
 		room.PaddingRight = UDim.new(0, if after then room_ else 0)
-		if not (badge and badge.Parent) then
-			return
-		end
 		-- The mark is a CHILD of the padded label, so its scale offsets are already measured inside the
 		-- padding -- compensating for that again here would shift the whole block by it a second time.
 		if align == Enum.TextXAlignment.Right then

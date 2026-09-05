@@ -41,7 +41,6 @@ local SUPPLEMENT: { [string]: { string } } = {
 	FreakyFriday = { "VFX/Swirl", "Sounds/Chime" },
 	Magnetizer = { "VFX/Magnetic Ray", "VFX/Sparkle" },
 	NitroBoost = { "VFX/Default/PipeLeft", "VFX/Default/PipeRight", "VFX/Default/PipeMiddle" },
-	OilSpill = { "Sounds/Slip", "Models/DefaultOilSpill" },
 	SlimeThrow = { "VFX/Splat", "VFX/Drip", "Sounds/Throw", "Sounds/Splat", "Models/Projectile" },
 	SmokeScreen = { "VFX/SmokeCloud", "Sounds/Hiss" },
 	SpikeStrip = { "Models/DefaultSpike", "Sounds/TirePop" },

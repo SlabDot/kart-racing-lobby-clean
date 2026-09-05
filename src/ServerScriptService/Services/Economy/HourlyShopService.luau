@@ -428,7 +428,13 @@ local function buy(player: Player, row: string, slot: number)
 	-- looking at.
 	-- Owned already: the sale still happens, as a spare copy in the backpack to gift or sell. A full
 	-- backpack is the one thing that can still refuse it, and nothing has been charged yet.
+	--
+	-- A SPRAY has no spare (Grants mints none, and a duplicate one converts to Volts), so an owned card
+	-- is refused outright rather than charging for a copy that would convert straight back.
 	local spare = not Catalog.grant(player, offer.kind, offer.id, AnalyticsConfig.RewardSource.Purchase, offer.kart)
+	if spare and offer.kind == "Paints" then
+		return refuse(player, "buy", offer.id, "already-owned")
+	end
 	if spare and not Import("InventoryService"):AddToken(player, offer.kind, offer.id, AnalyticsConfig.RewardSource.Purchase) then
 		return refuse(player, "buy", offer.id, "inventory-full")
 	end

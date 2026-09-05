@@ -24,10 +24,12 @@
 	MatchOnly: on the lobby place this module is loaded but never started. ]]
 
 local Players = game:GetService("Players")
+local StarterPlayer = game:GetService("StarterPlayer")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local TeleportService = game:GetService("TeleportService")
 
 local MatchmakingConfig = require(ReplicatedStorage.Config.MatchmakingConfig)
+local DriverSeat = require(ReplicatedStorage.Scripts.Kart.Util.DriverSeat)
 local MatchModes = require(ReplicatedStorage.Config.MatchModes)
 local BotFill = require(script.Parent.BotFill)
 local TutorialConfig = require(ReplicatedStorage.Config.TutorialConfig)
@@ -59,6 +61,72 @@ local NO_REMATCH_IDLE_RETURN = 3
 
 local started = false -- the match has been handed to MatchManager; late arrivals go home from here
 local returning: { [number]: boolean } = {}
+
+-- WHAT THE PARTY IS WAITING FOR, in words. The boot screen covers the whole arrival (docs/loading.md)
+-- and had nothing to say for it: a ranked party sat under a percentage counting to 100 while this
+-- waited on the rest of the roster, and dropped into the reserved server's lobby when the screen's
+-- fixed budget ran out. A PLAYER ATTRIBUTE, not a remote: that screen runs from ReplicatedFirst,
+-- before ReplicatedStorage has replicated. It is also the heartbeat that keeps the hold up -- silence
+-- ends it, not a clock -- so every path out of the host loop must clear it.
+local ARRIVAL_ATTR = "MatchArrivalStatus"
+
+local function announce(text: string?)
+	for _, p in Players:GetPlayers() do
+		p:SetAttribute(ARRIVAL_ATTR, text)
+	end
+end
+
+-- STANDING STILL UNTIL THE MATCH OWNS THEM. A reserved server ships the whole lobby build, training
+-- pad included, so an arrival who walks off the spawn during the wait can be standing in the training
+-- area when the grid is built -- a racer the round then never gets. Nobody loses anything to it: the
+-- boot screen is over their view for the whole window.
+local plantConns: { [Player]: RBXScriptConnection } = {}
+
+local function plant(character: Model)
+	local hum = character:WaitForChild("Humanoid", 5)
+	if hum and hum:IsA("Humanoid") then
+		hum.WalkSpeed, hum.JumpPower, hum.JumpHeight = 0, 0, 0
+	end
+end
+
+local function release(player: Player)
+	local conn = plantConns[player]
+	if conn then
+		conn:Disconnect()
+		plantConns[player] = nil
+	end
+	local char = player.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	-- The mount's zeroes are not ours to write over: it saved the real values and restores them itself.
+	if hum and hum:IsA("Humanoid") and not DriverSeat.mountHolds(hum) then
+		hum.WalkSpeed = StarterPlayer.CharacterWalkSpeed
+		hum.JumpPower = StarterPlayer.CharacterJumpPower
+		hum.JumpHeight = StarterPlayer.CharacterJumpHeight
+	end
+end
+
+-- Idempotent, so the arrival loop calls it every poll and picks up whoever landed since.
+local function plantParty(on: boolean)
+	for _, p in Players:GetPlayers() do
+		if not on then
+			release(p)
+		else
+			if not plantConns[p] then
+				plantConns[p] = p.CharacterAdded:Connect(plant)
+			end
+			if p.Character then
+				task.spawn(plant, p.Character)
+			end
+		end
+	end
+end
+
+-- Every way out of the host loop runs through here. A screen still holding for news that stopped
+-- coming, or a character left at WalkSpeed 0, is worse than whatever went wrong upstream of it.
+local function standDown()
+	announce(nil)
+	plantParty(false)
+end
 
 -- The launching server said where home is (MatchLaunch's teleportData). Preferred over the config
 -- answer because HomePlaceId() falls back to `game.PlaceId`, and on the TUTORIAL place that is the
@@ -226,10 +294,21 @@ local function runHostedMatch()
 	local pretend = MatchmakingConfig.IsStudioSession()
 	local deadline = os.clock() + MatchmakingConfig.ArrivalTimeout
 	local party, complete = arrivals(plan.roster)
+	-- The wait, said out loud under the boot screen and counted down so it reads as bounded rather than
+	-- hung. The roster is the honest denominator; without one there is nobody named to be waiting for.
+	local function reportArrival()
+		local expect = if plan.roster and #plan.roster > 0 then #plan.roster else math.max(#party, 1)
+		announce(string.format("Waiting for players (%d/%d)\226\128\166 %ds", #party, expect,
+			math.max(0, math.ceil(deadline - os.clock()))))
+	end
+	plantParty(true)
+	reportArrival()
 	while not complete and os.clock() < deadline do
 		task.wait(POLL)
 		plan = MatchService:GetTeleportPlan()
 		party, complete = arrivals(plan.roster)
+		plantParty(true)
+		reportArrival()
 		-- Studio pretence: this runs at server boot, BEFORE anyone has joined, and no roster is coming
 		-- to say who to wait for. Whoever is here is the party, the moment anyone is here at all —
 		-- without this the loop sat out the full ArrivalTimeout and then hosted nothing.
@@ -241,6 +320,7 @@ local function runHostedMatch()
 	-- arrival deadline. A grid nobody can see yet is worth a few seconds; a party that landed at the
 	-- end of the arrival budget used to get none of them here and spend them in Match's holds instead,
 	-- with the players standing in this server's lobby for the whole of it.
+	announce("Getting everyone ready\226\128\166")
 	local bootWaitFrom = os.clock()
 	while not allBooted(party) and anyAwaitingDress(party) do
 		task.wait(POLL)
@@ -285,12 +365,14 @@ local function runHostedMatch()
 			.. " instance is the one we reserved")
 	end
 	if not pretend and not plan.modeId then
+		standDown()
 		warn("[MatchHost] no match plan arrived — nobody was teleported here, so this is not a match"
 			.. " server (a Team Test looks exactly like one). Hosting nothing.")
 		return
 	end
 	if #party == 0 then
 		-- Nobody made it. Nothing to host and nobody to tell; the empty server closes itself.
+		standDown()
 		warn("[MatchHost] no player from the expected roster arrived — this server has nothing to run")
 		return
 	end
@@ -320,6 +402,7 @@ local function runHostedMatch()
 		local wanted = workspace:GetAttribute("Kart_ForceMatchMode")
 		local mode = MatchModes.byId(if type(wanted) == "string" then wanted else "2v2")
 		if not mode then
+			standDown()
 			warn(string.format("[MatchHost] Kart_ForceMatchMode %q is not a mode — nothing to host", tostring(wanted)))
 			return
 		end
@@ -362,6 +445,7 @@ local function runHostedMatch()
 		tostring(modeId), #party, #(teams or {}), tostring(bots), tostring(mapName),
 		#(mapBallot or {}), tostring(plan.tutorial))
 
+	announce("Starting the match\226\128\166")
 	local id = MatchManager:Begin({
 		players = party,
 		teams = teams,
@@ -375,6 +459,9 @@ local function runHostedMatch()
 		mapBallot = mapBallot,
 	})
 	started = true
+	-- The match owns them from here: MatchId is stamped, the training pad refuses on it, and the next
+	-- thing the boot screen hears is the first phase.
+	standDown()
 	if not id then
 		-- No map, or Begin refused. There is no second thing for this server to do, so don't strand
 		-- them watching an empty lobby: straight home.
@@ -450,6 +537,11 @@ function MatchHost:Start()
 	end)
 	Players.PlayerRemoving:Connect(function(player)
 		returning[player.UserId] = nil
+		local conn = plantConns[player]
+		if conn then
+			conn:Disconnect()
+			plantConns[player] = nil
+		end
 	end)
 
 	-- TELEPORTASYNC RETURNING CLEANLY IS NOT AN ARRIVAL. A trip that fails after the call comes back
@@ -469,6 +561,7 @@ function MatchHost:Start()
 	task.spawn(function()
 		local ok, err = pcall(runHostedMatch)
 		if not ok then
+			standDown()
 			warn("[MatchHost] host loop failed: " .. tostring(err))
 			MatchHost.sendHome(Players:GetPlayers())
 		end

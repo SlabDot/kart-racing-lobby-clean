@@ -88,8 +88,11 @@ local CONFIG = {
 	-- which read as far more punishing than the hit was worth.
 	BlastFlingOutStudsSec = 16,
 	BlastFlingUpStudsSec = 34,
-	BlastSlowFactor = 0.55,
-	BlastSlowSeconds = 1.2,
+	-- A CEILING, not a brake. Effects.slow multiplies velocity every tick, so it compounds against
+	-- the integrator and parks a driving kart whatever the factor reads as -- the bomb landed as a
+	-- full stop. A cap costs the victim pace and the place, never the race.
+	BlastCapFactor = 0.6,
+	BlastCapSeconds = 1.5,
 	-- DRIFT COMBO, PAID BY THE BAR. The blast throws bomblets across the road a beat later, ONE PER
 	-- DRIFT TIER held at the press: a flick of a slide buys one, a fully charged drift buys three and
 	-- denies the width of the track. Tier 0 -- sliding with nothing on the bar -- is a plain bomb, so
@@ -227,9 +230,9 @@ local function blastKart(kart: Model, detonationPos: Vector3, power: number)
 	local flat = Vector3.new(away.X, 0, away.Z)
 	if flat.Magnitude < 1e-3 then flat = -(Karts.getCFrame(kart) or body.CFrame).RightVector end
 	Effects.fling(kart, flat, CONFIG.BlastFlingOutStudsSec * power, CONFIG.BlastFlingUpStudsSec * power)
-	-- A bomblet nudges; it does not land. The slow eases back toward 1 with its power rather than
-	-- stacking a full parent-strength brake three more times across the road.
-	Effects.slow(kart, 1 - (1 - CONFIG.BlastSlowFactor) * power, CONFIG.BlastSlowSeconds * power)
+	-- A bomblet nudges; it does not land. The cap eases back toward 1 with its power rather than
+	-- stacking a full parent-strength ceiling three more times across the road.
+	Effects.speedCap(kart, 1 - (1 - CONFIG.BlastCapFactor) * power, CONFIG.BlastCapSeconds * power)
 end
 
 -- Kart forward is body-local -X (-RightVector); LookVector is its SIDE. Flattened, so a throw off a

@@ -155,7 +155,8 @@ local function payTiers(player: Player, trophies: number): { string }
 		-- A prize that cannot land -- an item at its stack cap -- is paid back at its own value, since
 		-- the tier is marked claimed either way and would otherwise pay nothing once and forever. An
 		-- unlock already owned never reaches here any more: it mints a tradeable spare (Grants), which
-		-- is also what replaced the unpriced-unlock hole this refund could never cover.
+		-- is also what replaced the unpriced-unlock hole this refund could never cover. A SPRAY has no
+		-- spare, so a duplicate one still lands here and converts at its price.
 		local refund = 0
 		for _, missed in report.missed do
 			refund += Grants.voltsValueOf(missed)

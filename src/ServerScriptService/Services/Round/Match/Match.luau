@@ -1487,7 +1487,6 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			if won then
 				DataService:Increment(p, "Wins", 1)
 				DataService:Increment(p, "WinStreak", 1)
-				DataService:Set(p, "StreakRecoverRung", 0)
 				-- A parked offer is worth nothing once the live streak has caught it back up on its own.
 				if (tonumber(DataService:Get(p, "WinStreak")) or 0) >= (tonumber(DataService:Get(p, "LostStreak")) or 0) then
 					DataService:Set(p, "LostStreak", 0)
@@ -2283,6 +2282,18 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 					end
 				end
 			end)
+			-- POINT-TO-POINT: an open road chain is driven ONCE, so the first racer to bank the run takes
+			-- the race there and then rather than driving out a clock with no track left. Their SIDE takes
+			-- it in a team mode (promoteId feeds payout below). raceDuration stays the cap for a field
+			-- that never reaches the line.
+			local sprintWinnerId: number? = nil
+			lap.onLap(function(userId: number)
+				-- Asked INSIDE the listener: the tracker only reads the map road chain (and so only knows
+				-- whether it loops) in lap.start, which runs after this is registered.
+				if lap.isSprint() then
+					sprintWinnerId = sprintWinnerId or userId
+				end
+			end)
 			for _, racer in racers do
 				RaceVolts.beginRace(racer.UserId, modeId)
 			end
@@ -2333,6 +2344,11 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 					end
 					break
 				end
+				if sprintWinnerId then
+					MatchLog.event(id, "SPRINT: %d crossed the line after %.1fs - race over",
+						sprintWinnerId, os.clock() - raceStart)
+					break
+				end
 				if dev.endRace or dev.rush or dev.skip or dev.abort then
 					devEnded = true
 					break
@@ -2349,7 +2365,9 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			-- it (their SIDE takes it, in a team mode); if nobody does inside the window, the normal
 			-- ranking stands. What "level" means is per-mode — see overtimeContenders.
 			local overtimeWinnerId: number? = nil
-			local contenders = if devEnded then nil else overtimeContenders(lap.results(), isFFA, teamOf, lapCredit)
+			local contenders = if devEnded or sprintWinnerId
+				then nil
+				else overtimeContenders(lap.results(), isFFA, teamOf, lapCredit)
 			if contenders and #members() > 0 then
 				local isContender: { [number]: boolean } = {}
 				for _, userId in contenders do
@@ -2423,9 +2441,9 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			if duo then
 				duo.mirrorResults(results) -- a pair is paid as a pair
 			end
-			-- The sudden-death lap is the win, even if the racer it beat is fractionally further along
-			-- the line by the time the tracker stops. /endrace <player> promotes the same way.
-			local promoteId = overtimeWinnerId or dev.winnerId
+			-- The finishing lap is the win -- a sprint run or a sudden-death lap -- even if the racer it
+			-- beat is fractionally further along by the time the tracker stops. /endrace promotes alike.
+			local promoteId = sprintWinnerId or overtimeWinnerId or dev.winnerId
 			dev.winnerId = nil
 			if promoteId then
 				for i, entry in results do

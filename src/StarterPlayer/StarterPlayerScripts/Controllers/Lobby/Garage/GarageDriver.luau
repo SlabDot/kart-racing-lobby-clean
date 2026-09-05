@@ -154,18 +154,31 @@ local PACK_SEAT_FIX_ATTR = "SeatFix"
 local PACK_SEAT_ROT_ATTR = "SeatRot"
 local activePack: Folder? = nil
 
-local function seatFix(): Vector3
-	local packFix = activePack and activePack:GetAttribute(PACK_SEAT_FIX_ATTR)
-	if typeof(packFix) == "Vector3" then
-		return packFix
+-- A pack with a parked pose (DriverSeat's PushFix/PushRot -- the Shopping Cart's driver stands behind
+-- it while stopped) shows THAT on the podium: the showroom kart never moves, and the riding pose
+-- parked the driver in the middle of the trolley.
+local function packVec(attr: string): Vector3?
+	local v = activePack and activePack:GetAttribute(attr)
+	return if typeof(v) == "Vector3" then v else nil
+end
+
+local function poseAttrs(): (string, string)
+	if packVec(DriverSeat.PushFixAttr) then
+		return DriverSeat.PushFixAttr, DriverSeat.PushRotAttr
 	end
-	return vec(SEAT_FIX_ATTR, SEAT_FIX_DEFAULT)
+	return PACK_SEAT_FIX_ATTR, PACK_SEAT_ROT_ATTR
+end
+
+local function seatFix(): Vector3
+	local fixAttr = poseAttrs()
+	return packVec(fixAttr) or vec(SEAT_FIX_ATTR, SEAT_FIX_DEFAULT)
 end
 
 -- Euler degrees (YXZ) for a driver who doesn't face the way the seat does; see DriverAnimator.
 local function seatRot(): CFrame
-	local r = activePack and activePack:GetAttribute(PACK_SEAT_ROT_ATTR)
-	if typeof(r) ~= "Vector3" then
+	local _, rotAttr = poseAttrs()
+	local r = packVec(rotAttr)
+	if not r then
 		return CFrame.identity
 	end
 	return CFrame.fromEulerAnglesYXZ(math.rad(r.X), math.rad(r.Y), math.rad(r.Z))

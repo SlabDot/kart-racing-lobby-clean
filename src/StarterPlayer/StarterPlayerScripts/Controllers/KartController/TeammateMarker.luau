@@ -4,6 +4,7 @@
 --[[@description:
 	Client-only nameplate over every other kart, cloned from the authored
 	ReplicatedStorage.Assets.Templates.Nameplate. Team source: kart Model `TeamId` attribute.
+	Settings > Interface > Hide Racer Names (`Setting_HideNames`) takes every one of them down.
 	Every kart's name reads at any range; teammates additionally read THROUGH the map (Friend
 	gradient, AlwaysOnTop) while an enemy plate stays occluded by geometry. Practice dummies are the
 	one near-only plate.
@@ -55,6 +56,9 @@ local REVEAL_SECONDS = 5
 -- whole plate while it is up so the cards read against sky instead of bodywork.
 local REVEAL_LIFT_STUDS = 2.5
 local STREAK_ATTR = "WinStreak" -- DataService publishes it on the Player; every client can read it
+-- Settings > Interface. Opt-in, so an unstamped attribute leaves every plate up. Dummies keep theirs:
+-- the target marker is not a racer's name.
+local HIDE_PREF = "Setting_HideNames"
 
 local localPlayer = Players.LocalPlayer
 assert(localPlayer, "TeammateMarker must run on a client")
@@ -386,6 +390,7 @@ local function updateVisibility()
 	local zoneAllows = Zones.isKarting(zone) or zone == Zones.Zone.Spectate
 
 	local viewLayer = MatchLayer.viewLayer(lp)
+	local hideNames = lp:GetAttribute(HIDE_PREF) == true
 	local racks = racksShown()
 	local camera = workspace.CurrentCamera
 	local eye = if camera then camera.CFrame.Position else nil
@@ -394,7 +399,7 @@ local function updateVisibility()
 			TeammateMarker.detach(e.kart)
 			continue
 		end
-		if not zoneAllows then
+		if not zoneAllows or (hideNames and not e.isDummy) then
 			e.gui.Enabled = false
 			continue
 		end

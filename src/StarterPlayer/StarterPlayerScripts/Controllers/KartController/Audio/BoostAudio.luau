@@ -10,8 +10,9 @@
 	    that earns no boost stays silent.
 	  * Pad WHOOSH — a one-shot the tick a speed panel is claimed, off the sim's
 	    padBoostFlag pulse so it fires even when a boost is already running.
-	  * Boost LOOP — a sustained "Boost Loop" that rises while ANY boost is active
-	    (drift-nitro, speed panels, the NitroBoost ability) and fades on release.
+	  * Boost LOOP — a sustained "Boost Loop" that rises while a boost is being APPLIED
+	    (drift-nitro, speed panels, the NitroBoost ability) and fades the moment it isn't:
+	    off the gas, braking or reversing it drops, even with time left on the clock.
 	Pulls from Shared.SoundLibrary via SoundKit; a missing sound just leaves that
 	layer silent — never a hard dependency.
 ]]
@@ -106,13 +107,17 @@ function BoostAudio.attach(kartModel: Model, state: any, stats: any): Handle
 			pad:Play()
 		end
 
-		local boosting = (if typeof(state.boostTimer) == "number" then state.boostTimer else 0) > 0
+		-- Two different questions. `granted` is the boost LANDING -- a moment, and the payoff for the
+		-- slide, so it fires even if you happen to be off the gas. `applied` is whether the boost is
+		-- doing anything right now, which is what a SUSTAINED loop may claim.
+		local granted = (if typeof(state.boostTimer) == "number" then state.boostTimer else 0) > 0
+		local applied = state.boostActive == true
 
 		-- Boost just granted: if we were mid-drift, it's a drift-release mini-turbo —
 		-- fire the tiered kick. (Non-drift boosts have lastTier == 0 and stay quiet
 		-- here; the NitroBoost ability plays its own Ignite + the loop below covers
 		-- the sustain.)
-		if boosting and not prevBoosting then
+		if granted and not prevBoosting then
 			-- Per-kart exhaust pop fires on ANY boost (drift-nitro, panels, NitroBoost) —
 			-- the engine's signature crackle/backfire, layered over the turbo kick below.
 			if boostPopName then
@@ -131,17 +136,17 @@ function BoostAudio.attach(kartModel: Model, state: any, stats: any): Handle
 
 		-- Settle: once neither drifting nor boosting, drop any stale tier so a later
 		-- non-drift boost can't inherit it (e.g. a drift cancelled with no boost).
-		if not boosting and state.drift ~= true then
+		if not granted and state.drift ~= true then
 			lastTier = 0
 		end
 
 		if loop then
-			local target = if boosting then LOOP_MAX_VOLUME else 0
+			local target = if applied then LOOP_MAX_VOLUME else 0
 			lVol = lVol + (target - lVol) * alpha(dt, VOLUME_TAU)
 			loop.Volume = lVol
 		end
 
-		prevBoosting = boosting
+		prevBoosting = granted
 	end)
 
 	local function detach()

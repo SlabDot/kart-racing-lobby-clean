@@ -273,7 +273,7 @@ function ThrusterAnimator.attach(
 		local instAccel = if dt > 1e-5 then (smoothSpeed - prevSpeed) / dt else 0
 		smoothAccel += (instAccel - smoothAccel) * MathUtil.expAlpha(dt, ACCEL_TAU)
 
-		local boostTarget = if (state.boostTimer or 0) > 0 then BOOST_RAKE else 0
+		local boostTarget = if state.boostActive == true then BOOST_RAKE else 0
 		boostRake += (boostTarget - boostRake) * MathUtil.expAlpha(dt, BOOST_RAKE_TAU)
 
 		local bankTarget = -steerAngle * BANK_GAIN

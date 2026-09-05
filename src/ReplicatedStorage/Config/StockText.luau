@@ -18,6 +18,27 @@ StockText.NO_STOCK = "No Stock!"
 -- kept separate: a button has a width a readout doesn't, and that is what would shorten first.
 StockText.NO_STOCK_SHORT = "No Stock!"
 
+-- A LIMITED item, which has a real remainder rather than a rotation. Worded apart from NO_STOCK on
+-- purpose: the shelf brings a rotated item back and these never come back, so telling a player to
+-- wait for one is telling them to wait for nothing.
+StockText.SOLD_OUT = "SOLD OUT"
+
+function StockText.limitedReadout(left: number): string
+	return if left <= 0 then StockText.SOLD_OUT else `{left} LEFT`
+end
+
+-- The same answer where the art has room for the whole supply. The TOTAL is what makes a remainder
+-- mean something: "62 LEFT" is a number, "62/250 LEFT" is a countdown.
+function StockText.limitedRatio(left: number, total: number): string
+	return if left <= 0 then StockText.SOLD_OUT else `{left}/{total} LEFT`
+end
+
+-- Before any count has arrived. Says what the item IS rather than inventing a remainder, because the
+-- number is a round trip away and a guessed one reads as fact.
+function StockText.limitedTotal(total: number): string
+	return `{total} EVER MADE`
+end
+
 -- `shelved` = buyable right now: on the rotating shelf, or not shelf-gated at all. Owning it outranks
 -- the shelf -- something already in your inventory is not an offer, whatever the rotation says, and
 -- calling it "in stock" is the thing that reads as a bug.
