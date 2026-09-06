@@ -1,4 +1,3 @@
---!native
 
 -- Shake
 -- Stephen Leitnick

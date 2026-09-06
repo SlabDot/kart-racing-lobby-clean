@@ -4,15 +4,9 @@
 --@copyright: (c) 2026 Catalinz9. All Rights Reserved. Unauthorized use prohibited. See LICENSE in repo root.
 --@date: 06/03/26
 --[[@description:
-	Driver-only chase camera (no replication), bound at Camera priority. Reads live
-	KartState plus the rendered pivot, writes Camera.CFrame / FieldOfView.
-
-	GOTCHA -- anchor is kartModel:GetPivot(), NOT state.position: the pivot is the pose
-	the player actually sees (interpolated, tilt-applied, reconciliation baked in).
-
-	All smoothed channels live in one `Sm` record so a teleport-sized pivot jump snaps
-	them together. Framing reacts to speed, accel, drift, airtime, float, Giant,
-	spectacle fling, wall-ride, and look-behind.
+	Driver-only chase camera, bound at Camera priority. Writes Camera.CFrame / FieldOfView.
+	Anchor is kartModel:GetPivot(), NOT state.position -- the pivot is the pose the player
+	actually sees. All smoothed channels live in one `Sm` record so a jump snaps them together.
 ]]
 
 local Players = game:GetService("Players")
@@ -44,78 +38,54 @@ local KartCamera = {}
 local CAM_OWNER = "KartCamera"
 local alpha = MathUtil.expAlpha
 
--- Feel constants. Low seat, tight yaw lock, drift swings the camera to the
--- outside, steering peeks into the corner, speed + boost open the lens.
 local TUNE = table.freeze({
-	-- Trail distance: idle -> top (the rig drops back at speed so the kart sits deeper in
-	-- an already-widened lens), plus additive bonuses for boost / ability-float / spectacle / giant.
 	IDLE_DIST = 12.5,
 	TOP_DIST = 14,
 	BOOST_DIST_BONUS = 3,
 	FOLLOW_AIR_DIST_BONUS = 8,
 	FOLLOW_AIR_HEIGHT_BONUS = 4,
 
-	-- Giant Mode: lift + back off + a touch wider so the oversized kart fits.
 	GIANT_DIST_BONUS = 11,
 	GIANT_HEIGHT_BONUS = 13,
 	GIANT_FOV_BONUS = 6,
 
-	-- Ground rush is the strongest speed cue and scales with 1/height, so the rig drops
-	-- hard at speed while SPEED_LOOK_DOWN angles the view down the road, keeping
-	-- near-field ground motion in frame.
 	IDLE_HEIGHT = 6.75,
 	TOP_HEIGHT = 5.0,
 	SPEED_LOOK_DOWN = 4.5,
-	-- Floor over the measured roof line: the speed drop is unscaled, so an unusually tall or
-	-- squat model could otherwise sink the lens into its own bodywork.
+	-- Floor over the measured roof line; the speed drop is unscaled and could otherwise sink
+	-- the lens into an unusually tall model's own bodywork.
 	MIN_HEIGHT_OVER_KART = 1.2,
 
 	LOOK_AHEAD = 12,
-	-- Shared floor for how far below the kart the aim point sits; a skin adds to it via
-	-- stats.CameraLookDown when it wants the lens tipped down onto the driver.
 	LOOK_DOWN_OFFSET = 0.5,
 
-	-- Every distance above is authored against a reference kart, and the roster spans ~2x in
-	-- length (Kart2 10.3 studs, Kart7_RoadHog 19.9). A skin is not its base kart's size either
-	-- — Kart1_HoverKart is 52% wider than Kart1 — so framing keys off the spawned model's
-	-- measured Extents, not the kartId. Reference is the roster median, so a median kart
-	-- reproduces the numbers above exactly and existing tuning is preserved.
+	-- Framing keys off the spawned model's measured Extents, not the kartId (a skin is not its
+	-- base kart's size). These are the roster median, so a median kart reproduces the tuning above.
 	REF_HALF_LENGTH = 7.3,
 	REF_HALF_HEIGHT = 3.6,
 	REF_SILHOUETTE = 5.66, -- sqrt(refHalfWidth^2 + refHalfHeight^2), refHalfWidth = 4.39
-	-- Deliberately < 1: at 1 every kart is framed identically on screen, which is "correct"
-	-- but flattens the size fantasy — a 20-stud truck stops feeling like one. At 0 the rig is
-	-- fixed and big karts swallow the frame. This is the taste dial.
+	-- Deliberately < 1: at 1 every kart frames identically and the size fantasy flattens.
 	SIZE_COMPENSATION = 0.7,
 	SIZE_MUL_MIN = 0.75,
 	SIZE_MUL_MAX = 1.35,
 
-	-- FOV: the main "feels fast" lever. Opens with speed up to the surge ceiling,
-	-- with a separate additive boost spike on top.
-	-- Contrast is what sells it, not absolute width: a narrower resting lens makes the same
-	-- top-end read faster. MAX_FOV caps the whole stack (speed + boost + punch + warp + the
-	-- player's own offset), which can otherwise compose past Roblox's silent 120 ceiling and
-	-- lose the top of the range unpredictably.
+	-- MAX_FOV caps the whole stack (speed + boost + punch + warp + the player's offset), which can
+	-- otherwise compose past Roblox's silent 120 ceiling and lose the top of the range.
 	IDLE_FOV = 66,
 	TOP_FOV = 104,
 	MAX_FOV = 118,
 	BOOST_FOV_PEAK = 18,
-	-- What fraction of the boost lens/punch a CAP-ONLY boost gets (a drift release: it raises the
-	-- ceiling but never pushes). One knob for the whole reaction so the sustained opening and the
-	-- fire-edge punch below can never disagree about how big a release is.
+	-- Fraction of the boost lens/punch a CAP-ONLY boost (a drift release) gets; one knob so the
+	-- sustained opening and the fire-edge punch can never disagree about how big a release is.
 	CAP_ONLY_FOV_SCALE = 0.35,
 	SPEED_FEEL_CEILING = 1.2, -- relative term normalizes to this * BaseTopSpeed
 
-	-- A purely relative norm frames a 92-top-speed kart exactly like a 138 one, so raw
-	-- velocity never reads on screen. Blend in an absolute term against a fixed roster
-	-- reference: slow karts stay honestly slower, fast ones keep pushing past their own
-	-- ceiling. The exponent lifts the mid-range that cruising actually lives in.
+	-- Absolute term blended into the relative norm, so raw velocity reads on screen too: a purely
+	-- relative norm frames a 92-top-speed kart exactly like a 138 one.
 	ABS_SPEED_REF = 150,
 	ABS_SPEED_WEIGHT = 0.45,
 	SPEED_NORM_EXP = 1.25,
 
-	-- Elastic throttle-pull: while gaining speed the lens opens and the camera eases
-	-- back, settling at cruise. Driven by (speed - laggedSpeed), so no per-frame spikes.
 	ACCEL_FOV_BONUS = 14,
 	ACCEL_DIST_BONUS = 4.0,
 	ACCEL_REF = 9, -- speed-vs-lag gap (studs/s) that maps to a full punch
@@ -128,36 +98,23 @@ local TUNE = table.freeze({
 	STEER_LATERAL = 0.6,
 	STEER_LOOK_AHEAD_BIAS = 3.0,
 
-	-- Bank into turns: faint on steer, stronger on drift; both speed-scaled.
 	STEER_ROLL = math.rad(3),
 	DRIFT_ROLL = math.rad(8),
 	ROLL_TAU = 0.24,
 
-	-- Wall-ride: ease the camera up-vector toward the wall normal so the wall reads
-	-- as the floor and the kart looks upright.
 	WALL_UP_TAU = 0.22,
 
-	-- Ramp pitch: vertical velocity tilts the view up on launch, down on fall.
 	PITCH_FROM_VVEL = 0.012,
 	MAX_PITCH = math.rad(22),
 	MIN_PITCH = math.rad(-18),
 	PITCH_TAU = 0.24,
-	-- Held by something overhead (a UFO tractor beam): tilt up so the ship lifting you is on screen.
-	-- Beamed, the lens sits ~20 back / ~11 up (the FOLLOW_AIR bonuses are live) and the saucer holds
-	-- ~24 studs over the kart — 52° above the view axis, where half of a 66° FOV is 33°: permanently
-	-- out of frame, which is why a beamed victim only ever HEARD the ship. Measured both ways: this
-	-- lands the stock saucer's rim at +20° and the (higher, wider) Mothership skin's at +32°, with the
-	-- kart itself still 5° inside the bottom edge — past ~1.1 you lose your own kart. It is NOT
-	-- tan(angle): Sm.pitch raises the look target at lookAhead (12) while the lens is ~32 back, so the
-	-- tilt bought is atan(pitch * 12 / 32).
-	-- Added AFTER the vvel clamp; MAX_PITCH is the ramp budget and would cap this at 22°.
+	-- Tilt up while beamed by a UFO so the ship is on screen; measured, past ~1.1 you lose your
+	-- own kart. Added AFTER the vvel clamp -- MAX_PITCH is the ramp budget and would cap it at 22°.
 	BEAMED_PITCH = 0.95,
 
-	-- Touchdown dip so landings register; decays on HEIGHT_TAU.
 	LAND_DIP = 1.2,
 	LAND_TRIGGER_VVEL = -25,
 
-	-- Per-channel smoothing time constants (seconds).
 	YAW_TAU = 0.17,
 	LATERAL_TAU = 0.14,
 	STEER_TAU = 0.16,
@@ -168,42 +125,28 @@ local TUNE = table.freeze({
 	BOOST_FOV_DECAY_TAU = 0.30,
 	AIR_Y_TAU = 0.50,
 	GROUND_Y_TAU = 0.08,
-	-- The two Y taus are 6x apart, so switching between them on the raw onGround bit makes the
-	-- vertical follow snap between tight and loose. Rolling terrain (the underwater wave road)
-	-- flickers that bit several times a second and the camera judders with it. Ease between them
-	-- instead: a couple of ticks of air barely moves the blend, a real launch is fully loose in
-	-- ~0.5s.
+	-- Blend the two Y taus rather than switching on the raw onGround bit: rolling terrain flickers
+	-- that bit several times a second and the 6x tau jump judders the camera with it.
 	AIR_BLEND_TAU = 0.35,
 	VVEL_TAU = 0.10,
 
-	-- Rear-view: holding Ctrl or genuinely reversing sweeps the rig to the front
-	-- and looks back. The blend orbits 180deg over LOOK_BEHIND_TAU. The reverse
-	-- gate needs real backward speed so a momentary brake-through-zero doesn't flip.
 	LOOK_BEHIND_TAU = 0.16,
 	REVERSE_LOOK_THRESHOLD = -4,
-	-- Release far nearer zero than it engages: a reverse that dips back through one shared
-	-- threshold (braking, a pivot, a kerb) whips the rig 180deg and straight back again.
+	-- Release nearer zero than it engages, and only after a dwell: braking, a kerb or a reverse
+	-- pivot all dip past a single shared gate and whip the rig 180deg and straight back.
 	REVERSE_LOOK_RELEASE = -1.5,
-	-- ...and it has to be EARNED, not taken the frame the speed crosses over. Braking through
-	-- zero, a kerb, and the exit of a reverse pivot all dip past the gate for a few frames, and
-	-- each one orbited the whole rig 180deg and back.
 	REVERSE_LOOK_DWELL = 0.35,
 
-	-- A reverse drift is a pivot, not a reversing manoeuvre. Its yaw is drift-amplified, so the
-	-- normal lock spins the whole world; slackening it lets the kart sweep onto its new heading
-	-- in frame instead. Blended in, since switching taus on the raw bit snaps.
+	-- A reverse drift is a pivot: its yaw is drift-amplified, so the normal lock spins the whole
+	-- world. Blended in, since switching taus on the raw bit snaps.
 	REV_SPIN_YAW_TAU = 0.34,
 	REV_SPIN_BLEND_TAU = 0.18,
 
 	TELEPORT_THRESHOLD = 30,
-	-- ...plus whatever the kart could honestly have covered since the last frame. A stud count alone
-	-- is a lie on a low-end device: at 10fps a boosting kart clears 30 studs in one frame, so every
-	-- frame read as a teleport and hard-reset the occlusion + ground-lift channels. That reset firing
-	-- at frame rate IS the vibration.
+	-- A stud count alone is a lie at low fps: a boosting kart clears 30 studs in one 10fps frame,
+	-- so every frame read as a teleport and hard-reset the occlusion + ground-lift channels.
 	TELEPORT_SPEED_SLACK = 1.5,
 
-	-- Spectacle: while flung/spun (TNT, BlackHole) the camera stops chasing the
-	-- spin, pulls way back and up, orbits lazily, and adds a comedic dutch wobble.
 	SPECTACLE_DIST_BONUS = 16,
 	SPECTACLE_HEIGHT_BONUS = 10,
 	SPECTACLE_FOV_BONUS = 8,
@@ -212,39 +155,32 @@ local TUNE = table.freeze({
 	SPECTACLE_ROLL_FREQ = 1.6,
 })
 
--- What the chase cam feeds CameraShake. Impacts come in from OwnKartView (it has the impact speed
--- and the push direction); everything here is a state edge the camera already tracks.
+-- What the chase cam feeds CameraShake; impacts come in from OwnKartView instead.
 local SHAKE = table.freeze({
-	-- Touchdown. LAND_MIN sits above TUNE.LAND_TRIGGER_VVEL so a kerb hop is landDip alone
-	-- and only a real drop adds shake on top.
+	-- LAND_MIN sits above TUNE.LAND_TRIGGER_VVEL so a kerb hop is landDip alone.
 	LAND_MIN_VVEL = 40,
 	LAND_MAX_VVEL = 165,
 	LAND_MAX = 0.38,
 	LAND_FOV = -5, -- the lens crunches IN on touchdown, opposite of the boost punch
 	LAND_DOLLY = -1.6,
 
-	-- Takeoff, from any source -- an ability hop, a ramp, a kerb -- since they all read as
-	-- "the ground let go while moving up".
 	HOP_MIN_VVEL = 26,
 	HOP_MAX_VVEL = 120,
 	HOP_MAX = 0.16,
 	HOP_FOV = 5,
 
-	-- On top of the sustained BOOST_FOV_PEAK: that one holds the lens open for the whole boost,
-	-- this is the snap at the moment it fires. Scaled by the boost's own magnitude rather than the
-	-- mini-turbo tier -- the tier is zeroed in the same sim tick the release awards the boost, so it
-	-- always reads 0 by the time this edge fires. Magnitude survives, and it covers panels too.
+	-- The snap at the moment a boost fires, on top of the sustained BOOST_FOV_PEAK. Scaled by the
+	-- boost's magnitude, not the mini-turbo tier -- the tier is already zeroed when this edge fires.
 	BOOST_FOV = 7,
 	BOOST_FOV_AT_FULL = 9, -- added on top at a tier-3-sized boost
 	BOOST_DOLLY = 2,
-	SPECTACLE = 0.65, -- flung/spun by TNT, BlackHole, a rocket: the biggest hit in the game
+	SPECTACLE = 0.65,
 })
 
 local BIND_NAME = "KartCameraStep"
 
--- Settings > Camera speed: one multiplier over every swing the rig makes toward where it should be
--- looking, so it DIVIDES those taus (the yaw chase, the look-behind flip, the free-look recentre) and
--- touches nothing else. Absent (or a bad value) = 1, the tuned feel.
+-- Settings > Camera speed: DIVIDES the aim taus (yaw chase, look-behind flip, free-look recentre)
+-- and touches nothing else. Absent or bad = 1.
 local CAMERA_SPEED_PREF = "Setting_CameraSpeed"
 local SPEED_MIN = 0.5
 local SPEED_MAX = 3
@@ -258,25 +194,18 @@ end
 readCameraSpeed()
 Players.LocalPlayer:GetAttributeChangedSignal(CAMERA_SPEED_PREF):Connect(readCameraSpeed)
 
--- Settings > Camera height: studs added to wherever the rig would otherwise sit. Applied with the
--- per-skin bonus, i.e. after the size reframe and the speed swing, so the player's choice is the same
--- lift on every kart and at every speed.
---
--- The floor is relaxed while the player is asking to go DOWN: MIN_HEIGHT_OVER_KART is the automatic
--- stack's safety margin, and at speed heightTarget already sits within 0.2 studs of it -- enforced
--- unchanged, the entire lower half of this setting had nowhere to travel and read as broken. A
--- deliberate "low" still may not enter the bodywork, so it clears the measured roof by LOW_CLEARANCE.
+-- Settings > Camera height: studs added after the size reframe and the speed swing, so the choice is
+-- the same lift on every kart. Asking to go DOWN relaxes MIN_HEIGHT_OVER_KART to LOW_CLEARANCE --
+-- at speed heightTarget already sits within 0.2 studs of that floor, leaving the low half no travel.
 local CAMERA_HEIGHT_PREF = "Setting_CameraHeight"
 local HEIGHT_OFFSET_MIN = -4
 local HEIGHT_OFFSET_MAX = 10
--- "Normal" is a LIFTED rig, not the raw tuning: this is the resting height now. Must match the
--- CameraHeight row's `default` in SettingsController -- a mismatch shows the panel reading Normal
--- while the camera sits somewhere else. Negatives are unreachable from the panel but still arrive
--- from a pref saved when Low was one.
+-- Must match the CameraHeight row's `default` in SettingsController, or the panel reads Normal while
+-- the camera sits somewhere else. Negatives are unreachable from the panel but arrive from old prefs.
 local DEFAULT_HEIGHT_OFFSET = 2.5
 local LOW_CLEARANCE = 0.35
--- Raising the lens without backing it off just tips the view down onto your own roof. Trail with it,
--- less than 1:1 so the kart still grows in frame as you climb rather than holding a fixed size.
+-- Trail back as the lens rises or the view just tips down onto your own roof; < 1:1 so the kart
+-- still grows in frame as you climb.
 local HEIGHT_DIST_RATIO = 0.6
 local cameraHeightOffset = DEFAULT_HEIGHT_OFFSET
 
@@ -290,28 +219,21 @@ end
 readCameraHeight()
 Players.LocalPlayer:GetAttributeChangedSignal(CAMERA_HEIGHT_PREF):Connect(readCameraHeight)
 
--- Settings > Camera view. First person is a COCKPIT lens: it sits over the nose rather than in the
--- driver's face, so the rider's own head never fills the frame and the kart still reads as yours.
--- Everything upstream (yaw, roll, shake, look-behind) is shared with the chase rig -- only where the
--- lens sits and what it aims at change.
+-- Settings > Camera view. First person shares everything upstream (yaw, roll, shake, look-behind)
+-- with the chase rig -- only where the lens sits and what it aims at change.
 local CAMERA_VIEW_PREF = "Setting_CameraView"
--- Where the lens belongs is a modelling decision, so it is authored per template as a
--- `FirstPersonEye` Attachment on the kart Body (docs/first-person.md). The constants below drive
--- the seat-derived fallback for a model that has none: the eye rides the DRIVER SEAT rather than
--- the bounding box, whose seats sit anywhere from 2 studs below the pivot (Kart1) to 5.6 above it
--- (Tank) -- a box-derived height framed nothing but road on half the roster.
+-- Authored per template as a `FirstPersonEye` Attachment on the kart Body (docs/first-person.md).
+-- The constants below are the fallback for a model with none, derived off the DRIVER SEAT: seats sit
+-- from 2 studs below the pivot to 5.6 above it, so a box-derived height framed only road.
 local FIRST_EYE_ATTACHMENT = "FirstPersonEye"
 local FIRST_EYE_FORWARD = 0.8 -- ahead of the seat, so the rider's own head is behind the lens
-local FIRST_EYE_UP = 3.2 -- over the seat cushion: roughly where a seated rider's eyes sit
--- Aimed DOWN the road, not at the horizon: level, the nose sits under the bottom edge and the view
--- reads as a floating camera. This drops the aim point at lookAhead, which puts the nose around a
--- third of the way up the frame -- measured across every kart template, hence the NEGATIVE speed
--- term: the lens opens from 66 to 104 degrees with speed, and without it the hood climbs the frame.
+local FIRST_EYE_UP = 3.2
+-- Aimed down the road; the speed term is NEGATIVE because the lens opens 66->104 with speed and
+-- the hood would otherwise climb the frame.
 local FIRST_LOOK_DOWN = 3.8
 local FIRST_SPEED_LOOK_DOWN = -1.2
 local FIRST_FOV_BONUS = 8 -- the cockpit sees less of the kart than the chase rig; widen to compensate
--- Near-rigid yaw. The chase rig's lag is what makes it feel like a camera FOLLOWING the kart; from
--- inside it, that same lag swings the bodywork across the frame as if the kart were sliding.
+-- Near-rigid: from inside the kart the chase rig's lag swings the bodywork across the frame.
 local FIRST_YAW_TAU = 0.05
 local firstPersonPref = false
 local firstPersonShown = false -- last state handed to FirstPersonBody; edge-only, not per frame
@@ -323,23 +245,20 @@ end
 readCameraView()
 Players.LocalPlayer:GetAttributeChangedSignal(CAMERA_VIEW_PREF):Connect(readCameraView)
 
--- The keybind (`cameraView`) and the Settings > Camera dropdown write the SAME attribute, so a key
--- press persists and the panel repaints itself the next time it opens.
+-- The keybind (`cameraView`) and the Settings > Camera dropdown write the SAME attribute.
 function KartCamera.toggleView(): boolean
 	local nextOn = not firstPersonPref
 	Players.LocalPlayer:SetAttribute(CAMERA_VIEW_PREF, if nextOn then "first" else "third")
 	return nextOn
 end
 
--- Bound target + connections.
 local kartModel: Model? = nil
 local stateRef: Types.KartState? = nil
 local statsRef: KartConfigs.Stats? = nil
--- The free-look orbit focus is a fixed attachment on the kart, so resolve it once at start() instead of
--- three recursive FindFirstChild scans of the model every render step. nil -> fall back to PrimaryPart.
+-- Resolved once at start(); a per-step lookup is three recursive FindFirstChild scans of the model.
 local focusAttachment: Attachment? = nil
--- First-person eye in kart-local terms, resolved off the seat at start(): studs ahead of the pivot
--- and studs above it. Applied yaw-only like the chase rig, so kart pitch and roll never throw it.
+-- First-person eye in kart-local terms. Applied yaw-only like the chase rig, so kart pitch and roll
+-- never throw it.
 local firstEyeForward = 0
 local firstEyeUp = 0
 local firstEyeSide = 0 -- + is the kart's RIGHT; the offset cab seat is the whole reason this exists
@@ -348,7 +267,6 @@ local freeLook: CameraFreeLook.Handle? = nil
 local bound = false
 local revertToken = 0 -- guards stop()'s deferred camera-type revert against a switch handover
 
--- All smoothed channels in one record so snaps reset them together.
 local Sm = {
 	yaw = 0,
 	yawFast = 0, -- the near-rigid first-person yaw; kept warm so a mid-race view swap doesn't snap
@@ -374,70 +292,49 @@ local Sm = {
 }
 
 -- Ceiling on the smoothing step, matching CameraShake / CameraPunch. A 300ms hitch otherwise drives
--- every eased channel most of the way to its target in one frame, so the lens lurches on recovery
--- instead of easing back in.
+-- every eased channel most of the way to its target in one frame and the lens lurches on recovery.
 local MAX_STEP_DT = 1 / 15
 
--- Occlusion pull-in. The rig never checked geometry at all, which is survivable on a kart whose
--- anchor sits ~3 studs up and is not on a board sitting half a stud up -- climbing a ramp put the
--- lens inside it. Snap IN so the wall never clips, ease OUT so a ramp lip doesn't strobe the dolly.
--- The occlusion probe is a SPHERE, not a ray. A ray grazing a kerb, a mesh seam or a ramp lip is a
--- per-frame coin flip, and the pull-in is instant, so every flip popped the boom in and eased it back
--- out -- barely visible at 60fps, a strobe at 20 where each flip holds for three times as long and
--- the release is sampled three times less. A swept sphere reports a distance that varies smoothly as
--- you slide past the same geometry instead of switching hit/miss.
+-- A SPHERE, not a ray: a ray grazing a kerb, mesh seam or ramp lip is a per-frame coin flip, and
+-- since the pull-in is instant every flip strobes the boom.
 local OCCLUDE_PROBE_RADIUS = 0.5
 local OCCLUDE_SKIN = 1.2 -- keep the near plane off the surface
 local OCCLUDE_MIN = 3.0 -- never pull tighter than this, even in a corner
--- Roblox refuses a shapecast longer than this, and throws out of the whole RenderStep callback when
--- asked. The boom is ~18 studs, so the only way to reach it is a lens still sitting at the arena the
--- kart just left (a rematch loads the next race in another slot, tens of thousands of studs away).
--- Nothing can be occluding a view that long, so the probe is skipped rather than clamped.
+-- Roblox throws out of the whole RenderStep callback on a longer shapecast. The boom is ~18 studs, so
+-- only a lens left at the arena the kart just left gets here; skip the probe rather than clamp it.
 local OCCLUDE_MAX_PROBE = 1024
 local OCCLUDE_RELEASE_TAU = 0.28
--- Above this |normal.Y| a hit is a floor, not a wall, and gets the ground clamp instead of a pull-in.
--- 0.6 (~53°), not the 0.7 (~45.6°) this started at: Desert's ramps are built at exactly 45.0°, whose
--- normal.Y is 0.7071 — a hundredth clear of the old cutoff, so any mesh seam, lip or side face on the
--- way up crossed it and read as a wall. A real wall is near 0 either way.
+-- Above this |normal.Y| a hit is a floor, not a wall. 0.6 (~53°), not 0.7: Desert's ramps are built
+-- at exactly 45.0° (normal.Y 0.7071), so seams and side faces on the way up read as walls.
 local OCCLUDE_FLOOR_NORMAL = 0.6
--- ...but world up alone can't tell a ramp from a wall. A ramp past ~46° has |normal.Y| < 0.7, and the
--- anchor->lens ray grazes the deck behind you on every climb, so each one snapped the boom to
--- OCCLUDE_MIN and crawled it back out over RELEASE_TAU -- the camera diving at the kart on a ramp.
--- A hit facing the same way as the surface the kart is ON is that surface: lift over it, don't reel in.
+-- World up alone can't tell a steep ramp from a wall; a hit facing the same way as the surface the
+-- kart is ON is that surface -- lift over it, don't reel in.
 local OCCLUDE_ROAD_DOT = 0.85 -- ~32° of slack, to cover suspension tilt in the kart's own normal
--- Ground clamp probe. Starting above the lens is what lets a camera already inside a ramp find its
--- way back out, but every stud of head start is also a stud of ceiling the probe can mistake for
--- floor, so it is only spent when the occlusion cast says we really are behind terrain (see
--- `buried` in step). In open air the probe starts at the lens and can only ever find real floor.
+-- Head start only spent when the occlusion cast says we really are behind terrain (`buried` in
+-- step): every stud of it is a stud of ceiling the probe could mistake for floor.
 local GROUND_PROBE_UP = 8
 local GROUND_PROBE_DOWN = 14
 local GROUND_CLEARANCE = 1.5
 local GROUND_NORMAL_MIN = 0.5 -- a downward ray grazing a wall face is not a floor hit
--- The lift is an eased channel, not a raw clamp on camPos.Y. The probe result jumps by studs
--- whenever it crosses a kerb, a ramp lip, another kart or a streaming boundary, and a raw clamp
--- turned every one of those into a vertical teleport -- including a full release to 0 on any frame
--- the ray found nothing at all. Fast up (never leave the lens visibly under the road), slow down.
+-- Eased, not a raw clamp on camPos.Y: the probe result jumps by studs over a kerb, ramp lip, kart or
+-- streaming boundary, and a raw clamp made each one a vertical teleport. Fast up, slow down.
 local GROUND_LIFT_RISE_TAU = 0.08
 local GROUND_LIFT_FALL_TAU = 0.22
--- `buried` moves the probe origin 8 studs, i.e. it can find a completely different surface, so it is
--- a bistable switch on a single cast. Held briefly once set: a frame that happens to miss no longer
--- teleports the probe back down and drops the lift target to 0.
+-- `buried` moves the probe origin 8 studs, so it is a bistable switch on a single cast; held briefly
+-- once set, or a frame that happens to miss teleports the probe back down.
 local BURIED_HOLD = 0.2
 local buriedUntil = 0
 local occludeParams = RaycastParams.new()
 occludeParams.FilterType = Enum.RaycastFilterType.Exclude
 occludeParams.RespectCanCollide = true -- decorative non-collidable art must not yank the camera
 
--- Occlusion / ground filter. Other players' karts and their characters are traffic, not scenery:
--- letting them register yanked the lens in (and the ground probe up) every time one drove behind or
--- under you. Excluding the Karts folders covers every scene's karts, including ones that spawn
--- later. Rebuilt on an interval rather than per frame -- it only changes on a spawn or a join.
+-- Other players' karts and characters are traffic, not scenery: registering them yanked the lens in
+-- whenever one drove behind you. Rebuilt on an interval -- it only changes on a spawn or a join.
 local FILTER_REFRESH = 0.25
 local filterAge = math.huge
 local ignoreList: { Instance } = {}
 
--- Road, or something standing on it? `roadNormal` is the kart's own ground normal, so a ramp reads as
--- road at any pitch while a wall never does.
+-- `roadNormal` is the kart's own ground normal, so a ramp reads as road at any pitch, a wall never.
 local function isRoadLike(normal: Vector3, roadNormal: Vector3?): boolean
 	if math.abs(normal.Y) >= OCCLUDE_FLOOR_NORMAL then
 		return true
@@ -445,16 +342,13 @@ local function isRoadLike(normal: Vector3, roadNormal: Vector3?): boolean
 	return roadNormal ~= nil and normal:Dot(roadNormal) >= OCCLUDE_ROAD_DOT
 end
 
--- Framing scale for the mounted kart, from its measured silhouette. 1 = the reference kart.
--- Resolved once per mount in start() — the extents can't change without a respawn.
+-- Framing scale from the mounted kart's measured silhouette; 1 = the reference kart.
 local sizeMul = 1
 
 local prevYaw = 0
 local prevCamY = 0
--- Kart_CAMERA_LOG bookkeeping. A line per frame at 60Hz buries the event in the Output cap -- the
--- first capture held nothing but the settled tail -- so the trace triggers on the pathology instead:
--- a SIGN REVERSAL in the lens's vertical velocity is what "shaking" physically is. A settled camera
--- and a clean sweep both print nothing; each reversal opens a short burst that carries the context.
+-- Kart_CAMERA_LOG triggers on a SIGN REVERSAL in the lens's vertical velocity, not per frame: a line
+-- every frame at 60Hz buries the event in the Output cap.
 local CAM_LOG_MIN_DY = 0.02 -- studs/frame below which a reversal is just arithmetic noise
 local CAM_LOG_BURST = 6
 local prevDY = 0
@@ -471,19 +365,15 @@ local lastPos = Vector3.zero
 local primed = false
 local lastAnchor: Vector3? = nil -- last kart pivot we framed; persists across stop/start for switch handover
 
--- Cinematic intro: when the match view hands us the camera (Selection done), swoop from the grid pose it
--- left us at to the resting chase pose over INTRO_DUR instead of cutting. The kart is parked through this,
--- so the chase target is static and the ease reads as a smooth "settle in behind the kart" before the
--- flag/3-2-1. Tunable — bump for a slower, grander sweep.
+-- Swoop from the grid pose the match view left us at to the resting chase pose instead of cutting.
 local INTRO_DUR = 1.5
 local introPending = false
 local introFrom: CFrame? = nil
 local introFromFov = 70
 local introUntil = 0
 
--- While the pre-race match view (MatchViewController) owns the camera — the kart is spawned on the grid
--- but parked during Selection — the chase cam yields so the two don't fight. The flag clears when the
--- match view hands off (Selection done), which kicks off the intro swoop below.
+-- The chase cam yields while MatchViewController owns the camera during Selection; the flag clearing
+-- is what kicks off the intro swoop.
 local matchHold = false
 do
 	local lp = Players.LocalPlayer
@@ -492,8 +382,7 @@ do
 			local was = matchHold
 			matchHold = lp:GetAttribute("MatchCameraHold") == true
 			if was and not matchHold then
-				-- Snap the chase channels to their resting target (primed=false) so the swoop target pose
-				-- is stable, then ease the OUTPUT CFrame from the grid pose across to it (see step's tail).
+				-- primed=false snaps the chase channels so the swoop's target pose is stable.
 				primed = false
 				introPending = true
 			end
@@ -503,9 +392,7 @@ do
 	end
 end
 
--- Two kart attributes the step used to read EVERY frame, both of which change on an event (the
--- server drowning us in a water hazard; BlackHole spaghettifying the kart) and hold for seconds
--- either side of it. Cached off their change signals, rebound per mount by watchKartAttrs.
+-- Cached off their change signals rather than read per frame; rebound per mount.
 local drowning = false
 local warpFov = 0
 local kartAttrConns: { RBXScriptConnection } = {}
@@ -533,13 +420,10 @@ local function watchKartAttrs(m: Model?)
 end
 
 local function liveSteer(): number
-	-- Raw keyboard intent (not the integrator's eased value) so the camera peeks
-	-- the instant A/D is pressed.
+	-- Raw intent, not the integrator's eased value, so the camera peeks the instant A/D is pressed.
 	return math.clamp(InputGather.snapshot().steer, -1, 1)
 end
 
--- Where free-look orbits around: an authored focus attachment, else the kart
--- center, else the seat, else the pivot.
 local function orbitFocus(fallback: Vector3): Vector3
 	local m = kartModel
 	if not m or not m.Parent then return fallback end
@@ -577,10 +461,8 @@ local function refreshOccludeFilter(dt: number)
 		local char = p.Character
 		if char then table.insert(ignoreList, char) end
 	end
-	-- Drawn riders are drivers, not scenery -- the same exclusion their real characters get above, which
-	-- is what they replace under PlayerRider. Your OWN rig sits in your seat a stud from the lens, and a
-	-- Humanoid re-enables collision on its limbs after BotRiderController makes them inert, so without
-	-- this the camera is occluded by its own driver and rides inside the kart.
+	-- Drawn riders replace the real characters excluded above. A Humanoid re-enables collision on its
+	-- limbs after BotRiderController makes them inert, so your own rig would occlude the lens.
 	local riders = BotRiderController.ridersFolder()
 	if riders then
 		table.insert(ignoreList, riders)
@@ -603,9 +485,8 @@ local function step(rawDt: number)
 		CameraPunch.reset()
 		return -- the pre-race match view owns the camera; don't fight it
 	end
-	-- Park while something else holds the camera (garage, spectate). We render at Camera priority, so
-	-- without this we'd overwrite their CFrame every frame and their view would never appear. Staying
-	-- bound (rather than being torn down) means we simply resume when their claim lifts.
+	-- Park while something else holds the camera (garage, spectate): we render at Camera priority and
+	-- would otherwise overwrite their CFrame every frame. Staying bound means we resume on release.
 	if not CameraKit.isTop(CAM_OWNER) then
 		CameraShake.reset()
 		CameraPunch.reset()
@@ -618,17 +499,13 @@ local function step(rawDt: number)
 	local cam = Workspace.CurrentCamera
 	if not cam then return end
 
-	-- Water plunge: hold the camera where it is while the kart drops into a water hazard, so the
-	-- view doesn't chase the fall. The server clears Drowning on the road respawn; the big pose
-	-- jump then snaps the camera cleanly (TELEPORT_THRESHOLD) without an ease through the void.
+	-- Hold the lens still through a water plunge; the respawn's pose jump then snaps it cleanly.
 	if drowning then
 		CameraShake.reset()
 		CameraPunch.reset()
 		return
 	end
 
-	-- Ability / impact framing pulses. Stepped once here and folded into the distance and FOV
-	-- stacks below, so they compose with the normal framing instead of overriding it.
 	local punchFov, punchDolly = CameraPunch.step(dt)
 
 	local pos, yaw = readPose()
@@ -640,21 +517,17 @@ local function step(rawDt: number)
 	lastPos = pos
 	lastAnchor = pos
 
-	-- Speed fraction driving distance / height / FOV: the kart's own surge ceiling blended
-	-- with an absolute roster reference, so raw velocity reads on screen too.
 	local speed = math.abs(s.velocity)
 	local relNorm = math.clamp(speed / (stats.BaseTopSpeed * TUNE.SPEED_FEEL_CEILING), 0, 1)
 	local absNorm = math.clamp(speed / TUNE.ABS_SPEED_REF, 0, 1)
 	local speedNorm = (relNorm * (1 - TUNE.ABS_SPEED_WEIGHT) + absNorm * TUNE.ABS_SPEED_WEIGHT)
 		^ TUNE.SPEED_NORM_EXP
 
-	-- Elastic acceleration punch: gap between speed and its lagged average.
 	Sm.speedLag += (speed - Sm.speedLag) * alpha(dt, TUNE.ACCEL_LAG_TAU)
 	local punchTarget = math.clamp((speed - Sm.speedLag) / TUNE.ACCEL_REF, 0, 1)
 
 	-- boostActive, not boostTimer: the lens must not stay wide while the driver brakes or reverses
-	-- through the tail of a boost. The grant-edge punch below still keys off this same flag's rise,
-	-- which is the moment the boost is both granted and being applied.
+	-- through the tail of a boost.
 	local boosting = s.boostActive
 	local drifting = s.drift
 	local airborne = not s.onGround
@@ -663,19 +536,12 @@ local function step(rawDt: number)
 	local spectacle = s.cameraSpectacleUntil ~= nil and now < s.cameraSpectacleUntil
 	local giant = s.cameraGiantUntil ~= nil and now < s.cameraGiantUntil
 
-	-- Rear-view, from two sources that deserve different answers while the player is orbiting with
-	-- right-mouse. A HELD key is an explicit request and wins: dragging the camera used to swallow it
-	-- entirely, so Ctrl did nothing at all if you happened to be holding right-click. The AUTOMATIC
-	-- reverse-view still stands down mid-drag — that one is the camera guessing, and a guess has no
-	-- business overriding a deliberate drag.
+	-- Only the AUTOMATIC rear-view stands down mid-drag; a held key is an explicit request and wins.
 	local orbiting = freeLook ~= nil and freeLook.blend() > 0
-	-- A reverse DRIFT is exempt: the move exists to swing the nose onto a new heading, and
-	-- flipping the rig while the kart also spins reads as two rotations at once.
+	-- A reverse DRIFT is exempt: flipping the rig while the kart also spins reads as two rotations.
 	local revDrift = drifting and s.velocity < 0
 	local rearGate = if autoRearLatched then TUNE.REVERSE_LOOK_RELEASE else TUNE.REVERSE_LOOK_THRESHOLD
-	-- The dwell integrates both ways and the latch only turns over at its ends, so a single frame
-	-- either side of the gate never costs the view: the flip needs a sustained reverse, and the
-	-- flip BACK needs a sustained forward.
+	-- The dwell integrates both ways, so one frame either side of the gate never costs the view.
 	if s.velocity < rearGate and not orbiting and not revDrift then
 		autoRearDwell = math.min(autoRearDwell + dt, TUNE.REVERSE_LOOK_DWELL)
 		if autoRearDwell >= TUNE.REVERSE_LOOK_DWELL then autoRearLatched = true end
@@ -687,12 +553,10 @@ local function step(rawDt: number)
 	local lookBehindOn = (InputGather.isLookBehindHeld() or autoRear) and not spectacle
 	local lookBehindTarget = if lookBehindOn then 1 else 0
 
-	-- Wall-ride up vector.
 	local riding = s.wallRideActive == true and s.wallRideNormal ~= nil
 	local upTarget = if riding then (s.wallRideNormal :: Vector3) else Vector3.yAxis
 	upTarget = if upTarget.Magnitude > 1e-3 then upTarget.Unit else Vector3.yAxis
 
-	-- Distance / height / FOV targets with their additive situational bonuses.
 	local distTarget = TUNE.IDLE_DIST
 		+ (if boosting then TUNE.BOOST_DIST_BONUS else 0)
 		+ (if followAir then TUNE.FOLLOW_AIR_DIST_BONUS else 0)
@@ -705,35 +569,27 @@ local function step(rawDt: number)
 	local fovTarget = TUNE.IDLE_FOV + (TUNE.TOP_FOV - TUNE.IDLE_FOV) * speedNorm
 		+ (if spectacle then TUNE.SPECTACLE_FOV_BONUS else 0)
 		+ (if giant then TUNE.GIANT_FOV_BONUS else 0)
-	-- A cap-only boost (a drift release) gets a FRACTION of the lens opening. The whole stack here
-	-- was tuned against nitro, which shoves the kart forward; a release no longer does that, so the
-	-- full 18 degrees was the camera shouting about an acceleration that is not happening -- which
-	-- reads as the camera lurching rather than as speed.
+	-- A cap-only boost (a drift release) gets a FRACTION of the opening: the stack is tuned against
+	-- nitro, which shoves the kart forward, and a release does not.
 	local boostFovTarget = if boosting
 		then TUNE.BOOST_FOV_PEAK * (if s.boostCapOnly then TUNE.CAP_ONLY_FOV_SCALE else 1)
 		else 0
 
-	-- Reframe for this kart's real size. Split deliberately: clear the physical extent 1:1
-	-- (a long kart's rear bumper genuinely is closer to the lens, and its nose genuinely does
-	-- eat the road ahead), then scale only the breathing room beyond it by sizeMul. Scaling
-	-- the total instead would push small karts absurdly close and let the extent term
-	-- double-count against the silhouette it already correlates with.
+	-- Clear the physical extent 1:1, then scale ONLY the breathing room beyond it: scaling the total
+	-- pushes small karts absurdly close and double-counts the extent against the silhouette.
 	local lookAhead = stats.KartHalfLength + (TUNE.LOOK_AHEAD - TUNE.REF_HALF_LENGTH) * sizeMul
 	distTarget = stats.KartHalfLength + (distTarget - TUNE.REF_HALF_LENGTH) * sizeMul
 	heightTarget = stats.CameraHalfHeight + (heightTarget - TUNE.REF_HALF_HEIGHT) * sizeMul
 
-	-- The speed swing lands after the size reframe and is deliberately unscaled. sizeMul's job
-	-- is framing the kart; letting it stretch the swing too made the speed read itself a
-	-- function of model size — a truck drifted 35% further back at top speed than a go-kart.
-	-- Same studs of drop and drift-back for every kart, so speed feels like speed.
+	-- The speed swing is deliberately unscaled by sizeMul: scaled, a truck drifted 35% further back
+	-- at top speed than a go-kart and speed read as a function of model size.
 	distTarget += (TUNE.TOP_DIST - TUNE.IDLE_DIST) * speedNorm
 	heightTarget = math.max(
 		heightTarget + (TUNE.TOP_HEIGHT - TUNE.IDLE_HEIGHT) * speedNorm,
 		stats.CameraHalfHeight + TUNE.MIN_HEIGHT_OVER_KART
 	)
 
-	-- Per-skin rig offsets, added LAST so they survive the size reframe and the speed swing intact
-	-- rather than being scaled down on a small model. 0 for every kart that doesn't ask.
+	-- Per-skin rig offsets, added LAST so they are not scaled down on a small model.
 	distTarget += stats.CameraDistBonus
 	heightTarget += stats.CameraHeightBonus
 	local heightFloor = stats.CameraHalfHeight
@@ -746,12 +602,9 @@ local function step(rawDt: number)
 
 	local steerIn = liveSteer()
 
-	-- Lateral: swing to the outside of a drift (toward the slide), else a small
-	-- speed-scaled peek into the steer direction.
 	local slip = MathUtil.shortestArcDelta(s.yaw, s.velDirAngle)
-	-- velDirAngle is an axis, not a heading: travelling backwards puts the slide on the other
-	-- side of the kart, so the swing and the bank mirror with it. Eased across a speed band
-	-- rather than flipped on the sign, or passing through a standstill snaps both channels.
+	-- velDirAngle is an axis, not a heading, so the swing and bank mirror when travelling backwards.
+	-- Eased across a band rather than flipped on the sign, or a standstill snaps both channels.
 	local travelSign = math.clamp(s.velocity / TUNE.SLIP_DIR_BAND, -1, 1)
 	local lateralTarget
 	if drifting then
@@ -760,7 +613,6 @@ local function step(rawDt: number)
 		lateralTarget = steerIn * TUNE.STEER_LATERAL * speedNorm
 	end
 
-	-- Bank: drift dominates, steer adds a faint speed-scaled tilt; spectacle wobbles.
 	local rollTarget
 	if spectacle then
 		rollTarget = math.sin(now * TUNE.SPECTACLE_ROLL_FREQ) * TUNE.SPECTACLE_ROLL
@@ -770,7 +622,7 @@ local function step(rawDt: number)
 		rollTarget = -steerIn * TUNE.STEER_ROLL * speedNorm
 	end
 
-	-- Pitch from (smoothed) vertical velocity so only real ramps register.
+	-- Smoothed vertical velocity, so only real ramps register.
 	Sm.vvel += (s.verticalVel - Sm.vvel) * alpha(dt, TUNE.VVEL_TAU)
 	local pitchTarget = math.clamp(Sm.vvel * TUNE.PITCH_FROM_VVEL, TUNE.MIN_PITCH, TUNE.MAX_PITCH)
 	if s.cameraLookUpUntil ~= nil and now < s.cameraLookUpUntil then
@@ -809,12 +661,9 @@ local function step(rawDt: number)
 		CameraPunch.reset()
 		primed = true
 	else
-		-- Hold altitude loosely in the air (unless an ability wants tight follow),
-		-- tightly on the ground — eased between the two, see AIR_BLEND_TAU.
 		local airTarget = if airborne and not followAir then 1 else 0
 		Sm.airBlend += (airTarget - Sm.airBlend) * alpha(dt, TUNE.AIR_BLEND_TAU)
-		-- Scaled per skin: the shared taus assume a kart that meets a ramp nose-first, and a board
-		-- that rockets up one at speed leaves the lens well behind in Y.
+		-- Scaled per skin: the shared taus assume a kart that meets a ramp nose-first.
 		local yTau = (TUNE.GROUND_Y_TAU + (TUNE.AIR_Y_TAU - TUNE.GROUND_Y_TAU) * Sm.airBlend)
 			* stats.CameraYTauScale
 		local boostFovTau = if (boosting and Sm.boostFov < boostFovTarget)
@@ -844,28 +693,24 @@ local function step(rawDt: number)
 		Sm.landDip += (0 - Sm.landDip) * alpha(dt, TUNE.HEIGHT_TAU)
 	end
 
-	-- The Body's visual front is local -X (see MathUtil.forwardFromYaw), not -Z.
-	-- Look-behind adds up to PI to the framing yaw, orbiting the whole rig to the
-	-- front; everything downstream just works in that rotated frame.
-	-- Dropped for the spectacle beats: those exist to show the kart off, and a lens inside it shows
-	-- nothing. It hands back the moment the beat ends.
+	-- The Body's visual front is local -X (see MathUtil.forwardFromYaw), not -Z. Look-behind adds up
+	-- to PI to the framing yaw; everything downstream works in that rotated frame.
 	local firstPerson = firstPersonPref and not spectacle
 	if firstPerson ~= firstPersonShown then
 		firstPersonShown = firstPerson
-		FirstPersonBody.set(firstPerson) -- your own rider: hands on the wheel, nothing else
+		FirstPersonBody.set(firstPerson)
 	end
 	-- Unconditional, unlike the body: a kart SWITCH remounts a different model without touching the
-	-- first-person edge, and the new roof needs blanking. Early-outs when neither has changed.
+	-- first-person edge, and the new roof needs blanking.
 	FirstPersonKart.set(kartModel, firstPerson)
 	local viewYaw = (if firstPerson then Sm.yawFast else Sm.yaw) + Sm.lookBehind * math.pi
 	local fwd = MathUtil.forwardFromYaw(viewYaw)
 	local right = Vector3.new(-fwd.Z, 0, fwd.X)
-	-- Raw Y in first person: Sm.anchorY is deliberately loose in the air, and a lens bolted to the
-	-- kart must rise and fall with it or the bodywork pumps in frame over every crest.
+	-- Raw Y in first person: Sm.anchorY is loose in the air, and a lens bolted to the kart must rise
+	-- with it or the bodywork pumps in frame over every crest.
 	local anchor = Vector3.new(pos.X, if firstPerson then pos.Y else Sm.anchorY, pos.Z)
 
-	-- Shake feeds. Skipped on a snap frame: the channels were just reset and the edges
-	-- (airborne, boosting) are meaningless across a teleport.
+	-- Skipped on a snap frame: the edges (airborne, boosting) are meaningless across a teleport.
 	if not snap then
 		if landed then
 			local hit = math.clamp(
@@ -881,10 +726,8 @@ local function step(rawDt: number)
 			CameraPunch.fov(launch * SHAKE.HOP_FOV)
 		end
 		if boostStarted then
-			-- Speed is sold by the lens opening and the rig backing off, never by shake: a boost the
-			-- player asked for shouldn't feel like a crash.
-			-- Reference the TOP tier, which is 4 now -- against tier 3 a tier-4 release read as >1 and
-			-- clamped, so the two biggest drifts punched identically.
+			-- Reference the TOP tier: against tier 3 a tier-4 release clamped at 1 and the two biggest
+			-- drifts punched identically.
 			local ref = math.max(stats.DriftReleaseBoost4Magnitude, stats.DriftReleaseBoost3Magnitude, 1)
 			local strength = math.clamp(s.boostMagnitude / ref, 0, 1)
 			local scale = if s.boostCapOnly then TUNE.CAP_ONLY_FOV_SCALE else 1
@@ -898,8 +741,8 @@ local function step(rawDt: number)
 
 	local camPos, lookAt
 	if firstPerson then
-		-- firstEyeSide is the authored seat offset, NOT Sm.lateral: the drift swing exists to show the
-		-- kart's slide from outside, and from the seat it just slides the bodywork out from under the lens.
+		-- firstEyeSide is the authored seat offset, NOT Sm.lateral: from the seat the drift swing just
+		-- slides the bodywork out from under the lens.
 		camPos = anchor
 			+ fwd * firstEyeForward
 			+ right * firstEyeSide
@@ -923,10 +766,8 @@ local function step(rawDt: number)
 
 	local focus = orbitFocus(anchor)
 	local blend = 0
-	-- Both views drag, neither the same way. The chase lens ORBITS the kart and keeps looking at it;
-	-- the first-person lens is bolted to the driver's head, so it TURNS on the spot -- moving it would
-	-- pull the eye out of the seat, and lerping its target onto the focus below would spin the view
-	-- straight back onto the kart it is already inside.
+	-- The chase lens ORBITS the kart; the first-person lens TURNS on the spot, since moving it would
+	-- pull the eye out of the seat and lerping onto the focus would spin back onto the kart.
 	local fl = freeLook
 	if fl then
 		fl.step(dt, cameraSpeed)
@@ -939,17 +780,12 @@ local function step(rawDt: number)
 			end
 		end
 	end
-	-- Keep the lens outside the world, in two separate moves, because a wall and a floor want
-	-- opposite corrections and treating both as "pull in" is what dragged the camera DOWN: on a low
-	-- board the anchor->camera ray grazes the road behind you constantly, and every graze reeled the
-	-- rig in and therefore down.
-	--   WALL  (facing across the road) -> pull in along the view axis.
-	--   ROAD  (facing the way the kart's own surface does, ramps included) -> leave the distance
-	--         alone and lift the camera clear.
+	-- Two separate moves: a WALL pulls in along the view axis, a ROAD (ramps included) leaves the
+	-- distance alone and lifts the lens clear. Treating both as "pull in" dragged the camera down.
 	refreshOccludeFilter(dt)
 
-	-- Held through the air too: after a ramp launch the deck we just left is exactly what the ray
-	-- behind us keeps hitting, and it is no more a wall in flight than it was on the way up.
+	-- Held through the air too: after a ramp launch the deck we just left is what the ray behind us
+	-- keeps hitting, and it is no more a wall in flight than on the way up.
 	local groundNormal = s.lastGroundNormal
 	local roadNormal = if typeof(groundNormal) == "Vector3" and groundNormal.Magnitude > 1e-3
 		then groundNormal.Unit
@@ -958,9 +794,9 @@ local function step(rawDt: number)
 	local toCam = camPos - anchor
 	local camDist = toCam.Magnitude
 	local occHit: RaycastResult? = nil
-	-- Both the boom and the ground clamp below exist to keep a TRAILING lens out of the world. In
-	-- first person the lens is already inside the kart's own footprint, so they would fight it: the
-	-- boom would reel it onto the axle and the clamp would push it up through the roof.
+	-- Both the boom and the ground clamp keep a TRAILING lens out of the world; in first person the
+	-- lens is inside the kart's footprint, so they would reel it onto the axle and push it through
+	-- the roof.
 	if camDist > 1e-3 and not firstPerson then
 		if camDist <= OCCLUDE_MAX_PROBE then
 			occHit = Workspace:Spherecast(anchor, OCCLUDE_PROBE_RADIUS, toCam, occludeParams)

@@ -1,4 +1,5 @@
 --!strict
+--!native
 -- Copyright (c) 2026 Catalinz9. All Rights Reserved. Part of the proprietary kart system -- unauthorized use prohibited. See LICENSE.
 --@title: AirborneStep
 --[[@description: Integrator's airborne per-tick branch: air yaw + air-control, gravity, ramp launch, wall sweep/slide, wall-ride. ]]

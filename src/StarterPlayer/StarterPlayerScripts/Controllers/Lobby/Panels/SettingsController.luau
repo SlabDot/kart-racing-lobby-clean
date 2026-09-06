@@ -1,11 +1,10 @@
 --!nonstrict
 --@title: SettingsController
 --[[@description:
-	Tabbed settings modal on StarterGui.SharedUI.SettingsPanel. EVERY row is authored in Studio under
-	Content, named <Tab>_<pref> (Audio_MusicEnabled, Controls_drift, ...); TABS maps each to its frame
-	via `inst` and this controller only binds behaviour to it. A tab switch just flips row visibility --
-	nothing is cloned or destroyed, and layout/art/copy are the designer's. Widget prototypes that have
-	no row to live on (switch on/off endpoints, dropdown popup) sit in SettingsPanel.Templates.
+	Tabbed settings modal on StarterGui.SharedUI.Settings. Content ships EMPTY: SettingsLayout builds
+	one group per tab at boot by cloning Settings.Templates, and TABS below is the source of truth for
+	which rows exist, in what order, with what copy. This controller binds behaviour to what it built.
+	A tab switch only flips group visibility -- nothing is rebuilt.
 	Prefs persist as LocalPlayer attributes (Setting_*, no server API) and drive
 	real effects: audio (MusicController + SFX/Music SoundGroups), video (FPS readout on the left of
 	the topbar; the lighting rows are LightingController's), camera (CameraFov / CameraShake / KartCamera read their own
@@ -43,6 +42,7 @@ local MotionTuning = Import("MotionTuning")
 local FpsCap = Import("FpsCap")
 local TouchControls = Import("TouchControls")
 local TopbarText = Import("TopbarText")
+local SettingsLayout = require(script.Parent:WaitForChild("SettingsLayout"))
 local MusicController = require(Controllers:WaitForChild("Audio"):WaitForChild("MusicController"))
 local SfxBus = require(Controllers:WaitForChild("Audio"):WaitForChild("SfxBus"))
 
@@ -52,9 +52,7 @@ local player = Players.LocalPlayer
 
 local ATTR_PREFIX = "Setting_"
 local GEAR_ICON = "rbxassetid://123740137636907"
--- Two levers, and only the second one actually enlarges the gear. IconImageScale is the image's
--- size WITHIN the widget (theme default 0.5 = half, 1 = edge to edge); the widget clips, so pushing
--- it past 1 crops the gear rather than growing it. Real size comes from the widget, 44px by default.
+-- IconImageScale is size WITHIN the widget and the widget clips, so past 1 it crops the gear, not grows it.
 local GEAR_ICON_SCALE = 0.7
 local GEAR_ICON_SIZE = 44 -- stock widget size; larger overlapped neighbouring topbar icons
 local GEAR_ORDER = 2 -- keeps the screen corner; NetInfoController's readout takes 1, to its left
@@ -70,14 +68,14 @@ local FPS_COLOR = Color3.new(1, 1, 1)
 -- applyAll's fallback); a mismatch shows up as the panel disagreeing with what you hear.
 local SFX_DEFAULT = 0.5
 
--- Derived from KeybindConfig, so adding an action there adds a Controls row (and adding a device
--- adds a column) with no change here. The header carries the device icons above the key cells.
--- Every action is authored as a row under Content.Controls; the ability block is emitted in full and
--- renderTab hides the slots past the LIVE count, which the admin ">3 abilities" command widens.
+-- Derived from KeybindConfig, so a new action adds a row (and a new device a column) with no change here.
+-- The ability block is emitted in full; renderTab hides the slots past the LIVE count.
 local function controlRows(): { any }
 	local rows: { any } = {}
-	local function group(headerInst: string, want: string)
-		table.insert(rows, { kind = "header", inst = headerInst })
+	local function group(headerInst: string, title: string, want: string)
+		-- `devices` picks the header's other authored look: the title beside the device icons that head
+		-- the key columns, rather than a plain section title.
+		table.insert(rows, { kind = "header", inst = headerInst, title = title, devices = true })
 		for _, action in KeybindConfig.Actions do
 			if action.group == want then
 				table.insert(rows, {
@@ -90,150 +88,144 @@ local function controlRows(): { any }
 			end
 		end
 	end
-	-- Controller rumble. It lives on this tab rather than Audio or Interface because it is the one
-	-- setting here that is about the DEVICE in your hands, next to the binds for that device. Opt-out
-	-- (default true), matching how Haptics reads the attribute: absent means on.
-	table.insert(rows, { kind = "toggle", inst = "Vibration", pref = "Vibration", default = true })
-	-- Touch driving layout. Read by InGameHud.TouchControls off its own attribute, so no applyAll entry.
-	-- Left visible on desktop: the joystick takes a mouse drag, which is how it gets tested. The default
-	-- is the device's (Stick Only on a phone) and must stay TouchControls' — this row only paints it.
+	group("HeaderMovement", "Movement", "movement")
+	group("HeaderAbilities", "Abilities", "ability")
+	-- On this tab because it is about the DEVICE in your hands. Opt-out: Haptics reads an absent value as on.
+	table.insert(rows, { kind = "toggle", inst = "Vibration", pref = "Vibration", default = true,
+		title = "Controller Vibration", desc = "Rumble on impacts and race start" })
+	-- The default stays TouchControls' and this row only paints it. Shown on desktop, where a mouse drag tests it.
 	table.insert(rows, { kind = "dropdown", inst = "SteerMode", pref = "SteerMode", default = TouchControls.defaultMode(),
+		title = "Touch Controls", desc = "How the kart is driven on a phone",
 		options = {
 			{ label = "Stick + Pedals", value = "joystick" },
 			{ label = "Stick Only", value = "stick" },
 			{ label = "Arrows + Pedals", value = "arrows" },
 		} })
-	-- Where the kart goes when a drift ENDS. The two angles converge either way; this picks which one
-	-- moves, and the pref IS the bias, so the slider's native 0..1 needs no mapping: 0 follows the
-	-- nose, 1 follows the slide line. Deliberately worded without "velocity" on the authored row --
-	-- players read the nose as "where I am going", and the far end of this scale is exactly what got
-	-- reported as the boost firing off at random. Mapped onto Kart_DriftExitBias in applyAll, which
-	-- Tick already reads over the stat default.
-	table.insert(rows, { kind = "slider", inst = "DriftExit", pref = "DriftExit", default = 0 })
-	-- Steering pulled toward the map's RoadNodes line (Shared/MobileAssist), so no applyAll entry --
-	-- the sim that reads it runs on this client. Light only fills the lock the player left unused and
-	-- can never argue with a deliberate steer; Strong and Full keep authority against one, which is
-	-- what actually holds a phone on the road. The pref keeps its old "MobileAssist" name from when
-	-- this was a staff-tab touch knob, so nobody's saved level resets.
+	-- The pref IS the bias, so the slider's native 0..1 needs no mapping: 0 follows the nose, 1 the slide line.
+	-- Worded without "velocity": players read the nose as "where I am going", and the far end got reported as a bug.
+	table.insert(rows, { kind = "slider", inst = "DriftExit", pref = "DriftExit", default = 0,
+		title = "Drift Exit", desc = "Nose  <->  Slide line" })
+	-- Light only fills the lock the player left unused; Strong and Full keep authority, which is what holds a
+	-- phone on the road. Keeps its old "MobileAssist" pref name so nobody's saved level resets.
 	table.insert(rows, { kind = "dropdown", inst = "SteerAssist", pref = "MobileAssist",
 		default = KartTuning.MobileDefaults.assist,
+		title = "Drive assist", desc = "Steers toward the road line, and only into the lock you left unused",
 		options = {
 			{ label = "Off", value = "off" },
 			{ label = "Light", value = "light" },
 			{ label = "Strong", value = "strong" },
 			{ label = "Full", value = "full" },
 		} })
-	group("HeaderMovement", "movement")
-	group("HeaderAbilities", "ability")
 	return rows
 end
 
--- kind: "header" | "toggle" (bool pref) | "slider" (0..1 pref) | "keybind" (per-device binds).
--- Effects live in applyAll(); keybinds are read straight from Keybinds by InputGather.
---
--- Every row is AUTHORED in StarterGui.SharedUI.SettingsPanel.Content, grouped one Frame per tab:
--- `name` is that group (Content.Audio), `inst` the row inside it (Content.Audio.MusicEnabled). Layout,
--- art and the visible copy are the designer's -- `title` here is only what a header's device-column
--- variant re-stamps, never a source of truth for the authored labels.
+-- kind: "header" | "toggle" | "slider" (0..1) | "keybind" | "dropdown". Effects live in applyAll().
+-- SettingsLayout builds a group Frame per tab and a row per entry, cloned from the Templates prototype.
 local TABS = {
 	{ name = "Audio", rows = {
-		{ kind = "header", inst = "Header" },
-		{ kind = "toggle", inst = "SFXEnabled", pref = "SFXEnabled", default = true },
-		{ kind = "slider", inst = "SFXVolume", pref = "SFXVolume", default = SFX_DEFAULT },
-		{ kind = "toggle", inst = "MusicEnabled", pref = "MusicEnabled", default = true },
+		{ kind = "header", inst = "Header", title = "Audio" },
+		{ kind = "toggle", inst = "SFXEnabled", pref = "SFXEnabled", default = true,
+			title = "Sound Effects", desc = "In-game sound effects" },
+		{ kind = "slider", inst = "SFXVolume", pref = "SFXVolume", default = SFX_DEFAULT,
+			title = "SFX Volume", desc = "How loud effects are" },
+		{ kind = "toggle", inst = "MusicEnabled", pref = "MusicEnabled", default = true,
+			title = "Music", desc = "Background music" },
 		{ kind = "slider", inst = "LobbyMusicVolume", pref = "LobbyMusicVolume", default = MusicConfig.Volume,
-			max = MusicConfig.MaxVolume },
+			max = MusicConfig.MaxVolume, title = "Lobby Music", desc = "How loud music is in the lobby" },
 		{ kind = "slider", inst = "RaceMusicVolume", pref = "RaceMusicVolume", default = MusicConfig.Volume,
-			max = MusicConfig.MaxVolume },
-		{ kind = "toggle", inst = "MuteAll", pref = "MuteAll", default = false },
+			max = MusicConfig.MaxVolume, title = "Race Music", desc = "How loud music is during a race" },
+		{ kind = "toggle", inst = "MuteAll", pref = "MuteAll", default = false,
+			title = "Mute All", desc = "Silence everything" },
 	} },
 	{ name = "Video", rows = {
-		{ kind = "header", inst = "Header" },
+		{ kind = "header", inst = "Header", title = "Video" },
 		{ kind = "dropdown", inst = "Quality", pref = "Quality", default = "high",
+			title = "Graphics Quality", desc = "Shadows & post-processing",
 			options = { { label = "Low", value = "low" }, { label = "Medium", value = "medium" }, { label = "High", value = "high" } } },
-		{ kind = "toggle", inst = "FpsCounter", pref = "FpsCounter", default = false },
-		-- Speed depth-of-field. Opt-IN (absent means off), and read by Effects/SpeedBlur off the
-		-- attribute itself, so there is nothing to apply here. PerfMode already culls the effect on
-		-- phones independently of this row.
-		{ kind = "toggle", inst = "SpeedBlur", pref = "SpeedBlur", default = false },
-		-- Performance. `default` here is only what an UNSTAMPED attribute would paint; PerfMode stamps
-		-- the real per-device answer (on for phones) before this panel ever opens, so the row shows what
-		-- the game is actually doing. See PerfMode for what the bundle drops.
-		{ kind = "toggle", inst = "PerfMode", pref = "PerfMode", default = false },
+		{ kind = "toggle", inst = "FpsCounter", pref = "FpsCounter", default = false,
+			title = "FPS Counter", desc = "Show frames per second" },
+		-- Opt-IN, and read by Effects/SpeedBlur off the attribute itself, so there is nothing to apply here.
+		{ kind = "toggle", inst = "SpeedBlur", pref = "SpeedBlur", default = false,
+			title = "Speed Blur", desc = "Blur the world at high speed" },
+		-- `default` only paints an UNSTAMPED attribute: PerfMode stamps the real per-device answer before this opens.
+		{ kind = "toggle", inst = "PerfMode", pref = "PerfMode", default = false,
+			title = "Performance Mode", desc = "Fewer effects for a smoother framerate" },
 		{ kind = "dropdown", inst = "RivalFx", pref = "RivalFx", default = "all",
+			title = "Rival Kart Effects", desc = "Smoke, trails and flames on other karts",
 			options = { { label = "All Karts", value = "all" }, { label = "Nearby Only", value = "near" }, { label = "Own Kart Only", value = "off" } } },
 		{ kind = "dropdown", inst = "LobbyTime", pref = "LobbyTime", default = "auto",
+			title = "Lobby Time of Day", desc = "Day / night cycle in the lobby",
 			options = { { label = "Day / Night Cycle", value = "auto" }, { label = "Always Day", value = "day" }, { label = "Always Night", value = "night" } } },
 	} },
-	-- Everything about where the lens sits and how it moves, split off Video (which is now purely
-	-- what the machine renders). Each row is owned by the module that reads its attribute -- CameraFov,
-	-- CameraShake, KartCamera -- not by applyAll.
+	-- Each row is owned by the module that reads its attribute (CameraFov, CameraShake, KartCamera), not applyAll.
 	{ name = "Camera", rows = {
-		{ kind = "header", inst = "Header" },
+		{ kind = "header", inst = "Header", title = "Camera" },
 		-- Where the lens sits. First person is a cockpit view over the nose; KartCamera reads the
 		-- attribute and swaps rigs, so the rows under it (height especially) only bite in third.
 		{ kind = "dropdown", inst = "CameraView", pref = "CameraView", default = "third",
+			title = "Camera View", desc = "Chase camera or a view from the kart itself",
 			options = { { label = "Third Person", value = "third" }, { label = "First Person", value = "first" } } },
 		{ kind = "dropdown", inst = "Fov", pref = "Fov", default = 0,
+			title = "Camera FOV", desc = "Field of view while driving",
 			options = { { label = "Narrow", value = -10 }, { label = "Normal", value = 0 }, { label = "Wide", value = 10 }, { label = "Extra Wide", value = 20 } } },
 		-- One multiplier over every camera swing KartCamera makes -- the chase settling behind you, the
 		-- look-behind flip, the free-look recentre. Higher = faster.
 		{ kind = "dropdown", inst = "CameraSpeed", pref = "CameraSpeed", default = 1,
+			title = "Camera Speed", desc = "How fast the camera swings back behind your kart",
 			options = { { label = "Slow", value = 0.6 }, { label = "Normal", value = 1 }, { label = "Fast", value = 1.8 }, { label = "Instant", value = 2.8 } } },
-		-- Studs the chase rig sits above its tuned height, and it trails back with the lift (see
-		-- HEIGHT_DIST_RATIO). Lower sells ground rush, higher shows more of the road ahead. Read by
-		-- KartCamera off the attribute.
+		-- Studs above the tuned height, trailing back with the lift. Lower sells ground rush, higher shows more road.
 		{ kind = "dropdown", inst = "CameraHeight", pref = "CameraHeight", default = 2.5,
+			title = "Camera Height", desc = "How high and far back the camera sits behind your kart",
 			options = { { label = "Low", value = 0 }, { label = "Normal", value = 2.5 }, { label = "High", value = 5 }, { label = "Highest", value = 9 } } },
 		-- Hidden on phones: shake is off there for good (see CameraShake), so the row would be a dial
 		-- wired to nothing.
 		{ kind = "dropdown", inst = "CameraShake", pref = "CameraShake", default = 1,
 			disabled = InputMode.isTouchDevice(),
-			options = { { label = "Off", value = 0 }, { label = "Subtle", value = 0.5 }, { label = "Normal", value = 1 }, { label = "Intense", value = 1.5 } } },
+			title = "Camera Shake", desc = "How much the camera shakes on impacts",
+			options ={ { label = "Off", value = 0 }, { label = "Subtle", value = 0.5 }, { label = "Normal", value = 1 }, { label = "Intense", value = 1.5 } } },
 	} },
 	{ name = "Interface", rows = {
-		{ kind = "header", inst = "Header" },
-		-- The size sliders are GONE: HudScale no longer has a user multiplier at all, only the viewport
-		-- fit. Listed so the authored rows stay actively HIDDEN (a row this file never mentions just
-		-- sits in the panel, wired to nothing); delete these once the two frames leave the panel art.
-		{ kind = "slider", inst = "HudScaleHud", pref = "HudScaleHud", default = 0.5, disabled = true },
-		{ kind = "slider", inst = "HudScaleMenu", pref = "HudScaleMenu", default = 0.5, disabled = true },
-		{ kind = "toggle", inst = "ControlHints", pref = "ControlHints", default = true },
+		{ kind = "header", inst = "Header", title = "Interface" },
+		-- Actively HIDDEN rather than dropped, which is what tells the next reader the pref is dead. Delete together.
+		{ kind = "slider", inst = "HudScaleHud", pref = "HudScaleHud", default = 0.5, disabled = true,
+			title = "HUD Scale", desc = "Abilities, speed & standings" },
+		{ kind = "slider", inst = "HudScaleMenu", pref = "HudScaleMenu", default = 0.5, disabled = true,
+			title = "Menu Scale", desc = "Menus & panels" },
+		{ kind = "toggle", inst = "ControlHints", pref = "ControlHints", default = true,
+			title = "Control Hints", desc = "Show the key legend while driving" },
 		-- OFF: hidden here AND pinned in applyAll, so a value saved before it was switched off is inert.
-		{ kind = "toggle", inst = "ReducedMotion", pref = "ReducedMotion", default = false, disabled = true },
-		{ kind = "toggle", inst = "StockNotifications", pref = "StockNotifications", default = true },
+		{ kind = "toggle", inst = "ReducedMotion", pref = "ReducedMotion", default = false, disabled = true,
+			title = "Reduced Motion", desc = "Turn off UI animations" },
+		{ kind = "toggle", inst = "StockNotifications", pref = "StockNotifications", default = true,
+			title = "Stock Alerts", desc = "Popup when the shop or garage restocks" },
 		-- Off = 1v1 challenges are refused before the popup is ever built. Nothing local reads it:
 		-- SettingsService mirrors the saved value onto a server attribute that DuelService enforces.
-		{ kind = "toggle", inst = "DuelInvites", pref = "DuelInvites", default = true },
+		{ kind = "toggle", inst = "DuelInvites", pref = "DuelInvites", default = true,
+			title = "1v1 Requests", desc = "Let other players challenge you to a 1v1 race" },
 		-- Names over other karts. Read by KartController/TeammateMarker off the attribute, so there is
 		-- nothing to apply here; the local player's own kart never wore a plate either way.
-		{ kind = "toggle", inst = "HideNames", pref = "HideNames", default = false },
-		-- OVERTIME and +1 LAP fire while you are driving, so they sit small at the left edge by default.
-		-- On puts them back over the middle of the screen at the size the art was drawn. Read by
-		-- RaceBannerController off the attribute; nothing to apply here.
-		{ kind = "toggle", inst = "BigBanners", pref = "BigBanners", default = false },
+		{ kind = "toggle", inst = "HideNames", pref = "HideNames", default = false,
+			title = "Hide Racer Names", desc = "Hide names and tags above other karts" },
+		-- Read by RaceBannerController off the attribute; nothing to apply here.
+		{ kind = "toggle", inst = "BigBanners", pref = "BigBanners", default = false,
+			title = "Big Race Banners", desc = "Play OVERTIME and +1 LAP full size over the screen" },
 	} },
 	{ name = "Controls", rowsFn = controlRows },
-	-- Netcode A/B knobs. `gate` hides the tab BUTTON for anyone who isn't staff; the rows underneath
-	-- are bound like any other, because binding is not idempotent (each wire adds its own Hit) and the
-	-- Role attribute lands after Init -- so a gate that decided whether to BIND would have to re-bind.
+	-- `gate` hides the tab BUTTON only: binding is not idempotent (each wire adds its own Hit) and the Role
+	-- attribute lands after Init, so a gate that decided whether to BIND would have to re-bind.
 	{ name = "Karts", rows = KartTuning.ROWS, gate = KartTuning.visible },
 	-- The drift bench. Studio-only (DriftTuning.visible), and its rows AND tab button are cloned off
 	-- the Karts tab in materialize -- there is no authored art for it.
 	{ name = "Drift", rows = DriftTuning.ROWS, gate = DriftTuning.visible },
 }
 
-local root: Frame? -- SharedUI.SettingsPanel (context-agnostic: the topbar gear works in every zone)
+local root: Frame? -- SharedUI.Settings (context-agnostic: the topbar gear works in every zone)
 local content: ScrollingFrame?
 local tabStrip: Instance?
--- Authored dropdown art (Content.SettingDropdownExample): a UIListLayout container plus styled Item
--- pills. Captured so the popup is the designer's art instead of the flat code-drawn boxes it used to
--- build from hardcoded RGB. Nil if the example is absent -- openList falls back to the plain build.
+-- The designer's authored pill art; nil if the example is absent, and openList falls back to a plain build.
 local ddList: Frame? -- the container, emptied of its example items
 local ddItem: Frame? -- one option pill (Outer + Main + gradient + dual label)
--- Keyed by TABS index, NOT appended. renderTab compares its loop key against the tab index it was
--- given, so an appended list silently renumbered every tab after a missing button -- harmless while
--- every tab was authored, wrong the moment one is gated or absent.
+-- Keyed by TABS index, NOT appended: an appended list renumbered every tab after a gated or absent one.
 local tabButtons: { [number]: Frame } = {}
 local tabPainted = false -- the first paint snaps; only real tab switches animate
 -- One entry per AUTHORED row, built once in bindRows. `tab` is which tab shows it.
@@ -241,9 +233,7 @@ local liveRows: { { row: any, frame: Frame, tab: number, hScale: number } } = {}
 local tabGroups: { [number]: Frame } = {} -- Content.<tab.name>, shown one at a time
 local activeTab = 1
 
--- In-panel cues (open/close belong to MenuManager) go through Shared/UiSound like every other panel:
--- it owns the throttle that keeps a dragged slider from stacking into a buzz. Volumes stay low on
--- purpose -- settings is a place you sit and read.
+-- Through Shared/UiSound, which owns the throttle that keeps a dragged slider from stacking into a buzz.
 local fpsReadout: any -- Import() erases the module's exported Readout type
 local fpsConn: RBXScriptConnection?
 
@@ -257,25 +247,8 @@ local function pathTo(node: Instance?, ...): any
 	return node
 end
 
--- The design draws every string twice: a Title label and a Shadow behind it.
-local function setPair(host: Instance?, text: string)
-	if not host then
-		return
-	end
-	for _, n in { "Title", "Shadow" } do
-		local l = host:FindFirstChild(n)
-		if l and l:IsA("TextLabel") then
-			l.Text = text
-		end
-	end
-end
-
--- Hover/press on an authored pill: tint its fill, do NOT scale it. A dropdown is a list of targets
--- you are running a pointer down -- rows growing and shrinking as the cursor passes makes the list
--- squirm, where a colour change just says "this one". The authored fill colour is captured as the
--- resting value, so this works whatever the design ships.
--- Neutral lift: the pill goes from near-black to light, no hue added. The option labels are white
--- text with a black UIStroke, so they stay readable all the way to the top of this range.
+-- Tint the fill, do NOT scale: a dropdown is a list of targets, and rows growing as the cursor passes squirm.
+-- Neutral lift, no hue: the labels are white with a black stroke, so they stay readable across the range.
 local PILL_LIFT_TINT = Color3.new(1, 1, 1)
 local PILL_HOVER_LIFT = 0.75 -- (13,15,26) -> ~(194,195,198)
 local PILL_PRESS_LIFT = 0.92 -- ~(231,231,232)
@@ -291,10 +264,8 @@ local function liftSequence(seq: ColorSequence, toward: Color3, alpha: number): 
 	return ColorSequence.new(keys)
 end
 
--- The pill's fill is a WHITE frame under a near-black UIGradient (13,15,26), so what you actually see
--- is the gradient. Tinting BackgroundColor3 multiplies into that near-black and changes nothing
--- visible -- which is why the first attempt at this was invisible. Drive the GRADIENT (and the rim
--- stroke) instead: those are the channels with somewhere to travel.
+-- The fill is a WHITE frame under a near-black gradient, so tinting BackgroundColor3 changes nothing visible.
+-- Drive the GRADIENT and the rim stroke instead: those are the channels with somewhere to travel.
 local function bindPillHover(pill: GuiObject, hit: GuiButton)
 	local fill = pill:FindFirstChild("Main")
 	if not (fill and fill:IsA("GuiObject")) then
@@ -343,8 +314,7 @@ local function bindPillHover(pill: GuiObject, hit: GuiButton)
 	end)
 end
 
--- An authored Item draws its text twice (Shadow behind SettingName), and neither is named "Title",
--- so setPair does not reach them. Write every TextLabel under the label frame instead.
+-- An authored Item draws its text twice (Shadow behind SettingName), so write every TextLabel under it.
 local function setItemLabel(item: Instance, text: string)
 	local holder = item:FindFirstChild("SettingName")
 	if not holder then
@@ -370,11 +340,6 @@ end
 local function getNumber(pref: string, default: number): number
 	return tonumber(player:GetAttribute(attrKey(pref))) or default
 end
-local function getString(pref: string, default: string): string
-	local v = player:GetAttribute(attrKey(pref))
-	return if type(v) == "string" then v else default
-end
-
 -- Current option label for a dropdown row (matches the stored value against row.options).
 local function dropdownLabel(row: any): string
 	local v = player:GetAttribute(attrKey(row.pref))
@@ -389,10 +354,8 @@ local function dropdownLabel(row: any): string
 	return tostring(v)
 end
 
--- ── persistence ───────────────────────────────────────────────────────────
--- The values live as player attributes (fast to read, and Keybinds already worked that way); the
--- profile is just where they sleep between sessions. Written whole rather than per key: the map is a
--- few dozen short entries, and a partial write can't leave the panel disagreeing with the profile.
+-- Attributes are the live values, the profile is only where they sleep. Written whole: a partial write can
+-- leave the panel disagreeing with the profile.
 local SAVE_DEBOUNCE = 1.5
 local saveQueued = false
 
@@ -500,19 +463,11 @@ local function applyAll()
 	MusicController:SetMuted(not musicOn)
 	SfxBus.apply(sfxOn, getNumber("SFXVolume", SFX_DEFAULT))
 
-	-- Lighting is not written here at all: both the post-processing strip and GlobalShadows are owned by
-	-- LightingController, which rebuilds Lighting on every preset swap and watches Setting_Quality
-	-- itself. Writing either from this panel lasted until the next zone change (and touching post-fx
-	-- here caused a join blur).
+	-- Lighting is LightingController's: it rebuilds on every preset swap, so a write here lasts one zone change.
 	setFpsVisible(getBool("FpsCounter", false))
 
-	-- Camera FOV (Setting_Fov), the lobby day/night choice (Setting_LobbyTime) and shake strength
-	-- (Setting_CameraShake) are owned by CameraFov, LightingController and CameraShake, which watch
-	-- their attribute themselves; nothing to apply here.
-	-- REDUCED MOTION IS OFF (its row carries `disabled` too), and pinned for the same reason: anyone who
-	-- switched it on before it was hidden would otherwise be stuck with a still UI and no row to undo it.
-	-- CLEARED as well as pinned -- CameraShake, RaceBanner, PlayMenu and AbilityCameraFX read
-	-- Setting_ReducedMotion straight off the player, so setReduced alone would leave it half-on.
+	-- Fov, LobbyTime and CameraShake are owned by the modules that watch their own attribute.
+	-- Reduced Motion is CLEARED as well as pinned: four modules read the attribute straight off the player.
 	UIAnim.setReduced(false)
 	player:SetAttribute(attrKey("ReducedMotion"), nil)
 	-- ...and then the staff UI Motion ladder gets the last word, because it drives the same switch
@@ -577,9 +532,7 @@ local function paintSlider(frame: Instance, frac: number, immediate: boolean?)
 	end
 end
 
--- Headers carry no behaviour: each is authored with exactly the title it needs -- a plain Title on
--- Audio/Video/Interface, and TitleInputs + the Category device-icon row on the two Controls headers,
--- which is why there is no painter here and bindRows skips them.
+-- Headers carry no behaviour: each is authored with the title it needs, which is why bindRows skips them.
 
 -- Column i is KeybindConfig.Devices[i]; a fixed device (touch) shows its state dimmed and isn't
 -- clickable, since MobileHud owns those controls rather than a bind.
@@ -600,23 +553,15 @@ local function paintKeybind(frame: Instance, row: any)
 		end
 		local box = cell:FindFirstChild("KeyHolder")
 		if box and box:IsA("TextBox") then
-			-- The PRIMARY bind only. Several actions ship a second key (arrows beside WASD, the right-hand
-			-- modifier), and "A/←" in a cell you rebind by pressing one key read as a chord you had to
-			-- press both of. The extra key still works; it just isn't a second thing to configure.
+			-- The PRIMARY bind only: two keys in a cell you rebind with one press read as a chord. The extra still works.
 			box.Text = Keybinds.keyLabel(row.action, device.id)
 			box.TextTransparency = if KeybindConfig.FixedDevices[device.id] then 0.55 else 0
 		end
 	end
 end
 
--- Content runs on AutomaticCanvasSize.Y, but the authored rows and the list padding are pure Scale.
--- The canvas measurement mis-reads those (12 Controls rows measured 1288px of content but produced a
--- 1200px canvas), so the last row sat ~88px past the end of the scroll and could not be reached.
--- Pinning both to window-derived offsets makes the measured canvas match the laid-out content exactly.
--- Rows are authored in OFFSET height (a Scale-height child contributes nothing to its group's
--- AutomaticSize, which collapsed every group to zero in Studio and made them uneditable). The
--- authored fraction lives on as the row's HScale attribute, and the per-tab list layouts carry
--- PadScale, so both still recompute against the real viewport here.
+-- Content is AutomaticCanvasSize.Y but the rows are pure Scale, which it mis-measures: 12 Controls rows
+-- measured 1288px into a 1200px canvas, so the last one was unreachable. HScale carries the authored fraction.
 local function pinRowMetrics()
 	local c = content
 	if not c then
@@ -626,10 +571,7 @@ local function pinRowMetrics()
 	if h <= 0 then
 		return
 	end
-	-- ONLY each tab group's own row layout. Deliberately not GetDescendants: rows carry their own
-	-- UIListLayouts (the header's device-icon row, a keybind's key cells, the dropdown pills) whose
-	-- spacing is relative to the ROW, and rewriting those against the scroll frame's height would
-	-- blow them apart.
+	-- Deliberately not GetDescendants: a row's own layouts are relative to the ROW and would blow apart.
 	for _, group in tabGroups do
 		local lay = group:FindFirstChildOfClass("UIListLayout")
 		if lay then
@@ -672,9 +614,7 @@ local function repaintRow(entry: any, immediate: boolean?)
 	end
 end
 
--- ── widget wiring ─────────────────────────────────────────────────────────
--- Above every layer the designer authored in the row, whatever they ship, so the hit can't end up
--- under one of them.
+-- Above every layer the designer authored in the row, so the hit can never end up under one of them.
 local function topZIndex(frame: GuiObject): number
 	local z = frame.ZIndex
 	for _, d in frame:GetDescendants() do
@@ -697,10 +637,8 @@ local function wireToggle(frame: Instance, row: any)
 		end
 		applyAll()
 	end
-	-- ONE hit, over the whole row: the row IS the button. A second hit inside the switch used to
-	-- overlap this one, and which of the two took a click over the switch came down to render order --
-	-- so part of the row responded and part didn't. `target` keeps the reaction on the switch: the hit
-	-- is transparent, so scaling it would show nothing.
+	-- ONE hit over the whole row: the row IS the button. A second hit inside the switch overlapped it and
+	-- render order decided which took the click. `target` keeps the reaction on the switch; the hit is invisible.
 	if not frame:IsA("GuiObject") then
 		return
 	end
@@ -875,19 +813,13 @@ local function openList(row: any, box: GuiObject, setBoxLabel: (string) -> ())
 	catcher.Parent = layer
 	catcher.Activated:Connect(closePopup)
 
-	-- Built from the authored art when it exists (Content.SettingDropdownExample), so the list matches
-	-- the panel instead of the flat hardcoded boxes this used to draw. Falls back to a plain frame if
-	-- the example was never authored -- a missing template must not cost the player the control.
+	-- Falls back to a plain frame if the authored example was never made: a missing template must not cost the control.
 	local popup = if ddList then ddList:Clone() else Instance.new("Frame")
 	popup.Name = "List"
-	-- Measured, not AutomaticSize: the list has to be clamped to the panel and told whether it fits,
-	-- and AutomaticSize answers that only after a frame has drawn. Every pill is a known offset height
-	-- (set below), so the content height is arithmetic.
+	-- Measured, not AutomaticSize: the list must be clamped to the panel before a frame has drawn.
 	popup.AutomaticSize = Enum.AutomaticSize.None
 	popup.ZIndex = 61
-	-- Explicit: the prototype lives in SettingsPanel.Templates hidden (it is parented under a rendering
-	-- Frame, so an unhidden template would draw on top of the panel). The clone inherits that, and
-	-- without this the list opens correctly positioned and completely invisible.
+	-- The prototype is parented under a rendering Frame and so ships hidden; the clone inherits that.
 	popup.Visible = true
 	if not ddList then
 		popup.BackgroundColor3 = Color3.fromRGB(28, 32, 44)
@@ -897,9 +829,7 @@ local function openList(row: any, box: GuiObject, setBoxLabel: (string) -> ())
 	end
 	local rp = root.AbsolutePosition
 	local bp, bs = box.AbsolutePosition, box.AbsoluteSize
-	-- Pills are sized in OFFSET; the authored gap between them is Scale, which here would resolve
-	-- against the height being derived from it. Pin it to the content height so the list can't
-	-- collapse on itself.
+	-- The authored gap is Scale and would resolve against the height derived from it, so pin it to the content.
 	local pillH = math.max(30, bs.Y)
 	local popupLay = popup:FindFirstChildOfClass("UIListLayout")
 	if popupLay and popupLay.Padding.Scale > 0 then
@@ -910,27 +840,21 @@ local function openList(row: any, box: GuiObject, setBoxLabel: (string) -> ())
 	local chrome = if popupPad then popupPad.PaddingTop.Offset + popupPad.PaddingBottom.Offset else 0
 	local contentH = #row.options * pillH + math.max(#row.options - 1, 0) * gap + chrome
 
-	-- Which way to unfold, and how much of the list survives. A long list on a row near the bottom of
-	-- the panel used to hang straight off the screen with no way to reach the options past the edge --
-	-- which is the whole failure: the list is not scrollable by itself, it is a Frame. Drop upward when
-	-- that is where the room is, then clamp to it and scroll whatever is left over.
+	-- The list is a Frame, not scrollable by itself, so a long one on a low row hung off the screen. Drop upward
+	-- where the room is, clamp to it, and scroll whatever is left over.
 	local topInRoot = bp.Y - rp.Y
 	local below = root.AbsoluteSize.Y - (topInRoot + bs.Y + LIST_GAP) - LIST_EDGE
 	local above = topInRoot - LIST_GAP - LIST_EDGE
 	local dropDown = contentH <= below or below >= above
 	local listH = math.max(math.min(contentH, if dropDown then below else above), pillH)
-	-- The authored example is centre-anchored (0.5, 0.5) where it sits in the settings list. Cloning it
-	-- inherits that, so the computed position placed the list's MIDDLE under the box and it read as
-	-- floating in the centre of the panel. Anchored to the edge it hangs from instead.
+	-- The authored example is centre-anchored, so a clone put the list's MIDDLE under the box. Anchor to the edge.
 	popup.AnchorPoint = Vector2.new(0, if dropDown then 0 else 1)
 	popup.Position = UDim2.fromOffset(
 		bp.X - rp.X,
 		if dropDown then topInRoot + bs.Y + LIST_GAP else topInRoot - LIST_GAP)
 	popup.Size = UDim2.fromOffset(bs.X, listH)
 
-	-- Only when it actually overflows: a list that fits keeps the designer's frame exactly as authored,
-	-- with no scrollbar gutter eating into the pills. The layout and padding MOVE into the scroller --
-	-- left on the popup they would lay the scroller itself out as a list item.
+	-- Only when it overflows. The layout and padding MOVE into the scroller, or it lays the scroller out as an item.
 	local itemParent: Instance = popup
 	local scroll: ScrollingFrame? = nil
 	if listH < contentH then
@@ -1031,17 +955,13 @@ local function wireDropdown(frame: Instance, row: any)
 	if switch and switch:IsA("GuiObject") then
 		switch.Visible = false -- hidden, not destroyed: this is the designer's instance now
 	end
-	-- The closed control, in the same authored pill the list is made of. `box` stays the node everything
-	-- downstream measures and positions against (openList reads its AbsolutePosition/AbsoluteSize), and
-	-- `setBoxLabel` hides whether that node is an authored Frame or the plain-TextButton fallback.
+	-- `box` stays what everything downstream measures against; setBoxLabel hides authored from fallback.
 	local box: GuiObject
 	local boxHit: GuiButton
 	local setBoxLabel: (string) -> ()
 	local authored = frame:FindFirstChild("DropdownBox")
 	if authored and authored:IsA("GuiObject") then
-		-- Authored in Studio: adopt it as-is. Its own TextButton is the hit target -- the pill art
-		-- ships one, and leaving it unbound is what made a click land on nothing. Geometry is NOT
-		-- rewritten here; where the control sits on the row is the designer's call.
+		-- The authored pill ships its own TextButton: leaving it unbound is what made a click land on nothing.
 		local pill = authored
 		pill.Visible = true
 		local hit = pill:FindFirstChild("Hit") or pill:FindFirstChildWhichIsA("TextButton")
@@ -1114,9 +1034,7 @@ local function wireDropdown(frame: Instance, row: any)
 end
 
 -- ── rendering ─────────────────────────────────────────────────────────────
--- Attach behaviour to the authored rows, once. Nothing is created here: a row that is renamed or
--- deleted in Studio simply stops being wired (and says so) rather than being rebuilt from code, so
--- Content stays the single source of truth for what the panel looks like.
+-- Attach behaviour to the rows SettingsLayout just built, once.
 local function bindRows()
 	local c = content
 	if not c then
@@ -1134,13 +1052,7 @@ local function bindRows()
 		for _, row in (if tab.rowsFn then tab.rowsFn() else tab.rows) do
 			local frame = group:FindFirstChild(row.inst)
 			if not (frame and frame:IsA("Frame")) then
-				-- Ability rows are authored only up to DEFAULT_SLOTS (3). KeybindConfig still emits an
-				-- action per slot to MAX_SLOTS (11) so the admin widen command binds real keys, but
-				-- those extra slots have no row to rebind from and their absence is expected, not a
-				-- fault -- author an abilityN frame under Content.Controls if you want one.
-				if row.slot == nil then
-					warn(string.format("[Settings] authored row %q missing from Content.%s", tostring(row.inst), tab.name))
-				end
+				warn(string.format("[Settings] row %q missing from Content.%s", tostring(row.inst), tab.name))
 				continue
 			end
 			if row.disabled then
@@ -1159,9 +1071,7 @@ local function bindRows()
 			elseif row.kind == "dropdown" then
 				wireDropdown(frame, row)
 			end
-			-- HScale is the authored height as a fraction of Content, kept as an attribute because the
-			-- Size itself is offset (see pinRowMetrics). Falls back to a Scale height for any row still
-			-- authored the old way.
+			-- HScale is the authored height as a fraction of Content, an attribute because the Size itself is offset.
 			local hs = frame:GetAttribute("HScale")
 			table.insert(liveRows, {
 				row = row,
@@ -1183,10 +1093,8 @@ local function renderTab(index: number)
 	if tabPainted then
 		UiSound.play(UiSound.TICK, 0.3, 1.15) -- first paint rides Open()'s cue instead of doubling up
 	end
-	-- The underline fades rather than blinking on/off, so it stays put and dissolves between tabs.
-	-- Driving transparency (not Visible) keeps it a single springable number. Every layer under Line
-	-- fades, not just Main: the authored tab also carries a Blur glow, which the old Visible toggle
-	-- left switched on permanently.
+	-- The underline fades rather than blinking, so it stays put and dissolves between tabs. Every layer under
+	-- Line fades, not just Main: the tab also carries a Blur glow the old Visible toggle left switched on.
 	local first = next(tabButtons) ~= nil and not tabPainted
 	for i, btn in tabButtons do
 		local on = i == index
@@ -1218,11 +1126,8 @@ local function renderTab(index: number)
 	end
 	tabPainted = true
 
-	-- Rows are authored and bound once (bindRows); a tab switch only decides which are shown, so
-	-- nothing is destroyed or rebuilt and the designer's instances stay put. UIListLayout skips
-	-- hidden children, so the visible tab closes up on its own.
-	-- The ability slot count is read HERE, not baked in at bind time: the admin ">3 abilities"
-	-- command widens it mid-session, and the extra rows are already authored and waiting.
+	-- Rows are bound once; a tab switch only decides which are shown, and UIListLayout skips hidden children.
+	-- The ability slot count is read HERE: the admin ">3 abilities" command widens it mid-session.
 	local slots = SlotState.get()
 	local shown: { any } = {}
 	for i, g in tabGroups do
@@ -1248,11 +1153,8 @@ local function renderTab(index: number)
 	pinRowMetrics()
 	content.CanvasPosition = Vector2.zero -- a tab switch should start at the top, not mid-scroll
 
-	-- Bring the new tab up as ONE fade, not a cascade. A stagger draws the eye down the list and makes
-	-- you wait to read it -- fine for a rail of kart cards you are browsing, wrong for a settings page
-	-- you came here to change something on. FADE only, never scale or position: these are UIListLayout
-	-- children, so moving one reflows every row under it. Skipped on the first paint, where Open()'s
-	-- riseIn already fades the whole panel.
+	-- ONE fade, not a cascade: a stagger makes you wait to read a page you came here to change something on.
+	-- FADE only, never scale or position -- these are UIListLayout children, so moving one reflows the rest.
 	if not first then
 		for _, e in shown do
 			UIAnim.fadeTree(e.frame, 0, 0.13)
@@ -1260,9 +1162,7 @@ local function renderTab(index: number)
 	end
 end
 
--- A gated tab's button is hidden rather than skipped at build time, so the gate can flip mid-session:
--- Role lands from the server after Init, and a staff member who joined a second before it arrived
--- would otherwise have to rejoin to see the tab. Falls back to tab 1 if the OPEN tab just went away.
+-- Hidden rather than skipped at build time: Role lands from the server after Init, so a gate flips live.
 local function syncTabGates()
 	local hidActive = false
 	for i, tab in TABS do
@@ -1288,6 +1188,10 @@ local function buildTabs()
 		-- silently repoint a tab. Its label is authored too -- nothing is written here.
 		local btn = tabStrip:FindFirstChild("Tab_" .. tab.name)
 		if not (btn and btn:IsA("Frame")) then
+			-- A gated-off tab has no button by design (Drift exists only in Studio); the warning fired once per client.
+			if tab.gate and not tab.gate() then
+				continue
+			end
 			warn(string.format("[Settings] tab button %q missing from SelectionTab", "Tab_" .. tab.name))
 			continue
 		end
@@ -1343,11 +1247,8 @@ local function syncGear()
 	end
 end
 
--- The gear turns while pointed at and depresses when pressed. Which node gets which is forced by
--- TopbarPlus: IconImage already owns a UIScale (IconImageScale, rewritten from the theme on every
--- hover/select state change), so scaling it would fight the theme mid-hover — it takes the rotation
--- instead, and the press-scale goes on IconSpot, which has no UIScale of its own. Rotation is safe
--- despite the widget clipping: a square at image scale 0.7 still fits its own diagonal.
+-- Forced by TopbarPlus: IconImage already owns a UIScale the theme rewrites on every hover, so it takes the
+-- ROTATION and the press-scale goes on IconSpot. Rotation is safe despite clipping -- 0.7 fits its diagonal.
 local function bindGearMotion(icon: any)
 	local click = icon:getInstance("ClickRegion") :: GuiButton?
 	local spot = icon:getInstance("IconSpot") :: GuiObject?
@@ -1384,12 +1285,9 @@ local function registerGearButton()
 	syncGear()
 end
 
--- ── open / close ──────────────────────────────────────────────────────────
--- Driven through MenuManager ("Settings" in the "panel" group); riseIn/sinkOut own root.Visible, so
--- sharing the SharedUI ScreenGui leaves nothing else to toggle.
--- SharedUI sits at DisplayOrder 35, under the modal screens (ModalUI 41, WinPanel 60) — so the gear,
--- which works in every zone, opened the panel BEHIND the gamemode picker in the queue and behind the
--- end-of-race screen. Lift its container while open and hand the authored order back on close.
+-- Through MenuManager ("Settings" in the "panel" group); riseIn/sinkOut own root.Visible.
+-- SharedUI sits at DisplayOrder 35, under the modal screens, so the gear opened this BEHIND the queue
+-- picker and the end-of-race screen. Lift the container while open, hand the authored order back on close.
 local SETTINGS_ORDER = 90
 local container: ScreenGui? = nil
 local baseOrder = 0
@@ -1433,9 +1331,9 @@ function SettingsController:Init()
 	SlotState.start() -- idempotent; the Controls tab needs the live slot count in the lobby too
 	CameraFov.start() -- before the panel lookup: the FOV pref must hold even if the panel is missing
 
-	local found = UI.wait("SettingsPanel", 10) :: Frame?
+	local found = UI.wait("Settings", 10) :: Frame?
 	if not (found and found:IsA("Frame")) then
-		warn("[Settings] SharedUI.SettingsPanel missing; settings menu disabled")
+		warn("[Settings] SharedUI.Settings missing; settings menu disabled")
 		applyAll() -- still apply persisted prefs (audio/video/interface) on join
 		return
 	end
@@ -1474,10 +1372,7 @@ function SettingsController:Init()
 	-- No HudScale: the panel sizes itself off its authored constraints, and a UIScale on top of that
 	-- double-scales it (see docs/responsive-ui.md).
 
-	-- Widget prototypes live in SettingsPanel.Templates -- authored, never rendered. Only two things
-	-- still need a prototype: the switch's two endpoints (a push-only knob can't derive its own off
-	-- state) and the dropdown popup, which is transient and has no row to live on. Every ROW is
-	-- authored directly in Content and merely bound below.
+	-- Templates is the whole vocabulary: a prototype per row kind, plus the switch's endpoints and the popup.
 	local tpl = root:FindFirstChild("Templates")
 	if tpl then
 		local onRow = tpl:FindFirstChild("ToggleOn")
@@ -1498,28 +1393,23 @@ function SettingsController:Init()
 			end
 		end
 	else
-		warn("[Settings] SettingsPanel.Templates missing; switch + dropdown art unavailable")
+		warn("[Settings] Settings.Templates missing; switch + dropdown art unavailable")
 	end
-	DriftTuning.materialize(content, tabStrip)
+	SettingsLayout.build(content, tpl, TABS)
+	DriftTuning.materialize(content, tabStrip) -- clones the Karts group, so it runs after the build
 	bindRows()
 
-	-- A bottom gutter so the last row on a long tab (Controls) clears the panel edge. This has to be
-	-- UIPadding in OFFSET, never a computed CanvasSize: a ScrollingFrame's Scale-sized children
-	-- resolve against the CANVAS, so writing CanvasSize from the content size feeds back and the rows
-	-- grow without bound. AutomaticCanvasSize already accounts for padding.
-	if not content:FindFirstChildOfClass("UIPadding") then
-		local pad = Instance.new("UIPadding")
-		pad.PaddingBottom = UDim.new(0, 28)
-		pad.Parent = content
-	end
+	-- A UIPadding in OFFSET, never a computed CanvasSize: a ScrollingFrame's Scale children resolve against the
+	-- CANVAS, so writing CanvasSize from the content size feeds back and the rows grow without bound.
+	local pad = content:FindFirstChildOfClass("UIPadding") or Instance.new("UIPadding")
+	pad.PaddingBottom = UDim.new(0, 28)
+	pad.Parent = content
 
 	buildTabs()
 	registerGearButton()
 end
 
--- One hover in SURPRISE_ODDS on Header.Close lights the authored `Surprise` glow and turns the icon a
--- full circle. Every other hover leaves both alone, so it reads as the panel glitching in your favour
--- rather than as decoration; the odds are the whole point, do not lower them to "test it".
+-- The odds are the whole point of the joke; do not lower them to "test it".
 local SURPRISE_ODDS = 10000
 local SURPRISE_TIME = 0.9
 
@@ -1546,9 +1436,7 @@ local function playSurprise(icon: GuiObject?, home: number?, glow: ImageLabel?, 
 	end
 end
 
--- Header.Close / Header.ResetAll: an authored ImageLabel with a full-size transparent TextButton over
--- it. The label is what carries the UIScale, so the press reaction goes there and not on the invisible
--- hit. Warns rather than failing silently -- a renamed header button is otherwise a dead panel.
+-- The label carries the UIScale, so the press goes there, not on the invisible hit. Warns if renamed.
 local function headerButton(name: string, opts: { surprise: boolean?, wobble: number? }?): GuiButton?
 	local pill = pathTo(root, "Header", name) :: GuiObject?
 	local hit = pill and pill:FindFirstChildWhichIsA("GuiButton")
@@ -1601,9 +1489,7 @@ function SettingsController:Start()
 		end)
 	end
 
-	-- RESET: clears every stored pref and bind, so the panel falls back to the config defaults. The way
-	-- out of a bind you can't undo from the cell itself (a mouse button bound to something you now
-	-- trigger by clicking) — and the save watcher pushes the cleared map, so it survives the rejoin too.
+	-- RESET clears every stored pref and bind: the way out of a bind you cannot undo from the cell itself.
 	local reset = headerButton("ResetAll")
 	if reset then
 		reset.Activated:Connect(function()
@@ -1619,11 +1505,8 @@ function SettingsController:Start()
 				repaintRow(e, true)
 			end
 			UiSound.play(UiSound.TICK, 0.4, 1.1)
-			-- Every row snaps back at once, which on a tab you weren't looking at reads as nothing having
-			-- happened. Re-fade the visible tab so the reset lands as one visible sweep, and flash the
-			-- button so the press is acknowledged even on a tab that was already at its defaults. Flash,
-			-- not punch: the pill's UIScale belongs to bindButton, whose release springs it back over any
-			-- pop started here.
+			-- Re-fade the visible tab so a reset lands as one sweep, and flash the button so a no-op press is acknowledged.
+			-- Flash, not punch: the pill's UIScale belongs to bindButton, whose release would spring back over a pop.
 			local pill = reset.Parent
 			if pill and pill:IsA("GuiObject") then
 				UIAnim.flash(pill)
@@ -1654,9 +1537,7 @@ function SettingsController:Start()
 	renderTab(1)
 	applyAll() -- defaults immediately, so audio is never left at full while the profile is in flight
 
-	-- Then the saved prefs, once the profile replica lands: without this the join applies defaults and
-	-- the player turns the music down again every single session. OnReady rather than a wait, so the
-	-- loader is never blocked on the network.
+	-- OnReady rather than a wait, so the loader is never blocked on the network.
 	DataController:OnReady(function()
 		hydrateFromProfile()
 		applyAll()

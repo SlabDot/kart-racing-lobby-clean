@@ -26,6 +26,7 @@ local UI = require(SharedUI:WaitForChild("UI"))
 local UIAnim = require(SharedUI:WaitForChild("UIAnim"))
 local MenuManager = require(SharedUI:WaitForChild("MenuManager"))
 local ShadowText = require(SharedUI:WaitForChild("ShadowText"))
+local View = require(SharedUI:WaitForChild("View"))
 local Loop = require(SharedUI:WaitForChild("Loop"))
 local DataController = require(Controllers:WaitForChild("DataController"))
 local AbilityCard = require(SharedUI:WaitForChild("AbilityCard"))
@@ -85,16 +86,14 @@ local barSeated = false
 local openToBoard = false
 local profileFromBoard = false
 
-local function label(root: Instance, name: string): TextLabel?
-	local found = root:FindFirstChild(name, true)
-	-- A state gradient authored under the same name as its widget resolves FIRST on a recursive find,
-	-- and a nil-checked-but-untyped result is a silent no-op forever after.
-	return if found and found:IsA("TextLabel") then found else nil
+-- A path from `root`, never a search: "Title" names 32 nodes in this screen alone. View.at warns on
+-- both ways of missing, so a lookup that stops resolving is a line in Output rather than a dead panel.
+local function label(root: Instance, path: string): TextLabel?
+	return View.at(root, path, "TextLabel") :: TextLabel?
 end
 
-local function image(root: Instance, name: string): ImageLabel?
-	local found = root:FindFirstChild(name, true)
-	return if found and found:IsA("ImageLabel") then found else nil
+local function image(root: Instance, path: string): ImageLabel?
+	return View.at(root, path, "ImageLabel") :: ImageLabel?
 end
 
 local function trophies(): number
@@ -115,8 +114,8 @@ local function claimTemplates(list: ScrollingFrame)
 		if not held then
 			return true
 		end
-		return candidate:FindFirstChild("YourRank", true) ~= nil
-			and held:FindFirstChild("YourRank", true) == nil
+		return candidate:FindFirstChild("YourRank") ~= nil
+			and held:FindFirstChild("YourRank") == nil
 	end
 	local spent: { Frame } = {}
 	for _, child in list:GetChildren() do
@@ -224,7 +223,7 @@ end
 -- Parked with the panel: the ladder is built once and outlives every close, so the swap only runs
 -- while someone is looking at it.
 local function cycleRoll(slot: Frame, tiles: { RankConfig.RewardTile })
-	local icon = image(slot, "AbilityIcon")
+	local icon = image(slot, "Main/AbilityIcon")
 	local at = 0
 	local unpaint: () -> () = function() end
 	local function step()
@@ -245,7 +244,7 @@ end
 local function dressReward(card: Frame, tier: RankConfig.Tier, index: number)
 	-- The TITLE, not the Folder holding it: ShadowText.set writes every label under whatever it is
 	-- handed, so aiming it at the folder renames anything else that ever gets parented there.
-	ShadowText.set(card:FindFirstChild("Title", true), `{tier.label} Rewards`)
+	ShadowText.set(View.at(card, "Folder/Title"), `{tier.label} Rewards`)
 	local tiles = RankConfig.rewardTiles(tier)
 	local slots: { Frame } = {}
 	local at: { [Instance]: number } = {}
@@ -274,7 +273,7 @@ local function dressReward(card: Frame, tier: RankConfig.Tier, index: number)
 		if #pool > 0 then
 			cycleRoll(slot, pool)
 		else
-			local icon = image(slot, "AbilityIcon")
+			local icon = image(slot, "Main/AbilityIcon")
 			if icon then
 				icon.Image = tileImage(tile) or icon.Image
 			end
@@ -288,7 +287,7 @@ local function dressReward(card: Frame, tier: RankConfig.Tier, index: number)
 			shineArt({ amount }, index + i)
 		end
 	end
-	shineArt({ card:FindFirstChild("Title", true) }, index)
+	shineArt({ View.at(card, "Folder/Title") }, index)
 	if #tiles > #slots then
 		warn(`[Ranked] {tier.label} has {#tiles} rewards but only {#slots} authored slots`)
 	end
@@ -441,7 +440,7 @@ end
 -- number. It shipped dead at an authored 40%; only how far it fills is written, never its colour.
 local function paintRail(i: number, have: number, instant: boolean)
 	local rewards = rewardCards[i]
-	local rail = if rewards then rewards:FindFirstChild("Bar", true) else nil
+	local rail = if rewards then View.at(rewards, "Folder/Bar") else nil
 	local fill = if rail then rail:FindFirstChild("Filler") else nil
 	if not (fill and fill:IsA("GuiObject")) then
 		return
@@ -726,6 +725,13 @@ local function applyPodium(row: ImageButton, rank: number)
 	end
 end
 
+-- The rank badge wears art this file PAINTS (the tier sheet, or the fallback badge); the trophy badge
+-- wears whatever trophy the art shipped with. Asking about the RANK's art is therefore the way round
+-- that survives a re-arted trophy.
+local function isRankBadge(icon: ImageLabel?): boolean
+	return icon ~= nil and (icon.Image == RankConfig.Art.TierIcon or icon.Image == RankConfig.Art.Sheet)
+end
+
 local function cacheOf(row: ImageButton): RowCache
 	local holder = row:FindFirstChild("PlayerHolder")
 	local names = row:FindFirstChild("NamesHolder")
@@ -734,16 +740,19 @@ local function cacheOf(row: ImageButton): RowCache
 	local outer = outlines and outlines:FindFirstChild("Outer")
 	local levelHolder = holder and holder:FindFirstChild("Level")
 
-	-- Two badges share the name: the trophy count and the rank. They are told apart by the icon the
-	-- art was authored with rather than by their order, which is a coin flip on a duplicated frame.
+	-- Two badges share the name: the trophy count and the rank. The authored `Badge` attribute
+	-- ("Trophies" / "Rank") says which is which. The icon test below is only the fallback for a row
+	-- authored before that attribute: re-arting the trophy in Studio makes both badges read as the
+	-- rank, and the trophy count silently stops being drawn at all.
 	local badges: { Badge } = {}
 	for _, child in row:GetChildren() do
 		if child.Name == "Next" then
 			local icon = image(child, "Icon")
+			local tag = child:GetAttribute("Badge")
 			table.insert(badges, {
 				title = child:FindFirstChild("Title"),
 				icon = icon,
-				rank = not (icon and icon.Image == RankConfig.Art.Trophy),
+				rank = if type(tag) == "string" then tag == "Rank" else isRankBadge(icon),
 			})
 		end
 	end
@@ -1317,7 +1326,7 @@ function RankedController:Init()
 	end
 	build(list)
 
-	local boardScroll = board:FindFirstChild("ScrollingFrame", true)
+	local boardScroll = View.at(board, "Main/ScrollingFrame", "ScrollingFrame")
 	if boardScroll and boardScroll:IsA("ScrollingFrame") then
 		boardList = boardScroll
 		setupBoard(boardScroll)

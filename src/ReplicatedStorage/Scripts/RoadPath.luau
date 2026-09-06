@@ -1,4 +1,5 @@
 --!strict
+--!native
 --@title: RoadPath
 --[[@description:
 	Reads the linked road-node chain a map author lays down with the RoadPath plugin (GameLogic.
@@ -215,6 +216,56 @@ function RoadPath.lookahead(path: Path, idx: number, studs: number): Vector3
 		end
 	end
 	return positions[i]
+end
+
+-- Pure-pursuit aim: the point `studs` away from the KART along the road ahead. Distance is measured
+-- as the chord, not as arc from the tracked node -- an arc reading shortens by however far past that
+-- node the kart has driven, so the aim sawtooths in and out once per node and the pursuit weaves.
+-- Walking stops early where the chord stops keeping up with the arc, which is the only way a
+-- switchback's far leg cannot read as a straight ahead of you.
+local MIN_AIM_CHORD = 6
+function RoadPath.aimAhead(path: Path, idx: number, from: Vector3, studs: number, ratio: number?): Vector3
+	local positions = path.positions
+	local n = #positions
+	local minRatio = ratio or 0.7
+	local function chord(p: Vector3): number
+		return (Vector3.new(p.X - from.X, 0, p.Z - from.Z)).Magnitude
+	end
+	local best: Vector3? = nil
+	local arc = 0
+	local i = idx
+	local prevChord = chord(positions[idx])
+	while true do
+		local nextIdx = i + 1
+		if nextIdx > n then
+			if not path.loop then
+				break
+			end
+			nextIdx = 1
+		end
+		local seg = (positions[nextIdx] - positions[i]).Magnitude
+		arc += seg
+		i = nextIdx
+		local node = positions[i]
+		local c = chord(node)
+		if c >= studs then
+			local span = c - prevChord
+			local t = if span > 1e-4 then math.clamp((studs - prevChord) / span, 0, 1) else 1
+			best = positions[if nextIdx == 1 then n else nextIdx - 1]:Lerp(node, t)
+			break
+		end
+		if best ~= nil and c < arc * minRatio then
+			break -- doubling back: keep the aim on the corner rather than through it
+		end
+		if c >= MIN_AIM_CHORD then
+			best = node -- a target the kart is sitting on gives no direction to steer in
+		end
+		prevChord = c
+		if i == idx then
+			break
+		end
+	end
+	return best or positions[if path.loop then idx else n]
 end
 
 -- Signed heading change (radians, + = left) over the next `studs` of road from `idx`, measured as the

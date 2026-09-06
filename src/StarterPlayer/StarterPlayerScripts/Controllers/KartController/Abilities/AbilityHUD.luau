@@ -20,6 +20,7 @@ local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local AbilityConfigs = Import("Scripts/Abilities")
 local MatchScene = Import("Scripts/MatchScene")
 local Log = Import("Scripts/Log")
+local Network = Import("Scripts/Network")
 local DataController = Import("DataController")
 local MenuManager = Import("MenuManager")
 local SlotConfig = Import("Scripts/Abilities/Util/AbilitySlotConfig")
@@ -39,13 +40,6 @@ export type Handle = { detach: () -> () }
 
 local DEV_PANEL_KEY = Enum.KeyCode.K
 local MAX_SLOTS = SlotConfig.MAX_SLOTS
-
-local function findRemote(name: string): RemoteEvent?
-	local events = ReplicatedStorage:FindFirstChild("Events")
-	if not events then return nil end
-	local r = events:FindFirstChild(name)
-	return if r and r:IsA("RemoteEvent") then r else nil
-end
 
 type SlotUI = {
 	abilityId: string?,
@@ -102,7 +96,7 @@ function AbilityHUD.attach(): Handle
 	-- server's AbilityService creates them), so without the fallback the listener
 	-- would silently never bind.
 	local function bindRemote(name: string, fn: (...any) -> ())
-		local r = findRemote(name)
+		local r = Network.findEvent(name)
 		if r then
 			table.insert(conns, r.OnClientEvent:Connect(fn))
 			return
@@ -231,7 +225,7 @@ function AbilityHUD.attach(): Handle
 		if type(equipped) ~= "string" or #equipped == 0 then return end
 		if not AbilityConfigs.get(equipped) then return end
 		if os.clock() < slots[i].cdEndsAt then return end
-		local req = findRemote("AbilityActivateRequest")
+		local req = Network.findEvent("AbilityActivateRequest")
 		if req then req:FireServer(equipped, { aimTime = workspace:GetServerTimeNow() - RemoteKartView.renderDelay() }) end
 	end
 
@@ -339,7 +333,7 @@ function AbilityHUD.attach(): Handle
 			rowBtn.Parent = scroll
 			table.insert(clones, rowBtn)
 			table.insert(conns, rowBtn.Activated:Connect(function()
-				local devEquip = findRemote("AbilityDevSetEquipped")
+				local devEquip = Network.findEvent("AbilityDevSetEquipped")
 				if devEquip then
 					devEquip:FireServer(id, selectedSlot)
 					-- Optimistic: update the target slot card now for instant feedback;

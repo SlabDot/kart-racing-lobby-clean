@@ -1,4 +1,4 @@
---@title: ServerInit
+--@title: ClientInit
 --@author: Catalizn9
 --@date: 04/22/26
 --[[@description:
@@ -34,6 +34,44 @@ local Log = require(ReplicatedStorage.Scripts.Log)
 local BUILD = "2026-08-11 tutorial-arrival-9"
 Log.print(`[ClientInit] build {BUILD} | place={game.PlaceId} raceServer={workspace:GetAttribute("RaceServer")}`)
 
+-- WHICH PART OF THE BOOT. Every line below used to read "[ClientInit]" and every frame of it nested
+-- under one ClientInit block in the profiler, so neither Output nor a capture could say which step
+-- cost the time. `phase` names the step in both at once and the tail prints the ranked breakdown.
+--
+-- The ms is WALL CLOCK and counts the yields; the profiler label only covers the synchronous span,
+-- because a scope left open across a frame boundary is closed by the engine. For a phase that yields
+-- (UI.init, ModuleLoader) read the number, and read the profiler for the modules underneath it --
+-- ModuleLoader labels each one Load::/Init::/Start::<module>.
+local phaseTimes: { { name: string, ms: number } } = {}
+
+local function phase<T>(name: string, fn: () -> T): T
+	debug.profilebegin(`ClientInit/{name}`)
+	local at = os.clock()
+	local ok, result = pcall(fn)
+	local ms = (os.clock() - at) * 1000
+	debug.profileend()
+	table.insert(phaseTimes, { name = name, ms = ms })
+	if not ok then
+		-- Never rethrow: a phase that fails must not take the rest of the boot with it, and the
+		-- watchdog is what catches a boot that cannot continue.
+		warn(`[ClientInit/{name}] FAILED after {string.format("%.0f", ms)}ms — {result}`)
+		return nil :: any
+	end
+	return result
+end
+
+local function phaseSummary(): string
+	local ranked = table.clone(phaseTimes)
+	table.sort(ranked, function(a, b)
+		return a.ms > b.ms
+	end)
+	local parts = {}
+	for _, p in ranked do
+		table.insert(parts, `{p.name} {string.format("%.0f", p.ms)}ms`)
+	end
+	return table.concat(parts, ", ")
+end
+
 -- Blink connects its OnClientEvent at REQUIRE time, and nothing required it until the loader reached
 -- KartController -> RemoteKartView, seconds into boot. The server broadcasts kart poses at 30Hz from
 -- its own boot, so every packet sent before that landed on a client with no listener and the engine
@@ -62,22 +100,34 @@ end)
 -- is here before this script runs.
 local isMatchServer = workspace:GetAttribute("RaceServer") == true
 if not isMatchServer then
-	for _, m in script.Parent.Controllers:GetDescendants() do
-		if m:IsA("ModuleScript") and m:GetAttribute("MatchOnly") then
-			m:SetAttribute("IgnoreLoader", true)
+	local stripped = phase("strip:MatchOnly", function()
+		local n = 0
+		for _, m in script.Parent.Controllers:GetDescendants() do
+			if m:IsA("ModuleScript") and m:GetAttribute("MatchOnly") then
+				m:SetAttribute("IgnoreLoader", true)
+				n += 1
+			end
 		end
-	end
+		return n
+	end)
+	Log.print(`[ClientInit/strip:MatchOnly] {stripped} match controller(s) skipped — lobby server`)
 end
 
 -- Same idea one place further: on a tutorial server there is no lobby to open, so its shop panels
 -- and world displays are skipped too (MatchmakingConfig.TutorialSkip). ServerInit stamps the flag.
 if workspace:GetAttribute("TutorialPlace") == true then
-	local skip = MatchmakingConfig.tutorialSkipSet("Controllers")
-	for _, m in script.Parent.Controllers:GetDescendants() do
-		if m:IsA("ModuleScript") and skip[m.Name] then
-			m:SetAttribute("IgnoreLoader", true)
+	local stripped = phase("strip:Tutorial", function()
+		local skip = MatchmakingConfig.tutorialSkipSet("Controllers")
+		local n = 0
+		for _, m in script.Parent.Controllers:GetDescendants() do
+			if m:IsA("ModuleScript") and skip[m.Name] then
+				m:SetAttribute("IgnoreLoader", true)
+				n += 1
+			end
 		end
-	end
+		return n
+	end)
+	Log.print(`[ClientInit/strip:Tutorial] {stripped} controller(s) skipped — tutorial server`)
 end
 
 -- Centralized UI: StarterGui is organized into Lobby/Training/Match/Spectate/Shared folders;
@@ -85,7 +135,7 @@ end
 -- playerGui:WaitForChild("RaceHUD"/"MobileHud"/…) finds its ScreenGui (and ResetOnSpawn re-copies
 -- are caught by the watcher UI.init connects). MUST be before ModuleLoader.Start.
 local UI = require(script.Parent.Controllers:WaitForChild("Shared"):WaitForChild("UI"))
-UI.init()
+phase("UI.init", UI.init)
 
 -- Never-stuck boot: start a top-level watchdog BEFORE the loader. It runs on its own timer thread,
 -- so even if the loader's main thread freezes (server-wait, a controller Init yielding forever), it
@@ -140,7 +190,10 @@ afterIntro(function()
 end)
 AssetPreload.watchKarts()
 
-ModuleLoader.Start(script.Parent.Controllers)
+phase("ModuleLoader", function()
+	ModuleLoader.Start(script.Parent.Controllers)
+end)
+Log.print(`[ClientInit] boot phases — {phaseSummary()}`)
 
 -- Every controller has now Init'd and Started. That is still not "the screen is dressed": the authored
 -- StarterGui copy arrives with the character and can land after this line, so wait for it and let the

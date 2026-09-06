@@ -1,5 +1,4 @@
 --!optimize 2
---!native
 
 return {
 	Block = function(part: Part)

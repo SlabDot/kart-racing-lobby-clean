@@ -19,6 +19,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local ServerStorage = game:GetService("ServerStorage")
 local MapConfig = require(ReplicatedStorage.Config.MapConfig)
 local MatchLayer = require(ReplicatedStorage.Scripts.MatchLayer)
+local MapReady = require(ReplicatedStorage.Scripts.MapReady)
 local Import = require(script:FindFirstAncestor("Services").Import)
 
 local MapInstance = {}
@@ -100,6 +101,23 @@ function MapInstance.prepGameLogic(gameLogic: Instance?)
 			scrubCollision(f)
 		end
 	end
+	-- The client's arrival test (MapReady) counts the road nodes it has received against this. Without
+	-- it a chain that has not streamed yet is indistinguishable from a map that never had one.
+	local nodes = gameLogic:FindFirstChild("RoadNodes")
+	local count = 0
+	if nodes then
+		for _, p in nodes:GetChildren() do
+			if p:IsA("BasePart") then
+				count += 1
+			end
+		end
+	end
+	gameLogic:SetAttribute(MapReady.NODE_ATTR, count)
+	if count < 2 then
+		warn(`[MapInstance]: '{gameLogic.Parent and gameLogic.Parent.Name or "?"}' has no RoadNodes chain`
+			.. " — bots steer by it, and clients cannot tell whether the track has streamed in before the"
+			.. " race starts (MapReady falls back to a bare ground check). Run the RoadPath plugin on it.")
+	end
 end
 
 -- Spawn<n> parts in numeric order.
@@ -127,6 +145,23 @@ local function spawnPartsOf(gameLogic: Instance?): { BasePart }
 end
 
 -- AABB Y extent over the map's parts (a Folder map has no GetBoundingBox).
+-- A map may ship more than one part named KillPlane (a duplicate left over from authoring, or a slab
+-- meant as an off-road kill volume). The LOWEST top face is the only one that can be the plane: a
+-- higher one sits over the road itself and rescues every kart on the track, for ever.
+local function killPlaneTopY(gameLogic: Instance?): number?
+	if not gameLogic then
+		return nil
+	end
+	local top: number? = nil
+	for _, child in gameLogic:GetChildren() do
+		if child.Name == "KillPlane" and child:IsA("BasePart") then
+			local y = child.Position.Y + child.Size.Y / 2
+			top = if top then math.min(top, y) else y
+		end
+	end
+	return top
+end
+
 local function boundsY(root: Instance): (number?, number?)
 	local minY, maxY = math.huge, -math.huge
 	for _, d in root:GetDescendants() do
@@ -293,10 +328,9 @@ function MapInstance.new(template: Instance, parent: Instance, mapName: string, 
 		end
 	end
 	function self.getFallRescueY()
-		local gl = clone:FindFirstChild("GameLogic")
-		local killPlane = gl and gl:FindFirstChild("KillPlane")
-		if killPlane and killPlane:IsA("BasePart") then
-			return killPlane.Position.Y + killPlane.Size.Y / 2
+		local planeTop = killPlaneTopY(clone:FindFirstChild("GameLogic"))
+		if planeTop then
+			return planeTop
 		end
 		local centerY, sizeY = boundsY(clone)
 		if not centerY then

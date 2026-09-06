@@ -4,22 +4,9 @@
 --@copyright: (c) 2026 Catalinz9. All Rights Reserved. Unauthorized use prohibited. See LICENSE in repo root.
 --@date: 06/03/26
 --[[@description:
-	Server-side chat-command interface for kart system testing. Dispatches slash commands from
-	Chatted when the caller passes the AdminAuth gate.
-
-	The command list lives in ONE place — the HELP table next to `handlers`, which /help prints and
-	audits (any handler missing a line there is reported). Don't restate it here; it only rots.
-
-	Output goes to the server console AND to the caller's screen: print/warn are shadowed near the
-	top of the file so every line a handler emits is mirrored over the AdminNotice remote
-	(AnnounceBanner → Notice.flash). Nobody can read a console from inside a live server.
-
-	Most commands take a trailing [player] (case-insensitive Name or DisplayName prefix, "me" for
-	yourself); omitted means you.
-
-	/football is the exception to the admin gate: any player may run it, and it answers on their
-	screen (see PUBLIC_COMMANDS). Its join/leave verbs are public; the match-running section
-	(start/gather/team/shuffle/reset/stop/status) is gated on isAdmin inside the handler.
+	Server-side chat commands for kart testing, gated on AdminAuth. The command list lives only in the
+	HELP table next to `handlers`, which /help prints and audits. print/warn are shadowed so every line
+	is mirrored onto the caller's screen; /football is the one command non-admins may run.
 ]]
 
 local Players = game:GetService("Players")
@@ -46,7 +33,6 @@ local PriceConfig = require(ReplicatedStorage.Config.PriceConfig)
 local RoundConfig = require(ReplicatedStorage.Config.RoundConfig)
 local LeaderboardConfig = require(ReplicatedStorage.Config.LeaderboardConfig)
 local SlotConfig = require(ReplicatedStorage.Scripts.Abilities.Util.AbilitySlotConfig)
--- Shared admin gate (same allowlist the abuse panel uses).
 local Import = require(script:FindFirstAncestor("Services").Import)
 local PlayerConns = require(script:FindFirstAncestor("Services").Core.PlayerConns)
 
@@ -70,17 +56,15 @@ export type Deps = {
 	},
 }
 
--- The console plumbing every command answers through, shared with the other command modules.
--- print/warn are the mirrored pair, NOT the globals: each line reaches the caller's screen as well
--- as the log. Bound as locals so the call sites read the way they always have.
+-- print/warn here are Reply's mirrored pair, NOT the globals: each line also reaches the caller's screen.
 local Reply = require(script.Parent.AdminReply)
 local AdminTestWin = require(script.Parent.AdminTestWin)
 local print, warn = Reply.print, Reply.warn
 local tag, isAdmin, senderName = Reply.tag, Reply.isAdmin, Reply.senderName
 local tokenize, resolveTarget = Reply.tokenize, Reply.resolveTarget
 
--- Same reason as Match's RaceOvertime: the client connects to this at boot, long before any
--- /banner is typed, and a remote that doesn't exist yet parks the listener on a WaitForChild.
+-- Created at boot: the client connects long before any command is typed, and a missing remote parks
+-- its listener on a WaitForChild.
 Network.getRemoteEvent("ShowBanner")
 Network.getRemoteEvent("NavArrowPreview")
 Network.getRemoteEvent("RequestPromptPreview")
@@ -90,9 +74,8 @@ Network.getRemoteEvent("AdminNotice")
 Network.getRemoteEvent("WheelReveal")
 Network.getRemoteEvent("ZoneCover")
 
--- Set while one command is being replayed for every player in the server (see EVERYONE_TOKENS).
--- The dispatcher has already made the caller type it twice, so a handler with its own arm-then-run
--- confirmation must not ask a third time — once per player, it would never fire.
+-- Set while replaying for every player: a handler's own arm-then-run confirmation must not ask again,
+-- or once per player it would never fire.
 local broadcasting = false
 
 local function cmdEquipKart(deps: Deps, player: Player, args: { string })
@@ -127,8 +110,6 @@ local function cmdRespawnKart(deps: Deps, player: Player, args: { string })
 	end
 end
 
--- Thin alias for `/give kart <id> [player]`: one grant path (Catalog.grant via AdminGifts) means
--- ownership, analytics and replication behave identically however it was typed.
 local function cmdGrantKart(_deps: Deps, player: Player, args: { string })
 	local kartId = args[1]
 	if not kartId then
@@ -165,9 +146,8 @@ local function cmdListKarts(deps: Deps, player: Player, _args: { string })
 	end
 end
 
--- /equipability <abilityId> [slot] [player]. Writes the loadout RACK, not just the legacy
--- EquippedAbility mirror: the rack is what tryActivate reads and what the HUD renders, so setting
--- the mirror alone (what this did) left the ability equipped on paper and uncastable in the race.
+-- Writes the loadout RACK, not just the legacy EquippedAbility mirror: the rack is what tryActivate
+-- reads and what the HUD renders.
 local function cmdEquipAbility(deps: Deps, player: Player, args: { string })
 	local abilityId = args[1]
 	if not abilityId then
@@ -205,8 +185,7 @@ local function cmdEquipAbility(deps: Deps, player: Player, args: { string })
 	rack[idx] = abilityId
 	deps.DataService:Set(target, "EquippedAbilities", rack)
 	deps.DataService:Set(target, "EquippedAbility", rack[1])
-	-- Repairs whatever the write left behind (a hole in an unfilled slot, a duplicate of an id
-	-- already racked elsewhere) so the loadout invariant holds however this was typed.
+	-- Repairs a hole or a duplicate left by the write, so the loadout invariant holds.
 	local final = Import("AbilityService").normalizeLoadout(target)
 	print(string.format("%s %s slot %d = %q — loadout: %s",
 		tag(player), target.Name, idx, abilityId, table.concat(final, ", ")))
@@ -227,8 +206,7 @@ local function cmdGrantAbility(_deps: Deps, player: Player, args: { string })
 		warn(string.format("%s /grantability no player matching %q", tag(player), tostring(args[2])))
 		return
 	end
-	-- Parked (Disabled) ids still grant: the panel can force-cast them, so owning one is legal --
-	-- it just will not show up in a player's roster.
+	-- Parked (Disabled) ids still grant: the panel can force-cast them, so owning one is legal.
 	local ok, why = Import("AdminGifts").give(target, "Abilities", abilityId)
 	print(string.format("%s /grantability %s → %s: %s%s%s", tag(player), abilityId, target.Name, why,
 		if AbilityConfigs.isDisabled(abilityId) then " (parked)" else "",
@@ -252,8 +230,6 @@ local function cmdListAbilities(deps: Deps, player: Player, _args: { string })
 	end
 end
 
--- What the AI actually costs this server, per frame. The answer to "are the bots why it lags" —
--- everything else about them is a guess until this is read. `/botperf reset` restarts the window.
 local function cmdBotPerf(_deps: Deps, player: Player, args: { string })
 	local BotDriver = Import("BotDriver")
 	if args[1] == "reset" then
@@ -275,19 +251,11 @@ local function cmdBotPerf(_deps: Deps, player: Player, args: { string })
 	end
 end
 
--- Read the anti-cheat flags. `Honeypot.sessionFlags` / `historyAsync` existed with no caller at all, so
--- the flags were write-only: the one question you actually ask ("is this real, or are we flagging honest
--- players?") could only be answered by scrolling the output log. `/flags` lists this server's, and
--- `/flags <name|userId>` reads a player's durable record out of the ExploitFlags store.
---
--- Worth remembering while reading these: a flag is LOG ONLY unless workspace HoneypotAction is "kick".
+-- A flag is LOG ONLY unless workspace HoneypotAction is "kick".
 local function cmdFlags(_deps: Deps, player: Player, args: { string })
 	local Honeypot = Import("Honeypot")
 	local who = args[1]
 
-	-- `/flags totals` — the number that says whether WE are the problem. Read it as a rate, not a
-	-- count: a big total on a big game is fine, a big total split across a handful of tags is a
-	-- threshold that is too tight. The per-tag split is the actionable part.
 	if who and string.lower(who) == "totals" then
 		local t = Honeypot.totalsAsync()
 		if not t then
@@ -364,27 +332,19 @@ local function cmdFlags(_deps: Deps, player: Player, args: { string })
 		if workspace:GetAttribute("HoneypotAction") == "kick" then "KICK" else "log only (nobody is punished)"))
 end
 
--- Run the first-race tutorial on demand: the flow a brand-new player gets, without needing a brand-new
--- account. `/tutorial reset` clears the whole of onboarding instead — the race AND the lobby beats —
--- so the next join offers it naturally.
--- A reserved tutorial hub can't exist in Studio, so here it runs as an in-lobby match — the same
--- match, on the same layer, with the same coaching.
+-- A reserved tutorial hub can't exist in Studio, so there it runs as an in-lobby match.
 local function cmdTutorial(_deps: Deps, player: Player, args: { string })
 	local TutorialService = Import("TutorialService")
 	if args[1] == "reset" then
 		local DataService = Import("DataService")
 		DataService:Set(player, { "Tutorial", "Done" }, false)
 		DataService:Set(player, { "Tutorial", "Completed" }, false)
-		-- The arrows too, or a reset account races again and then lands in an ordinary lobby: the beats
-		-- gate on their OWN flag, which nothing here was clearing. `/lobbyguide reset` is still the narrow
-		-- one, for replaying the beats without sitting through the race.
+		-- The lobby beats gate on their OWN flag, so a tutorial reset has to clear that too.
 		Import("LobbyGuideService").reset(player)
 		print(string.format("%s /tutorial reset — the next join will offer the race and the beats", tag(player)))
 		return
 	end
 	if args[1] == "done" then
-		-- Marks it WITHOUT racing it: the ranked gate and the lobby beats both read these two flags, and
-		-- sitting through the first race to test something behind them is the wrong tax.
 		local DataService = Import("DataService")
 		DataService:Set(player, { "Tutorial", "Done" }, true)
 		DataService:Set(player, { "Tutorial", "Completed" }, true)
@@ -398,10 +358,6 @@ local function cmdTutorial(_deps: Deps, player: Player, args: { string })
 	end
 end
 
--- The lobby walkthrough that follows the first race (Services/Round/Tutorial/LobbyGuideService).
--- `/lobbyguide` replays it from the top WITHOUT needing the tutorial finished, which is the only way
--- to see it on a profile that has already been through onboarding; `reset` clears the flag so it
--- comes back on its own; `off` just takes the current arrow down.
 local function cmdLobbyGuide(_deps: Deps, player: Player, args: { string })
 	local LobbyGuide = Import("LobbyGuideService")
 	local arg = string.lower(args[1] or "")
@@ -426,9 +382,6 @@ local function cmdLobbyGuide(_deps: Deps, player: Player, args: { string })
 	print(string.format("%s /lobbyguide — replaying the beats from the top", tag(player)))
 end
 
--- Onboarding roster: where every player in this server sits on the walkthrough (before the first
--- race / mid-race / which beat / done), plus the two things the beats are about — Mini Mode ownership
--- and Volts. The funnel says how many were lost; this says who is being lost right now.
 local function cmdOnboarding(_deps: Deps, player: Player, _args: { string })
 	print(string.format("%s /onboarding — %d players", tag(player), #Players:GetPlayers()))
 	for _, row in Import("LobbyGuideService").roster() do
@@ -436,11 +389,6 @@ local function cmdOnboarding(_deps: Deps, player: Player, _args: { string })
 	end
 end
 
--- /profile [player|userId] [key|json] — read a profile back OFF a live server: the summary lands on
--- the caller's screen, everything lands in the console (F9 -> Server, where the text can be selected
--- and copied out). Reading someone who is NOT here is the point of it — the accounts that stall on an
--- onboarding beat are rarely the ones standing next to you — so an unknown name or a bare userId is
--- fetched read-only through PeekAsync rather than refused.
 local JSON_CHUNK = 900
 local DUMP_WORDS: { [string]: true } = { json = true, full = true, raw = true, dump = true }
 
@@ -487,7 +435,7 @@ local function profileSnapshot(deps: Deps, caller: Player, who: string?): (any?,
 	return data, string.format("userId %d — OFFLINE snapshot, stale the moment they play again", userId)
 end
 
--- Chunked because a whole profile is several KB on one line and the console truncates a long one.
+-- Chunked: the console truncates a line, and a whole profile is several KB of it.
 local function dumpJson(label: string, value: any)
 	local ok, encoded = pcall(function()
 		return HttpService:JSONEncode(value)
@@ -564,8 +512,7 @@ local function cmdProfile(deps: Deps, player: Player, args: { string })
 		tonumber(data.BotSkill) or 0, tostring(data.EquippedKart),
 		if type(data.EquippedAbilities) == "table" then table.concat(data.EquippedAbilities, ", ") else "none"))
 
-	-- Anything an admin lent them and has not taken back. Read straight off the profile so it prints
-	-- for an OFFLINE player too — a loan that outlived its server is exactly the case worth seeing.
+	-- Read off the profile rather than AdminLoan so an OFFLINE player's loans print too.
 	for field, shelf in (if type(data.AdminLoans) == "table" then data.AdminLoans else {}) do
 		for id, loan in (if type(shelf) == "table" then shelf else {}) do
 			print(string.format("  ON LOAN: %s %s — from admin %s", tostring(field), tostring(id),
@@ -578,13 +525,8 @@ local function cmdProfile(deps: Deps, player: Player, args: { string })
 		who, who))
 end
 
--- Drop yourself under the world and watch LobbySpawnService put you back. This is the on-FOOT rescue
--- (a kart in a match or in training has its own fall watchdog, on its own map-relative plane), and it
--- is what stands between a landing that missed the floor and a character destroyed out of the world --
--- which reloads the character, which re-copies every ScreenGui out from under its controllers.
---
--- The drop lands under the RESCUE plane and well above the engine's destroy height: a character past
--- that is deleted before anything can catch it, which tests nothing. `status` just prints the planes.
+-- Tests the on-FOOT rescue only; a kart has its own fall watchdog on a map-relative plane. The drop
+-- must land under the rescue plane but above FallenPartsDestroyHeight, or nothing can catch it.
 local function cmdVoid(_deps: Deps, player: Player, args: { string })
 	local Lobby = Import("LobbySpawnService")
 	local character = player.Character
@@ -634,15 +576,8 @@ local function cmdVoid(_deps: Deps, player: Player, args: { string })
 	end)
 end
 
--- Reload your own character, which is the one thing normal play cannot do (the Esc-menu reset is
--- disabled and the lobby avatar is unkillable) and the one thing that used to cost a session: a reload
--- re-copies every ScreenGui authored ResetOnSpawn = true, and the controllers holding the old ones
--- spend the rest of the session writing to instances nobody can see.
---
--- So this REPORTS rather than just reloads. PlayerGui is replicated, so the identity of each screen
--- before and after is readable from here: a name whose instance changed is a screen that came back as a
--- copy, and it is named. Anything it names is a screen still authored ResetOnSpawn = true that UI's pin
--- did not reach -- which is the bug, not the reload.
+-- Reports as well as reloads: any screen it names came back as a copy, so it is still authored
+-- ResetOnSpawn = true and its controller now holds an orphan.
 local function cmdReset(_deps: Deps, player: Player, args: { string })
 	local pg = player:FindFirstChildOfClass("PlayerGui")
 	if not pg then
@@ -696,18 +631,8 @@ local function cmdReset(_deps: Deps, player: Player, args: { string })
 	end)
 end
 
--- Pretend this session is the TUTORIAL PLACE, for walking through what a first-timer arrives into.
--- The real one can't be joined from here: Studio can never be reserved, and `PrivateServerId` reads
--- empty on every client besides — so ServerInit publishes the answer as Workspace.RaceServer and this
--- flips the flag behind it.
---
--- With it on, a join is the arrival: the boot screen holds instead of lifting, streams and preloads
--- the track around the grid, and the first race starts immediately — no profile check,
--- and the profile is left untouched so the next join does it again.
---
--- ONE THING IT CANNOT FAKE: the MatchOnly services were gated at boot, so the race runs as an in-lobby
--- match rather than a hosted one. Everything a player sees — the held screen, the warm, the pinned
--- Desert, the coach, the lessons — is the same code on either side.
+-- Fakes the TUTORIAL PLACE: Studio can never be reserved, so ServerInit's Workspace.RaceServer answer
+-- is flipped by hand. The MatchOnly gate ran at boot, so the race is in-lobby rather than hosted.
 local FORCE_ATTR = "Kart_ForceTutorialPlace"
 
 local function cmdTutorialPlace(_deps: Deps, player: Player, args: { string })
@@ -727,16 +652,8 @@ local function cmdTutorialPlace(_deps: Deps, player: Player, args: { string })
 		else "back to an ordinary lobby join"))
 end
 
--- Pretend this Studio session is a RESERVED MATCH SERVER, for checking what a party arrives into on
--- the far side of a teleport: the MatchOnly services load, Workspace.RaceServer is set so the client
--- switches to its match-server branch, MatchHost hosts the race, and the idle window and the trip home
--- run exactly as they do live.
---
--- TWO THINGS IT CANNOT FAKE. Studio cannot teleport, so the trip in and the trip home are logged
--- rather than taken (the lobby-side loading screen has no way to appear here at all); and the flag is
--- read at SERVER BOOT by the MatchOnly gate, so setting it mid-session does nothing until you Stop and
--- Play again. Because Play-mode changes are discarded on Stop, the way to actually arm it is to set the
--- attribute on Workspace in EDIT mode — this command says so rather than pretending otherwise.
+-- Fakes a RESERVED MATCH SERVER. The flag is read at SERVER BOOT by the MatchOnly gate and Play-mode
+-- writes are discarded on Stop, so arming it for real means setting the attribute in EDIT mode.
 local FORCE_MATCH_ATTR = "Kart_ForceMatchServer"
 
 local function cmdMatchServer(_deps: Deps, player: Player, args: { string })
@@ -766,15 +683,9 @@ local function cmdMatchServer(_deps: Deps, player: Player, args: { string })
 		else "back to an ordinary lobby boot"))
 end
 
--- Match isolation sim (see Services/Round/MatchDebug). Two forms:
---   /matchmaking <format>            — start ONE real match of that format, bots filling the teams:
---                                      1v1 / 2v2 / 3v3 / 5v5 / 1v1v1 / ffa / ffa8 …
---   /matchmaking <matches> <bots> [exclude]  — N concurrent bot matches for isolation testing;
---                                      add "exclude" (or nojoin / watch / -x) to stay OUT and spectate.
 local function cmdMatchmaking(_deps: Deps, player: Player, args: { string })
 	local MatchDebug = Import("MatchDebug")
 
-	-- Format form: /matchmaking 2v2 / ffa / 1v1v1 …
 	local sizes = args[1] and MatchDebug.parseFormat(args[1])
 	if sizes then
 		MatchDebug.matchmakeFormat(player, sizes)
@@ -799,8 +710,7 @@ local function cmdMatchmaking(_deps: Deps, player: Player, args: { string })
 	end
 end
 
--- Words that mean "everyone" or "every server" to the dispatcher below. /ffa is the one command that
--- takes neither, so it reads them only to skip them instead of hunting for a map by that name.
+-- /ffa reads these only to skip them, instead of hunting for a map by that name.
 local TARGET_WORDS: { [string]: true } = {
 	all = true, everyone = true, everybody = true, server = true, ["*"] = true, ["@a"] = true,
 	global = true, allservers = true, everyserver = true, crossserver = true,

@@ -143,8 +143,8 @@ export type KartState = {
 	-- slower surface bleeds the cap instead of stepping it. Rises snap.
 	surfaceSpeedMult: number,
 	-- Rubber-band catch-up: studs/s added to top speed, mirrored from the server-set
-	-- CatchupBonus kart attribute. Positive behind (scaled by the gap AND by how far down the order you
-	-- are); NEGATIVE for a leader far enough clear of second that the race is over. See Round/Catchup.
+	-- CatchupBonus kart attribute: scaled by the gap to the leader AND by how far down the order you
+	-- are. Never negative -- 0 out in front.
 	catchupBonus: number,
 	-- Same rubber-band, on acceleration: fraction added to BaseAccel (mirrored from CatchupAccel),
 	-- so a trailing racer also RECOVERS speed faster, not just carries a higher cap. 0 out in front.

@@ -78,6 +78,20 @@ local MAX_TICKS_PER_FRAME = 2
 -- drives (constant false rescues) or below the scenery a fallen bot lands on (never rescued).
 local FALL_BELOW_NODE = 150
 local ROAD_SAMPLE_TICKS = 15 -- fixed steps between grounded-pose samples (see Bot.lastRoadCF)
+-- ...and how long a racing bot may make no progress ALONG THE CHAIN before it is set back on it: the
+-- wedge test below only catches a kart that has STOPPED, and one circling a corner is at full speed.
+local NO_PROGRESS_TICKS = 60 * 6
+-- ...and how many nodes PAST the stall it is put back, so a corner it cannot drive is not a loop.
+local NO_PROGRESS_ADVANCE = 4
+-- workspace.Kart_BotSteerLog = true traces ONE bot's steering at 10Hz (see stepBot); the owner id is
+-- latched so the trace follows one kart instead of interleaving the field.
+local steerLogFor: number? = nil
+local STEER_LOG_ATTR = "Kart_BotSteerLog"
+local steerLogOn = workspace:GetAttribute(STEER_LOG_ATTR) == true
+workspace:GetAttributeChangedSignal(STEER_LOG_ATTR):Connect(function()
+	steerLogOn = workspace:GetAttribute(STEER_LOG_ATTR) == true
+	steerLogFor = nil -- re-latch onto whoever is racing when it is switched back on
+end)
 local STUCK_TICKS = 60 -- fixed steps (~1s) nose-in-a-wall before we reverse to peel off (no teleport)
 -- WEDGED ON THE SAME THING AGAIN. Reversing clears a wall, because a wall is something you back along.
 -- It does not clear a POST: the reverse backs the kart off it and the pilot's own aim -- which still
@@ -162,6 +176,10 @@ type Bot = {
 	nextCast: number,
 	castOffset: number, -- this bot's fixed place in the field's cast order (BotConfig.CastStagger)
 	stuck: number,
+	posesSent: number, -- poses enqueued since the last steer-trace line (Kart_BotSteerLog)
+	-- No-progress watchdog: the chain index last seen advancing, and the sim tick it did.
+	progressIdx: number,
+	progressTick: number,
 	locked: boolean,
 	-- Measured d(chassis Y)/dt from the last sim tick, for the pose stream's world velocity.
 	vertRate: number?,
@@ -600,6 +618,9 @@ local function addBot(layer: string, cf: CFrame, locked: boolean, teamId: string
 		nextCast = os.clock() + BotConfig.CastGrace + castOffset,
 		castOffset = castOffset,
 		stuck = 0,
+		posesSent = 0,
+		progressIdx = 0,
+		progressTick = 0,
 		offRoad = 0,
 		wedges = 0,
 		locked = locked,
@@ -762,7 +783,7 @@ end
 -- respawnNearestTrack): the road node nearest where it was LAST GROUNDED, facing down-track. Anchored
 -- to the grounded sample rather than to where it ended up, or a ramp-fling forward would pay the bot
 -- the track it skipped. A map with no road path has no known-good pose but the start pad.
-local function recoverToTrack(b: Bot, toPad: boolean?)
+local function recoverToTrack(b: Bot, toPad: boolean?, advance: number?)
 	local state = b.inst.state
 	local anchor = if toPad then b.spawnCF else (b.lastRoadCF or b.spawnCF)
 	local path = nodePathByLayer[b.layer]
@@ -772,6 +793,12 @@ local function recoverToTrack(b: Bot, toPad: boolean?)
 		-- Underwater's legs run back over each other. Proximity is the fallback for a bot that has not
 		-- had a grounded sample yet (recovered before it ever drove).
 		local idx = b.lastRoadIdx or RoadPath.nearestIndex(path, anchor.Position)
+		-- PAST the stall, not back to it: a corner the pilot cannot drive is one it will fail again from
+		-- the same node, so a recovery that restores the index is a loop the bot never leaves.
+		if advance and advance > 0 then
+			local n = #path.positions
+			idx = if path.loop then (idx + advance - 1) % n + 1 else math.min(idx + advance, n)
+		end
 		local node = path.positions[idx]
 		local heading = RoadPath.headingAt(path, node)
 		local _, anchorYaw = anchor:ToOrientation()
@@ -1059,6 +1086,46 @@ local function stepBot(b: Bot)
 		b.lastRoadCF = CFrame.new(state.position) * CFrame.fromOrientation(0, state.yaw, 0)
 		b.lastRoadIdx = b.mind.nodeIdx
 	end
+
+	local mind = b.mind
+	-- Steer trace: what the weave is actually made of, at 10Hz for ONE bot. err is the pursuit's own
+	-- heading error, avoid/line the two lateral terms stacked on top of it.
+	if mind and not b.locked and steerLogFor == b.ownerId and (b.tick % 6) == 0 then
+		-- `poses` is the other half of the answer: pair it with the client's [KartLOD] since_pose. Poses
+		-- leaving here while the viewer sees none means the kart froze on the wire, not in the sim.
+		Log.printf("[BotSteer] pos=%.0f,%.0f,%.0f v=%3.0f err=%+.3f steer=%+.2f avoid=%+.1f node=%d target=%.0f poses=%d slot=%s",
+			state.position.X, state.position.Y, state.position.Z, state.velocity, mind.err, mind.steer,
+			mind.avoid, mind.nodeIdx, mind.speedTarget or -1, b.posesSent, tostring(b.inst.poseSlot))
+		b.posesSent = 0
+	end
+	if mind and not b.locked and b.home == nil and b.effectCount == 0 and (b.tick % ROAD_SAMPLE_TICKS) == 0 then
+		local path = nodePathByLayer[b.layer]
+		local delta = mind.nodeIdx - b.progressIdx
+		if path and path.loop then
+			delta = RoadPath.loopDelta(mind.nodeIdx, b.progressIdx, #path.positions)
+		end
+		if delta > 0 or b.progressTick == 0 then
+			b.progressIdx = mind.nodeIdx
+			b.progressTick = b.tick
+		elseif b.tick - b.progressTick >= NO_PROGRESS_TICKS then
+			local node = path and path.positions[mind.nodeIdx]
+			Log.printf("[BotDriver] %s made no progress past node %d for %ds -- put back on the track",
+				tostring(b.persona and b.persona.user or b.ownerId), b.progressIdx, NO_PROGRESS_TICKS // 60)
+			-- The node alone never says WHY: stopped or circling, driven or not, blocked or not, on its
+			-- line or not, and what the pilot thinks the corner is.
+			Log.printf("[BotDriver]   pos=%.0f,%.0f,%.0f v=%.1f yaw=%.2f velDir=%.2f ground=%s wall=%s hit=%s surf=%s",
+				state.position.X, state.position.Y, state.position.Z, state.velocity, state.yaw,
+				state.velDirAngle or 0, tostring(state.onGround), tostring(state.wallHitFlag),
+				tostring(state.collidedThisTick), tostring(state.surfaceName))
+			Log.printf("[BotDriver]   input thr=%s brk=%s steer=%.2f | node %d is %.0f studs off | target=%.0f radius=%.0f effects=%d",
+				tostring(input and input.throttle), tostring(input and input.brake),
+				if input then input.steer else 0, mind.nodeIdx,
+				if node then (node - state.position).Magnitude else -1,
+				mind.speedTarget or -1, mind.radius, b.effectCount)
+			recoverToTrack(b, false, NO_PROGRESS_ADVANCE)
+			b.progressTick = b.tick
+		end
+	end
 end
 
 -- Per-Heartbeat pose write + stream, after all of this frame's substeps.
@@ -1186,6 +1253,7 @@ local function writeBot(b: Bot, simNow: number)
 		e.boost = (state.boostTimer or 0) > 0
 		e.recvT = simNow
 		PoseBatcher.enqueue(layerId, e)
+		b.posesSent += 1
 	end
 end
 
@@ -1261,6 +1329,18 @@ local function ensureRunning()
 		-- Ghost tier resolved once per Heartbeat (see ghostLayerSet): a nil set means the gate is off
 		-- and every bot runs full.
 		ghosts = ghostLayerSet()
+		if steerLogOn and steerLogFor == nil then
+			for _, b in bots do
+				if b.mind and b.home == nil then
+					steerLogFor = b.ownerId
+					Log.printf("[BotSteer] tracing %s (owner %d)",
+						tostring(b.persona and b.persona.user or b.ownerId), b.ownerId)
+					break
+				end
+			end
+		elseif not steerLogOn and steerLogFor ~= nil then
+			steerLogFor = nil
+		end
 		-- Each bot's neighbours: what it steers around (BotConfig.Lanes) and what may push it. Built
 		-- whatever BotContact says, because the pilot reads the same list -- capture() decides per mode
 		-- which of them actually push. Membership (not position) is what changes slowly, so this is per

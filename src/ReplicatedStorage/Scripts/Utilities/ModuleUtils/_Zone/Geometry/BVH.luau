@@ -1,6 +1,5 @@
 --!optimize 2
 --!strict
---!native
 
 --[[
 	Utility module to create a Bounding Volume Hierarchy

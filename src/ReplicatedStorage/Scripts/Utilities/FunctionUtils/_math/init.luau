@@ -1,5 +1,4 @@
 --!strict
---!native
 local _easingDirection = require(script._easingDirection)
 local _easingStyle = require(script._easingStyle)
 local t = require("./_t")

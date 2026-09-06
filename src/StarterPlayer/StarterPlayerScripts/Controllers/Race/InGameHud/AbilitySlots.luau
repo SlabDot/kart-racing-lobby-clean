@@ -11,7 +11,6 @@
 ]]
 
 local Players = game:GetService("Players")
-local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
@@ -35,6 +34,7 @@ local Log = Import("Scripts/Log")
 local MatchLayer = Import("Scripts/MatchLayer")
 local Pointer = Import("Pointer")
 local VfxKit = Import("Scripts/Abilities/Util/VfxKit")
+local Network = Import("Scripts/Network")
 local PressFx = require(script.Parent:WaitForChild("PressFx"))
 local AbilityPredict = Import("AbilityPredict")
 local StockAccess = Import("StockAccess")
@@ -213,30 +213,6 @@ local function paintAllKeybinds()
 	end
 end
 
-local function findRemote(name: string): RemoteEvent?
-	local events = ReplicatedStorage:FindFirstChild("Events")
-	local r = events and events:FindFirstChild(name)
-	return if r and r:IsA("RemoteEvent") then r else nil
-end
-
--- Bind a remote now, or as soon as it replicates (AbilityService creates these after client boot).
-local function bindRemote(name: string, fn: (...any) -> ())
-	local r = findRemote(name)
-	if r then
-		r.OnClientEvent:Connect(fn)
-		return
-	end
-	local events = ReplicatedStorage:FindFirstChild("Events")
-	if not events then return end
-	local conn: RBXScriptConnection
-	conn = events.ChildAdded:Connect(function(child)
-		if child:IsA("RemoteEvent") and child.Name == name then
-			conn:Disconnect()
-			child.OnClientEvent:Connect(fn)
-		end
-	end)
-end
-
 local function equippedFor(i: number): string?
 	if mirrorUserId then
 		local id = mirrorAttr(SLOT_ATTR, i)
@@ -363,7 +339,7 @@ local function fireSlot(rack: { Slot }, i: number)
 		AbilitySlots.deny(id, predictedLeft)
 		return
 	end
-	local req = findRemote("AbilityActivateRequest")
+	local req = Network.findEvent("AbilityActivateRequest")
 	if not req then return end
 	-- The same snapshot a keyed press takes: the HUD has no kart state of its own, so the capture
 	-- reads the one the driving loop bound. A tap that sent only an aim instant cast every ability's
@@ -1098,7 +1074,7 @@ function AbilitySlots.mount(ctx: any)
 
 	-- The rack repaired itself out from under the player (StockShopService.reclaim). Ambient, so it is
 	-- dropped mid-race and lands only where the swap can actually happen -- the lobby and training.
-	bindRemote("AbilityLoanSwapped", function(swaps)
+	Network.onClient("AbilityLoanSwapped", function(swaps)
 		if type(swaps) ~= "table" then return end
 		for _, swap in swaps do
 			if type(swap) == "table" and type(swap.lost) == "string" and type(swap.gained) == "string" then
@@ -1116,7 +1092,7 @@ function AbilitySlots.mount(ctx: any)
 
 	-- A RENTAL ran out (Gameplay/TempAbilityService), which repairs the rack the same way a shelf reset
 	-- does. Ambient for the same reason: it can only land where the swap is allowed to happen.
-	bindRemote("TempAbilityChanged", function(abilityId, secondsLeft)
+	Network.onClient("TempAbilityChanged", function(abilityId, secondsLeft)
 		if type(abilityId) ~= "string" or type(secondsLeft) ~= "number" then return end
 		renderAll()
 		if secondsLeft > 0 then
@@ -1127,7 +1103,7 @@ function AbilitySlots.mount(ctx: any)
 		}), { ambient = true })
 	end)
 
-	bindRemote("AbilityActivateResult", function(success, abilityId, _reason, _cdRemain, castId)
+	Network.onClient("AbilityActivateResult", function(success, abilityId, _reason, _cdRemain, castId)
 		if type(abilityId) ~= "string" or #abilityId == 0 then return end
 		local wasPredicted = AbilityPredict.wasPredicted(castId)
 		AbilityPredict.resolve(castId)

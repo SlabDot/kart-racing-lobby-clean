@@ -305,6 +305,46 @@ local function respawnInPlace(player: Player, kartId: string?): boolean
 end
 TrainingService.respawnInPlace = respawnInPlace
 
+-- HOLD THE AREA, don't only ask for it once. The training ground is ~1900 studs from the lobby, so
+-- none of it is resident when someone walks onto the pad, and it is ~2300 studs corner to corner --
+-- more than twice StreamingTargetRadius, so it can never all be here at once either. A
+-- RequestStreamAroundAsync is a ONE-SHOT that expires (see GarageStreaming, which hit this first), and
+-- the prefetch below is followed by a cover fade, a character wait and a kart spawn -- seconds in which
+-- the area streams straight back out. An added focus keeps the entrance resident for the whole
+-- session; the kart's own ReplicationFocus (MatchStreaming) follows the player from there.
+local areaFocus: { [Player]: BasePart } = {}
+
+local function holdArea(player: Player)
+	if areaFocus[player] then
+		return
+	end
+	local anchor = trainingSpawn
+	if not (anchor and anchor.Parent) then
+		warn(`[TrainingService] no {SPAWN_PART_NAME} to hold the area around for {player.Name}; the`
+			.. " training ground will stream on distance alone and can arrive after they are driving in it")
+		return
+	end
+	local ok, err = pcall(function()
+		player:AddReplicationFocus(anchor)
+	end)
+	if ok then
+		areaFocus[player] = anchor
+	else
+		warn(`[TrainingService] AddReplicationFocus refused for {player.Name}: {err}`)
+	end
+end
+
+local function releaseArea(player: Player)
+	local anchor = areaFocus[player]
+	if not anchor then
+		return
+	end
+	areaFocus[player] = nil
+	pcall(function()
+		player:RemoveReplicationFocus(anchor)
+	end)
+end
+
 -- Ask this player's client for the training area and wait, bounded, for it to land. False = they are
 -- gone or no longer entering; a TIMEOUT still returns true, because a client that never finishes has
 -- to be let in rather than held at the door forever.
@@ -338,6 +378,7 @@ end
 -- are what ZoneService, the cover and MatchStreaming all read, and a player left flagged InTraining
 -- with no kart cannot even re-enter (isTraining refuses them).
 local function abortEntry(player: Player, why: string): (boolean, string)
+	releaseArea(player)
 	player:SetAttribute(Zones.TRAINING_ATTR, nil)
 	player:SetAttribute(MatchLayer.KART_ATTR, "")
 	player:SetAttribute(MatchLayer.VIEW_ATTR, "")
@@ -412,7 +453,10 @@ local function enterTraining(player: Player): (boolean, string)
 	-- lobby ground -- so raising the cover first would lower it again at MIN_HOLD, seconds before the
 	-- teleport it exists to hide. Prefetching here keeps the cover's timeline exactly what it was
 	-- while making the ground real by the time it matters.
+	-- The hold goes on BEFORE the prefetch, so what the prefetch pulls in is what the focus then keeps.
+	holdArea(player)
 	if not awaitTrainingArea(player, floor) then
+		releaseArea(player)
 		return false, "left while the area was loading"
 	end
 	player:SetAttribute(Zones.TRAINING_ATTR, true)
@@ -437,6 +481,7 @@ local function enterTraining(player: Player): (boolean, string)
 	-- which is the camera moving before the screen turned up. Released once they are seated, below.
 	Import("ZoneService").coverAndWait({ player })
 	if not (player.Parent and isTraining(player)) then
+		releaseArea(player)
 		return false, "left while the screen was fading"
 	end
 	-- RE-PICK the slot. It was chosen before a wait that is now seconds rather than a third of one, and
@@ -490,6 +535,7 @@ function leaveTraining(player: Player)
 	-- Cover before the attributes, same as the way in: clearing them is what flips the zone, and the
 	-- despawn + pivot below land inside the fade otherwise. returnToLobby's landing releases it.
 	Import("ZoneService").coverAndWait({ player })
+	releaseArea(player)
 	player:SetAttribute(Zones.TRAINING_ATTR, nil)
 	player:SetAttribute(MatchLayer.KART_ATTR, "") -- back to the lobby's layer
 	player:SetAttribute(MatchLayer.VIEW_ATTR, "") -- ...and the view with it, or the lobby goes silent
@@ -757,6 +803,7 @@ function TrainingService:Start()
 		cruising[player] = nil
 		enteredAt[player] = nil
 		leaving[player] = nil
+		releaseArea(player)
 		refreshDisplay()
 	end)
 
@@ -765,6 +812,9 @@ function TrainingService:Start()
 	ZoneService.Changed:Connect(function(player, zone, previous)
 		if previous == Zones.Zone.Training and zone ~= Zones.Zone.Training then
 			setCruising(player, false)
+			-- Covers every exit that never calls leaveTraining: returnToLobby, a match pulling them out,
+			-- an admin move. A focus left behind holds a region 1900 studs from wherever they end up.
+			releaseArea(player)
 		end
 		if zone == Zones.Zone.Training or previous == Zones.Zone.Training then
 			refreshDisplay()

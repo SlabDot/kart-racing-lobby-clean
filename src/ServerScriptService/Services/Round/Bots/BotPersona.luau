@@ -136,21 +136,39 @@ local function rollUser(): string
 	return name
 end
 
+-- Held in the same set as the handles: the overhead plate shows the DISPLAY name and nothing else,
+-- so two bots reading "Turbo" is the same duplicate as two "TurboOtter"s -- and display names collide
+-- where handles cannot (the trim below draws one word out of NameFirst, and two real accounts may
+-- simply share theirs). Falls back to the handle, which is unique by construction.
+local function claimDisplay(candidate: string, fallback: string): string
+	if not takenNames[candidate] then
+		takenNames[candidate] = true
+		return candidate
+	end
+	takenNames[fallback] = true
+	return fallback
+end
+
 -- A display name that isn't the handle, the way most accounts read: usually the first word alone,
--- sometimes with a space where the handle runs the two together.
+-- sometimes with a space where the handle runs the two together. The shape that is still free wins.
 local function rollDisplay(user: string): string
 	if math.random() > BotConfig.DisplayNameChance then
-		return user
+		return claimDisplay(user, user)
 	end
 	local first = user:match("^(%u%l+)")
 	if not first then
-		return user
+		return claimDisplay(user, user)
 	end
 	local second = user:match("^%u%l+(%u%l+)")
-	if second and math.random() < 0.5 then
-		return first .. " " .. second
+	local both = if second then first .. " " .. second else nil
+	local shapes = if both and math.random() < 0.5 then { both, first } else { first, both }
+	for _, shape in shapes do
+		if shape and not takenNames[shape] then
+			takenNames[shape] = true
+			return shape
+		end
 	end
-	return first
+	return claimDisplay(user, user)
 end
 
 -- Only self-cast abilities are safe to fire blind; a targeted one is cast with an explicit victim
@@ -329,7 +347,7 @@ function BotPersona.roll(tierPool: { string }?, abilityPool: { string }?, skill:
 
 	return {
 		user = user,
-		display = if identity then identity.display else rollDisplay(user),
+		display = if identity then claimDisplay(identity.display, identity.user) else rollDisplay(user),
 		realUserId = if identity then identity.userId else nil,
 		identity = identity,
 		kartId = kartId,
@@ -357,6 +375,7 @@ end
 function BotPersona.release(persona: Persona?)
 	if persona then
 		takenNames[persona.user] = nil
+		takenNames[persona.display] = nil
 		BotIdentity.release(persona.identity)
 	end
 end

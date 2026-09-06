@@ -8,7 +8,6 @@
 	template to host this). Global listener, started once from KartController.
 ]]
 
-local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local TweenService = game:GetService("TweenService")
 
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
@@ -16,6 +15,7 @@ local AbilityConfigs = Import("Scripts/Abilities")
 local MatchScene = Import("Scripts/MatchScene")
 local AbilitySweep = Import("Scripts/Abilities/Util/AbilitySweep")
 local AbilityCameraFX = Import("AbilityCameraFX")
+local Network = Import("Scripts/Network")
 local AbilityPredict = require(script.Parent:WaitForChild("AbilityPredict"))
 
 local AbilityFX = {}
@@ -44,32 +44,6 @@ local ABILITY_TINT: { [string]: Color3 } = {
 	Rocket = Color3.fromRGB(255, 140, 30),
 	GiantMode = Color3.fromRGB(255, 170, 60),
 }
-
-local function findRemote(name: string): RemoteEvent?
-	local events = ReplicatedStorage:FindFirstChild("Events")
-	local r = events and events:FindFirstChild(name)
-	return if r and r:IsA("RemoteEvent") then r else nil
-end
-
--- Bind now, or as soon as the remote replicates (AbilityService creates it after client boot).
-local function bindRemote(name: string, fn: (...any) -> ())
-	local r = findRemote(name)
-	if r then
-		r.OnClientEvent:Connect(fn)
-		return
-	end
-	local events = ReplicatedStorage:FindFirstChild("Events")
-	if not events then
-		return
-	end
-	local conn: RBXScriptConnection
-	conn = events.ChildAdded:Connect(function(child)
-		if child:IsA("RemoteEvent") and child.Name == name then
-			conn:Disconnect()
-			child.OnClientEvent:Connect(fn)
-		end
-	end)
-end
 
 local function playActivationFX(ownerId: number, abilityId: string, forcedVictimId: number?, act: any?)
 	local kart = MatchScene.findByOwner(ownerId)
@@ -148,7 +122,7 @@ function AbilityFX.start()
 		return
 	end
 	started = true
-	bindRemote("AbilityActivated", onActivated)
+	Network.onClient("AbilityActivated", onActivated)
 end
 
 return AbilityFX

@@ -25,6 +25,13 @@ SurfaceMaterials.DEFAULT_ACCEL = 1.0
 SurfaceMaterials.DEFAULT_FRICTION = 1.0
 
 export type Entry = { speed: number, accel: number, friction: number }
+export type Tuning = {
+	offRoad: boolean,
+	speed: number?,
+	accel: number?,
+	boostPower: number,
+	boostDuration: number,
+}
 
 -- Authoring table; the "Material" attribute string must match a key.
 local BY_NAME: { [string]: Entry } = {
@@ -69,25 +76,81 @@ local ENUM_TO_NAME: { [Enum.Material]: string } = {
 	[Enum.Material.Snow] = "Ice",
 }
 
+--- What a surface's own authoring says, before the raycast material is consulted. `stop` is a typo'd
+--- Material name: it must NOT fall through to the road default, which would hand a surface authored
+--- as slow the full road speed. Neither set = nothing authored, use the hit material.
+type Authored = { entry: Entry?, stop: boolean }
+
+-- MEMOISED PER PART, because everything below runs per WHEEL per SUBSTEP for every kart in the
+-- server's sim: four wheels x two substeps x a bot grid is thousands of engine calls a frame, for
+-- answers that are authored and never change. The one runtime writer is BoostPadService, which
+-- calls invalidate(). Weak keys, so a torn-down arena takes its entries with it.
+local authoredMemo: { [Instance]: Authored } = setmetatable({}, { __mode = "k" }) :: any
+local tuningMemo: { [Instance]: Tuning } = setmetatable({}, { __mode = "k" }) :: any
+
+--- Drop a part's cached metadata. Call after writing any of Material / OffRoad / SpeedMultiplier /
+--- AccelMultiplier / BoostPower / BoostDuration at runtime.
+function SurfaceMaterials.invalidate(instance: Instance)
+	authoredMemo[instance] = nil
+	tuningMemo[instance] = nil
+end
+
+local function authoredFor(instance: Instance): Authored
+	local hit = authoredMemo[instance]
+	if hit then
+		return hit
+	end
+	local answer: Authored = { entry = nil, stop = false }
+	local mat = instance:GetAttribute("Material")
+	if typeof(mat) == "string" then
+		local e = BY_LOWER[string.lower(mat)]
+		if e then
+			answer.entry = e
+		else
+			answer.stop = true
+			if not warned[mat] then
+				warned[mat] = true
+				warn(`[SurfaceMaterials] unknown Material "{mat}" on {instance:GetFullName()}`)
+			end
+		end
+	elseif CollectionService:HasTag(instance, ROAD_SURFACE_TAG) then
+		answer.entry = BY_NAME.RoadSurface
+	end
+	authoredMemo[instance] = answer
+	return answer
+end
+
+--- The five gameplay multipliers a surface can carry. Absent ones are nil so the caller's precedence
+--- (explicit attribute > named material > legacy OffRoad > default) reads the same as before.
+function SurfaceMaterials.tuning(instance: Instance): Tuning
+	local hit = tuningMemo[instance]
+	if hit then
+		return hit
+	end
+	local function num(name: string): number?
+		local v = instance:GetAttribute(name)
+		return if typeof(v) == "number" then v else nil
+	end
+	local t: Tuning = {
+		offRoad = instance:GetAttribute("OffRoad") == true,
+		speed = num("SpeedMultiplier"),
+		accel = num("AccelMultiplier"),
+		boostPower = num("BoostPower") or 0,
+		boostDuration = num("BoostDuration") or 1,
+	}
+	tuningMemo[instance] = t
+	return t
+end
+
 function SurfaceMaterials.resolve(instance: Instance?, hitMaterial: Enum.Material?): Entry?
 	-- 1. Explicit authoring: "Material" attribute, or the RoadSurface tag = road.
 	if instance then
-		local mat = instance:GetAttribute("Material")
-		if typeof(mat) == "string" then
-			local e = BY_LOWER[string.lower(mat)]
-			if e then
-				return e
-			end
-			-- An unrecognised name is an authoring typo, not a road. Falling through to
-			-- the tag below would hand a slow surface full road speed.
-			if not warned[mat] then
-				warned[mat] = true -- resolve() runs per wheel per tick; warning every time would stall the sim
-				warn(`[SurfaceMaterials] unknown Material "{mat}" on {instance:GetFullName()}`)
-			end
+		local authored = authoredFor(instance)
+		if authored.stop then
 			return nil
 		end
-		if CollectionService:HasTag(instance, ROAD_SURFACE_TAG) then
-			return BY_NAME.RoadSurface
+		if authored.entry then
+			return authored.entry
 		end
 	end
 	-- 2. Built-in material (terrain / untagged parts).

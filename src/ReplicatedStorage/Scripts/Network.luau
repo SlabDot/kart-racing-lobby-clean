@@ -110,6 +110,14 @@ local function getRemoteEvent(
 	return found :: any
 end
 
+-- Non-yielding: nil while the remote (or the Events folder) has not replicated. For a FIRE site on
+-- an input path, where dropping the press beats parking the thread. getRemoteEvent is the waiting one.
+function Network.findEvent(remoteName: string): RemoteEvent?
+	local folder = events()
+	local r = folder and folder:FindFirstChild(remoteName)
+	return if r and r:IsA("RemoteEvent") then r else nil
+end
+
 function Network.getRemoteEvent(remoteName: string): RemoteEvent
 	return getRemoteEvent(remoteName, "RemoteEvent") :: RemoteEvent
 end

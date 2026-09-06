@@ -184,13 +184,21 @@ PriceConfig.Robux = {
 }
 
 -- Recovering a lost win streak (StreakRecoverService), in Volts. Rung = every buy-back this account
--- has ever paid for (`StreakRecoverRung`), so the price only ever climbs -- a win does not put it back
--- to 25, or a 50 streak is rentable for 25 Volts for ever. Past the end the last rung repeats.
+-- has ever paid for (`StreakRecoverRung`), less one per run of `StreakRecoverRefundEvery` wins earned
+-- back since, so a 50 streak can never be rentable for 25 Volts for ever. Past the end the last rung
+-- repeats.
 PriceConfig.StreakRecover = { 25, 50, 100, 200, 500, 1000 }
+PriceConfig.StreakRecoverRefundEvery = 10
 
 function PriceConfig.streakRecoverCost(done: number): number
 	local ladder = PriceConfig.StreakRecover
 	return ladder[math.clamp(done + 1, 1, #ladder)]
+end
+
+-- True on the win that completes a run (Match.payout walks the rung back down by one).
+function PriceConfig.streakRefundsRung(streak: number): boolean
+	local every = PriceConfig.StreakRecoverRefundEvery
+	return every > 0 and streak > 0 and streak % every == 0
 end
 
 -- Volts -> Robux for anything unauthored. The result is rounded to a "…9" so a converted price reads

@@ -265,6 +265,12 @@ RankConfig.Placement = {
 	-- to a ceiling. BUILT, not handed over: the run is worth what the player has strung together, and a
 	-- loss drops the streak to nothing, so the estimate still falls faster than it climbs.
 	StreakBonus = 1,
+	-- Wins that pay the FULL bonus. Past this the run pays TailStreakBonus each instead: a placement
+	-- streak is already the fastest way onto the board and the last three wins were worth as much as
+	-- the first three, so a player who could string five together placed miles above one who could
+	-- string four. The taper keeps a long run the best outcome without making it the only one.
+	FullStreakWins = 5,
+	TailStreakBonus = 0.5,
 	MaxStreakBonus = 8,
 
 	-- How far BELOW last season's finish a returning player restarts placements. Two tiers: a
@@ -343,11 +349,15 @@ function RankConfig.tierById(id: string): (Tier?, number?)
 end
 
 -- Trophies a won placement match pays: the tier's own gain plus the wins already strung together, so
--- a placement run never pays less than racing normally would.
+-- a placement run never pays less than racing normally would. The bonus TAPERS past FullStreakWins --
+-- floored, because trophies are whole, which is why a tail win pays every other time rather than half
+-- a trophy each.
 function RankConfig.placementGain(streak: number, tier: Tier): number
 	local placement = RankConfig.Placement
-	local bonus = math.clamp(math.floor(streak), 0, placement.MaxStreakBonus) * placement.StreakBonus
-	return tier.win + bonus
+	local wins = math.clamp(math.floor(streak), 0, placement.MaxStreakBonus)
+	local full = math.min(wins, placement.FullStreakWins)
+	local bonus = full * placement.StreakBonus + (wins - full) * placement.TailStreakBonus
+	return tier.win + math.floor(bonus)
 end
 
 -- Where a returning player's placements start, in trophies: the bottom of the tier `SoftResetTiers`

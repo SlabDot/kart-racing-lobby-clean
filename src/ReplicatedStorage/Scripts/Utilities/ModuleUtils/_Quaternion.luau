@@ -1,4 +1,3 @@
---!native
 --!strict
 --[[
     Source: https://github.com/probablytukars/LuaQuaternion

@@ -217,6 +217,23 @@ function MapService:Exists(mapName: string): boolean
 	return template ~= nil and isMapRoot(template)
 end
 
+-- A map may ship more than one part named KillPlane (a duplicate left over from authoring, or a slab
+-- meant as an off-road kill volume). The LOWEST top face is the only one that can be the plane: a
+-- higher one sits over the road itself and rescues every kart on the track, for ever.
+local function killPlaneTopY(gameLogic: Instance?): number?
+	if not gameLogic then
+		return nil
+	end
+	local top: number? = nil
+	for _, child in gameLogic:GetChildren() do
+		if child.Name == "KillPlane" and child:IsA("BasePart") then
+			local y = child.Position.Y + child.Size.Y / 2
+			top = if top then math.min(top, y) else y
+		end
+	end
+	return top
+end
+
 -- World Y below which a racing kart should be rescued back onto the road.
 -- Explicit GameLogic.KillPlane marker wins (its top face); otherwise the map's
 -- bounding-box bottom minus the per-map FallRescueBelowMap margin. Nil = no map.
@@ -224,10 +241,9 @@ function MapService:GetFallRescueY(): number?
 	if not currentMap then
 		return nil
 	end
-	local gameLogic = currentMap:FindFirstChild("GameLogic")
-	local killPlane = gameLogic and gameLogic:FindFirstChild("KillPlane")
-	if killPlane and killPlane:IsA("BasePart") then
-		return killPlane.Position.Y + killPlane.Size.Y / 2
+	local planeTop = killPlaneTopY(currentMap:FindFirstChild("GameLogic"))
+	if planeTop then
+		return planeTop
 	end
 	-- Manual AABB (Folder has no GetBoundingBox).
 	local centerY, sizeY = mapBoundsY(currentMap)

@@ -48,14 +48,17 @@ local Maps = {
 		MinLapTime = 10,
 	},
 	-- Point-to-point: its RoadNodes carry Loop = false, so LapTracker banks the run on the finish
-	-- plane and Match ends the race on the first racer there. 6.7k studs of hallway, so the clock
-	-- below is only the cap for a field that never arrives.
+	-- plane and Match ends the race on the first racer there. 14.8k studs of hallway (752 nodes, ~20
+	-- studs apart), which is about two minutes flat out -- hence Untimed below.
 	LongHallway = {
 		DisplayName = "Long Hallway",
 		ImageId = "rbxassetid://77229676533894",
 		LightingPreset = "LongHallway",
 		RaceDuration = 180,
 		MinLapTime = 10,
+		-- Ends at the finish line, not on a clock: no mode's timer covers 14,760 studs. Outranks the
+		-- mode's own duration; RoundConfig.UntimedRaceCap is the runaway guard.
+		Untimed = true,
 	},
 }
 

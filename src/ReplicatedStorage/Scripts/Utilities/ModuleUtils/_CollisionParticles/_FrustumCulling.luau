@@ -1,4 +1,3 @@
---!native
 type Plane = {P:Vector3, M:number}
 local module = {}
 

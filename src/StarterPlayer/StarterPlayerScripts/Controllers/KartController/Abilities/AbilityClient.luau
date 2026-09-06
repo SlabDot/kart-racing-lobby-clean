@@ -15,6 +15,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local AbilityConfigs = Import("Scripts/Abilities")
 local Types = Import("Scripts/Kart/Types")
+local Network = Import("Scripts/Network")
 local DataController = Import("DataController")
 local Keybinds = Import("Keybinds")
 local KeybindConfig = Import("Config/KeybindConfig")
@@ -78,13 +79,6 @@ local localPlayer = Players.LocalPlayer
 
 export type Handle = { detach: () -> () }
 
-local function getRemote(name: string): RemoteEvent?
-	local folder = ReplicatedStorage:FindFirstChild("Events")
-	if not folder then return nil end
-	local r = folder:FindFirstChild(name)
-	return if r and r:IsA("RemoteEvent") then r else nil
-end
-
 function AbilityClient.attach(state: Types.KartState): Handle
 	local conns: { RBXScriptConnection } = {}
 	-- Hand the driving state to the predictor: a touch card's press has none of its own to pass.
@@ -114,7 +108,7 @@ function AbilityClient.attach(state: Types.KartState): Handle
 			logDrop("menu-open", if type(top) == "string" then top else "a panel is open")
 			return
 		end
-		local req = getRemote("AbilityActivateRequest")
+		local req = Network.findEvent("AbilityActivateRequest")
 		if not req then
 			logDrop("no-remote", "AbilityActivateRequest missing")
 			return
@@ -196,7 +190,7 @@ function AbilityClient.attach(state: Types.KartState): Handle
 		end
 	end))
 
-	local result = getRemote("AbilityActivateResult")
+	local result = Network.findEvent("AbilityActivateResult")
 	if result then
 		table.insert(conns, result.OnClientEvent:Connect(function(success, abilityId, reason, cdRemaining, castId)
 			local wasPredicted = AbilityPredict.wasPredicted(castId)
@@ -247,7 +241,7 @@ function AbilityClient.attach(state: Types.KartState): Handle
 		warn("[AbilityClient] AbilityActivateResult remote not found — no Apply will run")
 	end
 
-	local cdSync = getRemote("AbilityCooldownSet")
+	local cdSync = Network.findEvent("AbilityCooldownSet")
 	if cdSync then
 		-- Server seeds the local gate at race start (GO) so a mashed key is dropped here instead of
 		-- flooding the server with casts it'll reject as "parked"/"cooldown". No Apply — this is a gate,
@@ -283,7 +277,7 @@ function AbilityClient.attach(state: Types.KartState): Handle
 		relayPendingAnim(state)
 	end
 
-	local forceApply = getRemote("AbilityForceApply")
+	local forceApply = Network.findEvent("AbilityForceApply")
 	if forceApply then
 		table.insert(conns, forceApply.OnClientEvent:Connect(runForcedApply))
 	else

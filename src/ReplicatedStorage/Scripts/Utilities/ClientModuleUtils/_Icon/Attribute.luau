@@ -24,11 +24,14 @@ task.defer(function()
 	local appVersion = VERSION.getAppVersion()
 	local latestVersion = VERSION.getLatestVersion()
 	local isOutdated = not VERSION.isUpToDate()
-	if not RunService:IsStudio() then
+	-- LOCAL EDIT to the vendored library: both lines were unconditional in a live session, so the
+	-- banner and the update nag were two of the loudest lines in the client log -- one pair per
+	-- player, for something only we can act on. Studio is where an upgrade would be decided.
+	if RunService:IsStudio() then
 		print(`🍍 Running TopbarPlus {appVersion} by @ForeverHD & HD Admin`)
-	end
-	if isOutdated then
-		warn(`A new version of TopbarPlus ({latestVersion}) is available: https://devforum.roblox.com/t/topbarplus/1017485`)
+		if isOutdated then
+			warn(`A new version of TopbarPlus ({latestVersion}) is available: https://devforum.roblox.com/t/topbarplus/1017485`)
+		end
 	end
 end)
 

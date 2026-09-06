@@ -116,6 +116,25 @@ local TAG = script:GetAttribute("LoaderTag")
 local MODULE_TIMEOUT = script:GetAttribute("ModuleTimeout") or 20
 local SERVER_WAIT_TIMEOUT = script:GetAttribute("ServerWaitTimeout") or 30
 
+-- THE WHOLE BOOT IS ONE FRAME UNLESS THIS THREAD LETS GO OF IT. `task.spawn` resumes synchronously,
+-- so a module that never yields hands straight back and the next one starts in the same frame:
+-- measured on a real client, `deferredThreads -> Script_ClientInit` held a single frame for 69ms
+-- (68-80ms across captures), which is the loading screen's own animation freezing and is several
+-- times that on a phone. Total CPU is unchanged either way; this just stops it landing in one frame.
+--
+-- Budgeted by TIME, not by module count. The count-based yield this replaces (every 25th) was there
+-- to dodge Roblox's 10s script timeout, which a time budget covers strictly better -- module cost
+-- varies by two orders of magnitude, so 25 of them is anywhere between nothing and the whole hitch.
+local BOOT_FRAME_BUDGET = script:GetAttribute("BootFrameBudget") or 0.008
+local frameHeldSince = os.clock()
+
+local function breathe()
+	if os.clock() - frameHeldSince >= BOOT_FRAME_BUDGET then
+		task.wait()
+		frameHeldSince = os.clock()
+	end
+end
+
 -- Optional client-side boot progress sink (see BootState). Fired per module/phase so a watchdog can
 -- name what stalled. No-op on the server / when unset.
 local progressReporter: ((phase: string, moduleName: string) -> ())? = nil
@@ -436,9 +455,13 @@ local function loadModule(module: ModuleScript)
 	end
 	local thread: thread = task.spawn(function()
 		debug.setmemorycategory(`Module::{module.Name}`)
+		-- The CPU twin of the memory category above: without it every module's require, Init and
+		-- Start collapse into one ClientInit block that cannot name the module that cost it.
+		debug.profilebegin(`Load::{module.Name}`)
 		local success, result = xpcall(function()
 			return require(module)
 		end, debug.traceback)
+		debug.profileend()
 		debug.resetmemorycategory()
 		-- If a timeout already abandoned this module, leave it abandoned: mainThread has moved on and
 		-- registering the module now would load it but never Init/Start it.
@@ -574,11 +597,13 @@ local function initializeModule(loadedModule, module: ModuleScript)
 		-- that made it, so leaving it set is what bills this module's connections, loops and closures to
 		-- its own name for the rest of the session. docs/instance-census.md reads the result.
 		debug.setmemorycategory(`Module::{module.Name}`)
+		debug.profilebegin(`Init::{module.Name}`)
 		local success, err = xpcall(function()
 			loadedModule:Init()
 		end, function(err)
 			return `{err}\n{debug.traceback()}`
 		end)
+		debug.profileend()
 		-- If a timeout already settled this module, don't touch shared state: mainThread has moved
 		-- on to a later module and resuming it again would corrupt that module's wait.
 		if not settled then
@@ -686,11 +711,13 @@ local function startModule(loadedModule, module: ModuleScript)
 	end
 	local thread: thread = task.spawn(function()
 		debug.setmemorycategory(`Module::{module.Name}`)
+		debug.profilebegin(`Start::{module.Name}`)
 		local success, err = xpcall(function()
 			loadedModule:Start()
 		end, function(err)
 			return `{err}\n{debug.traceback()}`
 		end)
+		debug.profileend()
 		if not settled then
 			endTime = tick()
 			executionSuccess = success
@@ -840,12 +867,10 @@ local function start(...: Instance)
 	if SETTINGS.VERBOSE_LOADING then
 		newWarn("=== LOADING MODULES ===")
 		local modules = getModules(containers)
-		-- Yield every few modules so a long synchronous load run can't trip Roblox's 10s
-		-- script-timeout watchdog on a cold start: loadModule only yields when a module itself
-		-- suspends, so a stretch of fast modules would otherwise never let the scheduler breathe.
-		for i, module in modules do
+		frameHeldSince = os.clock()
+		for _, module in modules do
 			loadModule(module)
-			if i % 25 == 0 then task.wait() end
+			breathe()
 		end
 
 		newWarn("=== INITIALIZING MODULES ===")
@@ -854,6 +879,7 @@ local function start(...: Instance)
 				continue
 			end
 			initializeModule(tracker.Load[module], module)
+			breathe()
 		end
 
 		newWarn("=== STARTING MODULES ===")
@@ -862,28 +888,30 @@ local function start(...: Instance)
 				continue
 			end
 			startModule(tracker.Load[module], module)
+			breathe()
 		end
 
 		newWarn("=== LOADING FINISHED ===")
 	else
 		local modules = getModules(containers)
-		-- Periodic yield: keep the synchronous load run under Roblox's 10s script-timeout watchdog
-		-- (see the verbose branch above for why loadModule alone isn't enough).
-		for i, module in modules do
+		frameHeldSince = os.clock()
+		for _, module in modules do
 			loadModule(module)
-			if i % 25 == 0 then task.wait() end
+			breathe()
 		end
 		for _, module in modules do
 			if not tracker.Load[module] then
 				continue
 			end
 			initializeModule(tracker.Load[module], module)
+			breathe()
 		end
 		for _, module in modules do
 			if not tracker.Load[module] then
 				continue
 			end
 			startModule(tracker.Load[module], module)
+			breathe()
 		end
 	end
 

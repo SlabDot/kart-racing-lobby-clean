@@ -432,10 +432,19 @@ local function startMatch(party: { number }, teams: { { number } }, mode: MatchM
 		end
 		queuedSince[uid] = nil
 	end
-	warn(string.format("[Matchmaking] LAUNCH %s/%s%s: %d human(s) + %d bot(s) in %d team(s) after"
+	-- One line per launch: Log.print, so it is on in Studio and silent for live players (flip
+	-- workspace.LogVerbose to get it back on a live server). A grid too thin to race is not routine and
+	-- keeps the always-on warn.
+	local thin = #party + bots < 2
+	local line = string.format("[Matchmaking] LAUNCH %s/%s%s: %d human(s) + %d bot(s) in %d team(s) after"
 		.. " %.1fs queued%s", channel, mode.id, if onboarding then " (onboarding)" else "",
 		#party, bots, #teams, waited,
-		if #party + bots < 2 then " — NOTHING TO RACE, this grid will be called off" else ""))
+		if thin then " — NOTHING TO RACE, this grid will be called off" else "")
+	if thin then
+		warn(line)
+	else
+		Log.print(line)
+	end
 	-- Spends one of this player's onboarding matches. Counted on the LAUNCH rather than on the finish:
 	-- the window is about not being made to wait for a queue, and they have stopped waiting here.
 	for _, uid in party do
@@ -828,10 +837,10 @@ local function enqueue(roster: { number }, seen: { [number]: boolean }, channel:
 	-- The other end of the LAUNCH line: what was asked for, and what the queue promised to do about it
 	-- if nobody else turns up. Without the fill deadline printed here, a launch 52s later has no
 	-- explanation in the log at all.
-	warn(string.format("[Matchmaking] QUEUED %s/%s: %d player(s), %d needed, ranked=%s, bot fill %s%s",
+	Log.printf("[Matchmaking] QUEUED %s/%s: %d player(s), %d needed, ranked=%s, bot fill %s%s",
 		channel, mode.id, #roster, MatchModes.needed(mode), tostring(RankConfig.isRanked(mode.id)),
 		if fillAfter >= 0 then string.format("in %.0fs", fillAfter) else "OFF (humans only)",
-		if onboarding then " (onboarding)" else ""))
+		if onboarding then " (onboarding)" else "")
 	ensureTicker() -- from here the wait is on a clock: bot fill takes over if nobody else shows
 
 	-- Refresh any queues we pulled members out of, then evaluate the one we just joined.

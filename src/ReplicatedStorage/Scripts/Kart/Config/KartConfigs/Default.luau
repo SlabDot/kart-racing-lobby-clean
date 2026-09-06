@@ -19,9 +19,13 @@ return {
 		BoostPop = "Default BoostPop",
 	},
 
+	-- Back to 138 from 155. The raise existed only to buy back pace lost when boosts became short
+	-- spikes; sustained chaining now supplies that pace directly, and stacking both put a chaining
+	-- driver far past where the roster was ever cornered. Anti-cheat scales off this
+	-- (KartRegistry.plausibleTopSpeed = base x 2), so the guards follow whichever way it moves.
 	BaseTopSpeed = 138,
 	-- NOTE: BaseAccel is the MID reference for the throttle curve (Integrator
-	-- ACCEL_LAUNCH_MULT/ACCEL_TOP_MULT): effective accel is ~1.6x off the line and
+	-- ACCEL_LAUNCH_MULT/ACCEL_TOP_MULT): effective accel is ~2.4x off the line and
 	-- ~0.3x near top, so launches feel punchy and top is earned.
 	BaseAccel = 23,
 	BrakeAccel = 120,
@@ -78,16 +82,18 @@ return {
 	-- be a deliberate push, held.
 	DriftFlipSteerThreshold = 0.55,
 	DriftFlipHoldTime = 0.1,
-	-- Sliding is now SLOWER than driving straight, which is what a drift should cost: only the
-	-- charged tiers pay (+2/+4/+6/+8), so the slide buys the corner and the release buys the straight.
+	-- Drifting is the FAST line: +6 at tier 1 rising to +12 at tier 4, on top of a sustain bonus the
+	-- slide does not bleed off. Zeroing this made a slide strictly slower than holding the throttle,
+	-- which reads as "the game got slower and braindead" on any map without many corners -- there was
+	-- no longer a fast line to find, only a throttle to hold.
 	--
 	-- HELD DELIBERATELY UNDER THE RELEASE BOOSTS (16/28/40/55). When the slide carries more cap than
 	-- the release pays, letting go LOWERS your ceiling and the charge bar is paying you to keep
 	-- sliding, which inverts the mechanic. Re-check this whenever either ladder moves.
-	DriftTopSpeedBonus = 0,
+	DriftTopSpeedBonus = 4,
 	DriftTopSpeedBonusPerTier = 2,
-	-- 1.0: a drift no longer out-accelerates a straight line either.
-	DriftAccelMult = 1.0,
+	-- > 1 so the kart pulls to the raised cap INSIDE the corner, not after it.
+	DriftAccelMult = 1.15,
 
 	-- Just needs to clear stick-ground (vY < 5); short airtime so the player can
 	-- commit to the slide quickly.
@@ -116,7 +122,7 @@ return {
 	DriftChargeOutwardScale = 0.4,
 	-- 130, not 90: 90 was 0.6s of sliding for a 1s boost, which is a positive duty cycle -- the kart
 	-- could stay boosted forever on flicks alone. A tier still has to cost about what it pays.
-	DriftTier1Charge = 130,
+	DriftTier1Charge = 90,
 	DriftTier2Charge = 200,
 	DriftTier3Charge = 420,
 	DriftTier4Charge = 700,
@@ -135,20 +141,23 @@ return {
 	-- higher constant speed. Read each pair as a DUTY CYCLE against DriftChargeRate -- the seconds of
 	-- sliding a tier costs must stay in the neighbourhood of the seconds of boost it pays, or the
 	-- mechanic is a toggle. DriftBoostMaxHold below is the hard stop behind this.
-	-- A SPIKE, NOT A PLATEAU. Every duration is now SHORTER than the sliding the tier costs to charge
-	-- (at 150/s: 0.9s buys 0.7s, 4.7s buys 1.8s), which is what makes a permanent boost arithmetically
-	-- impossible rather than merely discouraged -- the old ladder paid more seconds than it charged,
-	-- so drift-tap-drift-tap kept the timer alive forever and the boost read as a speed setting.
-	-- The reward moved entirely into MAGNITUDE: a tier-4 release is a genuine slam, it is just over
-	-- quickly, and the peak it touches is the peak the whole stack was reaching before.
+	-- SUSTAINED CHAINING IS THE POINT, NOT A BUG. The low tiers pay MORE seconds than they cost to
+	-- charge (at 150/s a tier-1 is 0.6s of sliding for 1.5s of boost), so a driver who keeps finding
+	-- corners keeps the timer alive and stays boosted. That was originally an accident and was removed
+	-- for it; it went back in on purpose, because holding a chain together is the most fun thing in the
+	-- game and the thing players ask for by name. It is a SKILL FLOOR, not free speed -- drop a link and
+	-- the whole ladder resets to tier 1.
+	--
+	-- The three dials that decide whether it stays sustainable, if it ever needs reining in: these
+	-- durations against DriftChargeRate, DriftChainMinTier, and DriftBoostMaxHold.
 	DriftReleaseBoost1Magnitude = 16,
-	DriftReleaseBoost1Duration = 0.7,
+	DriftReleaseBoost1Duration = 1.5,
 	DriftReleaseBoost2Magnitude = 28,
-	DriftReleaseBoost2Duration = 1.0,
+	DriftReleaseBoost2Duration = 2.0,
 	DriftReleaseBoost3Magnitude = 40,
-	DriftReleaseBoost3Duration = 1.4,
+	DriftReleaseBoost3Duration = 2.8,
 	DriftReleaseBoost4Magnitude = 55,
-	DriftReleaseBoost4Duration = 1.8,
+	DriftReleaseBoost4Duration = 3.5,
 	-- The release EASES in over this window instead of snapping the cap up. Only the drift release
 	-- ramps; nitro and panels stay a kick.
 	--
@@ -183,19 +192,17 @@ return {
 	-- assist, and the TIER magnitude (up to +38) stays where the real skill reward lives.
 	DriftChainWindow = 4.0,
 	DriftChainBonusPerLink = 5,
-	-- A LINK MUST BE A CORNER, NOT A TAP. Tier 1 is 0.9s of sliding, so at any lower bar a player
-	-- flicking the drift key down a straight built the full chain bonus without ever taking a corner
-	-- -- the chain paid for input spam instead of for a line.
-	DriftChainMinTier = 2,
+	-- 1 = every clean release links, including a tier-1 flick. Set to 2 to require a real charged corner
+	-- if chaining ever needs to cost more than key-tapping down a straight.
+	DriftChainMinTier = 1,
 	DriftChainMaxLinks = 3,
-	-- HARD CEILING on ONE unbroken run of drift boost, in seconds. The duty cycle above is the tuning
-	-- answer to "the timer resets faster than it runs down"; this is the guarantee, because a duty
-	-- cycle is only ever a ratio and a player who out-drives it still ends up living on a plateau.
-	-- Releases keep raising the MAGNITUDE while a boost is live -- a chain still climbs -- but they
-	-- can no longer push the timer past this, so the boost always ends and is always felt ending.
-	-- Counted only while a cap-only (drift) boost is actually live, and reset the moment one lapses,
-	-- so this never touches nitro or panels and never limits a driver who is not already chaining.
-	DriftBoostMaxHold = 5.0,
+	-- HARD CEILING on ONE unbroken run of drift boost, in seconds. 999 = OFF, deliberately: a chain is
+	-- meant to run as long as the driver can keep it. The machinery stays wired up because this is the
+	-- one dial that bounds sustained chaining without touching how any single release feels -- if the
+	-- top of the field ever ends up permanently boosted on a straight, set it to 5 and nothing else
+	-- about the mechanic changes. Counted only while a drift boost is live, reset when one lapses, so
+	-- it never touches nitro or panels.
+	DriftBoostMaxHold = 999,
 
 	-- Throttle curve while a boost is live, replacing ACCEL_LAUNCH_MULT/ACCEL_TOP_MULT.
 	-- ~2.8x the normal launch shove so nitro from a standstill is a kick, and it stays

@@ -1,6 +1,5 @@
 --!optimize 2
 --!strict
---!native
 
 --[[ SimpleSignal ]]
 

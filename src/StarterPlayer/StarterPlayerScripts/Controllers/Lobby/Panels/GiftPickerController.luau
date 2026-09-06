@@ -256,7 +256,9 @@ function GiftPickerController:Init()
 		end
 	end
 
-	titleLabel = panel:FindFirstChild("GifterName") :: TextLabel?
+	-- Recursive: the heading is authored inside PlayerList's top pad so it scrolls with the rows, and
+	-- a shallow lookup left the picker showing the art's placeholder instead of naming the gift.
+	titleLabel = panel:FindFirstChild("GifterName", true) :: TextLabel?
 
 	local exit = panel:FindFirstChild("ExitButton")
 	if exit and exit:IsA("GuiButton") then

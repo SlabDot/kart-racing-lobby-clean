@@ -27,6 +27,10 @@ local Network = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("
 local DriverSeat = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Kart")
 	:WaitForChild("Util"):WaitForChild("DriverSeat"))
 local MatchScene = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("MatchScene"))
+local MatchLayer = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("MatchLayer"))
+local MapReady = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("MapReady"))
+local KartPlacement = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Kart")
+	:WaitForChild("Util"):WaitForChild("KartPlacement"))
 
 local Controllers = script:FindFirstAncestor("Controllers")
 local SharedUI = Controllers:WaitForChild("Shared")
@@ -368,6 +372,38 @@ end
 -- hide. Neither has a magic distance in it.
 -- Returns the reason as well as the answer: "the cover sat there for twelve seconds" is unactionable
 -- without knowing WHICH gate was holding it, and that is the whole question when one overstays.
+-- HAS THE WORLD UNDER THIS KART ARRIVED? Being mounted is the arrival for a rider welded into an
+-- anchored seat, but it is not evidence of anything having streamed: the server seats you after a
+-- prefetch that is bounded and logs "spawning anyway" / "entering anyway" when it expires, which on a
+-- slow device is the exact arrival this screen must not lift on. So ask the world (MapReady) instead
+-- of taking the mount as proof. SnapPosition, not the Body: a drawn rider's kart is parked server-side
+-- until their own client draws it, and the parking lot has no floor.
+-- Reused, not rebuilt: this runs on the hold's 0.05s poll. Only our OWN kart and body can be under a
+-- ray dropped from our own position, so the other karts on the grid never need excluding.
+local ignore: { Instance } = {}
+
+local function kartArrived(kart: Model): (boolean, string)
+	local at = KartPlacement.position(kart)
+	if not at then
+		return false, "the kart has no position yet"
+	end
+	ignore[1] = kart
+	ignore[2] = player.Character
+	if ignore[2] == nil then
+		table.remove(ignore, 2)
+	end
+	local layer = MatchLayer.perceivedLayer(player)
+	if not MatchLayer.isMatch(layer) then
+		-- Training and the lobby have no GameLogic contract to test; their floor is the whole gate.
+		if MapReady.ground(at, ignore) then
+			return true, "the ground under the kart has streamed"
+		end
+		return false, "no ground under the kart yet"
+	end
+	local arena = MatchLayer.arenaFor(layer)
+	return MapReady.check(arena and arena:FindFirstChild("GameLogic"), at, ignore)
+end
+
 local function grounded(): (boolean, string)
 	if player.GameplayPaused then
 		return false, "GameplayPaused (outside the loaded area)"
@@ -383,7 +419,7 @@ local function grounded(): (boolean, string)
 		-- added to fix, reappearing once the rider stopped being a character.
 		local kart = MatchScene.findByOwner(player.UserId)
 		if kart and kart.Parent then
-			return true, "drawn rider on a kart"
+			return kartArrived(kart)
 		end
 		return false, "no humanoid"
 	end
@@ -395,6 +431,10 @@ local function grounded(): (boolean, string)
 	-- Asked through DriverSeat because Humanoid.Sit alone is not it -- the weld and the zeroed
 	-- WalkSpeed hold a rider the engine has already cleared Sit on (see DriverMount's header).
 	if DriverSeat.mountHolds(humanoid :: Humanoid) then
+		local kart = MatchScene.findByOwner(player.UserId)
+		if kart and kart.Parent then
+			return kartArrived(kart)
+		end
 		return true, "mounted on a kart"
 	end
 	local floor = (humanoid :: Humanoid).FloorMaterial
@@ -570,7 +610,12 @@ local function holdThenLower(token: number)
 			task.wait(0.05)
 		end
 		if not released then
-			clog("hold gen=%d hit MAX_HOLD (%.0fs) -- last gate was: %s", token, MAX_HOLD, lastWhy)
+			-- ALWAYS SPEAKS, not behind the log attribute: this is the screen lifting onto a world that
+			-- never arrived -- the player is about to be shown the hole this cover exists to hide -- and
+			-- for as long as it was a gated print, the only report of it was a player saying the map
+			-- didn't load. `lastWhy` names which gate was still holding, which is the whole question.
+			warn(string.format("[Cover] lifted on an unfinished world: held the full %.0fs and the last"
+				.. " gate was still %q", MAX_HOLD, lastWhy))
 		end
 		lower(token)
 	end)

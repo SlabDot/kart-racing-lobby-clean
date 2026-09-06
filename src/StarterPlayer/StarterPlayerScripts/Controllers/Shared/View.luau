@@ -110,6 +110,33 @@ function View.bind(root: Instance, schema: Schema): Bound
 	return guard(values, declared, label)
 end
 
+-- One widget by path, for a root that has no schema of its own -- a cloned row, a template. BOTH ways
+-- of missing say so: a path that does not resolve, and one that resolves to the wrong class (a state
+-- gradient authored beside its widget shares the name). Silence is what let a dead lookup survive a
+-- session. Suffix `?` when absence is legitimate.
+function View.at(root: Instance, path: string, className: string?): Instance?
+	local optional = string.sub(path, -1) == "?"
+	local body = if optional then string.sub(path, 1, -2) else path
+	local node: Instance? = root
+	for segment in string.gmatch(body, "[^/]+") do
+		if not node then
+			break
+		end
+		node = (node :: Instance):FindFirstChild(segment)
+	end
+	if not node then
+		if not optional then
+			warn(`View: {root:GetFullName()} has no "{body}"`)
+		end
+		return nil
+	end
+	if className and not node:IsA(className) then
+		warn(`View: {root:GetFullName()}/{body} is a {node.ClassName}, not a {className}`)
+		return nil
+	end
+	return node
+end
+
 local classCache: { [Instance]: { [string]: { Instance } } } = {}
 
 -- Bind time only. The class of an authored node does not change; a set that can grow is a ListView.

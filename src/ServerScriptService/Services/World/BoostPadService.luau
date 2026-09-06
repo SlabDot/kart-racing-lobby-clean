@@ -14,6 +14,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 
 local BoostPadConfig = require(ReplicatedStorage.Config.BoostPadConfig)
+local SurfaceMaterials = require(ReplicatedStorage.Scripts.Kart.Sim.Surface.SurfaceMaterials)
 
 local BoostPadService = {}
 
@@ -91,6 +92,9 @@ local function prep(pad: Instance)
 	if surface:GetAttribute("Material") == nil then
 		surface:SetAttribute("Material", "Road")
 	end
+	-- The sim memoises a surface's authored metadata per part (it reads it per wheel per substep), so
+	-- the one place that writes any of it at runtime has to say so. Cheap and idempotent.
+	SurfaceMaterials.invalidate(surface)
 end
 
 function BoostPadService:Init() end

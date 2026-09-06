@@ -1,4 +1,5 @@
 --!strict
+--!native
 --@title: Steering
 --@author: Catalinz9
 --@copyright: (c) 2026 Catalinz9. All Rights Reserved. Unauthorized use prohibited. See LICENSE in repo root.

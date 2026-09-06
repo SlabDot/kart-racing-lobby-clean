@@ -1,5 +1,4 @@
 --!optimize 2
---!native
 --[[
 This Module is Open Source. You can edit it however you like.
 You don't need to credit me when you use it (But i would be happy if you would)

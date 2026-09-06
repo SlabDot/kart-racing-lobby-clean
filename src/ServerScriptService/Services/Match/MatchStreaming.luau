@@ -267,7 +267,14 @@ end
 -- unstreamed ground once the two drift apart.
 local function refocus(player: Player)
 	local layer = pinnedLayer[player]
-	if not layer or layer == "" then
+	if not layer then
+		return
+	end
+	-- Layer "" is the lobby, where distance streaming around the character is the whole answer -- UNLESS
+	-- there is no character. PlayerRider.stow takes the body away for any seated kart, not just a match
+	-- one (/cruise), and a nil focus then does not mean "follow the body", it means no streaming anchor
+	-- at all: the world simply never arrives.
+	if layer == "" and player.Character then
 		return
 	end
 	local focus = bodyOnLayer(MatchScene.findByOwner(player.UserId), layer)
@@ -341,7 +348,7 @@ auditStrayFocus = function(tick: number): boolean
 	local anyPinned = false
 	for _, p in Players:GetPlayers() do
 		local layer = pinnedLayer[p]
-		if not (layer and MatchLayer.isMatch(layer)) then
+		if not (layer and MatchLayer.hasOwnWorld(layer)) then
 			continue
 		end
 		anyPinned = true
@@ -357,7 +364,7 @@ auditStrayFocus = function(tick: number): boolean
 			if not since then
 				kartlessSince[p] = os.clock()
 			elseif os.clock() - since > KARTLESS_GRACE then
-				streamFault(p, "stowed on a match layer with no kart of their own")
+				streamFault(p, string.format("stowed on layer %q with no kart of their own", layer))
 			end
 			continue
 		end
@@ -400,7 +407,10 @@ local function reconcile(player: Player)
 	local leaving = pinnedLayer[player]
 	unpinAll(player)
 	pinnedLayer[player] = layer
-	if MatchLayer.isMatch(layer) then
+	-- hasOwnWorld, not isMatch: TRAINING is a place of its own 1900 studs from the lobby, and a drawn
+	-- rider there is as dependent on a live focus as a racer is. Excluding it is why every streaming
+	-- fault in training was silent -- the audit below never looked at one.
+	if MatchLayer.hasOwnWorld(layer) then
 		ensureFocusMover() -- so the stray-focus audit runs even for a grid with no focus parts on it
 	end
 	-- Re-pin the player's own kart(s) first -- unpinAll just dropped them, and they must survive

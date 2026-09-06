@@ -22,6 +22,8 @@ local Shared = ReplicatedStorage:WaitForChild("Scripts")
 local Network = require(Shared:WaitForChild("Network"))
 local Enums = require(Shared:WaitForChild("Enums"))
 local MatchScene = require(Shared:WaitForChild("MatchScene"))
+local MatchLayer = require(Shared:WaitForChild("MatchLayer"))
+local MapReady = require(Shared:WaitForChild("MapReady"))
 local Log = require(Shared:WaitForChild("Log"))
 
 local Scripts = script.Parent.Parent:WaitForChild("Shared")
@@ -375,26 +377,41 @@ local function onFrame(dt: number)
 	c.CFrame = c.CFrame:Lerp(desired, 1 - math.exp(-dt * SMOOTH_K))
 end
 
--- The grid geometry has streamed in around `pos`. Location-agnostic: works for the global
--- CurrentMap and for a per-match arena parked at a far slot offset alike — with StreamingEnabled,
--- any streamed part near the grid centre means the map has arrived on THIS client.
-local READY_RADIUS = 200
+-- The grid geometry has streamed in around `pos`. Location-agnostic: works for the global CurrentMap
+-- and for a per-match arena parked at a far slot offset alike.
+--
+-- A RAY DOWN, not a sphere. This is polled every 0.15s for up to MAP_STREAM_TIMEOUT and it showed up in
+-- the MicroProfiler as an 8.8ms QueryDescendants frame, because a bounds query walks the broadphase for
+-- the whole radius and builds a table of everything in it. Measured over 854 parts: uncapped 1.77ms,
+-- capped at one part 0.60ms (the cap saves the table, not the traversal), one downward ray 0.003ms.
+-- The ray is also the better QUESTION — floor under the grid is what the camera needs, where a sphere
+-- would answer yes to a single lamp post.
 local function mapReady(pos: Vector3): boolean
-	return #Workspace:GetPartBoundsInRadius(pos, READY_RADIUS) > 0
+	return MapReady.ground(pos)
 end
 
 -- The server holds the race start until every client has acked its track (Match.awaitMapLoaded), and
--- this is that ack. It reports on SETTLED geometry, not on the first part to land: `mapReady` above is
--- "enough of the map is here to point a camera at", which the stream reaches seconds before the track
--- is actually finished arriving. Counting past the default 20-part cap is the whole point, hence the
--- params.
-local ACK_PARAMS = OverlapParams.new()
-ACK_PARAMS.MaxParts = 400
-local ACK_SETTLE_POLLS = 3 -- consecutive unchanged counts that mean the stream has stopped growing
-local ACK_TIMEOUT = 12
+-- this is that ack. It reports on the map's OWN contract — ground under the grid and unbroken road
+-- ahead of it (MapReady) — never on a part count that has stopped changing: under a streaming trickle
+-- the count plateaus every second or so, which is how a measured race started with 82 of the track's
+-- 510 road nodes present and was still filling in at the finish.
+local ACK_TIMEOUT = 18 -- inside RoundConfig.MapLoadTimeout, so the server's ceiling still decides
+local ACK_POLL = 0.25
 -- The grid the running ack task is working on, so a repeat phase event doesn't start a second one and
 -- a new match at a REUSED arena slot still gets a fresh ack (cleared on any non-loading phase).
 local ackPos: Vector3? = nil
+
+-- Our own arena's GameLogic, else the legacy single map. Re-read per poll: the arena is parented (and
+-- streams in) while this is already running.
+local function ackGameLogic(): Instance?
+	local arena = MatchLayer.arenaFor(MatchLayer.perceivedLayer(player))
+	local gl = arena and arena:FindFirstChild("GameLogic")
+	if gl then
+		return gl
+	end
+	local current = Workspace:FindFirstChild("CurrentMap")
+	return current and current:FindFirstChild("GameLogic", true)
+end
 
 local function reportMapLoaded(gridPos: Vector3)
 	if ackPos == gridPos then
@@ -403,29 +420,34 @@ local function reportMapLoaded(gridPos: Vector3)
 	ackPos = gridPos
 	task.spawn(function()
 		local deadline = os.clock() + ACK_TIMEOUT
-		local last, stable = -1, 0
-		local settled = false
+		local why = "nothing streamed near the grid"
 		while os.clock() < deadline do
 			if ackPos ~= gridPos then
 				return -- the match moved on; this ack is for a grid nobody is waiting on
 			end
-			local count = #Workspace:GetPartBoundsInRadius(gridPos, READY_RADIUS, ACK_PARAMS)
-			stable = if count > 0 and count == last then stable + 1 else 0
-			if stable >= ACK_SETTLE_POLLS then
-				settled = true
-				break
+			local ready, reason = MapReady.check(ackGameLogic(), gridPos)
+			why = reason
+			if ready then
+				dbg("map ack:", reason)
+				Network:FireServer("MapLoaded")
+				return
 			end
-			last = count
-			task.wait(0.2)
+			task.wait(ACK_POLL)
 		end
-		-- Part of the track beats none of it: a client still filling in is better served by the race
-		-- starting than by everyone waiting on a stream that is clearly working. Nothing at all streamed
-		-- stays SILENT — that is exactly the client the gate exists to wait for, until its own ceiling.
-		if settled or last > 0 then
-			dbg("map ack", if settled then "settled" else "partial", last, "parts")
+		-- Part of the track beats none of it ONCE OUR OWN CEILING IS UP: a client still filling in is
+		-- better served by the race starting than by everyone waiting on a stream that is clearly
+		-- working. A client with no ground at all stays SILENT — that is the one the server's gate
+		-- exists to wait out.
+		-- Both halves WARN. Either one means this client is about to race on a track it has not got, and
+		-- neither was reportable before: the ack was a debug print, so a player whose map never arrived
+		-- produced no line anywhere on either side.
+		if MapReady.ground(gridPos) then
+			warn(string.format("[MatchView] racing on a partly streamed track after %ds: %s",
+				ACK_TIMEOUT, why))
 			Network:FireServer("MapLoaded")
 		else
-			dbg("map ack: nothing streamed near the grid — staying silent")
+			warn(string.format("[MatchView] the track has not streamed at all after %ds (%s) — holding"
+				.. " the ack; the round's gate will start without us at RoundConfig.MapLoadTimeout", ACK_TIMEOUT, why))
 		end
 	end)
 end

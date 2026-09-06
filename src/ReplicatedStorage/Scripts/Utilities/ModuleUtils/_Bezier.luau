@@ -1,5 +1,4 @@
 --!strict
---!native
 -- created by bhristt (october 15 2021)
 -- bezier module for easy creation of bezier curves
 -- updated (october 25 2021)

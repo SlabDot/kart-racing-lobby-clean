@@ -1,5 +1,4 @@
 --!strict
---!native
 
 --[[
 MAD STUDIO

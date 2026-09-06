@@ -1,4 +1,5 @@
 --!strict
+--!native
 -- Copyright (c) 2026 Catalinz9. All Rights Reserved. Part of the proprietary kart system -- unauthorized use prohibited. See LICENSE.
 --@title: SurfaceFollow
 --[[@description:
@@ -222,29 +223,27 @@ function SurfaceFollow.sample(
 	local restingY = groundY + MathUtil.slopeRideOffset(stats.RestingYOffset * (sizeScale or 1), groundNormal.Y)
 	local touching = (rootPosition.Y - restingY) <= stats.GroundContactEpsilon
 
-	local offRoad = instance:GetAttribute("OffRoad") == true
-	local speedAttr = instance:GetAttribute("SpeedMultiplier")
-	local accelAttr = instance:GetAttribute("AccelMultiplier")
-	local boostPowerAttr = instance:GetAttribute("BoostPower")
-	local boostDurAttr = instance:GetAttribute("BoostDuration")
+	-- One memoised read for the five authored multipliers (SurfaceMaterials.tuning); this line runs per
+	-- wheel per substep for every kart, and it used to be five GetAttribute calls each.
+	local tuning = SurfaceMaterials.tuning(instance)
 
 	-- Multiplier precedence: explicit SpeedMultiplier/AccelMultiplier attribute >
 	-- named material > legacy OffRoad > SurfaceMaterials default.
 	local mat = SurfaceMaterials.resolve(instance, metaHit.Material)
-	local speedMult = if typeof(speedAttr) == "number"
-		then speedAttr
+	local speedMult = if tuning.speed
+		then tuning.speed
 		elseif mat then mat.speed
-		elseif offRoad then stats.DefaultOffRoadSpeedMult
+		elseif tuning.offRoad then stats.DefaultOffRoadSpeedMult
 		else SurfaceMaterials.DEFAULT_SPEED
-	local accelMult = if typeof(accelAttr) == "number"
-		then accelAttr
+	local accelMult = if tuning.accel
+		then tuning.accel
 		elseif mat then mat.accel
-		elseif offRoad then stats.DefaultOffRoadAccelMult
+		elseif tuning.offRoad then stats.DefaultOffRoadAccelMult
 		else SurfaceMaterials.DEFAULT_ACCEL
 	local frictionMult = if mat then mat.friction else SurfaceMaterials.DEFAULT_FRICTION
 
-	local boostPower = if typeof(boostPowerAttr) == "number" then boostPowerAttr else 0
-	local boostDuration = if typeof(boostDurAttr) == "number" then boostDurAttr else 1
+	local boostPower = tuning.boostPower
+	local boostDuration = tuning.boostDuration
 
 	return {
 		onGround = touching,
@@ -269,24 +268,18 @@ local function resolveMeta(instance: Instance?, hitMaterial: Enum.Material?, sta
 	if not instance then
 		return SurfaceMaterials.DEFAULT_SPEED, SurfaceMaterials.DEFAULT_ACCEL, SurfaceMaterials.DEFAULT_FRICTION, 0, 1
 	end
-	local offRoad = instance:GetAttribute("OffRoad") == true
-	local speedAttr = instance:GetAttribute("SpeedMultiplier")
-	local accelAttr = instance:GetAttribute("AccelMultiplier")
-	local boostPowerAttr = instance:GetAttribute("BoostPower")
-	local boostDurAttr = instance:GetAttribute("BoostDuration")
+	local tuning = SurfaceMaterials.tuning(instance)
 	local mat = SurfaceMaterials.resolve(instance, hitMaterial)
-	local speedMult = if typeof(speedAttr) == "number" then speedAttr
+	local speedMult = if tuning.speed then tuning.speed
 		elseif mat then mat.speed
-		elseif offRoad then stats.DefaultOffRoadSpeedMult
+		elseif tuning.offRoad then stats.DefaultOffRoadSpeedMult
 		else SurfaceMaterials.DEFAULT_SPEED
-	local accelMult = if typeof(accelAttr) == "number" then accelAttr
+	local accelMult = if tuning.accel then tuning.accel
 		elseif mat then mat.accel
-		elseif offRoad then stats.DefaultOffRoadAccelMult
+		elseif tuning.offRoad then stats.DefaultOffRoadAccelMult
 		else SurfaceMaterials.DEFAULT_ACCEL
 	local frictionMult = if mat then mat.friction else SurfaceMaterials.DEFAULT_FRICTION
-	local boostPower = if typeof(boostPowerAttr) == "number" then boostPowerAttr else 0
-	local boostDuration = if typeof(boostDurAttr) == "number" then boostDurAttr else 1
-	return speedMult, accelMult, frictionMult, boostPower, boostDuration
+	return speedMult, accelMult, frictionMult, tuning.boostPower, tuning.boostDuration
 end
 
 -- Count-stable 4-wheel ground sample for the sim-suspension path (Kart_SimSusp).

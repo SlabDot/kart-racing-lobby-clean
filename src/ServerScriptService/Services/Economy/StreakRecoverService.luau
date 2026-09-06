@@ -3,8 +3,9 @@
 --[[@description:
 	Buys back the biggest win streak a loss has wiped. Match.payout parks it in `LostStreak`, where it
 	survives later races; this charges the Volts rung for it (PriceConfig.StreakRecover, priced off
-	`StreakRecoverRung` -- every buy-back this account has ever paid for, so the ladder only climbs)
-	and puts it back on `WinStreak`. The offer expires only by being bought or rebuilt.
+	`StreakRecoverRung` -- every buy-back paid for, less one per run of wins earned back since; see
+	PriceConfig.streakRefundsRung, applied in Match.payout) and puts it back on `WinStreak`. The offer
+	expires only by being bought or rebuilt.
 ]]
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")

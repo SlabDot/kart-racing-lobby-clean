@@ -128,7 +128,7 @@ end
 -- screen -- wrong LOD tier (far forces flat attitude and drops the ground raycasts), late packets, or
 -- interpolation catching up -- and the only way to tell them apart is to read all three side by side.
 -- Written by each view's LOD pass, printed once a second against the net layer's own per-owner stats.
-type LodRow = { tier: string, dist: number, focused: boolean, name: string }
+type LodRow = { tier: string, dist: number, focused: boolean, name: string, pos: Vector3 }
 local lodByOwner: { [number]: LodRow } = {}
 
 function RemoteKartView.lodRows(): { [number]: LodRow }
@@ -146,8 +146,8 @@ Loop.every(1, function()
 		local s = stats[owner]
 		local last = RemoteKartNet.lastPoseAt(owner)
 		table.insert(rows, string.format(
-			"  owner=%-10d %-4s %-16s dist=%8.1f  since_pose=%6.0fms  lag=%.3f stale=%.3f extrap=%.3f depth=%d%s",
-			owner, row.tier, row.name, row.dist,
+			"  owner=%-10d %-4s %-16s drawn=%.0f,%.0f,%.0f dist=%8.1f  since_pose=%6.0fms  lag=%.3f stale=%.3f extrap=%.3f depth=%d%s",
+			owner, row.tier, row.name, row.pos.X, row.pos.Y, row.pos.Z, row.dist,
 			if last then (now - last) * 1000 else -1,
 			if s then s.lag else 0, if s then s.stale else 0,
 			if s then s.extrap else 0, if s then s.depth else 0,
@@ -312,7 +312,8 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 
 	local function noteLod(tier: string, dist: number)
 		if typeof(ownerUserId) == "number" then
-			lodByOwner[ownerUserId] = { tier = tier, dist = dist, focused = focused, name = kartModel.Name }
+			lodByOwner[ownerUserId] = { tier = tier, dist = dist, focused = focused, name = kartModel.Name,
+				pos = kartModel:GetPivot().Position }
 		end
 	end
 

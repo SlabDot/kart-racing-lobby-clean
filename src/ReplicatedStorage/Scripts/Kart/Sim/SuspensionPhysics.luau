@@ -1,4 +1,5 @@
 --!strict
+--!native
 -- Copyright (c) 2026 Catalinz9. All Rights Reserved. Part of the proprietary kart system -- unauthorized use prohibited. See LICENSE.
 --@title: SuspensionPhysics
 --[[@description:

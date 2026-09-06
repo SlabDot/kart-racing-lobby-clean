@@ -98,13 +98,111 @@ local function rowLapText(kart: Instance?): string
 	return LapDisplay.chip(kart and kart:GetAttribute("Lap"))
 end
 
--- Rebuild the right-side standings list from `lastOrder`. Shows up to MAX_ROWS rows;
+local ME_NAME_COLOR = Color3.fromRGB(255, 255, 255)
+
+-- POOLED, NOT REBUILT. This used to Destroy every row and Clone MAX_ROWS fresh ones out of the
+-- template on each RacePositions broadcast -- 2.5 times a second, for the whole race, into a
+-- UIListLayout and onto TextScaled labels. Every clone parented is a layout pass and every text write
+-- is a text-fit measure, which is UI layout time in the profile rather than anything on screen.
+-- Rows are built once and then only repainted, and each write is guarded on the value it had -- the
+-- order is unchanged between most broadcasts, so the common repaint now writes nothing at all.
+type Row = {
+	frame: Frame,
+	pos: TextLabel?,
+	name: TextLabel?,
+	lap: TextLabel?,
+	baseNameColor: Color3?,
+	rank: number?,
+	nameText: string?,
+	lapText: string?,
+	isMe: boolean?,
+}
+
+local rows: { Row } = {}
+
+local function labelIn(frame: Frame, name: string): TextLabel?
+	local found = frame:FindFirstChild(name)
+	return if found and found:IsA("TextLabel") then found :: TextLabel else nil
+end
+
+-- Row `index`, built on first use. The label refs are cached with it: resolving them per repaint was
+-- three FindFirstChilds a row, every row, every broadcast.
+local function rowAt(index: number): Row?
+	local existing = rows[index]
+	if existing and existing.frame.Parent then
+		return existing
+	end
+	local frame = standingsFrame
+	local template = rowTemplate
+	if not (frame and template) then
+		return nil
+	end
+	local clone = template:Clone()
+	clone.Name = "Row"
+	clone.Visible = false
+	local name = labelIn(clone, "Name")
+	local row: Row = {
+		frame = clone,
+		pos = labelIn(clone, "Pos"),
+		name = name,
+		lap = labelIn(clone, "Lap"),
+		-- Captured from the template BEFORE anything is painted: a pooled row that was "you" and is
+		-- now somebody else has to get the authored colour back, which a clone-per-frame never had to.
+		baseNameColor = if name then name.TextColor3 else nil,
+	}
+	clone.Parent = frame
+	rows[index] = row
+	return row
+end
+
+local function paintRow(index: number, userId: number, rank: number, order: number)
+	local row = rowAt(index)
+	if not row then
+		return
+	end
+	local frame = row.frame
+	local isMe = userId == player.UserId
+	if frame.LayoutOrder ~= order then
+		frame.LayoutOrder = order
+	end
+	if row.isMe ~= isMe then
+		row.isMe = isMe
+		frame.BackgroundColor3 = if isMe then ME_BG else ROW_BG
+		frame.BackgroundTransparency = if isMe then ME_BG_TRANSPARENCY else ROW_BG_TRANSPARENCY
+		if row.name then
+			row.name.TextColor3 = if isMe then ME_NAME_COLOR else (row.baseNameColor or ME_NAME_COLOR)
+		end
+	end
+	if row.pos and row.rank ~= rank then
+		row.rank = rank
+		row.pos.Text = tostring(rank)
+	end
+	local kart = MatchScene.findByOwner(userId)
+	if row.name then
+		local text = DisplayName.forKart(kart) or "?"
+		if row.nameText ~= text then
+			row.nameText = text
+			row.name.Text = text
+		end
+	end
+	if row.lap then
+		local text = rowLapText(kart)
+		if row.lapText ~= text then
+			row.lapText = text
+			row.lap.Text = text
+		end
+	end
+	if not frame.Visible then
+		frame.Visible = true
+	end
+end
+
+-- Repaint the right-side standings list from `lastOrder`. Shows up to MAX_ROWS rows;
 -- if the local player ranks outside that window, the last row is replaced with "you".
 -- The local player's row is highlighted. Hidden entirely outside the Racing phase.
 local function renderStandings()
 	local frame = standingsFrame
-	local template = rowTemplate
-	if not (frame and template) then return end
+	if not (frame and rowTemplate) then return end
 
 	if currentPhase ~= Enums.Phase.Racing or #lastOrder == 0 then
 		frame.Visible = false
@@ -112,51 +210,28 @@ local function renderStandings()
 	end
 	frame.Visible = true
 
-	-- Clear previously cloned rows (everything except the hidden template).
-	for _, child in frame:GetChildren() do
-		if child:IsA("Frame") and child.Name == "Row" then
-			child:Destroy()
-		end
-	end
-
 	local total = #lastOrder
 	local visibleCount = math.min(total, MAX_ROWS)
 	-- If I'm ranked beyond the visible window, surrender the last visible slot to me.
 	local meOutside = myPosition ~= nil and myPosition > visibleCount
 
-	local function makeRow(userId: number, rank: number, order: number)
-		local kart = MatchScene.findByOwner(userId)
-		local clone = template:Clone()
-		clone.Name = "Row"
-		clone.Visible = true
-		clone.LayoutOrder = order
-		local isMe = userId == player.UserId
-		clone.BackgroundColor3 = if isMe then ME_BG else ROW_BG
-		clone.BackgroundTransparency = if isMe then ME_BG_TRANSPARENCY else ROW_BG_TRANSPARENCY
-		local posLabel = clone:FindFirstChild("Pos")
-		local nameLabel = clone:FindFirstChild("Name")
-		local lapLabel = clone:FindFirstChild("Lap")
-		if posLabel and posLabel:IsA("TextLabel") then
-			posLabel.Text = tostring(rank)
-		end
-		if nameLabel and nameLabel:IsA("TextLabel") then
-			nameLabel.Text = DisplayName.forKart(kart) or "?"
-			if isMe then
-				nameLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
-			end
-		end
-		if lapLabel and lapLabel:IsA("TextLabel") then
-			lapLabel.Text = rowLapText(kart)
-		end
-		clone.Parent = frame
-	end
-
 	local upperBound = if meOutside then visibleCount - 1 else visibleCount
+	local used = 0
 	for i = 1, upperBound do
-		makeRow(lastOrder[i], i, i)
+		used += 1
+		paintRow(used, lastOrder[i], i, i)
 	end
 	if meOutside and myPosition then
-		makeRow(lastOrder[myPosition], myPosition, visibleCount)
+		used += 1
+		paintRow(used, lastOrder[myPosition], myPosition, visibleCount)
+	end
+	-- Parked, not destroyed: a shrinking grid (a racer finishing, a leaver) reuses these on the very
+	-- next broadcast, and MAX_ROWS is 8.
+	for i = used + 1, #rows do
+		local row = rows[i]
+		if row.frame.Visible then
+			row.frame.Visible = false
+		end
 	end
 end
 
@@ -275,6 +350,10 @@ function RaceHUDController:Init()
 	-- Non-required: standings list (Frame holding a hidden RowTemplate). Inert if absent.
 	standingsFrame = screenGui:FindFirstChild("Standings") :: Frame?
 	rowTemplate = standingsFrame and standingsFrame:FindFirstChild("RowTemplate") :: Frame?
+	-- The pool belongs to THIS frame. A rebind (ResetOnSpawn is off, but the HUD is re-resolved on a
+	-- re-entry) would otherwise keep rows parented to the previous one, which still has a parent and so
+	-- still looks alive to rowAt.
+	table.clear(rows)
 	enabled = true
 
 	screenGui.Visible = false

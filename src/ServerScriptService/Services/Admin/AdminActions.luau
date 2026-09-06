@@ -1,52 +1,10 @@
 --!strict
 --@title: AdminActions
 --[[@description:
-	Server authority for the admin "chaos" panel. One remote, one gate:
-	the client fires AdminActionRequest(payload) and we re-check
-	AdminAuth.isAdmin before doing ANYTHING — the panel is a dumb sender,
-	all trust lives here.
-
-	Two families of action:
-	  * ABILITY forcing — routed to AbilityService.forceActivate, which
-	    reuses the real activation surfaces so a forced Jump/Mini/Giant is
-	    authentic (see that module).
-	  * DIRECT effects — speed/slow/freeze/launch/teleport/swap/shuffle/
-	    scramble, applied straight through the shared Effects channel
-	    (server-stamped attributes that replicate, consumed on each victim's
-	    own integrator tick — the same path traps and abilities use).
-
-	The teleport-family (bring/go/swap/shuffle/scramble) leans on
-	Effects.teleport, the driver-authoritative hard place-swap FreakyFriday
-	uses: it zeroes momentum and the victim's OWN client applies it, so the
-	move actually sticks instead of being a cosmetic CFrame the integrator
-	overwrites.
-
-	payload shape (all validated, never trusted):
-	  {
-	    action   = "ability"|"combo"|"speed"|"slow"|"freeze"|"launch"
-	             | "scramble"|"reset"|"bringToMe"|"goTo"|"swap"|"shuffle",
-	    target   = <UserId number> | "all",   -- ignored by "shuffle"
-	    intensity= 1|2|3,                      -- Mild / Wild / Insane
-	    amount   = <number>?,                  -- explicit magnitude, overrides intensity
-	                                           --   (speed / launch / fly / cooldown / slots / size)
-	    step     = <number>?,                  -- action=="size": multiply the CURRENT scale instead
-	    abilityId= <string>,                   -- action=="ability"
-	    seq      = { <string>, ... },          -- action=="combo"
-	    kind, id, qty, take                    -- action=="gift"  (take = revoke; see AdminGifts)
-	    roleId   = <string>?,                  -- action=="role"  (nil clears; see RoleService)
-	    hidden   = <boolean>?,                 -- action=="roleHide" (nil toggles)
-	    op, questId, laps, win                 -- action=="quest"  (see questOp; replies AdminQuestState)
-	    op, mode, amount, place, minutes       -- action=="volts"    (drop/clear/test/event/rush; server-wide)
-	    op, team = <string>, 1|2,              -- action=="football" (see footballOp)
-	    op, forceWinner = <string>, <bool>?,   -- action=="round"    (see roundOp; winner = target)
-	    mode     = "day"|"night"|"auto",       -- action=="lighting" (server-wide; ignores target)
-	    op, userId                             -- action=="spectate" (tutorial/any/stop/player; see below)
-	    text, amount                           -- action=="kick"/"ban" (reason, ban days; 0 = forever)
-	    text                                   -- action=="unban" (username or UserId; ignores target)
-	  }
-
-	"kick", "ban" and "unban" are the exception to the one-gate rule: they also need
-	AdminAuth.canModerate; kick/ban may only reach someone strictly below the caller's staff rank.
+	Server authority for the admin "chaos" panel: the client fires AdminActionRequest(payload) and
+	AdminAuth.isAdmin is re-checked here before anything runs -- the panel is a dumb sender.
+	"kick"/"ban"/"unban" additionally need AdminAuth.canModerate and may only reach strictly below
+	the caller's staff rank.
 ]]
 
 local Players = game:GetService("Players")

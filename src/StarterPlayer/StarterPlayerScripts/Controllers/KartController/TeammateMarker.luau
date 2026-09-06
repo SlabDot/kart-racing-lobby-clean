@@ -2,21 +2,12 @@
 -- Copyright (c) 2026 Catalinz9. All Rights Reserved. Part of the proprietary kart system -- unauthorized use prohibited. See LICENSE.
 --@title: TeammateMarker
 --[[@description:
-	Client-only nameplate over every other kart, cloned from the authored
-	ReplicatedStorage.Assets.Templates.Nameplate. Team source: kart Model `TeamId` attribute.
-	Settings > Interface > Hide Racer Names (`Setting_HideNames`) takes every one of them down.
-	Every kart's name reads at any range; teammates additionally read THROUGH the map (Friend
-	gradient, AlwaysOnTop) while an enemy plate stays occluded by geometry. Practice dummies are the
-	one near-only plate.
-
-	The plate carries three things: the name, the driver's WIN STREAK, and the rack they are carrying,
-	read off the kart's own Ability1..3 attributes. Streak and rack are one OPENING reveal -- up from
-	the moment the grid forms until REVEAL_SECONDS past GO, then gone for the rest of the race. None of
-	it is ever built over your own kart: this is what the OTHERS see.
+	Client-only nameplate over every OTHER kart, cloned from Assets.Templates.Nameplate: the name at
+	any range, plus the driver's win streak and rack as one reveal that closes REVEAL_SECONDS past GO.
+	A teammate's plate reads through the map, an enemy's stays occluded. Off via Setting_HideNames.
 ]]
 
 local Players = game:GetService("Players")
-local RunService = game:GetService("RunService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Scripts = ReplicatedStorage:WaitForChild("Scripts")
@@ -32,32 +23,29 @@ local Conns = Import("Conns")
 local AbilityCard = Import("AbilityCard")
 local AbilityConfigs = require(Scripts:WaitForChild("Abilities"))
 local AbilitySkinConfig = Import("Config/AbilitySkinConfig")
+local Loop = Import("Loop")
+local PropAnim = Import("PropAnim")
 
 local TeammateMarker = {}
 
 local DUMMY_NEAR_STUDS = 100 -- practice dummies only: a training field of 🎯 plates is noise, not info
 local STUDS_OFFSET_Y = 5
--- The authored plate is sized in STUDS, so on screen it shrinks with distance like anything else in
--- the world -- at race spacing a name is a smudge. Past FULL_SIZE_STUDS the plate is grown by the
--- same factor it would have shrunk, holding a constant on-screen size out to the growth ceiling.
+-- The authored plate is sized in STUDS, so it shrinks with distance and a name at race spacing is a
+-- smudge. Past FULL_SIZE_STUDS it is grown by the factor it would have shrunk, up to the ceiling.
 local FULL_SIZE_STUDS = 70
 local MAX_PLATE_GROWTH = 9
 local VISIBILITY_HZ = 20
+local PERF_HZ = 10 -- phones: the plate is a name, and it can lag the kart by a frame
 local FOLDER_NAME = "TeammateMarkers"
 local SHOWCASE_HIDDEN_ATTR = "ShowcaseHidden"
--- The rack rides the kart (AbilityService.stampLoadout), which is the only channel that reaches a
--- client who is not the driver.
+-- Stamped on the kart by AbilityService.stampLoadout: the only channel that reaches a non-driver.
 local ABILITY_ATTR = { "Ability1", "Ability2", "Ability3" }
--- How long the reveal stays up past the release: long enough to read three cards, gone before the
--- first corner. It opens the moment the grid forms (Loading), not at "3" -- the karts sit there for a
--- beat before the countdown and that beat is free reading time.
+-- Long enough to read three cards, gone before the first corner. Opens at Loading, not at "3".
 local REVEAL_SECONDS = 5
--- The rack hangs off the bottom of the plate, which at rest is right on the kart's roof. Lift the
--- whole plate while it is up so the cards read against sky instead of bodywork.
+-- The rack hangs below the plate, which rests on the roof: lift it so the cards read against sky.
 local REVEAL_LIFT_STUDS = 2.5
 local STREAK_ATTR = "WinStreak" -- DataService publishes it on the Player; every client can read it
--- Settings > Interface. Opt-in, so an unstamped attribute leaves every plate up. Dummies keep theirs:
--- the target marker is not a racer's name.
+-- Opt-in, so an unstamped attribute leaves every plate up. Dummies keep theirs -- not a racer's name.
 local HIDE_PREF = "Setting_HideNames"
 
 local localPlayer = Players.LocalPlayer
@@ -81,14 +69,17 @@ type Entry = {
 	baseSize: UDim2,
 	growth: number,
 	lift: number,
+	shown: boolean?,
+	rack: boolean?,
 	teamConn: RBXScriptConnection,
 	conns: { RBXScriptConnection },
 }
 
 local entries: { [Model]: Entry } = {}
+local template: BillboardGui? = nil
 local showcaseConns: { [Model]: RBXScriptConnection } = {}
 local folder: Folder? = nil
-local heartbeatConn: RBXScriptConnection? = nil
+local loop: { stop: () -> () }? = nil
 local kartObserveStop: (() -> ())? = nil
 local teamObserveStop: (() -> ())? = nil
 
@@ -109,8 +100,7 @@ local function markerFolder(): Instance?
 end
 
 local function ownerNameFor(kart: Model): string
-	-- Player display name, else the AI racer's rolled one. The model name is the last resort and reads
-	-- as "Kart3" over someone's head, which is the tell the persona exists to remove.
+	-- The model name is the last resort: it reads as "Kart3" over a head, which the persona exists to hide.
 	local display = DisplayName.forKart(kart)
 	return display or kart.Name
 end
@@ -126,8 +116,7 @@ type Plate = {
 	streakLabel: TextLabel?,
 }
 
--- The three cards are clones of one another -- same name, same LayoutOrder -- so the order they come
--- back in says nothing about the order they are DRAWN in. Their authored X is what does.
+-- The three cards share a name AND a LayoutOrder, so child order says nothing: their authored X does.
 local function abilitySlots(bar: Frame): { Slot }
 	local out: { Slot } = {}
 	for _, child in bar:GetChildren() do
@@ -147,12 +136,24 @@ local function abilitySlots(bar: Frame): { Slot }
 	return out
 end
 
-local function buildPlate(kart: Model, body: BasePart): Plate?
+local function nameplateTemplate(): BillboardGui?
+	if template then
+		return template
+	end
 	local assets = ReplicatedStorage:FindFirstChild("Assets")
 	local templates = assets and assets:FindFirstChild("Templates")
 	local tpl = templates and templates:FindFirstChild("Nameplate")
 	if not (tpl and tpl:IsA("BillboardGui")) then
 		warn("[TeammateMarker] missing ReplicatedStorage.Assets.Templates.Nameplate")
+		return nil
+	end
+	template = tpl :: BillboardGui
+	return template
+end
+
+local function buildPlate(kart: Model, body: BasePart): Plate?
+	local tpl = nameplateTemplate()
+	if not tpl then
 		return nil
 	end
 
@@ -168,7 +169,6 @@ local function buildPlate(kart: Model, body: BasePart): Plate?
 		warn("[TeammateMarker] Nameplate template needs Username -> Friend/Enemy gradients")
 		return nil
 	end
-	
 	gui.Name = "TeammateMarker"
 	gui.Adornee = body
 	-- Out of the hit test entirely — Active alone only covers the root. See NameTagController.
@@ -207,8 +207,8 @@ local function buildPlate(kart: Model, body: BasePart): Plate?
 	}
 end
 
--- Their rack, in THEIR art: the icon and tier come off the base ability, never AbilityIcon, which
--- resolves an ability through the LOCAL player's equipped skins -- our Tomato over their Slime Throw.
+-- Off the base ability, never AbilityIcon: that resolves through the LOCAL player's equipped skins,
+-- which paints our Tomato over their Slime Throw.
 local function fillAbilities(entry: Entry)
 	for i, slot in entry.slots do
 		local raw = entry.kart:GetAttribute(ABILITY_ATTR[i])
@@ -224,8 +224,7 @@ local function fillAbilities(entry: Entry)
 		if slot.name then
 			slot.name.Text = (cfg and cfg.Name) or abilityId
 		end
-		-- Painted, not scrolled: a tier ramp travelling on three cards over every kart on the grid is
-		-- a per-frame cost for art that is on screen for five seconds.
+		-- Painted, not scrolled: a travelling ramp is a per-frame cost for art that lasts five seconds.
 		AbilityCard.paint(slot.frame, AbilitySkinConfig.rarityOf(abilityId, nil))
 	end
 end
@@ -243,6 +242,10 @@ local function fillStreak(entry: Entry)
 	if entry.streakLabel then
 		entry.streakLabel.Text = tostring(count)
 	end
+	-- The reveal is latched, so a streak that lands while it is up has to push its own visibility.
+	if entry.rack then
+		streak.Visible = count > 0
+	end
 end
 
 local function paint(entry: Entry)
@@ -254,8 +257,7 @@ local function paint(entry: Entry)
 	entry.gui.AlwaysOnTop = ally
 end
 
--- Keeping the plate's BOTTOM edge where it sits at native size, so a grown plate rises off the kart
--- instead of swallowing it.
+-- Holds the plate's BOTTOM edge at its native spot, so a grown plate rises instead of swallowing the kart.
 local function applyOffset(entry: Entry)
 	local halfHeight = entry.baseSize.Y.Scale * 0.5
 	entry.gui.StudsOffsetWorldSpace =
@@ -277,10 +279,8 @@ end
 
 local function attach(kart: Model)
 	if entries[kart] then return end
-	-- Skip only the local player's own kart; everyone else gets a label.
 	if kart:GetAttribute("OwnerUserId") == localPlayer.UserId then return end
-	-- Karts cut from the victory shot keep existing; ShowcasePrep hides the model, but this
-	-- billboard lives under PlayerGui so nothing else would take it down.
+	-- ShowcasePrep only hides the model; this billboard lives under PlayerGui, out of its reach.
 	if kart:GetAttribute(SHOWCASE_HIDDEN_ATTR) == true then return end
 	local body = Karts.getBody(kart)
 	if not body then return end
@@ -316,8 +316,7 @@ local function attach(kart: Model)
 	entries[kart] = entry
 	paint(entry)
 	if not isDummy then
-		-- The rack is stamped during the spawn, which can land after the model is parented, so the
-		-- cards fill on the attribute rather than on the frame the plate is built.
+		-- The stamp can land after the model parents, so the cards fill on the attribute, not on build.
 		for _, attr in ABILITY_ATTR do
 			table.insert(entry.conns, kart:GetAttributeChangedSignal(attr):Connect(function()
 				fillAbilities(entry)
@@ -327,10 +326,10 @@ local function attach(kart: Model)
 		local uid = kart:GetAttribute("OwnerUserId")
 		local owner = if type(uid) == "number" and uid > 0 then Players:GetPlayerByUserId(uid) else nil
 		if owner then
-			-- A win lands mid-session, and the plate outlives the race that moved it.
-			table.insert(entry.conns, owner:GetAttributeChangedSignal(STREAK_ATTR):Connect(function()
-				fillStreak(entry)
-			end))
+			table.insert(entry.conns, Conns.player(owner, owner:GetAttributeChangedSignal(STREAK_ATTR)
+				:Connect(function()
+					fillStreak(entry)
+				end)))
 		end
 		fillStreak(entry)
 	end
@@ -363,10 +362,8 @@ local function watchLocalTeamChanges()
 	teamObserveStop = MatchScene.observeKarts(hookKart, function() end)
 end
 
--- Are we inside the opening of a race? Two answers, because they cover different halves of it: the
--- phase covers the grid before the lights (CountdownEndsAt does not exist yet), and the release
--- instant -- the same clock the 3-2-1 overlay is anchored to -- covers the run-off after GO, on every
--- client at once. No scene (lobby, training) means no reveal.
+-- Two tests because they cover different halves: the phase covers the grid before the lights (there is
+-- no CountdownEndsAt yet), the release instant covers the run-off after GO, on every client at once.
 local function racksShown(): boolean
 	local layer = MatchLayer.perceivedLayer(localPlayer)
 	local scene = if layer ~= "" then MatchScene.scene(layer) else nil
@@ -384,6 +381,30 @@ local function racksShown(): boolean
 	return workspace:GetServerTimeNow() <= releaseAt + REVEAL_SECONDS
 end
 
+local function setShown(e: Entry, on: boolean)
+	if e.shown ~= on then
+		e.shown = on
+		e.gui.Enabled = on
+	end
+end
+
+local function setRack(e: Entry, on: boolean)
+	if e.rack == on then
+		return
+	end
+	e.rack = on
+	if e.bar then
+		e.bar.Visible = on
+	end
+	if e.streak then
+		e.streak.Visible = on and e.streakCount > 0
+	end
+	e.lift = if on then REVEAL_LIFT_STUDS else 0
+	applyOffset(e)
+end
+
+-- Per kart this is attribute reads and writes skipped unless the value changed: a grid of sixteen
+-- otherwise rewrote three GuiObject properties each, twenty times a second, all unchanged.
 local function updateVisibility()
 	local lp = Players.LocalPlayer
 	local zone = PlayerState.get()
@@ -400,28 +421,16 @@ local function updateVisibility()
 			continue
 		end
 		if not zoneAllows or (hideNames and not e.isDummy) then
-			e.gui.Enabled = false
+			setShown(e, false)
 			continue
 		end
-		-- Hidden for a kart on a different match layer (this billboard lives under PlayerGui, so
-		-- LayerVisibilityController never touches it) or a cloaked teammate (AlwaysOnTop would
-		-- betray an invisible kart's position through walls).
-		-- Range is BillboardGui.MaxDistance's job (see paint), not this loop's.
-		e.gui.Enabled = MatchLayer.perceives(MatchLayer.kartLayer(e.kart), viewLayer)
+		-- LayerVisibilityController never reaches a PlayerGui billboard, and AlwaysOnTop would betray a
+		-- cloaked teammate through walls. Range stays BillboardGui.MaxDistance's job (see paint).
+		local shown = MatchLayer.perceives(MatchLayer.kartLayer(e.kart), viewLayer)
 			and not Karts.isCloaked(e.kart)
-		local showRack = racks and not e.isDummy
-		if e.bar then
-			e.bar.Visible = showRack
-		end
-		if e.streak then
-			e.streak.Visible = showRack and e.streakCount > 0
-		end
-		local lift = if showRack then REVEAL_LIFT_STUDS else 0
-		if e.lift ~= lift then
-			e.lift = lift
-			applyOffset(e)
-		end
-		if e.gui.Enabled and eye and not e.isDummy then
+		setShown(e, shown)
+		setRack(e, racks and not e.isDummy)
+		if shown and eye and not e.isDummy then
 			resize(e, math.clamp((e.body.Position - eye).Magnitude / FULL_SIZE_STUDS, 1, MAX_PLATE_GROWTH))
 		end
 	end
@@ -448,24 +457,21 @@ local function onKartGone(kart: Model)
 end
 
 function TeammateMarker.start()
-	-- Karts live in per-match scenes (MatchScene); track them all (present + future matches).
 	kartObserveStop = MatchScene.observeKarts(onKart, onKartGone)
 
 	watchLocalTeamChanges()
 
-	-- Visibility loop, capped to ~20Hz.
-	local accum = 0
-	local interval = 1 / VISIBILITY_HZ
-	heartbeatConn = RunService.Heartbeat:Connect(function(dt)
-		accum += dt
-		if accum < interval then return end
-		accum = 0
-		updateVisibility()
-	end)
+	-- Parked while there is no plate to draw, instead of a Heartbeat that early-returns in the lobby, the
+	-- garage and every menu for the session. Loop labels the body for the profiler.
+	loop = Loop.every(1 / (if PropAnim.perf() then PERF_HZ else VISIBILITY_HZ), updateVisibility, {
+		active = function()
+			return next(entries) ~= nil
+		end,
+	})
 end
 
 function TeammateMarker.stop()
-	if heartbeatConn then heartbeatConn:Disconnect(); heartbeatConn = nil end
+	if loop then loop.stop(); loop = nil end
 	if kartObserveStop then kartObserveStop(); kartObserveStop = nil end
 	if teamObserveStop then teamObserveStop(); teamObserveStop = nil end
 	for k, c in showcaseConns do

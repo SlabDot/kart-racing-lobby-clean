@@ -1,17 +1,15 @@
 --!strict
 --@title: Catchup
 --[[@description:
-	Two-sided rubber-band. Anyone behind the leader gets a top-speed + acceleration bonus that grows
-	with the gap and with how far down the order they are; a leader who is RUNAWAY far ahead of second
-	takes a top-speed penalty. Written to the kart as CatchupBonus / CatchupAccel (the bonus may be
-	negative) for the own-kart sim to mirror. Shared by LapTracker (per-match) and LapService.
+	One-way rubber-band: anyone behind the leader gets a top-speed + acceleration bonus that grows
+	with the gap and with how far down the order they are. The leader is never dragged -- earning a
+	lead should never make your kart feel worse. Written to the kart as CatchupBonus / CatchupAccel
+	for the own-kart sim to mirror. Shared by LapTracker (per-match) and LapService (match place).
 
-	THE LEADER PENALTY IS A DELIBERATE REVERSAL of this module's original one-way rule ("earning a
-	lead should never make your kart feel worse"). That rule is the safer design and the reason the
-	penalty is walled off behind a wide deadzone: it is off for any lead that is still a race, and
-	only engages once the leader is most of a straight clear of second, where the alternative is a
-	field with nothing left to chase. It never touches acceleration, so a penalised leader who gets
-	hit still recovers exactly as fast -- the cost is only ceiling, only while genuinely running away.
+	A leader penalty was tried and removed: slowing the driver in front is the one lever here that
+	players can feel being used ON them, and it reads as the game taking a win away rather than as a
+	close race. Everything this module does is on the chasers' side on purpose -- if a leader is
+	uncatchable, raise the band or fix what is making them that fast, do not sour their kart.
 ]]
 
 local Log = require(game:GetService("ReplicatedStorage").Scripts.Log)
@@ -35,15 +33,6 @@ local MAX_ACCEL_BONUS = 1.2 -- fraction added to acceleration at full strength (
 -- well to make that a comeback instead of a parade lap. Multiplied by the gap strength, never added
 -- flat, so a bunched last place two kart lengths off the leader is still given nothing.
 local TAIL_RANK_BONUS = 25
--- LEADER PENALTY, in studs/s off the top speed of first place only. Scaled by the lead over SECOND
--- (the only gap that describes whether this is still a race), and never applied to acceleration.
-local MAX_LEAD_PENALTY = 22
--- The lead over second at which the penalty starts and where it maxes out. The deadzone is WIDE on
--- purpose -- far wider than the chasers' 0.01 -- because a close lead is the thing the game is for,
--- and a leader who feels their kart sour while someone is still in their mirrors would rightly read
--- it as the game taking the win off them. Half a straight clear is where "racing" has become "gone".
-local LEAD_DEADZONE_LAPS = 0.06
-local LEAD_FULL_LAPS = 0.22
 -- Distance behind the leader, in laps: nothing inside the deadzone, full strength at FULL_GAP.
 -- Laps are 3.3k-6.6k studs, so the deadzone is ~2 kart lengths and the full gap is most of a
 -- straight. Wide on purpose: a band that reached full strength a second off the leader's bumper
@@ -110,16 +99,6 @@ function Catchup.new(): Band
 		-- (leaderLaps - myLaps) / #racers -- the band weakened as the field grew and did nothing at
 		-- 4v4/FFA, which is exactly where a leader in clean air is hardest to reach.
 		local leadLaps = sorted[1] and sorted[1].lapsDone
-		-- Measured against SECOND, not against the field: a leader 0.3 laps up on one chaser who is
-		-- themselves 0.3 up on the rest is not running away from a race, they are winning one. Needs a
-		-- progress source on both -- on a map without one there is no lead to measure and no penalty.
-		local secondLaps = sorted[2] and sorted[2].lapsDone
-		local leadPenalty = 0
-		if leadLaps and secondLaps then
-			local lead = leadLaps - secondLaps
-			local s = math.clamp((lead - LEAD_DEADZONE_LAPS) / (LEAD_FULL_LAPS - LEAD_DEADZONE_LAPS), 0, 1)
-			leadPenalty = MAX_LEAD_PENALTY * s
-		end
 
 		for rank, e in sorted do
 			local kart = kartOf(e.userId)
@@ -145,13 +124,7 @@ function Catchup.new(): Band
 			-- 0 for second place, 1 for last. Single-kart standings have no tail to speak of.
 			local tailFrac = if total > 2 then math.clamp((rank - 2) / (total - 2), 0, 1) else 0
 			local ceiling = MAX_TOP_SPEED_BONUS + TAIL_RANK_BONUS * tailFrac
-			-- The leader is the one racer whose target can be negative. Everyone else is scaled off
-			-- their own gap, so a mid-pack kart is never penalised for the leader's lead.
-			local targetBonus = if rank == 1 then -leadPenalty else ceiling * strength
-			s.bonus = approach(s.bonus, targetBonus, BONUS_SLEW_PER_SEC * dt)
-			-- ACCELERATION IS NEVER PENALISED. The band's accel half is what gets a wrecked kart back
-			-- up to speed, and a leader who has just been hit is not running away from anyone -- taking
-			-- their recovery away would punish the crash rather than the lead.
+			s.bonus = approach(s.bonus, ceiling * strength, BONUS_SLEW_PER_SEC * dt)
 			s.accel = approach(s.accel, MAX_ACCEL_BONUS * strength, ACCEL_SLEW_PER_SEC * dt)
 			setQuantized(kart, "CatchupBonus", s.bonus, 1)
 			setQuantized(kart, "CatchupAccel", s.accel, 0.05)

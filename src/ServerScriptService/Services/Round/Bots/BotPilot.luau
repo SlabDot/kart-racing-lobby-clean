@@ -1,3 +1,4 @@
+--!native
 --@title: BotPilot
 --[[@description:
 	The race AI's driving brain: one fixed step of kart state + the map's racing line in, one
@@ -50,6 +51,18 @@ local BEND_STUDS = 170
 -- Fixed steps between corner solves (~15Hz at a 60Hz sim). Cheap where it counts: the solve walks the
 -- node chain, the steering that uses its answer still runs every tick.
 local BEND_EVERY_TICKS = 4
+-- ...and a SECOND window, because 170 studs is too coarse to see a switchback (LongHallway's
+-- 155-degree turnaround solves to a 66-stud sweeper over it). Scaled off node spacing so it still
+-- spans several segments, and it only ever tightens the answer.
+local NEAR_BEND_SPANS = 3
+local NEAR_BEND_MIN = 55
+-- How many short windows ahead the corner scan walks, and the braking authority it assumes while
+-- picking which of them binds first (cornerSpeed re-solves the winner against the real numbers).
+local CORNER_SCAN_SAMPLES = 5
+local SCAN_DECEL = 70
+-- Under this radius the corner is a turnaround, and MIN_CORNER_SPEED would park the kart in scenery.
+local HAIRPIN_RADIUS = 30
+local HAIRPIN_SPEED = 26
 -- Yaw rate (rad/s) a kart is assumed to hold mid-corner. Sits between the kart's own
 -- HighSpeedYawRate (1.2) and LowSpeedYawRate (1.65): under 1.2 the pilot solved for a speed slower
 -- than the kart can hold anywhere, which is most of "the bots are slow". This is where a non-drifting
@@ -61,6 +74,10 @@ local MIN_CORNER_SPEED = 44
 -- ahead it looks (a fixed lookahead weaves at speed and cuts corners when slow).
 local AIM_BASE_STUDS = 12
 local AIM_SPEED_SECONDS = 0.22
+-- Seconds of ERROR RATE added to the heading error: a P-only steer plus a tier's reaction lag is an
+-- oscillator. On the error, never on the yaw rate -- a steady corner IS a sustained yaw rate, and
+-- damping that cancels the steering that holds the road.
+local STEER_DAMP_SECONDS = 0.10
 -- Over target by this fraction = lift and brake into the corner.
 local BRAKE_MARGIN = 1.08
 -- BRAKING DISTANCE. The bend is measured over the road AHEAD, so applying its speed limit *now* had
@@ -86,8 +103,10 @@ local BRAKE_FLOOR = 18
 -- Studs/s per second the held corner target may CLIMB back. Falling is instant.
 local TARGET_RECOVER = 90
 
--- How often the wander on top of the lane resamples.
+-- How often the wander resamples, and the studs/s it moves there: snapping it is a lateral jump the
+-- pursuit answers with a steering correction -- a twitch every few seconds down an empty straight.
 local LINE_RESAMPLE = NumberRange.new(2.5, 6)
+local LINE_SLEW = 2.5
 local MISTAKE_SECONDS = 0.6
 local MISTAKE_STEER_BIAS = 0.45
 -- How hard a bot cranks the wheel while backing off something it is wedged on (see unwedge).
@@ -132,6 +151,8 @@ export type Mind = {
 	bendEvery: number,
 	nodeIdx: number,
 	bend: number, -- last solved corner ahead (radians over BEND_STUDS)
+	radius: number, -- ...as a radius, tightened by the short window (see NEAR_BEND_SPANS)
+	cornerDist: number, -- how far ahead that radius sits, i.e. the braking distance to solve with
 	grade: number, -- ...and its average gradient, rise/run, negative downhill
 	bendTick: number,
 	-- The corner target actually being driven to. Held, because the bend window is measured from the
@@ -145,8 +166,11 @@ export type Mind = {
 	avoid: number,
 	avoidTarget: number,
 	steer: number, -- lagged steering output, the thing reaction time acts on
+	prevErr: number, -- last step's heading error, for the steering damping term
+	err: number, -- ...and the live one, kept for the steer trace (BotDriver's Kart_BotSteerLog)
 	throttling: boolean, -- held: the throttle has hysteresis (see THROTTLE_RESUME)
 	lineOffset: number,
+	lineTarget: number, -- where the wander is heading; lineOffset drifts to it at LINE_SLEW
 	lineNextAt: number,
 	mistakeUntil: number,
 	mistakeBias: number,
@@ -248,6 +272,8 @@ function BotPilot.newMind(tier: BotConfig.Tier, yaw: number, sense: RaycastParam
 		bendEvery = bendEvery or BEND_EVERY_TICKS,
 		nodeIdx = nodeIdx,
 		bend = 0,
+		radius = math.huge,
+		cornerDist = CORNER_DISTANCE,
 		grade = 0,
 		speedTarget = nil,
 		bendTick = -math.huge,
@@ -255,8 +281,11 @@ function BotPilot.newMind(tier: BotConfig.Tier, yaw: number, sense: RaycastParam
 		avoid = 0,
 		avoidTarget = 0,
 		steer = 0,
+		prevErr = 0,
+		err = 0,
 		throttling = true,
-		lineOffset = (math.random() * 2 - 1) * tier.lineOffset * LANES.Wander,
+		lineOffset = 0,
+		lineTarget = (math.random() * 2 - 1) * tier.lineOffset * LANES.Wander,
 		lineNextAt = now + randIn(LINE_RESAMPLE),
 		mistakeUntil = 0,
 		mistakeBias = 0,
@@ -301,11 +330,11 @@ local function senseSteer(mind: Mind, state: any): (number, number)
 		if roadAhead(pos, dir, mind.sense) then
 			mind.lastDir = dir
 			local err = MathUtil.shortestArcDelta(state.yaw, math.atan2(dir.Z, -dir.X))
-			return math.clamp(err * mind.tier.steerGain, -1, 1), 0
+			return math.clamp(err * mind.tier.steerGain, -1, 1), math.huge
 		end
 	end
 	-- Boxed in every way we look: keep turning the way we last turned to swing out.
-	return (if mind.steer >= 0 then 1 else -1), 0
+	return (if mind.steer >= 0 then 1 else -1), math.huge
 end
 
 -- Studs sideways this bot wants to move to clear whoever is in its box. Karts ahead push hardest;
@@ -345,15 +374,44 @@ local function avoidTarget(mind: Mind, pos: Vector3, fwd: Vector3, side: Vector3
 	return math.clamp(push, -LANES.AvoidMax, LANES.AvoidMax)
 end
 
+-- meanSpacing walks the whole chain for a per-map constant: solve it once per path, not per bot.
+type Scan = { near: number, spacing: number, step: number }
+local scanByPath: { [any]: Scan } = setmetatable({}, { __mode = "k" }) :: any
+
+local function scanOf(path: RoadPath.Path): Scan
+	local scan = scanByPath[path]
+	if not scan then
+		local spacing = RoadPath.meanSpacing(path)
+		local near = math.max(NEAR_BEND_MIN, spacing * NEAR_BEND_SPANS)
+		scan = { near = near, spacing = spacing, step = math.max(1, math.round(near / spacing)) }
+		scanByPath[path] = scan
+	end
+	return scan
+end
+
+local function radiusOf(bend: number, studs: number): number
+	local turn = math.abs(bend)
+	return if turn < 1e-3 then math.huge else studs / turn
+end
+
+-- Roughly how fast a kart may be going NOW and still make a corner of `radius` that is `dist` away.
+-- Approximate on purpose: a fixed decel is enough to pick WHICH corner ahead binds, and cornerSpeed
+-- then solves that one properly against the kart's real brakes and the gradient.
+local function approachSpeed(radius: number, dist: number): number
+	local floor = if radius <= HAIRPIN_RADIUS then HAIRPIN_SPEED else MIN_CORNER_SPEED
+	local v = math.max(radius * CORNER_YAW_RATE, floor)
+	return math.sqrt(v * v + 2 * SCAN_DECEL * dist)
+end
+
 -- Pure pursuit along the racing line, offset by this bot's personal line. Returns the raw steer and
--- the bend (radians) of the corner it is entering.
+-- the radius (studs) of the corner it is entering.
 local function lineSteer(mind: Mind, state: any, path: RoadPath.Path, tick: number, dt: number, peers: { any }?): (number, number)
 	local pos = state.position
 	mind.nodeIdx = RoadPath.track(path, pos, mind.nodeIdx, 10)
-	local aim = RoadPath.lookahead(path, mind.nodeIdx, AIM_BASE_STUDS + math.abs(state.velocity) * AIM_SPEED_SECONDS)
+	local aim = RoadPath.aimAhead(path, mind.nodeIdx, pos, AIM_BASE_STUDS + math.abs(state.velocity) * AIM_SPEED_SECONDS)
 	local dir = Vector3.new(aim.X - pos.X, 0, aim.Z - pos.Z)
 	if dir.Magnitude < 1e-3 then
-		return mind.steer, 0
+		return mind.steer, mind.radius
 	end
 	dir = dir.Unit
 	local side = Vector3.new(-dir.Z, 0, dir.X)
@@ -363,10 +421,34 @@ local function lineSteer(mind: Mind, state: any, path: RoadPath.Path, tick: numb
 	if tick - mind.bendTick >= mind.bendEvery then
 		mind.bendTick = tick
 		mind.bend, mind.grade = RoadPath.shapeAhead(path, mind.nodeIdx, BEND_STUDS)
+		-- SCAN, don't sample: a short window only sees a hairpin once it is inside it, which on
+		-- LongHallway's 116-degree turnaround meant arriving at 141 studs/s with 30 studs to brake in.
+		-- Walk the short window along the road and keep whichever corner binds SOONEST at this speed.
+		local scan = scanOf(path)
+		local n = #path.positions
+		mind.radius, mind.cornerDist = radiusOf(mind.bend, BEND_STUDS), CORNER_DISTANCE
+		local worst = approachSpeed(mind.radius, mind.cornerDist)
+		for k = 0, CORNER_SCAN_SAMPLES - 1 do
+			local at = mind.nodeIdx + k * scan.step
+			if at > n then
+				if not path.loop then
+					break
+				end
+				at = (at - 1) % n + 1
+			end
+			local r = radiusOf(RoadPath.bendAhead(path, at, scan.near), scan.near)
+			local d = k * scan.step * scan.spacing + scan.near * 0.5
+			local v = approachSpeed(r, d)
+			if v < worst then
+				worst, mind.radius, mind.cornerDist = v, r, d
+			end
+		end
 		mind.avoidTarget = avoidTarget(mind, pos, dir, side, peers)
 	end
 	local slew = LANES.AvoidSlew * dt
 	mind.avoid += math.clamp(mind.avoidTarget - mind.avoid, -slew, slew)
+	local lineSlew = LINE_SLEW * dt
+	mind.lineOffset += math.clamp(mind.lineTarget - mind.lineOffset, -lineSlew, lineSlew)
 	-- WHERE THIS BOT DRIVES: its own lane, plus a few studs of wander, plus whatever it takes to miss
 	-- the kart in front. Clamped so the sum can never lane a bot off the road.
 	local offset = math.clamp(mind.lane + mind.lineOffset + mind.avoid, -LANES.Max, LANES.Max)
@@ -377,21 +459,25 @@ local function lineSteer(mind: Mind, state: any, path: RoadPath.Path, tick: numb
 	end
 	mind.lastDir = dir
 	local err = MathUtil.shortestArcDelta(state.yaw, math.atan2(dir.Z, -dir.X))
-	return math.clamp(err * mind.tier.steerGain, -1, 1), mind.bend
+	-- Clamped: prevErr goes stale whenever the pilot is bypassed (unwedge, sense-drive, a fling).
+	local errRate = math.clamp(MathUtil.shortestArcDelta(err, mind.prevErr) / math.max(dt, 1e-3), -8, 8)
+	mind.prevErr = err
+	mind.err = err
+	return math.clamp((err + errRate * STEER_DAMP_SECONDS) * mind.tier.steerGain, -1, 1), mind.radius
 end
 
--- The speed this corner allows: a bend of `bend` radians over BEND_STUDS is a radius, and a kart
--- holds a radius at v = radius * yawRate. Straight road solves to the tier's flat-out pace.
-local function cornerSpeed(bend: number, grade: number, ceiling: number, tier: BotConfig.Tier,
+-- The speed this corner allows: a kart holds a radius at v = radius * yawRate. Straight road solves
+-- to the tier's flat-out pace.
+local STRAIGHT_RADIUS = BEND_STUDS / 0.06
+local function cornerSpeed(radius: number, cornerDist: number, grade: number, ceiling: number, tier: BotConfig.Tier,
 	brakeAccel: number, gravity: number): (number, number)
 	local flat = ceiling * tier.pace
-	local turn = math.abs(bend)
-	if turn < 0.06 or flat <= MIN_CORNER_SPEED then
+	local floor = if radius <= HAIRPIN_RADIUS then HAIRPIN_SPEED else MIN_CORNER_SPEED
+	if radius >= STRAIGHT_RADIUS or flat <= floor then
 		return flat, flat
 	end
-	local radius = BEND_STUDS / turn
 	local yawRate = CORNER_YAW_RATE * tier.corner
-	local vCorner = math.max(radius * yawRate, MIN_CORNER_SPEED)
+	local vCorner = math.max(radius * yawRate, floor)
 	-- Gravity along the road, the same term GroundedStep adds to the kart. Downhill it eats the
 	-- braking; uphill it adds to it.
 	local decel = brakeAccel * BRAKE_USE
@@ -399,8 +485,8 @@ local function cornerSpeed(bend: number, grade: number, ceiling: number, tier: B
 		decel += gravity * math.sin(math.atan(grade))
 	end
 	-- What it may be doing NOW and still make that speed by the time it gets there.
-	local allowed = math.sqrt(vCorner * vCorner + 2 * math.max(decel, BRAKE_FLOOR) * CORNER_DISTANCE)
-	return math.clamp(allowed, MIN_CORNER_SPEED, flat), flat
+	local allowed = math.sqrt(vCorner * vCorner + 2 * math.max(decel, BRAKE_FLOOR) * cornerDist)
+	return math.clamp(allowed, floor, flat), flat
 end
 
 -- One step of driving. `state` is the bot's live sim state, `stats` its kart stats, `path` the map's
@@ -428,7 +514,7 @@ function BotPilot.step(mind: Mind, state: any, stats: any, path: RoadPath.Path?,
 
 	if now >= mind.lineNextAt then
 		mind.lineNextAt = now + randIn(LINE_RESAMPLE)
-		mind.lineOffset = (math.random() * 2 - 1) * tier.lineOffset * LANES.Wander
+		mind.lineTarget = (math.random() * 2 - 1) * tier.lineOffset * LANES.Wander
 	end
 
 	-- Mistakes: a held steering bias, which reads as a wide entry or a late correction rather than a
@@ -441,15 +527,15 @@ function BotPilot.step(mind: Mind, state: any, stats: any, path: RoadPath.Path?,
 		end
 	end
 
-	local rawSteer, bend
+	local rawSteer, radius
 	if path then
-		rawSteer, bend = lineSteer(mind, state, path, tick, stats.FixedDt or 1 / 60, peers)
+		rawSteer, radius = lineSteer(mind, state, path, tick, stats.FixedDt or 1 / 60, peers)
 	else
-		rawSteer, bend = senseSteer(mind, state)
+		rawSteer, radius = senseSteer(mind, state)
 	end
 
 	local speed = math.abs(state.velocity)
-	local target, flat = cornerSpeed(bend, mind.grade, paceCeiling(state, stats), tier,
+	local target, flat = cornerSpeed(radius, mind.cornerDist, mind.grade, paceCeiling(state, stats), tier,
 		stats.BrakeAccel or 100, stats.Gravity or SLOPE_GRAVITY)
 	-- Held: see Mind.speedTarget. Dropping is immediate (the corner is real now); climbing back out of
 	-- one is rate-limited, so a window that has already stepped past the apex cannot be answered with

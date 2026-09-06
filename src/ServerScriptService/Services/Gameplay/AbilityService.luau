@@ -1,20 +1,8 @@
 --!strict
 --@title: AbilityService
 --[[@description:
-	Server-side ability validation and cooldown gate.
-
-	Pipeline:
-	  client fires AbilityActivateRequest(abilityId) (vanilla RemoteEvent)
-	    -> AbilityService validates ownership + equip + cooldown
-	    -> on success: AbilityActivateResult(success=true) to driver,
-	                   AbilityActivated multicast to all clients
-	    -> on failure: AbilityActivateResult(success=false, reason)
-
-	The driver client applies the ability effect to its own kart state
-	(driver-authoritative simulation). Spectator clients listen on
-	AbilityActivated to play one-shot VFX for the activator.
-
-	Uses vanilla RemoteEvents under ReplicatedStorage.Events (no Zap codegen).
+	Server-side ability validation and cooldown gate. The driver client applies the effect to its own
+	kart state; the server only decides whether the cast happens and broadcasts AbilityActivated.
 ]]
 
 local Players = game:GetService("Players")
@@ -46,60 +34,34 @@ local KartRegistry = require(ServerScriptService.Services.KartService.Registry)
 
 local AbilityService = {}
 
--- TWO CLOCKS, NOT ONE. `cooldowns` is the ability's own recharge, owned by casting. `holds` is an
--- external lock — the tutorial teaching one ability at a time by making the other two unavailable.
---
--- They used to be the same number, and that is a bug you can feel: a hold placed over a running
--- cooldown OVERWROTE it, so a 30s lesson lock on an ability you cast 2s ago erased its real 8s
--- recharge, and releasing that lock (a "cooldown" of zero) handed the ability straight back. The
--- card counted 8 → jumped to 30 → decayed → jumped to 30 again as the lesson topped it up → snapped
--- to ready. Nothing was out of sync; the VALUE was incoherent, because two systems were writing one
--- variable with different meanings. TutorialService needed a special case to avoid wiping a cast's
--- cooldown with its own release, which was the design telling us it was wrong.
---
--- Kept apart, each is simple: a hold can never shorten a recharge, a release can never grant a free
--- press, and what gates a press (and what the bar draws) is whichever runs longer — readyAt.
+-- TWO CLOCKS, NOT ONE: `cooldowns` is the ability's own recharge, `holds` an external lock (the
+-- tutorial). Merged, a hold overwrites a running recharge and its release grants a free press.
 local cooldowns: { [Player]: { [string]: number } } = {}
 local holds: { [Player]: { [string]: number } } = {}
--- PAUSED READOUT, not a third gate. While an ability is in use its recharge is booked from the far end
--- of that window, so the bar would spend the window draining the part it hasn't started yet. This says
--- "hold the digits still until here"; the number under it never changes.
+-- PAUSED READOUT, not a third gate: holds the digits still; the recharge under it keeps running.
 local frozen: { [Player]: { [string]: number } } = {}
--- Casts still IN USE (cfg.ActiveSeconds), keyed by ability: { endsAt, cd }. The recharge is already
--- booked from `endsAt`; this is only what reportFinished needs to rebook it from an earlier ending.
+-- Casts still IN USE; the recharge is already booked from `endsAt`, this only lets reportFinished
+-- rebook it from an earlier ending.
 local active: { [Player]: { [string]: { castAt: number, endsAt: number, cd: number, share: number } } } = {}
 local cooldownScale: { [Player]: number } = {} -- admin cooldown%: 1 = normal, 0 = instant
 
--- Fired for a REAL player cast only — past every gate in tryActivate, so bots and admin force-casts
--- (forceActivate) never reach it. Subscribed by ItemStatsService for the garage stat sheet.
+-- Fired for a REAL player cast only — bots and forceActivate never reach it.
 local castListeners: { (Player, string) -> () } = {}
 
 function AbilityService.onCast(fn: (player: Player, abilityId: string) -> ())
 	table.insert(castListeners, fn)
 end
 
--- Per-player throttle on the cosmetic animation relay (anti-spam). This is the ONE remote where a
--- client packet becomes N: every admitted anim is re-fired to each other viewer in the layer, so a
--- full grid all spamming it costs grid x (grid-1) / interval events per second — 880/s at 12 karts on
--- the old 0.15. Abilities are cooldown-gated, and the two anims that ride this (drift-nitro spin, jump
--- flip) can't legitimately land faster than ~1/s, so the wider window costs nothing real and cuts the
--- worst case by 60%.
+-- The ONE remote where a client packet becomes N (re-fired to every other viewer in the layer), so a
+-- full grid spamming it costs grid x (grid-1) / interval events per second. Keep this window wide.
 local ANIM_RELAY_MIN_INTERVAL = 0.4
 local animRelayLast: { [Player]: number } = {}
 
--- A mode may pin one loadout slot for as long as a player is in it (football hands out Jump and lets
--- you pick only the other two; the admin Force event pins the slot it handed out). Registered by that
--- mode rather than looked up here, so nothing on the equip path depends on a mode being installed.
---
--- KEYED, because there is more than one locker and they overlap: a football match running during a
--- Force event had whichever registered last silently replace the other, so one of the two pinned
--- slots became editable again. A slot is locked if ANY holder claims it.
--- Abilities the ranked ban vote took out of the match this player is in, by userId. Set by Match for
--- the length of one race; an empty table here is the normal state of the whole game.
+-- Set by Match for the length of one race; empty is the normal state of the whole game.
 local bannedFor: { [number]: { [string]: boolean } } = {}
 
--- `ids` nil clears. Repairs the rack on the spot: the ban lands between the vote and the picker, and a
--- player who never opens the picker would otherwise race with what the last match left equipped.
+-- Repairs the rack on the spot: a player who never opens the picker would otherwise race with what
+-- the last match left equipped.
 function AbilityService.setBans(player: Player, ids: { string }?)
 	if not ids or #ids == 0 then
 		bannedFor[player.UserId] = nil
@@ -118,6 +80,8 @@ function AbilityService.isBanned(player: Player, abilityId: string): boolean
 	return set ~= nil and set[abilityId] == true
 end
 
+-- KEYED: lockers overlap (a football match during a Force event), and a slot is locked if ANY of them
+-- claims it. A single holder had whichever registered last silently replace the other.
 local slotLockHooks: { [string]: (Player) -> number? } = {}
 function AbilityService.setSlotLockHook(key: string, fn: ((Player) -> number?)?)
 	slotLockHooks[key] = fn
@@ -141,16 +105,10 @@ local function getCooldownScale(player: Player): number
 	return cooldownScale[player] or 1
 end
 
--- THE TUTORIAL RUNS AT FULL PRICE. An admin can scale cooldowns to zero everywhere else, which turns
--- the first race into a different game from the one it is teaching -- lessons hand the bar back before
--- the player has read the cue, and "you used it" is indistinguishable from "it recharged".
+-- THE TUTORIAL RUNS AT FULL PRICE: the admin cooldown scale is deliberately not applied to it, or
+-- "you used it" becomes indistinguishable from "it recharged".
 local function cooldownFor(player: Player, cfg: any): number
 	if player:GetAttribute("InTutorial") == true then
-		-- A tutorial-only override wins where one is given (TutorialConfig.AbilityCooldowns). The first
-		-- race is paced around having the answer in hand more often than a real race allows — Shield's
-		-- live 15s leaves a beginner unable to respond for most of it — and the tutorial holds the bots
-		-- off entirely while it is down, so a long cooldown there is also a long quiet stretch.
-		-- Scoped to InTutorial, so live balance is untouched.
 		local override = TutorialConfig.AbilityCooldowns and TutorialConfig.AbilityCooldowns[cfg.Id]
 		if type(override) == "number" and override > 0 then
 			return override
@@ -160,21 +118,16 @@ local function cooldownFor(player: Player, cfg: any): number
 	return cfg.Cooldown * getCooldownScale(player)
 end
 
--- Only HALF an in-use window is charged to the caster. An ability declares its true duration (a
--- launcher's armed life, a party's length) and this is the one knob that says how much of it the
--- recharge waits out — at 1 the longest abilities were paying their whole run twice over. Rounded so
--- the bar counts whole seconds, and so the tuning stays readable: 8s of party = 4s of wait.
+-- How much of an ability's declared in-use window its recharge waits out; at 1 the longest abilities
+-- pay their whole run twice over.
 local ACTIVE_SHARE = 0.5
 
--- How long this cast stays IN USE before its recharge starts. Scaled with the cooldown so the admin
--- 0% knob still means "castable again immediately", and skipped outright in the tutorial, where the
--- coach's whole pacing assumes the bar comes back on the cooldown it was told.
 local function chargeableActive(seconds: number, share: number?): number
 	return math.round(seconds * (share or ACTIVE_SHARE))
 end
 
--- An ability may charge its whole in-use window (ActiveShare = 1) where that window IS the ability:
--- BalloonBoost's float is the cast, so its recharge must not run underneath it.
+-- ActiveShare = 1 where the window IS the ability (BalloonBoost's float), so the recharge must not
+-- run underneath it.
 local function activeShareOf(cfg: any): number
 	local share = cfg.ActiveShare
 	return if type(share) == "number" then math.clamp(share, 0, 1) else ACTIVE_SHARE
@@ -183,6 +136,7 @@ end
 local function activeSecondsFor(player: Player, cfg: any): number
 	local secs = cfg.ActiveSeconds
 	if type(secs) ~= "number" or secs <= 0 then return 0 end
+	-- The tutorial's pacing assumes the bar comes back on the cooldown the coach quoted.
 	if player:GetAttribute("InTutorial") == true then return 0 end
 	return chargeableActive(secs, activeShareOf(cfg)) * getCooldownScale(player)
 end
@@ -205,47 +159,31 @@ local function getFrozen(player: Player, id: string): number
 	return pf[id] or 0
 end
 
--- When this ability can next be cast, in os.clock. The ONE answer the gate, the mirror and the HUD
--- all use, so none of them can describe a different slot from the others.
+-- The ONE answer the gate, the mirror and the HUD all use, so none can describe a different slot.
 local function readyAt(player: Player, id: string): number
 	return math.max(getCooldown(player, id), getHold(player, id))
 end
 
--- Is a LESSON LOCK on this slot? The bar draws a hold as a plain veiled card with no digits: a lock
--- has no honest countdown (the tutorial extends it for as long as the lesson runs), and a number that
--- jumps back up as it is topped up is exactly the "unsynced cooldown" this split exists to kill.
---
--- ANY live hold counts, even one shorter than the recharge underneath it. Comparing the two instead
--- (`hold > cooldown`) made the flag flip mid-lesson: cast an ability with a 24s recharge, and the 30s
--- lock over it read as "held" until the lock decayed past 24, at which point the same locked card
--- started showing a countdown again. Whether the tutorial is holding a slot is not a question about
--- how long the ability takes to recharge.
+-- ANY live hold counts, even one shorter than the recharge underneath it: comparing the two
+-- (`hold > cooldown`) makes the flag flip mid-lesson and the locked card start drawing a countdown.
 local function isHeld(player: Player, id: string): boolean
 	return getHold(player, id) > os.clock()
 end
 
--- SPECTATOR MIRROR — a lobby spectator receives none of this player's remotes (AbilityActivateResult /
--- AbilityCooldownSet go to the driver alone), so the loadout and its cooldowns ride the KART as
--- attributes, which replicate to anyone the match is streamed to. Server TIME, not os.clock: the
--- reader is another machine. Same channel LapTracker's Place/Lap already use for the Tab board.
+-- SPECTATOR MIRROR — a spectator receives none of the driver's remotes, so the loadout and cooldowns
+-- ride the KART as attributes. Server TIME, not os.clock: the reader is another machine.
 local SLOT_ATTR = { "Ability1", "Ability2", "Ability3" }
 local SLOT_CD_ATTR = { "Cd1Until", "Cd2Until", "Cd3Until" }
--- nil on every ordinary race: only a tutorial hold ever sets these, so no replication is paid for a
--- flag nothing outside the first race uses.
 local SLOT_HOLD_ATTR = { "Cd1Held", "Cd2Held", "Cd3Held" }
--- Server time until which the slot's countdown stands still. A STAMP, not a flag, so it expires on the
--- reader's own clock -- the mirror is written on change, and nothing would be there to re-publish it.
+-- A STAMP, not a flag, so it expires on the reader's own clock: the mirror is only written on change.
 local SLOT_FROZEN_ATTR = { "Cd1Frozen", "Cd2Frozen", "Cd3Frozen" }
 
 local function kartOf(player: Player): Instance?
 	return Karts.findByOwner(player.UserId)
 end
 
--- Publish the equipped rack on the kart, so a spectator's ability row can show what the racer is
--- holding. Called at every spawn — the grid (so the cards are up through the countdown, not only from
--- GO) and a mid-race respawn, which builds a WHOLE NEW model and would otherwise strand the watcher on
--- an empty row. The live cooldowns are re-published with it for the same reason: the new kart carries
--- none, while the gate they mirror kept running through the death.
+-- Call at EVERY spawn: a mid-race respawn builds a whole new model, which carries none of the
+-- cooldowns the gate it mirrors kept running through the death.
 function AbilityService.stampLoadout(player: Player, kart: Instance?)
 	local model = kart or kartOf(player)
 	if not model then
@@ -265,9 +203,7 @@ function AbilityService.stampLoadout(player: Player, kart: Instance?)
 	end
 end
 
--- A bot owns no profile and no cooldown gate, so nothing on the paths above ever reaches its kart --
--- which left a spectator who cycled onto one staring at an empty row. Its rack rides the same slot
--- attributes a player's does, and BotDriver re-stamps the countdowns each time one fires.
+-- A bot owns no profile and no cooldown gate, so BotDriver stamps the same slot attributes by hand.
 -- `cdSeconds[i]` pairs with `ids[i]`; a bot carries a clock per ability, not one for the rack.
 function AbilityService.stampBotLoadout(kart: Instance, ids: { string }, cdSeconds: { number }?)
 	local serverNow = workspace:GetServerTimeNow()
@@ -277,14 +213,13 @@ function AbilityService.stampBotLoadout(kart: Instance, ids: { string }, cdSecon
 		local remain = if id and cdSeconds then cdSeconds[i] else nil
 		kart:SetAttribute(SLOT_CD_ATTR[i],
 			if remain and remain > 0 then serverNow + remain else nil)
-		-- Bots are never lesson-held; clear the flag rather than leave a stale one on a reused kart.
+		-- Clear rather than skip: the kart may be a reused one carrying a stale flag.
 		kart:SetAttribute(SLOT_HOLD_ATTR[i], nil)
 		kart:SetAttribute(SLOT_FROZEN_ATTR[i], nil)
 	end
 end
 
--- Write one ability's EFFECTIVE state to the kart. Called by every path that changes either clock, so
--- the mirror cannot describe a slot the gate would answer differently.
+-- Call from every path that changes either clock, or the mirror describes a slot the gate would not.
 local function publish(player: Player, id: string)
 	local model = kartOf(player)
 	if not model then
@@ -307,10 +242,8 @@ local function publish(player: Player, id: string)
 	if wrote or not DataService:Get(player, "EquippedAbilities") then
 		return
 	end
-	-- The slot attributes weren't on this model yet, so the state had nowhere to land — a kart that
-	-- takes a cooldown before its loadout is published (a hold placed at the grid, a respawn stamped
-	-- after) would carry a rack the mirror never described. Harmless while the mirror was only a
-	-- backstop; not harmless now that the bar TRUSTS it, since a missing attribute reads as "ready".
+	-- No slot attributes yet, so the state had nowhere to land — and a missing attribute reads as
+	-- "ready" to a bar that trusts this mirror.
 	AbilityService.stampLoadout(player, model)
 end
 
@@ -321,13 +254,10 @@ local function setCooldown(player: Player, id: string, untilTime: number)
 		cooldowns[player] = pc
 	end
 	pc[id] = untilTime
-	-- Every path that starts a cooldown comes through here (cast, race-start prime, admin scale), so
-	-- the mirror can't drift out of step with the real gate.
 	publish(player, id)
 end
 
--- Park the slot's readout until `untilTime` (0 clears it). Display only: the recharge underneath keeps
--- running, and every gate still reads readyAt.
+-- Display only (0 clears): the recharge underneath keeps running and every gate still reads readyAt.
 local function setFrozen(player: Player, id: string, untilTime: number)
 	local pf = frozen[player]
 	if untilTime <= os.clock() then
@@ -344,8 +274,7 @@ local function setFrozen(player: Player, id: string, untilTime: number)
 	publish(player, id)
 end
 
--- A lock, independent of the ability's own recharge. `untilTime` of 0 releases it and leaves whatever
--- recharge was running underneath — which is the whole reason the two are separate.
+-- `untilTime` of 0 releases the lock and leaves whatever recharge was running underneath.
 local function setHold(player: Player, id: string, untilTime: number)
 	local ph = holds[player]
 	if untilTime <= os.clock() then
@@ -362,18 +291,8 @@ local function setHold(player: Player, id: string, untilTime: number)
 	publish(player, id)
 end
 
--- Hold an ability unavailable, or release it (seconds = 0). The tutorial teaches one at a time by
--- holding the other two: the player sees the ordinary veiled card rather than some bespoke "locked"
--- state, and a press gets the ordinary "cooldown" refusal instead of silence. No new UI.
---
--- RELEASING IS NOT "COOLDOWN ZERO". It drops the lock and leaves the ability's own recharge running,
--- so handing the bar back after a lesson can no longer gift a free press on something cast seconds
--- ago — and the caller no longer has to remember to skip the ability that was just used.
---
--- The kart attributes are the SPECTATOR channel and the bar's source of truth; AbilityCooldownSet is
--- the fast path to the driver's own HUD. Both carry the EFFECTIVE time, so a hold shorter than a
--- running recharge correctly changes nothing. Deliberately unscaled and unclamped: this is a duration
--- the caller chose, not an ability's cooldown.
+-- Hold an ability unavailable, or release it (seconds = 0) — RELEASING IS NOT "cooldown zero": it
+-- leaves the ability's own recharge running. Deliberately unscaled: a duration the caller chose.
 function AbilityService.holdAbility(player: Player, abilityId: string, seconds: number)
 	if type(abilityId) ~= "string" or #abilityId == 0 then
 		return
@@ -384,10 +303,8 @@ function AbilityService.holdAbility(player: Player, abilityId: string, seconds: 
 		math.max(readyAt(player, abilityId) - os.clock(), 0), isHeld(player, abilityId))
 end
 
--- Make an ability castable RIGHT NOW: drop its lock and its recharge together. The tutorial's one
--- legitimate use of this is opening a lesson — "press this" has to be true the moment it is said, and
--- at GO primeRaceStart has just put every slot on its real cooldown. Distinct from releasing a hold,
--- which deliberately leaves a recharge running; this is the tutorial explicitly granting the press.
+-- Castable RIGHT NOW: lock and recharge dropped together. Distinct from releasing a hold, which
+-- deliberately leaves a recharge running; this explicitly grants the press.
 function AbilityService.readyAbility(player: Player, abilityId: string)
 	if type(abilityId) ~= "string" or #abilityId == 0 then
 		return
@@ -400,8 +317,7 @@ function AbilityService.readyAbility(player: Player, abilityId: string)
 	if ph then
 		ph[abilityId] = nil
 	end
-	-- Drop any in-use booking too: a finish report landing after this would otherwise re-arm the
-	-- recharge the coach just cleared.
+	-- A finish report landing after this would otherwise re-arm the recharge just cleared.
 	local pa = active[player]
 	if pa then
 		pa[abilityId] = nil
@@ -414,10 +330,8 @@ function AbilityService.readyAbility(player: Player, abilityId: string)
 	ensureRemote("AbilityCooldownSet"):FireClient(player, abilityId, 0, false)
 end
 
--- Seconds left on the LESSON LOCK alone, ignoring any recharge running under it. The tutorial tops its
--- holds up as they decay and has to ask about the hold itself: measuring the effective time instead
--- meant a slot whose own recharge was longer than half the hold window never got topped up, so the
--- lock lapsed and the card started drawing a countdown mid-lesson.
+-- The LOCK alone, ignoring any recharge under it: the tutorial tops holds up as they decay, and
+-- measuring the effective time instead leaves a long-recharge slot never topped up.
 function AbilityService.holdLeft(player: Player, abilityId: string): number
 	if type(abilityId) ~= "string" or #abilityId == 0 then
 		return 0
@@ -425,27 +339,20 @@ function AbilityService.holdLeft(player: Player, abilityId: string): number
 	return math.max(getHold(player, abilityId) - os.clock(), 0)
 end
 
--- Public: server-side dispatcher. Used by the AbilityActivateRequest
--- handler and by admin debug commands.
--- ActivationContext ("act"): captured at the client press (sanitized below) or a
--- neutral one for force-casts. It only selects which VARIANT/combo an ability
--- runs — never gates security (ownership/equip/cooldown are validated
--- separately) — so client trust here is low-stakes.
+-- The activation context only selects which VARIANT/combo an ability runs; it never gates security,
+-- so client trust here is low-stakes.
 local NEUTRAL_ACT = {
 	steer = 0, throttle = false, brake = false, drift = false, shift = false,
 	airborne = false, grounded = true, justJumped = false, driftTier = 0,
 	speed = 0, boosting = false, yaw = 0, velDirAngle = 0, aimTime = 0,
 }
 
--- `aimTime` is the one act field that DOES decide who gets hit: targeting rewinds to it so a cast
--- lands where the caster was aiming rather than where the victim has since got to. It is safe to
--- accept from the client because it only names an instant -- the positions come from the server's
--- own recorded pose history -- and it is clamped here to a window no wider than the one a genuinely
--- laggy player already gets. A client asking for more just gets the oldest pose we kept.
+-- `aimTime` is the one act field that decides who gets hit (targeting rewinds to it). Client-safe
+-- because it only names an instant into the server's own pose history, clamped to MAX_REWIND.
 local function clampAimTime(raw: any): number
 	local now = workspace:GetServerTimeNow()
 	if type(raw) ~= "number" or raw ~= raw or raw <= 0 then
-		return now -- absent (HUD paths, bots, force-casts) = resolve live, the old behaviour
+		return now -- absent (HUD paths, bots, force-casts) = resolve live
 	end
 	return math.clamp(raw, now - KartRegistry.MAX_REWIND, now)
 end
@@ -473,8 +380,7 @@ local function sanitizeAct(raw: any)
 	}
 end
 
--- The activator's match layer: their kart's MatchId (covers bots/sim karts with no Player), else
--- their player ViewMatchId, else "" (free-roam = seen by all).
+-- Kart MatchId first, so bots and sim karts with no Player resolve; "" = free-roam, seen by all.
 local function layerForOwner(ownerUserId: number): string
 	local kart = Karts.findByOwner(ownerUserId)
 	if kart then
@@ -484,11 +390,8 @@ local function layerForOwner(ownerUserId: number): string
 	return if p then MatchLayer.viewLayer(p) else ""
 end
 
--- AbilityActivated only reaches clients on the activator's EXACT layer, so a cast in match M1 isn't
--- shown to viewers in M2 — nor a free-roam cast (training) to anyone racing.
--- `castId` is the caster's own tag for this press, echoed back so the caster can drop this copy as
--- the echo of the half it already played at the keypress (see AbilityPredict). Everyone else gets
--- nil and plays it as they always did.
+-- Layer-scoped: a cast in M1 is never shown to viewers in M2. `castId` is echoed to the caster ALONE
+-- so it can drop this copy as the echo of what it already played at the keypress (AbilityPredict).
 local function fireActivated(remote: RemoteEvent, ownerUserId: number, abilityId: string, forcedVictimId: number?, act: any, castId: number?)
 	local layer = layerForOwner(ownerUserId)
 	for _, p in Players:GetPlayers() do
@@ -499,12 +402,8 @@ local function fireActivated(remote: RemoteEvent, ownerUserId: number, abilityId
 	end
 end
 
--- The battering ram is SERVER-granted. It used to ride a bool in the pose packet, which meant a
--- modified client could pin it true and permanently plow through everyone -- and the victim's client
--- believed it, since the fling is applied victim-side. Only two abilities grant it, both of which
--- already pass through this service's ownership/equip/cooldown gate, so the server knows the exact
--- moment it was earned. It stamps RamUntil (shared server clock) on the kart and victims read that.
--- The caster's own client still predicts locally for feel; see docs/anticheat.md.
+-- The ram must stay SERVER-granted (RamUntil on the kart): the fling is applied victim-side, so a
+-- client-asserted flag lets a modified client plow through everyone. See docs/anticheat.md.
 local function grantRamWindow(ownerUserId: number, cfg: any)
 	local window = cfg.RamWindow
 	if not window then
@@ -515,8 +414,7 @@ local function grantRamWindow(ownerUserId: number, cfg: any)
 		return
 	end
 	if window.RequiresDrift then
-		-- The server's own copy of the drift state (from the pose stream), not the client's activation
-		-- context: it's the same value every spectator is already rendering the kart with.
+		-- The server's own copy of the drift state, not the client's activation context.
 		local state = KartRegistry.stateByModel(kart)
 		if not (state and state.drift) then
 			return
@@ -525,11 +423,8 @@ local function grantRamWindow(ownerUserId: number, cfg: any)
 	kart:SetAttribute("RamUntil", workspace:GetServerTimeNow() + window.Duration)
 end
 
--- Refusals were invisible from both ends: the server returned a reason, the client dropped it, and the
--- player got a dead key. Log it here, where the reason and the state that produced it are both in hand.
--- The routine gates fire on ordinary presses -- a key held through the countdown is a player being
--- early, not a fault -- so they only speak under Kart_AbilityLog; every other reason is a real
--- "why can't I cast" and always logs. Rate-limited per player+reason.
+-- Routine gates fire on ordinary presses, so they only speak under Kart_AbilityLog; every other
+-- reason is a real "why can't I cast" and always logs. Rate-limited per player+reason.
 local ROUTINE_REFUSAL: { [string]: boolean } = { cooldown = true, ["no-target"] = true, parked = true, ["race-over"] = true }
 local REFUSAL_LOG_GAP = 2
 local lastRefusal: { [string]: number } = {}
@@ -553,42 +448,32 @@ local function refuse(player: Player, abilityId: string, why: string, cd: number
 end
 
 function AbilityService.tryActivate(player: Player, abilityId: string, act: any?, castId: number?): (boolean, string?, number)
-	-- Castable while: the player is in the training area (InTraining), OR in an instanced match
-	-- (MatchId set). Otherwise blocked (lobby / intermission). Admin forceActivate bypasses this
-	-- (doesn't go through tryActivate).
 	local matchId = player:GetAttribute("MatchId")
 	local inMatch = MatchLayer.isMatch(matchId)
 	if player:GetAttribute("InTraining") ~= true and not inMatch then
 		return refuse(player, abilityId, "not-racing", 0)
 	end
-	-- Set by Match when the race ends: MatchId (and so `inMatch`) outlives the racing phase, and a cast
-	-- during the podium would dirty the victory shot. The flag names the match that raised it, so a
-	-- lock stranded by a match that failed to tear down cannot refuse casts in the player's next race.
+	-- The flag names the match that raised it, so a lock stranded by a match that failed to tear down
+	-- cannot refuse casts in the player's next race.
 	if inMatch and player:GetAttribute("AbilitiesLocked") == matchId then
 		return refuse(player, abilityId, "race-over", 0)
 	end
-	-- The showroom is up. The gate above passes for the whole time it is open from training (Training
-	-- outranks Garage, so InTraining never drops), which is how a player browsing the garage was still
-	-- casting into the training area behind it. The flag is client-asserted, but the only thing lying
-	-- about it buys is casting in training — which they are allowed to do anyway.
+	-- Training outranks Garage, so InTraining never drops while the showroom is open and the gate
+	-- above still passes. Client-asserted, but lying only buys casting in training.
 	if player:GetAttribute(Zones.GARAGE_ATTR) == true then
 		return refuse(player, abilityId, "in-garage", 0)
 	end
-	-- Locked on the start-line grid (pre-GO countdown): the kart can't move, so it can't cast either.
-	-- Parked clears at GO (KartService:SetLockedForRound(false)); training / free-roam karts are never
-	-- parked, so this only gates the countdown window.
+	-- Parked clears at GO; training / free-roam karts are never parked, so this only gates the
+	-- pre-GO countdown window.
 	local ownKart = Karts.findByOwner(player.UserId)
 	if ownKart and ownKart:GetAttribute("Parked") == true then
-		-- SELF-HEAL, not refuse, when the race is demonstrably running: a kart that entered the scene
-		-- around the GO beat could miss the unlock sweep, and "parked" for a whole race is the worst
-		-- ability bug a player can have. The scene's replicated Phase is the ground truth.
+		-- SELF-HEAL when the race is demonstrably running: a kart entering the scene around the GO beat
+		-- can miss the unlock sweep, and "parked" for a whole race is unrecoverable.
 		local scene = if inMatch then MatchScene.scene(matchId :: string) else nil
 		if scene and scene:GetAttribute("Phase") == "Racing" then
 			warn(string.format("[AbilityService] %s parked mid-race (%s) -- unlocking their kart",
 				player.Name, tostring(matchId)))
-			-- By path, NOT Import("KartService"): "KartService" is a FOLDER and Import indexes modules by
-			-- FILE name, so that call threw -- turning this self-heal into the parked-for-the-whole-race
-			-- bug it exists to prevent. Same note as TutorialService's require.
+			-- By path, NOT Import("KartService"): that name is a FOLDER and Import indexes by FILE name.
 			require(ServerScriptService.Services.KartService.Main):SetLockedForRound(ownKart, false)
 		else
 			return refuse(player, abilityId, "parked", 0)
@@ -601,28 +486,22 @@ function AbilityService.tryActivate(player: Player, abilityId: string, act: any?
 	if not cfg then
 		return refuse(player, abilityId, "unknown-ability", 0)
 	end
-	-- Parked roster entries refuse outright (stale equips are scrubbed on profile
-	-- load, but never trust the client to only ask for enabled ids).
 	if cfg.Disabled then
 		return refuse(player, abilityId, "disabled", 0)
 	end
 	local owned = DataService:Get(player, "OwnedAbilities")
 	local ownsIt = type(owned) == "table" and table.find(owned, abilityId) ~= nil
-	-- Admin-only abilities (Abilities/Admin/*) are OWNERSHIP-gated, not rank-gated. Nothing a player can
-	-- do puts one in a profile -- not the shop, not a crate, not the dev top-up -- so the only way to own
-	-- one is an admin handing it over (AdminGifts), and that hand-over is the permission. Kept as its own
-	-- refusal rather than folded into "not-owned" so the admin reading the log can tell the two apart.
+	-- Admin-only abilities are OWNERSHIP-gated, not rank-gated: only an admin gift puts one in a
+	-- profile, and that hand-over is the permission.
 	if cfg.AdminOnly and not ownsIt and not AdminAuth.isAdmin(player) then
 		return refuse(player, abilityId, "admin-only", 0)
 	end
-	-- The stock shelf lends what it carries, so casting is gated on ACCESS rather than ownership. The
-	-- AdminOnly bar above stays on ownership: nothing admin-only ever reaches the shelf's pool.
+	-- The stock shelf LENDS what it carries, so casting is gated on access rather than ownership.
 	if not (ownsIt or AbilityService.hasAccess(player, abilityId)) then
 		return refuse(player, abilityId, "not-owned", 0)
 	end
-	-- The ability must be in the player's 3-slot loadout (EquippedAbilities). The legacy single
-	-- EquippedAbility only speaks for a profile that predates the array — consulting it alongside
-	-- a live array let a stale slot-1 mirror authorise casts the rack no longer held.
+	-- The legacy single EquippedAbility only speaks for a profile that predates the array: consulted
+	-- alongside a live array, a stale slot-1 mirror authorises casts the rack no longer holds.
 	local loadout = DataService:Get(player, "EquippedAbilities")
 	local equipped = if type(loadout) == "table"
 		then table.find(loadout, abilityId) ~= nil
@@ -635,25 +514,16 @@ function AbilityService.tryActivate(player: Player, abilityId: string, act: any?
 	if cdUntil > now then
 		return refuse(player, abilityId, "cooldown", cdUntil - now)
 	end
-	-- The aim instant this cast resolves at. CanActivate below and the dispatch further down BOTH
-	-- rewind to it: a requireTarget gate judging range against the live world would reject casts the
-	-- cast itself would then have landed, which at speed is most of them.
+	-- CanActivate and the dispatch below must BOTH rewind to this: a range gate judged against the
+	-- live world rejects casts the cast itself would have landed.
 	local aimTime = if type(act) == "table" then tonumber(act.aimTime) else nil
-	-- Per-ability activation gate (e.g. Magnetizer needs a target in
-	-- front). Runs BEFORE we set cooldown so a no-op cast isn't
-	-- punished by an unnecessary lockout.
+	-- Runs BEFORE setCooldown so a no-op cast isn't punished with a lockout.
 	if cfg.CanActivate then
 		local ok, reason = Karts.withRewind(aimTime, function()
 			return cfg.CanActivate(player.UserId)
 		end)
-		-- A target-less offensive cast is let through so abilities (UFO, Magnetizer, requireTarget
-		-- casts, …) are testable solo: it fires and plays VFX, just hits nobody. Genuine can't-cast
-		-- reasons (no-kart) still block.
-		--
-		-- TRAINING counts as well as AbilityDevMode. The training area exists to try your abilities,
-		-- and alone in there — or with only dummies, which don't answer an "enemy" target query — every
-		-- offensive ability was refused "no-target" and dropped without a word. A match is unaffected:
-		-- this only widens where a MISSING TARGET is forgiven, never who can be hit.
+		-- A target-less offensive cast is let through so abilities are testable solo (it fires and hits
+		-- nobody). Widens only where a MISSING TARGET is forgiven, never who can be hit.
 		local soloTestBypass = (workspace:GetAttribute("AbilityDevMode") == true
 				or player:GetAttribute("InTraining") == true)
 			and (reason == nil or reason == "no-target")
@@ -662,15 +532,10 @@ function AbilityService.tryActivate(player: Player, abilityId: string, act: any?
 		end
 	end
 	local cdDuration = cooldownFor(player, cfg)
-	-- THE RECHARGE STARTS WHEN THE ABILITY IS DONE, not when it was pressed. An armed launcher or a
-	-- running buff is still being used, and counting the cooldown down underneath it handed the slot
-	-- back before the last cast had finished. Booked at the worst case; a ReportsFinish ability that
-	-- ends early rebooks it forward (reportFinished).
+	-- THE RECHARGE STARTS WHEN THE ABILITY IS DONE, not when it was pressed. Booked at the worst case;
+	-- a ReportsFinish ability that ends early rebooks it forward (reportFinished).
 	local activeDur = activeSecondsFor(player, cfg)
 	setCooldown(player, abilityId, now + activeDur + cdDuration)
-	-- A window charged in FULL is the ability itself, not a recharge ticking underneath it, so the
-	-- readout PARKS on the recharge for as long as it runs: a balloon float that showed 20.5 draining
-	-- from the press read as "the cooldown started when I took off".
 	if activeDur > 0 and activeShareOf(cfg) >= 1 then
 		setFrozen(player, abilityId, now + activeDur)
 	end
@@ -684,13 +549,9 @@ function AbilityService.tryActivate(player: Player, abilityId: string, act: any?
 	end
 	local useAct = act or NEUTRAL_ACT
 	local activatedRemote = ensureRemote("AbilityActivated")
-	-- arg3 forcedVictimId stays nil on a self-cast; arg4 carries the activation
-	-- context so context-variant/combo abilities pick the same branch everywhere.
 	fireActivated(activatedRemote, player.UserId, abilityId, nil, useAct, castId)
 	grantRamWindow(player.UserId, cfg)
 	ActionFeed.reportCast(player.UserId, abilityId)
-	-- Past every gate and past setCooldown, so this is one REAL cast: forceActivate (the admin path)
-	-- deliberately never reaches here.
 	QuestService.AddProgress(player, "abilities", 1)
 	for _, fn in castListeners do
 		task.spawn(fn, player, abilityId)
@@ -701,14 +562,12 @@ function AbilityService.tryActivate(player: Player, abilityId: string, act: any?
 			warn(string.format("[AbilityService] OnServerActivated for %s errored: %s", abilityId, tostring(err)))
 		end
 	end
-	-- The EFFECTIVE wait, so the refusal toast and the HUD ring quote the same number the gate holds.
+	-- The EFFECTIVE wait, so the refusal toast and the HUD ring quote the number the gate holds.
 	return true, nil, activeDur + cdDuration
 end
 
--- "That cast is over." Fired by the caster's own client for a ReportsFinish ability whose real
--- duration only that machine knows (RocketLauncher's rig despawning). Trust is a non-issue: the
--- report can only bring the recharge FORWARD, never past the worst case booked at cast, and never
--- earlier than casting with no active window at all — so lying costs the liar.
+-- Fired by the caster's own client for a ReportsFinish ability whose real duration only that machine
+-- knows. Trust is a non-issue: a report can only bring the recharge forward, so lying costs the liar.
 function AbilityService.reportFinished(player: Player, abilityId: string)
 	local pa = active[player]
 	if not pa then return end
@@ -717,66 +576,35 @@ function AbilityService.reportFinished(player: Player, abilityId: string)
 	pa[abilityId] = nil
 	local now = os.clock()
 	if now >= entry.endsAt then return end -- the window already ran out; the booked recharge stands
-	-- The cast really ran (now - castAt); charge the same share of it the booking charged of the worst
-	-- case, so a launcher spent in 4s waits out 2, not the 12 a timeout would have cost.
+	-- Charge the same share of what the cast really ran that the booking charged of the worst case.
 	local startAt = entry.castAt + chargeableActive(now - entry.castAt, entry.share) * getCooldownScale(player)
-	setFrozen(player, abilityId, 0) -- the window ended early; the recharge is running from here, so let it count
+	setFrozen(player, abilityId, 0) -- the recharge is running from here, so let the readout count
 	setCooldown(player, abilityId, startAt + entry.cd)
 	ensureRemote("AbilityCooldownSet"):FireClient(player, abilityId,
 		math.max(readyAt(player, abilityId) - now, 0), isHeld(player, abilityId))
 end
 
--- Public: admin "abuse" dispatcher. Force an ability's effects onto an
--- ARBITRARY target, bypassing ownership / equip / cooldown. The caller is
--- responsible for the admin gate (the AdminActions service, which owns the
--- AdminActionRequest remote and AdminAuth check, is the only caller).
---
--- This deliberately reuses the SAME three activation surfaces a real
--- self-cast uses, so the forced effect is authentic rather than a hollow
--- VFX shell:
---   * AbilityActivated multicast -> every client runs cfg.OnActivated for
---     the target (world VFX + victim-authoritative pushes, e.g. GiantMode's
---     bulldoze watcher treats the target as the giant).
---   * cfg.OnServerActivated -> server-stamped Effects.* on the target's kart
---     (knockback, boost, slow, fling...) which replicate to every sim.
---   * AbilityForceApply -> the TARGET's OWN client runs cfg.Apply against
---     its predicted KartState — the driver-only half (the actual jump
---     impulse, the hitbox shrink/grow, brakes-cut, camera pull). Without
---     this the victim would only see cosmetic VFX and never genuinely jump
---     or shrink. No-ops safely if the target has no kart / no AbilityClient.
---
--- Note we do NOT fire AbilityActivateResult at the target (that path is the
--- self-cast cooldown-bar signal); the dedicated ForceApply remote carries
--- the Apply instead, so the victim's HUD cooldown is untouched.
--- ownerUserId = who is treated as the CASTER. ctx.forcedVictimId (optional) is
--- the explicit victim for offensive shapes — when set, the ability hits that
--- kart directly (see Karts.resolveOffensive) instead of the caster's nearest
--- opponent. AdminActions routes self/trap abilities with owner == victim (ctx
--- nil) and offensive abilities with owner == admin + ctx.forcedVictimId == the
--- chosen player, so "apply ability to X" always lands on X.
+-- forceActivate's context. `ownerUserId` is who is treated as the CASTER; `forcedVictimId` names an
+-- explicit victim for offensive shapes, so "apply ability to X" always lands on X. The admin gate is
+-- the caller's (AdminActions), not this service's.
 export type ForceCtx = { forcedVictimId: number?, act: any? }
--- Admin cooldown%: per-player multiplier on every ability cooldown (0 = instant). Cleared on leave.
+-- 0 = instant. Cleared on leave.
 function AbilityService.setCooldownScale(player: Player, scale: number)
 	cooldownScale[player] = if scale == 1 then nil else math.clamp(scale, 0, 5)
 end
 
--- Drop every live cooldown for this player. Deliberately NOT part of PlayerReset.apply: that runs on
--- every kart spawn, and clearing cooldowns there would turn a respawn into a free reset. PlayerReset
--- calls this only on the transitions where it cannot be farmed — see PlayerReset.onZoneChanged.
+-- Deliberately NOT part of PlayerReset.apply: that runs on every kart spawn, which would turn a
+-- respawn into a free cooldown reset. See PlayerReset.onZoneChanged.
 function AbilityService.clearCooldowns(player: Player)
 	cooldowns[player] = nil
 	active[player] = nil
-	-- Lesson locks go with them. A hold that outlived the race that placed it would follow the player
-	-- into the lobby with no coach left to release it.
+	-- A hold that outlived the race that placed it has no coach left to release it.
 	holds[player] = nil
 	frozen[player] = nil
 end
 
--- Put every equipped ability on cooldown the instant the race starts (GO), so nobody dumps their
--- strongest ability on the pack before the first corner. The timer runs from GO ("cooldown -> first
--- use"), and since the OP abilities carry the longest Cooldown they stay locked out proportionally
--- longer. Pushed to the driver (AbilityCooldownSet) so the HUD ring shows the opening wait. Match
--- calls this per member at GO; bots get the equivalent grace in BotDriver.release.
+-- Put every equipped ability on cooldown at GO, so nobody dumps their strongest on the pack before
+-- the first corner. Match calls this per member; bots get the equivalent grace in BotDriver.release.
 function AbilityService.primeRaceStart(player: Player)
 	local loadout = DataService:Get(player, "EquippedAbilities")
 	if type(loadout) ~= "table" then
@@ -793,8 +621,8 @@ function AbilityService.primeRaceStart(player: Player)
 				local dur = cooldownFor(player, cfg)
 				if dur > 0 then
 					setCooldown(player, id, now + dur)
-					-- Effective, not `dur`: a lesson hold may already be sitting on this slot, and the
-					-- bar must never be told a shorter time than the gate will enforce.
+					-- Effective, not `dur`: a hold may sit on this slot, and the bar must never be told a
+					-- shorter time than the gate will enforce.
 					sync:FireClient(player, id, math.max(readyAt(player, id) - os.clock(), 0), isHeld(player, id))
 				end
 			end
@@ -802,10 +630,8 @@ function AbilityService.primeRaceStart(player: Player)
 	end
 end
 
--- The loadout a player actually RACED with, for the lobby's ThreeAbillitiesDisplay to show afterwards.
--- Stamped at GO alongside primeRaceStart rather than at the finish, so a DNF or a mid-race disconnect
--- still counts as "what you played" -- and only the two race paths call it, which is what keeps
--- training out of it.
+-- Stamped at GO rather than at the finish, so a DNF or mid-race disconnect still counts as "what you
+-- played". Only the two race paths call it, which is what keeps training out of it.
 function AbilityService.recordRaceLoadout(player: Player)
 	local loadout = DataService:Get(player, "EquippedAbilities")
 	if type(loadout) ~= "table" or #loadout == 0 then
@@ -821,8 +647,7 @@ function AbilityService.setBotApplyHook(fn: (number, string, any) -> ())
 	botApplyHook = fn
 end
 
--- Broadcast a bot's one-shot cosmetic cast animation to every client on its layer (bots have no client
--- to relay it themselves). Mirrors the KartAnimRelay rebroadcast, minus the sender exclusion.
+-- Mirrors the KartAnimRelay rebroadcast, minus the sender exclusion: a bot has no client of its own.
 function AbilityService.broadcastBotAnim(ownerId: number, anim: any)
 	local clean = KartAnim.sanitize(anim)
 	if not clean then
@@ -844,12 +669,8 @@ function AbilityService.forceActivate(ownerUserId: number, abilityId: string, ct
 	end
 	local forcedVictimId = ctx and ctx.forcedVictimId
 
-	-- Gate like a self-cast UNLESS we already have an explicit victim (then the
-	-- range/lock pre-checks are moot). Running CanActivate also populates the
-	-- per-ability target lock (Magnetizer/SlimeThrow/FreakyFriday/CutTheBrakes)
-	-- so the server effect and every client's VFX agree on the victim instead of
-	-- each independently re-picking nearest. pcall so a CanActivate error can't
-	-- abort the forced cast; only refuse on an explicit false (e.g. no-target).
+	-- Running CanActivate also populates the per-ability target lock, so the server effect and every
+	-- client's VFX agree on one victim instead of each re-picking nearest.
 	if cfg.CanActivate and not forcedVictimId then
 		local pok, canOk, reason = pcall(cfg.CanActivate, ownerUserId)
 		if pok and canOk == false then
@@ -860,13 +681,11 @@ function AbilityService.forceActivate(ownerUserId: number, abilityId: string, ct
 	local act = (ctx and ctx.act) or NEUTRAL_ACT
 	local activatedRemote = ensureRemote("AbilityActivated")
 	fireActivated(activatedRemote, ownerUserId, abilityId, forcedVictimId, act)
-	-- Only an owner-centric cast earns the ram: with a forced victim the owner is the admin, not the
-	-- kart the ability lands on. Bots reach the ram this way for the first time -- they cast through
-	-- here, and the flag they never set by hand is now stamped for them.
+	-- With a forced victim the owner is the admin, not the kart the ability lands on.
 	if not forcedVictimId then
 		grantRamWindow(ownerUserId, cfg)
 	end
-	ActionFeed.reportCast(ownerUserId, abilityId) -- covers bots (BotDriver casts through here) and admin force-casts
+	ActionFeed.reportCast(ownerUserId, abilityId) -- bots cast through here too
 
 	if cfg.OnServerActivated then
 		local serverCtx = { forcedVictimId = forcedVictimId, act = act }
@@ -877,9 +696,7 @@ function AbilityService.forceActivate(ownerUserId: number, abilityId: string, ct
 		end
 	end
 
-	-- Driver-only Apply (Jump impulse, hitbox scale, ...) only makes sense for
-	-- owner-centric (self/trap) casts where owner == victim. Never push it when
-	-- there's a forced victim (owner is the admin, not the victim).
+	-- Driver-only Apply only makes sense where owner == victim.
 	if cfg.Apply and not forcedVictimId then
 		local target = Players:GetPlayerByUserId(ownerUserId)
 		if target then
@@ -892,9 +709,7 @@ function AbilityService.forceActivate(ownerUserId: number, abilityId: string, ct
 	return true, nil
 end
 
--- Scrub parked (Disabled) ids out of a freshly loaded profile's loadout so the
--- HUD never renders a slot the activation gate would refuse. OwnedAbilities is
--- left untouched — re-enabling an ability later restores it with zero migration.
+-- OwnedAbilities is deliberately left untouched: re-enabling an ability later needs no migration.
 local function scrubLoadout(player: Player)
 	local fallback = "Jump"
 	local owned = DataService:Get(player, "OwnedAbilities")
@@ -921,25 +736,21 @@ local function scrubLoadout(player: Player)
 			DataService:Set(player, "EquippedAbility", clean[1])
 		end
 	end
-	-- Legacy single-slot mirror can hold a stale id even when the array is clean.
 	local single = DataService:Get(player, "EquippedAbility")
 	if type(single) == "string" and AbilityConfigs.isDisabled(single) then
 		DataService:Set(player, "EquippedAbility", fallback)
 	end
 end
 
--- Abilities are now shop-gated: a fresh profile owns only the starters; everything else is bought
--- via AbilityBuyRequest. The old "grant every ability on load" crutch is gone.
--- Backfilled onto every profile, so this and PriceConfig's 0-cost block must agree: an id priced 0 but
--- missing here is a "free" ability nobody is given, and one here but priced is granted for nothing.
+-- Must agree with PriceConfig's 0-cost block: an id priced 0 but missing here is a "free" ability
+-- nobody is given, and one here but priced is granted for nothing.
 local STARTER_ABILITIES = { "TNTDrop", "NitroBoost", "Shield" }
 
 local function castableId(id: any): boolean
 	return type(id) == "string" and #id > 0 and AbilityConfigs.get(id) ~= nil and not AbilityConfigs.isDisabled(id)
 end
 
--- Which mode this player is standing in, for the rules that differ between them. Empty for the lobby
--- and for training, neither of which is a mode.
+-- nil for the lobby and for training, neither of which is a mode.
 local function modeOf(player: Player): string?
 	local matchId = player:GetAttribute("MatchId")
 	if not MatchLayer.isMatch(matchId) then
@@ -950,25 +761,13 @@ local function modeOf(player: Player): string?
 	return if typeof(mode) == "string" then mode else nil
 end
 
--- Does a loan count where this player is right now? Casual racing and training, yes; ranked and the
--- tutorial, no -- StockShopConfig.lendsIn is the one place that rule is written.
+-- StockShopConfig.lendsIn is the one place the "where does a loan count" rule is written.
 local function loanCounts(player: Player): boolean
 	return StockShopConfig.lendsIn(modeOf(player), player:GetAttribute("InTutorial") == true)
 end
 
--- THE LOADOUT INVARIANT. It is a fixed-width rack, never a list: every slot holds a castable ability,
--- and no two slots hold the same one while the player owns something else to put there. Breaking it
--- doesn't error anywhere — it renders as cards that refuse to fire, which is what "I only have one
--- ability" actually is.
---
--- Enforced HERE rather than at each writer because the ways to break it don't look alike: a short
--- array (an admin trim, a legacy profile), a hole (a lost ability), or a duplicate (the football
--- pitch's slot lock backfilling with the ability it just displaced). Every one of them collapses to
--- the same symptom, so they get the same repair. Returns the loadout as it stands afterwards.
---
--- The second return names what was TAKEN AWAY and what went in its place, one entry per slot, so the
--- caller that caused the loss can say so. Only a slot the player no longer has any claim to counts --
--- a duplicate moved between slots is bookkeeping, not something to be told about.
+-- THE LOADOUT INVARIANT: a fixed-width rack, never a list — every slot holds a castable ability and
+-- no two hold the same one. Breaking it never errors; it renders as cards that refuse to fire.
 function AbilityService.normalizeLoadout(player: Player): ({ string }, { { lost: string, gained: string } })
 	if not DataService:GetProfile(player) then
 		return {}, {}
@@ -976,15 +775,14 @@ function AbilityService.normalizeLoadout(player: Player): ({ string }, { { lost:
 	local current = DataService:Get(player, "EquippedAbilities")
 	current = if type(current) == "table" then current else {}
 
-	-- What may FILL a hole: owned, alive, and never admin-only. An admin who equipped an admin-only
-	-- ability keeps it (the loop below preserves any castable id), but it is not handed out as filler.
+	-- What may FILL a hole: owned, alive, never admin-only. An already-equipped admin-only ability is
+	-- preserved below; it is just never handed out as filler.
 	local pool: { string } = {}
 	local ownsIt: { [string]: boolean } = {}
 	local owned = DataService:Get(player, "OwnedAbilities")
 	local reachable = if type(owned) == "table" then table.clone(owned) else {}
-	-- What the stock shelf is LENDING right now counts as reachable, so a loaned ability the player
-	-- slotted survives this repair. It stops being reachable the moment the shelf turns over, which is
-	-- what takes it back out of the rack (StockShopService.refresh calls this for everyone then).
+	-- A loaned ability counts as reachable until the shelf turns over, which is what takes it back out
+	-- of the rack (StockShopService.refresh calls this for everyone then).
 	local okLoan, loaned = pcall(function()
 		return Import("StockShopService").loanedIds(player)
 	end)
@@ -998,8 +796,7 @@ function AbilityService.normalizeLoadout(player: Player): ({ string }, { { lost:
 			end
 		end
 	end
-	-- A rental is reachable on exactly the same terms, and stops being reachable the moment it runs
-	-- out -- which is what takes it back out of the rack (TempAbilityService's sweep calls this).
+	-- A rental is reachable on the same terms until it runs out (TempAbilityService's sweep calls this).
 	if loanCounts(player) then
 		for _, id in Import("TempAbilityService").activeIds(player) do
 			if not table.find(reachable, id) then
@@ -1029,8 +826,8 @@ function AbilityService.normalizeLoadout(player: Player): ({ string }, { { lost:
 	local swaps: { { lost: string, gained: string } } = {}
 	for i = 1, width do
 		local id = current[i]
-		-- Ownership, not just castability: a revoked ability left in its slot renders as a card that
-		-- refuses to fire, which reads as a broken HUD rather than as something taken away.
+		-- Ownership, not just castability: a revoked ability left in its slot is a card that refuses
+		-- to fire, which reads as a broken HUD rather than as something taken away.
 		if castableId(id) and ownsIt[id] and not taken[id] then
 			built[i] = id
 			taken[id] = true
@@ -1047,7 +844,7 @@ function AbilityService.normalizeLoadout(player: Player): ({ string }, { { lost:
 			cursor += 1
 		end
 		-- Owning fewer distinct abilities than the rack is wide is legitimate (admins widen past 3), so
-		-- the last resort repeats rather than leaving a slot empty: a duplicate card still fires.
+		-- the last resort repeats rather than leaving a slot empty.
 		local pick = pool[cursor] or pool[1] or STARTER_ABILITIES[1]
 		built[i] = pick
 		taken[pick] = true
@@ -1070,8 +867,8 @@ function AbilityService.normalizeLoadout(player: Player): ({ string }, { { lost:
 	return built, swaps
 end
 
--- One-time reset: the old build granted every ability free. Strip a legacy profile back to the
--- starters ONCE (marked by AbilityOwnershipResetV1) — owned list + loadout — so purchases persist after.
+-- ONCE per profile (AbilityOwnershipResetV1): strips a legacy profile that was granted everything
+-- free back to the starters, so purchases made after it persist.
 local function resetOwnershipOnce(player: Player)
 	if not DataService:GetProfile(player) then return end
 	if DataService:Get(player, "AbilityOwnershipResetV1") == true then return end
@@ -1081,8 +878,8 @@ local function resetOwnershipOnce(player: Player)
 	DataService:Set(player, "AbilityOwnershipResetV1", true)
 end
 
--- Additive counterpart to the reset above, which only ever runs once: a profile created before the
--- starter set changed has its flag set already, so it would never receive a newly-free ability.
+-- Additive counterpart to the once-only reset: a profile whose flag is already set would otherwise
+-- never receive an ability that became free later.
 local function grantStarters(player: Player)
 	if not DataService:GetProfile(player) then return end
 	local owned = DataService:Get(player, "OwnedAbilities")

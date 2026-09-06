@@ -1,4 +1,5 @@
 --!strict
+--!native
 -- Copyright (c) 2026 Catalinz9. All Rights Reserved. Part of the proprietary kart system -- unauthorized use prohibited. See LICENSE.
 --@title: KartStepShared
 --[[@description: Shared constants, tuning and helpers for the kart integrator's per-tick step, so GroundedStep / AirborneStep / Integrator pull them from one place. ]]
@@ -43,10 +44,21 @@ M.STEER_RESPONSE_RATE = 26.0
 M.WALL_PUSH_SKIN = 0.05
 M.WALL_PUSH_MAX_PER_ITER = 1.0
 M.SPIN_STEER_MULT = 1.6
-M.ACCEL_LAUNCH_MULT = 1.6
--- Deliberately soft: the top third of the speed range is SLOW to win back, which is what
--- makes a corner you scrubbed speed in cost real time and a drift that carried it pay.
-M.ACCEL_TOP_MULT = 0.3
+-- The LAUNCH end of the throttle curve (the top end is ACCEL_TOP_MULT, and speedFrac blends between
+-- them). 2.4, not 1.6: off the line the reference kart was pulling 23 * 1.6 = 37 studs/s^2 and the
+-- first moments of a race read as the kart being asleep. Raised HERE rather than on BaseAccel
+-- because BaseAccel scales the whole curve -- it would drag the top end up with it, and the top
+-- third being slow to win back is the thing that makes a scrubbed corner cost you.
+M.ACCEL_LAUNCH_MULT = 2.4
+-- The TOP end of the throttle curve. Kept softer than the launch end so a corner you scrubbed speed
+-- in costs real time and a drift that carried it pays -- but 0.3 was 7 studs/s^2 near the cap, which
+-- is not "earned", it is the kart refusing to respond for the whole upper half of its range.
+--
+-- 0.5 keeps the shape (still a third of the launch rate, still the slowest part of the curve) while
+-- making the climb something a driver can feel happening. NOTE THE COUPLING: a drift release is now
+-- cap-only plus a partial curve blend, so its payoff is measured against THIS number. Raise it much
+-- further and the gap between boosting and just driving closes -- the drift stops being the reward.
+M.ACCEL_TOP_MULT = 0.5
 M.DEBUG_ATTRIBUTE = "KartGroundDebug"
 
 function M.groundDebugEnabled(): boolean

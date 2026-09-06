@@ -315,7 +315,9 @@ local function paint(crateId: string)
 		-- Legendary's, so a tier is all that changes between two rows. Deliberately `ramp` and not
 		-- `card`: the card body is a dark bloom between two blacks, meant to be seen under an icon, and
 		-- it reads as an unlit row here.
-		RarityPaint.ramp(slot:FindFirstChild("Background"), row.rarity)
+		-- The row has no Background child: its own frame is the plate, and the tier lives on the inner
+		-- stroke's gradient. Without this every row keeps the authored Legendary rim.
+		RarityPaint.ramp(slot:FindFirstChild("Background") or slot:FindFirstChild("Inner"), row.rarity)
 		RarityPaint.ramp(title, row.rarity)
 
 		local icon = slot:FindFirstChild("Icon") :: ImageLabel?
@@ -355,6 +357,13 @@ function ChancesController:Init()
 	if proto and proto:IsA("Frame") then
 		template = proto
 		proto.Visible = false
+		-- The design ships eight filled sample rows. Only the first is the template; the rest would sit
+		-- among the real drops, visible, showing a legendary row for a wheel that has no such drop.
+		for _, extra in (list :: ScrollingFrame):GetChildren() do
+			if extra ~= proto and extra:IsA("Frame") and extra.Name == "Slot" then
+				extra:Destroy()
+			end
+		end
 	else
 		warn("[Chances] List.Slot missing; there is no row to clone")
 	end

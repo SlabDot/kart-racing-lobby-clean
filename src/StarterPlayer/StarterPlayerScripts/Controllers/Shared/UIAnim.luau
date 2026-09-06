@@ -1,18 +1,14 @@
 --!nonstrict
 --@title: UIAnim
 --@description:
---	Lifecycle-free GUI motion helpers on top of spr (physics springs, no fixed durations, clean
---	interrupts). Same API as before — bindButton / popIn / popOut / fillBar / flash keep working —
---	but everything now springs and overshoots instead of easing on a timer. New enter/exit/slide
---	helpers drive menu open/close. Require on demand.
+--	Lifecycle-free GUI motion on spr springs: no fixed durations, clean interrupts. Buttons, panel
+--	enter/exit, tree fades and the gradient rails. Require on demand.
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 local TweenService = game:GetService("TweenService")
 
--- Button motion (hover / press / lift / wobble / lights) goes through Tweener:TweenBounce; the panel
--- and menu helpers below still call spr directly. Same library either way — Shared/spr re-exports
--- Tweener's copy — so the two can't fight over a property.
+-- Shared/spr re-exports Tweener's own copy, so button motion and panel motion cannot fight over a property.
 local Tweener = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Tweener"))
 local spr = require(script.Parent:WaitForChild("spr"))
 
@@ -21,20 +17,13 @@ local UIAnim = {}
 -- Settings "Reduced Motion": when on, every helper jumps straight to its end state (still runs
 -- onDone / hides), so no springs animate.
 local reduced = false
--- Ambient loops (pulse / shine) refuse to start while Reduced Motion is on, but one ALREADY running
--- when the player flips the toggle has to stop too — otherwise the setting reads as doing nothing
--- until you reopen the screen. Each loop registers its own stop fn for exactly that.
+-- A loop already running when Reduced Motion is flipped has to stop too, or the setting reads as inert.
 local liveLoops: { [() -> ()]: string } = {}
 
--- The gradient rails (shine / swirl / cycle) alone: the rung of Settings > Karts > UI Motion below
--- full Reduced Motion, because they are the only UI motion that keeps running with nothing on screen
--- changing. `reduced` is the rung above it and still takes everything.
+-- The rung below full Reduced Motion: gradient rails are the only UI motion that runs with nothing changing.
 local gradientsOff = false
 
--- Names a per-frame driver in the MicroProfiler. A WRAPPER rather than a begin/end pair inside the
--- body: an annotation has to close on every path and these bodies return early all over. The body must
--- not yield -- an annotation lives on the current frame's stack, which is why remote handlers are
--- deliberately unlabelled (see Scripts/Network.luau).
+-- A WRAPPER, not a begin/end pair: an annotation must close on every path, and these bodies return early.
 local function profiled<T...>(label: string, fn: (T...) -> ()): (T...) -> ()
 	return function(...: T...)
 		debug.profilebegin(label)
@@ -78,10 +67,7 @@ function UIAnim.isReduced(): boolean
 	return reduced
 end
 
--- For the few UI motions authored as a raw tween rather than a spring (banner slides, the countdown
--- pop, the loadout rail). Honours Reduced Motion the same way every helper here does: jump to the end
--- state and still fire `onDone`, so the setting reaches them too instead of stopping at this module.
--- World/camera/audio tweens are NOT motion sickness surface and deliberately don't route through here.
+-- Reduced Motion jumps to the end state and still fires `onDone`, so the setting reaches raw-tween callers.
 function UIAnim.tween(target: Instance, info: TweenInfo, goal: { [string]: any }, onDone: (() -> ())?): Tween?
 	if reduced then
 		for prop, value in goal do
@@ -106,21 +92,53 @@ local PRESS_SCALE = 0.92
 local LIGHT_DIM = 0.45
 local POP_SCALE = 0.85
 
--- Roblox does not guarantee MouseLeave when a hovered button is hidden or covered (a panel opening
--- over the lobby hotbar), so any hover-driven loop must also check this or it runs forever off-screen.
-local function isHoverable(gui: GuiObject): boolean
+type VisChain = { nodes: { GuiObject }, collector: LayerCollector?, conn: RBXScriptConnection? }
+
+-- The chain, not the answer: Visible does not cascade, so the walk is unavoidable, but its shape only
+-- changes when the tree is reparented -- and AncestryChanged on the leaf fires for every ancestor too.
+local visChains: any = setmetatable({}, { __mode = "k" })
+
+local function visChain(gui: GuiObject): VisChain
+	local cached = visChains[gui]
+	if cached then
+		return cached
+	end
+	local chain: VisChain = { nodes = {}, collector = nil, conn = nil }
 	local node: Instance? = gui
 	while node do
-		if node:IsA("GuiObject") then
-			if not (node :: GuiObject).Visible then return false end
-		elseif node:IsA("ScreenGui") then
-			return (node :: ScreenGui).Enabled
-		elseif node:IsA("LayerCollector") then
-			return (node :: any).Enabled ~= false
+		if node:IsA("LayerCollector") then
+			chain.collector = node :: LayerCollector
+			break
+		elseif node:IsA("GuiObject") then
+			table.insert(chain.nodes, node :: GuiObject)
 		end
 		node = node.Parent
 	end
-	return false
+	chain.conn = gui.AncestryChanged:Connect(function()
+		if chain.conn then
+			chain.conn:Disconnect()
+			chain.conn = nil
+		end
+		visChains[gui] = nil
+	end)
+	visChains[gui] = chain
+	return chain
+end
+
+-- Roblox does not guarantee MouseLeave when a hovered button is hidden or covered (a panel opening
+-- over the lobby hotbar), so any hover-driven loop must also check this or it runs forever off-screen.
+local function isHoverable(gui: GuiObject): boolean
+	local chain = visChain(gui)
+	local collector = chain.collector
+	if not collector or not collector.Enabled then
+		return false
+	end
+	for _, node in chain.nodes do
+		if not node.Visible then
+			return false
+		end
+	end
+	return true
 end
 
 -- Modal zoom (riseIn/sinkOut): the panel swells up from ZOOM_IN and shrinks away to ZOOM_OUT. Both
@@ -128,42 +146,25 @@ end
 local ZOOM_IN = 0.85
 local ZOOM_OUT = 0.8
 
--- EXIT TIMING -- why the hide runs off a clock instead of spr.completed.
--- spr only calls a spring "completed" once it is within 1/3840 of its target (SLEEP_OFFSET_SQ_LIMIT)
--- AND has near-zero velocity. From a 22px drop at SETTLE that takes ~0.4s, but the motion is over to
--- the eye in ~0.15s -- so hiding on that callback left the panel parked, motionless and fully
--- opaque, for a quarter second and then blinked it out in one frame. That reads as "no close
--- animation" no matter how nice the spring is. Cut the hide while it is still visibly moving.
+-- Hidden off a clock, not spr.completed: spr completes only within 1/3840 of target AND at near-zero
+-- velocity, ~0.4s after a 22px drop that is over to the eye in 0.15s. That read as no close animation.
 local EXIT = { 0.9, 5 } -- close motion: nearly critically damped, so it leaves without bouncing back
 local EXIT_TIME = 0.15
 local ENTER_TIME = 0.18
 UIAnim.EXIT_TIME = EXIT_TIME -- so callers can sequence behind a close instead of guessing at it
 
--- TREE FADE ------------------------------------------------------------------
--- Why this walks the tree instead of using a CanvasGroup, which is the obvious tool and the wrong
--- one here. Two disqualifiers, both verified rather than assumed:
---   1. UIStroke renders OUTSIDE a CanvasGroup's contents by design (Roblox staff, not a bug), so
---      GroupTransparency doesn't touch it. These panels are built out of stroked frames -- Settings
---      alone has 72 -- so a group fade dissolves the fills and leaves a skeleton of solid outlines.
---   2. A CanvasGroup rasterises its subtree to ONE texture capped at 1024x1024. A panel bigger than
---      that renders downscaled-then-stretched: blurry, and worst on the low-end devices we care about.
--- Driving the real properties is ~330 writes/frame on the biggest panel for 0.15s. That is nothing,
--- and unlike the group fade it is correct.
+-- Walks the tree rather than using a CanvasGroup, for two verified reasons: UIStroke renders OUTSIDE a
+-- group's contents (Settings alone has 72 stroked frames), and a group rasterises to ONE 1024x1024 texture.
 
--- Authored transparency per (instance, property), captured the first time we touch it -- BEFORE any
--- fade has written to it, so we always lerp from the authored value rather than a faded one.
--- Weak keys: rows get destroyed and rebuilt (the shop grid, settings tabs) and must not leak.
+-- Captured BEFORE any fade writes, so the lerp always starts from the authored value. Weak keys: rows
+-- get destroyed and rebuilt (the shop grid, settings tabs) and must not leak.
 local fadeBase: any = setmetatable({}, { __mode = "k" })
 local fadeAlpha: any = setmetatable({}, { __mode = "k" }) -- root -> its current 0..1, for interrupts
 local fadeConns: { [Instance]: RBXScriptConnection } = {}
 
--- The transparency knobs that actually exist per class. UIGradient is deliberately absent: its
--- Transparency is a NumberSequence that multiplies into the parent's fill, so fading the parent
--- already takes the gradient with it. CanvasGroup falls through to BackgroundTransparency on
--- purpose -- we fade its children individually, so also driving GroupTransparency would fade that
--- subtree twice as fast as the rest of the panel.
--- A node that must stay at full strength while its tree fades: the ban stamp over a dimmed card is
--- the message, and dimming it with the card says the opposite. Set by UIAnim.noFade.
+-- UIGradient is absent (its Transparency multiplies into the parent) and CanvasGroup falls through to
+-- BackgroundTransparency, or its subtree fades twice as fast as the rest of the panel.
+-- Holds full strength while its tree fades: dimming the ban stamp with the card says the opposite.
 local NO_FADE_ATTR = "_uiNoFade"
 
 local function fadeProps(inst: Instance): { string }?
@@ -179,13 +180,8 @@ local function fadeProps(inst: Instance): { string }?
 	return nil
 end
 
--- The capture is ALSO stamped on the instance, because fadeBase is weak-keyed and a Roblox Instance
--- key is collectable while the instance is still parented and on screen. Re-capturing then reads the
--- LIVE property -- and a tree left faded between uses (any panel whose close ends at alpha 1, or a
--- node parked invisible until it is needed) hands back 1.0 as its "authored" value, at which point
--- alpha 0 computes to 1 and that node never comes back for the rest of the session. Mobile hits it
--- far more often than desktop: less memory, more frequent collections. The attribute survives GC and
--- dies with the instance, so first capture wins permanently and there is nothing to leak.
+-- Also stamped on the instance: fadeBase is weak-keyed and an Instance key is collectable while the node is
+-- still on screen, so a re-capture would read a FADED value as "authored" and it never comes back.
 local function baseAttr(prop: string): string
 	return "_uiFadeBase" .. prop
 end
@@ -214,18 +210,8 @@ local function baseOfProp(inst: Instance, prop: string): number?
 	return v
 end
 
--- STROKES LEAD THE FADE, and this is the whole reason the entry carries a flag.
---
--- A text OUTLINE -- the legacy TextStrokeTransparency, or a UIStroke on a text label -- is drawn as
--- offset copies of the glyph UNDERNEATH its fill. At rest the opaque fill covers them and all you see
--- is a rim. Half way through a fade it does not: the dark copies show through the translucent letters
--- and read as a hollow, see-through middle. Everything that fades out through here wore it -- every
--- toast and notification, the ability cooldown notice, the drift readout.
---
--- Fading them in step cannot fix it (that IS in step -- both at 0.5 still composites fill-over-rim).
--- The outline has to be GONE while the fill is still solid enough to hide it, so it runs at this
--- multiple of the tree's alpha and is fully out by the time the fill reaches 1/LEAD. At alpha 0 it is
--- still exactly as authored, so nothing about the resting look changes.
+-- A text outline is drawn as offset copies of the glyph UNDER its fill, so half way through a fade the dark
+-- copies show through and the letters read hollow. The rim must be GONE while the fill still hides it.
 local STROKE_LEAD = 2.5
 
 local function isTextOutline(inst: Instance, prop: string): boolean
@@ -285,23 +271,15 @@ local function stopFade(root: GuiObject)
 	end
 end
 
--- Put the tree back to its authored transparency and forget where it was. Called once a panel is
--- HIDDEN, and it earns its keep three ways:
---   * a stray show() that bypasses riseIn still shows a visible panel rather than an invisible one;
---   * fadeBase is weak-keyed, so if an entry is ever collected between opens the re-capture reads
---     AUTHORED values instead of faded ones (mid-fade the list holds them strongly, so they can't
---     vanish while it matters);
---   * fadeAlpha is cleared to nil, NOT 0 -- runFade reads nil as "fade in from invisible", where 0
---     would compute from == to and skip the entrance entirely.
+-- Called once a panel is HIDDEN, so it is never left parked invisible and a collected fadeBase entry
+-- re-captures AUTHORED values. fadeAlpha is cleared to nil, not 0: runFade reads nil as "fade in".
 local function resetFade(root: GuiObject)
 	stopFade(root)
 	applyFade(root, fadeList(root), 0)
 	fadeAlpha[root] = nil
 end
 
--- Drive alpha to `to` over `duration`, starting wherever the tree already is so an interrupted fade
--- picks up instead of snapping. Generation-stamped like the springs: a re-open mid-close abandons
--- the old fade rather than finishing it over the new state.
+-- Starts wherever the tree is, so an interrupted fade picks up rather than snapping. Generation-stamped.
 local function runFade(root: GuiObject, to: number, duration: number, gen: number, onDone: (() -> ())?)
 	stopFade(root)
 	local list = fadeList(root)
@@ -334,12 +312,8 @@ local function runFade(root: GuiObject, to: number, duration: number, gen: numbe
 	end))
 end
 
--- Spring presets: {dampingRatio, frequencyHz}. Lower damping = more overshoot; higher freq = snappier.
--- Button hover/press. Damped enough to stay quick (settles in ~0.3s, so running a cursor down the
--- hotbar doesn't leave a row of wobbling buttons) but loose enough that the overshoot reads as a
--- bounce rather than an ease. This pair is what makes a button feel clicky — tune it here, not per
--- call site. Tweener:TweenBounce's own defaults ({0.375, 4}) are much floatier: right for a
--- countdown letter landing, too slow under a cursor.
+-- {dampingRatio, frequencyHz}: lower damping overshoots more, higher frequency snaps harder.
+-- SNAP is what makes a button feel clicky -- tune it here, not per call site. Tweener's {0.375, 4} floats.
 local SNAP = { 0.55, 8 }
 local POP = { 0.5, 4.4 } -- pop-in: lively overshoot then settle
 local SETTLE = { 0.75, 6 } -- pop-out / retract: fast, no fussy bounce
@@ -358,10 +332,8 @@ local function ensureScale(gui: GuiObject): UIScale
 	return s
 end
 
--- Every scale here is a MULTIPLIER of the frame's resting size, never an absolute Scale. HudScale
--- owns that resting size (viewport fit x the player's Menu Scale) and publishes it as _hudBase on
--- the same UIScale -- Roblox honours only one per GuiObject, so we'd otherwise be overwriting it and
--- a panel would snap to 1.0 the moment it opened, ignoring the fit on small screens entirely.
+-- Every scale MULTIPLIES the resting size. HudScale owns that size and publishes it as _hudBase on the same
+-- UIScale -- Roblox honours only one per GuiObject, so an absolute would ignore the fit on small screens.
 local function baseOf(uiScale: UIScale): number
 	local b = uiScale:GetAttribute("_hudBase")
 	return if type(b) == "number" then b else 1
@@ -378,9 +350,7 @@ local function springScale(uiScale: UIScale, mult: number, preset: { number })
 	Tweener:TweenBounce(uiScale, { Scale = target }, preset[1], preset[2])
 end
 
--- The authored resting Rotation, captured the same way homeOf captures Position: an entrance that tilts
--- a node has to spring back to the angle the DESIGNER drew, which is not always 0 (badges and cards are
--- often set off-square). Declared up here because staggerIn tilts long before homeOf appears below.
+-- The authored resting Rotation is not always 0: badges and cards are often drawn off-square.
 local function spinOf(node: GuiObject): number
 	local r = node:GetAttribute("_uiAnimSpin")
 	if type(r) == "number" then
@@ -405,19 +375,13 @@ local function bumpGen(gui: GuiObject): number
 	return g
 end
 
--- Fade an authored subtree to `alpha` (0 = exactly as authored, 1 = fully invisible) without needing a
--- CanvasGroup — for art built as a wrapper frame plus child images/strokes, where driving one node's
--- transparency leaves the rest of it solid. Interrupt-safe: a re-fade abandons the one in flight.
--- That interrupt is per-NODE and shared with the motion helpers: slideIn/riseIn/sinkOut stamp the same
--- generation, so calling one of those on the SAME root AFTER this kills the fade mid-flight and parks
--- the tree at whatever alpha it had reached. Move first, fade second.
+-- Interrupt-safe, but per-NODE and shared with the motion helpers: slideIn/riseIn/sinkOut stamp the same
+-- generation, so calling one on the SAME root after this kills the fade mid-flight. Move first, fade second.
 function UIAnim.fadeTree(root: GuiObject, alpha: number, duration: number?, onDone: (() -> ())?)
 	runFade(root, math.clamp(alpha, 0, 1), duration or ENTER_TIME, bumpGen(root), onDone)
 end
 
--- Put a tree back to its authored transparency once it is HIDDEN. sinkOut does this for you; call it
--- by hand after any close that ends on fadeTree(root, 1) instead, so the panel is never left parked
--- invisible between uses. See resetFade.
+-- Call by hand after any close that ends on fadeTree(root, 1); sinkOut already does it.
 -- Keep `inst` at its authored transparency through every fade of the tree it sits in.
 function UIAnim.noFade(inst: Instance)
 	inst:SetAttribute(NO_FADE_ATTR, true)
@@ -436,12 +400,8 @@ function UIAnim.clearFade(root: GuiObject)
 	resetFade(root)
 end
 
--- The imported designs ship interactive widgets as <Widget>{ Title, Effects/Outer, Main } where
--- `Main` is ONLY the hit target and its own art (a `Stroke` child) -- the label and the glow are its
--- SIBLINGS. Scaling `Main` therefore grows the outline and leaves the "X"/"PLAY" at its original
--- size, which is what a broken-looking hover actually is. When the click target is that `Main`
--- child, the thing to animate is the whole widget. Every such parent in the tree is a small button
--- frame, so this can't run away and scale a panel.
+-- Imported designs ship <Widget>{ Title, Effects, Main } where Main is only the hit target and its own
+-- art: scaling it grows the outline and leaves the label behind, which is what a broken hover looks like.
 local function motionTarget(button: GuiButton): GuiObject
 	local parent = button.Parent
 	if button.Name == "Main" and parent and parent:IsA("GuiObject") then
@@ -450,10 +410,8 @@ local function motionTarget(button: GuiButton): GuiObject
 	return button
 end
 
--- A whole authored card made pressable: a transparent full-bleed button over its art, so the hover and
--- the click land anywhere on the card rather than only on the little Buy chip inside it. It sits above
--- every descendant, so the chip it covers stops receiving input -- bind the action to this instead.
--- Reused on a rebind rather than stacked.
+-- A transparent full-bleed button over the card, so hover and click land anywhere on it. It sits above every
+-- descendant, so the chip it covers stops receiving input -- bind the action to this instead.
 function UIAnim.cardHit(card: GuiObject): TextButton
 	local existing = card:FindFirstChild("CardHit")
 	if existing and existing:IsA("TextButton") then
@@ -476,27 +434,16 @@ function UIAnim.cardHit(card: GuiObject): TextButton
 	return hit
 end
 
--- opts.target: animate a DIFFERENT node than the one taking the input — for authored buttons whose
--- click target is a transparent overlay sitting on top of the art (the hotbar entries: `Button`
--- covers `Icon`, so the Button gets the hover and the Icon gets the motion). Overrides motionTarget.
--- opts.lift: on hover, also slide the target UP by this many px (springs back on leave) — a subtle
--- rise on top of the scale, e.g. inventory slots lifting when pointed at. Works on a UIListLayout /
--- UIGridLayout child too, where Position is the layout's to write: there the card's CONTENT is what
--- rises (see springLift), so the effect is the same and the layout is left alone.
--- opts.wobble: tilt the target by this many degrees while pressed, springing back through zero on
--- release — a physical "poke" bounce on top of the scale.
--- opts.lights: authored glow/sheen nodes that sit a touch dim at rest and flare to their authored
--- transparency while pointed at / pressed (so mobile taps and mouse hover both light the card up).
--- opts.lightDim: how far below authored those lights rest, 0..1 (default LIGHT_DIM). Raise it when the
--- glow IS the whole reaction — a card that doesn't also move needs a wide gap to read as responding.
--- opts.card: a background node (e.g. the button's card) that scales up on hover and depresses on
--- press alongside the target — the whole button reacts, not only the icon.
--- opts.spin: a decorative background node that rotates slowly while hovered, then unwinds home.
+-- opts.target: animate a DIFFERENT node than the one taking input (a transparent overlay over the art).
+-- opts.lift: slide up on hover; on a layout child the CONTENT rises, so the layout itself is left alone.
+-- opts.wobble: tilt while pressed, springing back through zero on release.
+-- opts.lights: authored glow nodes that rest dim and flare to their authored transparency when pointed at.
+-- opts.lightDim: how far below authored they rest; raise it when the glow IS the whole reaction.
+-- opts.card: a background node that scales and depresses alongside the target.
+-- opts.spin: a decorative node that rotates while hovered, then unwinds home.
 function UIAnim.bindButton(button: GuiButton, opts: { hover: number?, press: number?, target: GuiObject?, lift: number?, wobble: number?, lights: { GuiObject }?, lightDim: number?, card: GuiObject?, spin: GuiObject? }?): () -> ()
 	opts = opts or {}
-	-- Authored buttons sometimes ship with Active=false, which silently blocks Activated (the press
-	-- feedback still fires via InputBegan, so it looks responsive but does nothing). Anything we bind
-	-- feedback to is meant to be clicked, so force it interactive.
+	-- Authored buttons sometimes ship Active=false, which silently blocks Activated while press feedback fires.
 	button.Active = true
 	local hover = opts.hover or HOVER_SCALE
 	local press = opts.press or PRESS_SCALE
@@ -505,15 +452,8 @@ function UIAnim.bindButton(button: GuiButton, opts: { hover: number?, press: num
 	local held = false
 	local hovered = false -- pointer is over the button (mouse only; touch has no true hover)
 
-	-- Captured at bind time (not homeOf, which riseIn/sinkOut also drive) so a lifted slot always
-	-- springs back to exactly where it was authored.
-	--
-	-- A LAYOUT CHILD cannot be moved at all: UIListLayout / UIGridLayout rewrite Position on every pass,
-	-- so on a card that sits in a layout — the shop's bundle, Volts and hourly shelves, every inventory
-	-- grid — the rise was a silent no-op. There the CONTENT rises instead: a UIPadding shifts every child
-	-- of the card by the same offset while the card's own layout box stays exactly where the layout put
-	-- it. Top and bottom move together, so the content area keeps its height and the art travels rather
-	-- than stretching; an authored padding is offset FROM, never overwritten.
+	-- A LAYOUT CHILD cannot be moved (a layout rewrites Position every pass), so there a UIPadding shifts the
+	-- card CONTENT instead, offset FROM an authored padding rather than over it.
 	local lift = opts.lift
 	local layoutOwned = lift ~= nil and motion.Parent ~= nil
 		and motion.Parent:FindFirstChildWhichIsA("UIGridStyleLayout") ~= nil
@@ -524,10 +464,8 @@ function UIAnim.bindButton(button: GuiButton, opts: { hover: number?, press: num
 	end
 	local padHome = if liftPad then { top = liftPad.PaddingTop, bottom = liftPad.PaddingBottom } else nil
 	local liftHome = if lift and not liftPad then motion.Position else nil
-	-- The INPUT SURFACE must not ride the rise. It is a child of the card like everything else, so the
-	-- padding would carry it up — and a hit box that slides out from under a pointer resting near the
-	-- card's bottom edge un-hovers, falls, re-hovers, forever. Counter-shifted by the same offset on the
-	-- same spring: the art travels, the target stays where the pointer found it.
+	-- The INPUT SURFACE must not ride the rise: a hit box sliding out from under a resting pointer un-hovers,
+	-- falls and re-hovers forever. Counter-shifted by the same offset on the same spring.
 	local hitHome = if liftPad and button ~= motion and button:IsDescendantOf(motion)
 		then button.Position
 		else nil
@@ -582,9 +520,8 @@ function UIAnim.bindButton(button: GuiButton, opts: { hover: number?, press: num
 		end
 	end
 
-	-- Lights flare an authored glow/sheen. The designer's transparency is the BRIGHT peak; at rest we
-	-- park each a little dimmer (+LIGHT_DIM) so hover/press has somewhere to travel — a node shipped
-	-- fully opaque can't get any brighter, so without this the reveal is a silent no-op. Dimmed on bind.
+	-- The authored transparency is the BRIGHT peak, so each rests +LIGHT_DIM dimmer -- a node shipped opaque
+	-- cannot get brighter, and the flare would be a silent no-op.
 	type Light = { inst: GuiObject, prop: string, bright: number, dim: number }
 	local lights: { Light } = {}
 	for _, node in opts.lights or {} do
@@ -613,9 +550,7 @@ function UIAnim.bindButton(button: GuiButton, opts: { hover: number?, press: num
 		if cardScale then springScale(cardScale, mult, SNAP) end
 	end
 
-	-- Spin: an ambient slow rotation of a decorative background node while hovered (PC only — touch
-	-- has no hover). On leave it unwinds to home along the shortest path rather than reeling back
-	-- through every accumulated turn.
+	-- PC only (touch has no hover). Unwinds home along the shortest path, not back through every turn.
 	local spin = opts.spin
 	local spinHome = if spin then spin.Rotation else nil
 	local spinConn: RBXScriptConnection? = nil
@@ -779,9 +714,7 @@ function UIAnim.exit(group: CanvasGroup, dir: string?, offset: number?, onDone: 
 	end)
 end
 
--- Spring a CanvasGroup's GroupTransparency (open/close fades, cinematic dim). onDone (if given)
--- fires when the fade settles — but only if it wasn't re-targeted meanwhile (a close cancelled by
--- a re-open), so an interrupted fade-out can't run its hide.
+-- onDone fires only if the fade was not re-targeted meanwhile, so an interrupted fade-out cannot run its hide.
 function UIAnim.fade(group: CanvasGroup, alpha: number, snappy: boolean?, onDone: (() -> ())?)
 	local target = math.clamp(alpha, 0, 1)
 	if reduced then
@@ -799,21 +732,10 @@ function UIAnim.fade(group: CanvasGroup, alpha: number, snappy: boolean?, onDone
 	end
 end
 
--- Stagger a list of sibling nodes into view: each starts shrunk and springs to rest a beat after the
--- one before. For list rows under a UIListLayout (quest rows, inventory slots) whose Position the
--- layout owns — the panel's own entrance fades them in; this adds a per-row pop on top. Every node is
--- shrunk up front (same frame the call runs) so nothing snaps small mid-open before its turn. Honors
--- reduced motion by dropping straight to rest with no stagger.
---
--- An entry is a node, an ARRAY of nodes, or { nodes = {...}, spin = node }. The array forms exist for
--- authored art built as sibling layers (an ability card is fill + rim + label, all children of the frame
--- a list layout measures): those must scale together as ONE beat, or the card comes apart mid-entrance.
--- `spin` is the node to TILT for that entry — the parent frame, since rotating it carries every layer at
--- once and cannot reflow the row (rotation does not change AbsoluteSize, scale does).
--- opts.scale: size to come in from (default POP_SCALE). Smaller = more of a deal, less of a nudge.
--- opts.tilt: degrees to come in off-square, ALTERNATING sign down the list so a row reads as dealt by
---   hand rather than stamped. Needs `spin` on the entry; ignored otherwise.
--- opts.preset: the return spring, per springScale.
+-- Each node starts shrunk the same frame the call runs and springs to rest a beat after the one before.
+-- An ARRAY entry scales as ONE beat (sibling layers of one card would come apart) and `spin` tilts the
+-- PARENT, since rotation cannot reflow a row.
+-- opts.scale: size to come in from. opts.tilt: degrees off-square, alternating. opts.preset: return spring.
 type StaggerEntry = { nodes: { GuiObject }, spin: GuiObject? }
 function UIAnim.staggerIn(nodes: { any }, gap: number?, opts: { scale: number?, tilt: number?, preset: { number }? }?)
 	local g = gap or 0.05
@@ -858,30 +780,20 @@ function UIAnim.staggerIn(nodes: { any }, gap: number?, opts: { scale: number?, 
 	end
 end
 
--- A quick scale "punch": kick to `to` then spring back to 1 (juice on open / confirm). `to` below 1
--- squashes instead of swelling — a "rejected" poke. `preset` overrides the return spring for a caller
--- that wants the kick without POP's overshoot — pass a critically damped pair ({1, n}) and it snaps
--- back dead, no wobble.
+-- `to` below 1 squashes rather than swells; `preset` overrides the return spring ({1, n} snaps back dead).
 function UIAnim.punch(gui: GuiObject, to: number?, preset: { number }?)
 	local scale = ensureScale(gui)
 	setScaleNow(scale, to or 1.08)
 	springScale(scale, 1, preset or POP)
 end
 
--- Spring a node's UIScale to a MULTIPLIER of its resting size, for callers that want to hold a scale
--- rather than kick and return (punch). Same _hudBase composition as every other scale helper, so it is
--- safe on HudScale-managed nodes. NOTE: `pulse` drives the same UIScale every frame — stop the pulse
--- before springing, or the spring is overwritten on the next frame.
+-- NOTE: `pulse` drives the same UIScale every frame -- stop the pulse first, or the spring is overwritten.
 function UIAnim.scaleTo(gui: GuiObject, mult: number, preset: { number }?)
 	springScale(ensureScale(gui), mult, preset or SNAP)
 end
 
--- Ambient breathing for a node that wants to read as LIVE rather than merely present (a ready ability's
--- glow, the race clock in its final seconds). Driven directly rather than through spr: this is a
--- continuous oscillation, not a move toward a target, and springing at it would fight itself.
--- Pauses (rather than tears down) while off-screen — a HUD section hidden mid-pulse fires no leave event.
--- `floor` is the LOW end of the breath (default 1). Raise it to breathe around a resting scale bigger
--- than normal — a selected item that must read as picked even at the bottom of its cycle.
+-- Driven directly, not through spr: a continuous oscillation is not a move toward a target and a spring
+-- would fight itself. Pauses off-screen; `floor` is the LOW end, raised to breathe around a bigger rest.
 function UIAnim.pulse(gui: GuiObject, mult: number?, period: number?, floor: number?): () -> ()
 	if reduced then
 		return function() end
@@ -917,29 +829,20 @@ type Dot = { scale: UIScale, fade: { FadeEntry } }
 
 local dotLoops: { [GuiObject]: () -> () } = {}
 
--- A fade running on an ancestor (the queue card rising in, a board card leaving) covers these dots too,
--- and the wave rewrites the same property every frame — so it has to fold that fade in rather than
--- paint over it and leave three solid dots behind a card that has otherwise gone.
+-- The wave rewrites the same property every frame, so it folds an ancestor's fade in rather than painting over it.
 local function ancestorFade(node: GuiObject): number
 	local worst = 0
-	local at: Instance? = node
-	while at and not at:IsA("LayerCollector") do
+	for _, at in visChain(node).nodes do
 		local a = fadeAlpha[at]
 		if type(a) == "number" and a > worst then
 			worst = a
 		end
-		at = at.Parent
 	end
 	return worst
 end
 
--- The waiting indicator: the authored dots inside an empty slot travel in sequence, so the slot reads
--- as waiting for someone rather than as art that failed to load. Driven per-frame for the same reason
--- pulse is — a continuous oscillation, not a move toward a target.
--- Brightness carries the wave and scale only seasons it: the dots sit in a UIListLayout, so a big scale
--- swing on one shoves the others sideways and the row sloshes instead of pulsing in place.
--- Toggled rather than started and stopped by the caller — the slots repaint on every snapshot, and
--- restarting the loop each time would park the wave at phase 0 forever.
+-- Brightness carries the wave and scale only seasons it: these sit in a UIListLayout, where a big scale swing
+-- shoves the others sideways. Toggled rather than restarted, or every repaint parks the wave at phase 0.
 function UIAnim.dots(root: GuiObject, on: boolean)
 	local live = dotLoops[root]
 	if on == (live ~= nil) or (on and reduced) then
@@ -1008,16 +911,8 @@ function UIAnim.dots(root: GuiObject, on: boolean)
 	dotLoops[root] = stop
 end
 
--- Ambient shine for gradient art that is NOT a tier ramp -- a bundle card, a buy chip, an equip plate:
--- slides a gradient's highlight back and forth so the art reads as lit rather than printed. A rarity
--- ramp wants scroll() instead; this is the subtler, tunable one, and it stays the default for buttons.
--- It OSCILLATES rather than sweeping one way because UIGradient does not tile: a full sweep drags the
--- ramp off the object and parks its end colour across the card, which reads as the art dying every
--- cycle. So a small slide always has a highlight somewhere on the card and never exposes a flat end.
--- `phase` (0..1) staggers cards against each other; a grid shimmering in lockstep reads as the whole
--- screen pulsing instead of light moving across it.
--- Returns stop(): cancels and restores the authored offsets. Cards that get destroyed MUST be stopped —
--- a playing tween holds its instance alive.
+-- Slides a gradient's highlight so the art reads as lit; a rarity ramp wants scroll(). It OSCILLATES because
+-- UIGradient does not tile -- a full sweep parks the ramp's end colour across the card. Returns stop().
 function UIAnim.shine(
 	gradients: { UIGradient },
 	opts: { amount: number?, period: number?, phase: number? }?
@@ -1028,10 +923,7 @@ function UIAnim.shine(
 	local o = opts or {}
 	local amount = o.amount or 0.3
 	local period = o.period or 2.4
-	-- A reversing, infinitely repeating tween rather than a RenderStepped loop: the engine steps this,
-	-- so a full grid of cards costs no Lua per frame and there is no connection to leak or to gate on
-	-- visibility. It also animates in Edit mode (spr springs do not), so the shine can be judged in
-	-- Studio without entering Play.
+	-- A reversing repeating tween, not a RenderStepped loop: no Lua per frame, and it animates in Edit mode too.
 	local info = TweenInfo.new(period / 2, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true)
 	local base: { Vector2 } = {}
 	local tweens: { Tween } = {}
@@ -1043,9 +935,8 @@ function UIAnim.shine(
 		local to = g.Offset + Vector2.new(math.cos(rad), math.sin(rad)) * amount
 		tweens[i] = TweenService:Create(g, info, { Offset = to })
 	end
-	-- Cards are staggered by DELAYING the start, and the travel runs from the authored offset outward
-	-- (rather than symmetrically either side of it) so a card still waiting its turn sits at exactly the
-	-- look the designer drew instead of parked at one extreme.
+	-- Staggered by DELAYING the start, and the travel runs outward from the authored offset, so a card still
+	-- waiting its turn sits at exactly the look the designer drew.
 	local stopped = false
 	local function play()
 		if stopped then
@@ -1073,15 +964,8 @@ function UIAnim.shine(
 	end, "gradient")
 end
 
--- The other axis a gradient can move on: shine() slides the ramp ALONG its angle, this TURNS the angle,
--- so the light swings around the art instead of running one way across it. The two compose — on the
--- same gradient with mismatched periods the highlight never retraces the same path, which is what stops
--- an always-on button reading as a looping GIF.
--- `arc` is the swing in degrees. Below 360 it rocks back and forth, which is what an asymmetric ramp
--- (bright top -> dark bottom, the shape of every plate in this game) wants: a full turn would carry the
--- dark end over the top and read as the button flipping upside down. Exactly 360 is a seamless one-way
--- spin, for ramps that are symmetric or radial and have no "up".
--- Returns stop(): restores the authored rotation. A gradient whose art gets destroyed MUST be stopped.
+-- TURNS the angle where shine slides along it; mismatched periods stop an always-on button reading as a GIF.
+-- `arc` under 360 rocks, which an asymmetric ramp needs: a full turn carries the dark end over the top.
 function UIAnim.swirl(
 	gradients: { UIGradient },
 	opts: { arc: number?, period: number?, phase: number? }?
@@ -1133,28 +1017,18 @@ function UIAnim.swirl(
 	end, "gradient")
 end
 
--- The third thing a gradient can do: shine slides the ramp, swirl turns it, this SCROLLS the palette
--- through it -- the colours travel along a band that never moves. The tier ramps are built for it
--- (RarityConfig.TierRamp.cycle), and it is what makes a Mythic name crawl instead of sit.
---
--- Rewrites Color rather than Offset because the palette is treated as a LOOP: the stops are respaced
--- evenly around a circle and rotated, and the colour crossing the 0/1 seam is sampled so both ends
--- always agree. That is why this can run one way forever where shine's slide has to oscillate -- there
--- is no end of the ramp to drag into view.
+-- SCROLLS the palette through a band that never moves. Rewrites Color, not Offset: the stops are respaced
+-- around a circle and rotated, so there is no end of the ramp to drag into view and it runs one way forever.
 local CYCLE_PERIOD = 3
--- Distinct frames of the scroll per cycle. At 60 fps a 3 s cycle is 180 of them, and a ramp cannot be
--- seen moving in 1/180th of its travel: the profiler showed this rail writing ~39 ColorSequences EVERY
--- frame for a motion 60 steps describes exactly as well. Quantising the clock is what lets a tick that
--- would draw the same thing cost nothing at all.
+-- A ramp cannot be seen moving in 1/180th of its travel: the profiler showed this rail writing ~39
+-- ColorSequences EVERY frame for a motion that 60 steps describes exactly as well.
 local CYCLE_STEPS = 60
 local cycleStep = -1
 -- Two stops of the same tier can land nearer than a ColorSequence allows keypoints to be, and equal
 -- times are a hard error, so a stop this close to the seam yields to it.
 local CYCLE_EDGE = 1e-3
 
--- `key` identifies the PALETTE, not the table holding it: scroll() samples a ramp per gradient, so
--- twenty Legendary cards arrive as twenty distinct lists of the same six colours and would otherwise
--- each rebuild an identical ColorSequence every frame.
+-- `key` identifies the PALETTE: twenty Legendary cards would otherwise each rebuild an identical sequence.
 local cycling: { [UIGradient]: {
 	colors: { Color3 },
 	base: ColorSequence,
@@ -1163,30 +1037,22 @@ local cycling: { [UIGradient]: {
 	checked: number?, -- the tick it was answered on
 	seen: boolean?, -- it has been under a LayerCollector at least once
 } } = {}
--- Ticks between visibility re-checks. Visible does NOT cascade, so the only truthful answer is a walk
--- up to the ScreenGui -- affordable a few times a second, not sixty. A panel that opens is repainted
--- within this many ticks, which at 20 ticks/s is under a quarter second and behind its own open fade.
+-- The chain is cached, but the answer still costs a read per ancestor, and a ramp does not need it every tick.
 local VIS_EVERY = 4
 local cycleTick = 0
 
--- Is this gradient actually on screen? A card in a closed panel keeps its gradient registered, and its
--- own Visible is true -- it is an ANCESTOR that is off. Stops at the LayerCollector and answers its
--- Enabled; nil means the chain reached no collector at all, which for a gradient that once had one is
--- a gui that has been streamed out or destroyed ABOVE it -- its own Parent still stands, so the rail's
--- Parent check never sees it go.
+-- A card in a closed panel keeps its own Visible true -- it is an ANCESTOR that is off. nil means the chain
+-- reached no collector: streamed out or destroyed ABOVE it, which the rail's own Parent check never sees.
 local function onScreen(g: UIGradient): boolean?
-	local node: Instance? = g.Parent
-	local hidden = false
-	while node do
-		if node:IsA("LayerCollector") then
-			return node.Enabled and not hidden
-		end
-		if node:IsA("GuiObject") and not node.Visible then
-			hidden = true
-		end
-		node = node.Parent
+	local host = g.Parent
+	if not (host and host:IsA("GuiObject")) then
+		return nil
 	end
-	return nil
+	local chain = visChain(host :: GuiObject)
+	if not chain.collector then
+		return nil
+	end
+	return isHoverable(host :: GuiObject)
 end
 local cycleConn: RBXScriptConnection? = nil
 local cycleStop: (() -> ())? = nil
@@ -1229,9 +1095,7 @@ local function startCycling()
 		return
 	end
 	cycleConn = RunService.RenderStepped:Connect(function()
-		-- Every per-frame driver in this file is annotated for the MicroProfiler. Safe here and nowhere
-		-- near a remote handler: these bodies never yield, and an annotation whose end sits past a yield
-		-- never closes (Scripts/Network.luau documents the same rule from the other side).
+		-- Safe here and nowhere near a remote handler: these bodies never yield, and one past a yield never closes.
 		debug.profilebegin("UIAnim gradients")
 		local step = math.floor((os.clock() % CYCLE_PERIOD) / CYCLE_PERIOD * CYCLE_STEPS)
 		if step == cycleStep then
@@ -1287,12 +1151,9 @@ local function paletteKey(colors: { Color3 }): string
 	return table.concat(parts, "|")
 end
 
--- One shared loop and one shared clock for every scrolling gradient in the game -- deliberately no
--- `phase`. Two labels naming the SAME tier that drift out of step read as two different tiers, which is
--- the one thing the ramp exists to prevent.
--- Registering a gradient twice replaces its entry, so a label repainted to another tier just swaps
--- palettes. Destroyed gradients drop out of the rail by themselves, so a caller that never stops leaks
--- nothing; stop() is for a gradient that OUTLIVES its animation (repainted to a static accent).
+-- One shared loop and clock for every scrolling gradient, deliberately with no `phase`: two labels naming
+-- the SAME tier that drift out of step read as two tiers. Registering twice replaces the entry, and stop()
+-- is only for a gradient that OUTLIVES its animation.
 function UIAnim.cycle(gradient: UIGradient, colors: { Color3 }): () -> ()
 	if reduced or gradientsOff or #colors < 2 then
 		return function() end
@@ -1317,9 +1178,7 @@ function UIAnim.cycle(gradient: UIGradient, colors: { Color3 }): () -> ()
 	end
 end
 
--- Take a gradient off the rail WITHOUT holding its stop. For a repaint whose caller is not the one that
--- started the scroll -- a streamed-in world card adopted by whoever finds it, a tile repainted to a new
--- tier -- where the running scroll would otherwise write the old palette over the new ramp every frame.
+-- Take a gradient off the rail WITHOUT holding its stop, for a repaint by someone other than the starter.
 function UIAnim.unscroll(gradient: UIGradient)
 	local entry = cycling[gradient]
 	if not entry then
@@ -1352,19 +1211,9 @@ local function colorAt(seq: ColorSequence, t: number): Color3
 	return keypoints[#keypoints].Value
 end
 
--- The RARITY look, and only that: the tier's colours travel through the art the way the tagged rails do
--- (Controllers/Shared/Gradients). cycle() runs a named PALETTE through a gradient; this runs whatever
--- ramp the gradient is already wearing, which is what a painted card needs -- its body ramp is dark ->
--- tier -> dark and its rim is the bright one, and neither is a palette anyone can name.
---
--- Nothing moves: not the offset, not the angle, only the colour. That is the whole difference from
--- shine(), and it is deliberately NOT the default -- a buy chip or an equip plate is not a tier and
--- should keep the subtle slide. Use this only where the gradient carries a rarity.
---
--- No `phase`, unlike shine: the rail has one clock (see cycle), so a card's body, rim, glow and tier
--- word travel together and two cards of a tier read as the same tier instead of drifting apart.
--- Returns stop(): hands every gradient back its resting ramp. A destroyed gradient drops off the rail
--- by itself; one that OUTLIVES its animation must be stopped.
+-- The RARITY look: runs whatever ramp the gradient already wears, since a painted card's body and rim are
+-- not palettes anyone can name. Nothing moves but the COLOUR -- the difference from shine(), which stays
+-- the default for anything that is not a tier. No `phase`: one clock, so a card's parts travel together.
 function UIAnim.scroll(gradients: { UIGradient }): () -> ()
 	if reduced then
 		return function() end
@@ -1397,21 +1246,11 @@ function UIAnim.scroll(gradients: { UIGradient }): () -> ()
 	end
 end
 
--- A node that FLOATS: product art sitting on a card (the wheels, the bundle karts, a hero item). It
--- rises and settles on one wave and banks on another at half the rate, so the bank never lands at the
--- same point of the rise twice in a row.
---
--- Driven per frame rather than by a tween, and that is the point: `rise` is in SCALE, so the travel is
--- a fraction of the parent and a card that lays out differently on a phone floats by the same amount
--- of ITSELF. It also swings symmetrically either side of the authored spot, which a tween from home to
--- one extreme cannot do -- that reads as the art creeping upward and settling back rather than hanging.
---
--- Position-driven, so the node must be absolutely positioned: a UIListLayout owns its children's
--- Position and would fight this every frame. Pauses while off screen, like pulse.
--- opts.tiltNode: bank THIS node instead of the one that travels. For art wrapped in a CanvasGroup that
---   matters: the group rasterises its subtree and then rotates the finished texture, which is softer
---   than turning the image itself. Float the wrapper, bank the picture inside it.
--- Returns stop(): restores the authored position and angle. A node that gets destroyed MUST be stopped.
+-- A node that FLOATS: rise and bank run on two waves at half rates, so the bank never lands at the same
+-- point of the rise twice. `rise` is in SCALE, so a card laid out differently on a phone floats by the same
+-- amount of ITSELF, and it swings either side of the authored spot rather than creeping up from it.
+-- Position-driven, so the node must be absolutely positioned. opts.tiltNode banks a different node: a
+-- CanvasGroup rasterises then rotates, which is softer than turning the image. Returns stop().
 function UIAnim.bob(
 	gui: GuiObject,
 	opts: { rise: number?, period: number?, tilt: number?, phase: number?, tiltNode: GuiObject? }?
@@ -1453,10 +1292,7 @@ function UIAnim.bob(
 	end)
 end
 
--- What colour a light passing over this label can actually be SEEN in. White is the highlight
--- everywhere it has somewhere to go, but a label that is already white (the restock clock, the board
--- title) has none, so the pass borrows the most saturated colour of the label's own ramp and reads as
--- a tinted light instead of a brighter one.
+-- A label already white has nowhere to highlight to, so the pass borrows its ramp's most saturated colour.
 local function highlightFor(label: TextLabel): Color3
 	local gradient = label:FindFirstChildOfClass("UIGradient")
 	if not gradient then
@@ -1475,18 +1311,9 @@ local function highlightFor(label: TextLabel): Color3
 	return if lightest > 0.85 and accent then accent else Color3.new(1, 1, 1)
 end
 
--- A light streak that crosses a label and comes back around -- the gleam a storefront sign or a
--- title wears. Sibling of shine(), and the right one whenever the label's OWN gradient carries
--- meaning: sliding a tier ramp or a stock ramp turns the highlight into a hue change (the tier
--- appears to shift colour) and, past a small slide, drags the ramp off the word entirely. This
--- leaves the authored art untouched and passes a light over it instead.
---
--- The streak rides a WHITE COPY of the label parented under it, because a GuiObject honours only one
--- UIGradient -- the label's own is already spoken for. The copy is invisible except where the band
--- crosses, so nothing is double-drawn.
--- Returns stop(), now() -- stop removes the copy (a label that gets destroyed MUST be stopped), and
--- now() jumps the queue and sweeps immediately, for the moment the label's text CHANGES: the light
--- catching the new word is what makes it read as newly arrived rather than as a correction.
+-- A light streak crossing a label. The right one whenever the label's OWN gradient carries meaning: sliding
+-- a tier ramp turns the highlight into a hue change. The streak rides a WHITE COPY parented under it,
+-- because a GuiObject honours only one UIGradient. Returns stop(), now() -- now() sweeps on a text change.
 function UIAnim.gleam(
 	label: TextLabel?,
 	opts: {
@@ -1546,10 +1373,8 @@ function UIAnim.gleam(
 		streak.Text = label.Text
 	end)
 
-	-- One-way and repeating, unlike shine()'s oscillation: a highlight that slid back the way it came
-	-- would read as a wiper. The band starts and ends clear of the word, so the jump back to the start
-	-- is invisible, and DelayTime is the beat between passes -- a constantly-sweeping sign reads as
-	-- flashing rather than as glass.
+	-- One-way and repeating: a highlight sliding back the way it came reads as a wiper. The band starts and ends
+	-- clear of the word, so the jump home is invisible; DelayTime is the beat between passes.
 	local sweep = o.sweep or 0.85
 	local info = TweenInfo.new(sweep, Enum.EasingStyle.Linear, Enum.EasingDirection.Out, -1, false, o.gap or 2.6)
 	local tween = TweenService:Create(gradient, info, { Offset = dir })
@@ -1604,25 +1429,13 @@ local function homeOf(frame: GuiObject): UDim2
 	return frame.Position
 end
 
--- Slide + fade ONE node in from `offset` px, optionally after `delay` seconds. Built for staggering a
--- content swap element by element (name, then rarity, then blurb) instead of moving the whole block as
--- a unit — that per-element cascade is what makes a swap read as designed rather than as a repaint.
--- Position-driven, so the node must be absolutely positioned: a UIListLayout owns its children's
--- Position and would fight this every frame. Generation-stamped, so cycling fast abandons the pending
--- reveals instead of letting them land out of order on top of newer content.
--- `skipFade` moves the node WITHOUT touching transparency. Use it whenever the node's subtree runs
--- animation of its own (a rail whose tiles fade their own glow, a panel that cascades its contents):
--- the tree fade and those would be two RenderStepped writers on one transparency, and the loser is
--- left parked at whatever the fade wrote. Pair it with a CanvasGroup fade to still get an opacity reveal.
--- opts.delay: hold off this long before flying in (stagger a group by passing an increasing delay).
--- opts.preset: {dampingRatio, frequencyHz} for the travel — lower frequency = a longer, floatier glide.
--- opts.scale: also come in from this size multiplier, so the node arrives with WEIGHT instead of reading
---   as a decal being dragged across the screen. Composes with HudScale's fit (see baseOf).
--- opts.rotate: degrees off its authored angle to start at, springing square as it lands — a horizontal
---   fly-in reads as swinging into place rather than sliding on rails. Rotation never affects
---   AbsoluteSize, so unlike scale it cannot reflow a layout the node sits in.
--- opts.fadeTime: length of the opacity ramp (default ENTER_TIME). Worth stretching on a long travel —
---   a 0.18s fade under a 1s glide means the node is solid for 80% of a flight you wanted to watch.
+-- Slide + fade ONE node in from `offset` px. Built for staggering a content swap element by element, which
+-- is what makes it read as designed rather than as a repaint. Position-driven, so the node must be
+-- absolutely positioned. `skipFade` moves without touching transparency: use it when the subtree runs its
+-- own animation, or two RenderStepped writers fight over one property and the loser parks it.
+-- opts.delay: hold off before flying in. opts.preset: the travel spring. opts.scale: arrive with WEIGHT.
+-- opts.rotate: start off-square (rotation never affects AbsoluteSize, so it cannot reflow a layout).
+-- opts.fadeTime: a 0.18s fade under a 1s glide leaves the node solid for 80% of the flight.
 function UIAnim.slideIn(
 	node: GuiObject,
 	offset: Vector2,
@@ -1688,14 +1501,9 @@ function UIAnim.slideIn(
 	end
 end
 
--- Rich modal entrance for a CENTER-anchored frame: fades up while it rises from `drop` px below and
--- zooms in on a spring overshoot. Reads as "the panel assembles and settles" instead of a flat appear.
--- `preset` ({dampingRatio, frequencyHz}) drives BOTH the travel and the zoom, so they stay one motion —
--- a lower frequency is a longer, more readable glide (the race HUD's entrance uses one).
--- opts.skipFade: rise WITHOUT fading the subtree, for a panel whose contents run their own staggered
--- entrance (slideIn has carried the same flag for the same reason). The tree fade walks every
--- descendant, so a panel that fades AND staggers its rows has two loops writing one transparency per
--- frame and the rows land wherever the loser stopped. The panel still springs and zooms either way.
+-- Rich modal entrance for a CENTER-anchored frame. `preset` drives BOTH travel and zoom, so they stay one
+-- motion. opts.skipFade rises WITHOUT fading the subtree, for a panel whose contents stagger themselves --
+-- otherwise two loops write one transparency per frame and the rows land wherever the loser stopped.
 function UIAnim.riseIn(frame: GuiObject, drop: number?, preset: { number }?, opts: { skipFade: boolean? }?)
 	local gen = bumpGen(frame)
 	local home = homeOf(frame)
@@ -1723,10 +1531,8 @@ function UIAnim.riseIn(frame: GuiObject, drop: number?, preset: { number }?, opt
 	end
 end
 
--- Retract a riseIn'd frame: fade out while it sinks + shrinks, then hide. The hide is driven by the
--- FADE finishing, not the springs settling, so it happens on the frame the panel is already fully
--- invisible -- there is no pop to see. (spr only reports "completed" once a spring is within 1/3840
--- of target, ~0.4s here, a quarter second of which is motionless: the old hang-then-blink close.)
+-- The hide is driven by the FADE finishing, not the springs settling, so it lands on an already-invisible
+-- frame. (spr reports completed only within 1/3840 of target, ~0.4s here, a quarter second of it still.)
 function UIAnim.sinkOut(frame: GuiObject, drop: number?, onDone: (() -> ())?)
 	local home = homeOf(frame)
 	local gen = bumpGen(frame)
@@ -1751,9 +1557,7 @@ function UIAnim.sinkOut(frame: GuiObject, drop: number?, onDone: (() -> ())?)
 	runFade(frame, 1, EXIT_TIME, gen, finish)
 end
 
--- The exit slideIn never had: fade out while the node flies `offset` px away, then hide it and put it
--- back home. No zoom, unlike sinkOut — a panel leaving sideways reads as travel, and shrinking it
--- mid-flight makes it look like it fell down a hole instead of off the edge.
+-- No zoom, unlike sinkOut: shrinking mid-flight looks like falling down a hole rather than off the edge.
 function UIAnim.slideOut(node: GuiObject, offset: Vector2, onDone: (() -> ())?)
 	local home = homeOf(node)
 	local gen = bumpGen(node)
@@ -1777,14 +1581,9 @@ function UIAnim.slideOut(node: GuiObject, offset: Vector2, onDone: (() -> ())?)
 	runFade(node, 1, EXIT_TIME, gen, finish)
 end
 
--- Only the WIDTH is progress. The vertical half stays as authored: the quests panel draws its fill at
--- 0.64 of the bar's height, and writing 1 there stretched it over the frame it sits in.
--- The horizontal half follows the ANCHOR. A centre-anchored fill has to walk its position out as it
--- grows; a left-anchored one already grows from the left edge, and a position write there slides it
--- along the track -- at full it hangs half outside the bar. Nearly every bar in the place is authored
--- left-anchored, which is why call sites kept reaching past this for a bare Size write.
--- `instant` seats the bar with no travel, for a panel's first paint: the art ships part-filled, so
--- springing out of that reads as progress the player did not just earn.
+-- Only the WIDTH is progress: the quests panel draws its fill at 0.64 of the bar's height, and writing 1
+-- there stretched it. The horizontal half follows the ANCHOR -- a position write on a left-anchored fill
+-- slides it along the track. `instant` seats it with no travel, or an authored part-fill reads as earned.
 function UIAnim.fillBar(fill: GuiObject, alpha: number, instant: boolean?)
 	alpha = math.clamp(alpha, 0, 1)
 	local size = UDim2.new(alpha, 0, fill.Size.Y.Scale, fill.Size.Y.Offset)
@@ -1818,21 +1617,14 @@ function UIAnim.springTo(inst: Instance, props: { [string]: any }, preset: { num
 	spr.target(inst, p[1], p[2], props)
 end
 
--- Forget a spring's stored motion for one property, so the next springTo starts from where the
--- instance ACTUALLY is. Needed wherever something other than a spring can move the same property: spr
--- keeps its own position between calls, and a ScrollingFrame the player dragged by hand -- or a
--- CanvasPosition the engine clamped short of the goal -- leaves that position somewhere the instance
--- is not. Without this the next call snaps there first and only then animates.
+-- Forget a spring's stored motion for one property. spr keeps its own position between calls, so anything
+-- else that moved it -- a hand-dragged ScrollingFrame, a clamped CanvasPosition -- makes the next call snap.
 function UIAnim.reseat(inst: Instance, property: string)
 	spr.stop(inst, property)
 end
 
--- TOGGLE SWITCHES ------------------------------------------------------------
--- Designs author a switch as TWO frames -- an on state and an off state -- that differ only in where
--- the knob sits and what colour the pill is. Swapping their Visible hard-cuts between them, which
--- reads as "nothing animated". Instead: capture both endpoints once with switchStates, keep ONE live
--- frame, and let setSwitch spring the knob across. Works for any authored pair, so new toggles get
--- the motion for free.
+-- Designs author a switch as TWO frames differing only in knob position and pill colour, and swapping their
+-- Visible hard-cuts. Capture both endpoints once, keep ONE live frame, and spring the knob across.
 
 export type SwitchStates = {
 	knobOn: UDim2?,
