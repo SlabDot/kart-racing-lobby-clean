@@ -145,6 +145,14 @@ BotConfig.CastFloor = 1.8
 BotConfig.CastGrace = 3.5
 BotConfig.CastJitter = NumberRange.new(0, 2.5)
 
+-- Bots pay MORE than an ability's own cooldown. A player picks a moment; a bot fires the tick it can,
+-- so the same number reads as spam from the receiving end -- worst in a 1v1, where every cast is aimed
+-- at the only other kart. Per-ability entries multiply on top of the global one.
+BotConfig.CastCooldownScale = 1.5
+BotConfig.CastCooldownPerAbility = {
+	SlimeThrow = 1.9,
+} :: { [string]: number }
+
 -- Rolled ONCE PER BOT and applied to every wait it takes, so it is a personality rather than noise.
 -- CastJitter cannot do this job: it is added after a cast, so the opening volley (GO + CastGrace) is
 -- the same instant for every bot on the layer.

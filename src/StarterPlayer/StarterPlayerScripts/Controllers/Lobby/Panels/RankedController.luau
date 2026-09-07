@@ -57,8 +57,10 @@ local BOARD_MIN_GAP = 2
 local screen: ScreenGui?
 local mainPage: Frame?
 local boardPage: Frame?
--- The close button's label. The button does two jobs (setCloseGuard backs the board out rather than
--- closing the screen), and until it SAID so the only way to find out was to press it.
+-- Sunk and raised with the pages: it is the ScreenGui's own child, so neither page's motion carries it.
+local closeButton: GuiObject?
+-- Its label. The button does two jobs (setCloseGuard backs the board out rather than closing the
+-- screen), and until it SAID so the only way to find out was to press it.
 local closeTitle: Instance?
 -- WHICH MENU OPENED THIS SCREEN, if any. Back belongs to the player's own trail: being handed the
 -- rewards ladder because that is this screen's first page is not going back, it is being put somewhere
@@ -1241,6 +1243,9 @@ local function show()
 	gui.Enabled = true
 	showPage(openToBoard)
 	openToBoard = false
+	if closeButton then
+		UIAnim.riseIn(closeButton, 24)
+	end
 end
 
 local function hide()
@@ -1254,6 +1259,9 @@ local function hide()
 	local page = if boardPage and boardPage.Visible then boardPage else mainPage
 	if page then
 		UIAnim.sinkOut(page)
+	end
+	if closeButton then
+		UIAnim.sinkOut(closeButton)
 	end
 	local gui = screen
 	if gui then
@@ -1309,8 +1317,9 @@ function RankedController:Init()
 		return
 	end
 	mainPage, boardPage = main, board
-	local closeButton = gui:FindFirstChild("CloseButton")
-	closeTitle = if closeButton then closeButton:FindFirstChild("Title") else nil
+	local close = gui:FindFirstChild("CloseButton")
+	closeButton = if close and close:IsA("GuiObject") then close :: GuiObject else nil
+	closeTitle = if close then close:FindFirstChild("Title") else nil
 
 	local list = main:FindFirstChild("ScrollingFrame")
 	if not (list and list:IsA("ScrollingFrame")) then

@@ -187,7 +187,7 @@ PriceConfig.Robux = {
 -- has ever paid for (`StreakRecoverRung`), less one per run of `StreakRecoverRefundEvery` wins earned
 -- back since, so a 50 streak can never be rentable for 25 Volts for ever. Past the end the last rung
 -- repeats.
-PriceConfig.StreakRecover = { 25, 50, 100, 200, 500, 1000 }
+PriceConfig.StreakRecover = { 25, 50, 75, 125, 200, 300, 450, 700, 1000 }
 PriceConfig.StreakRecoverRefundEvery = 10
 
 function PriceConfig.streakRecoverCost(done: number): number

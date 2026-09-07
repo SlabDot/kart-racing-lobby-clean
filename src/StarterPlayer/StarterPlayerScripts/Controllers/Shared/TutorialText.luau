@@ -51,6 +51,11 @@ function TutorialText.show(text: string?, seconds: number?, opts: { gradient: bo
 	end
 end
 
+function TutorialText.isShowing(): boolean
+	local line = resolve()
+	return line ~= nil and line.Visible
+end
+
 function TutorialText.hide()
 	token += 1
 	local line = resolve()

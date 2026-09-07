@@ -23,6 +23,7 @@ local UiSound = require(Shared:WaitForChild("UiSound"))
 local ShadowText = require(Shared:WaitForChild("ShadowText"))
 local InputMode = require(Shared:WaitForChild("InputMode"))
 local Network = require(ReplicatedStorage.Scripts.Network)
+local PlayerThumb = require(ReplicatedStorage.Scripts.PlayerThumb)
 
 local QueueBoardController = {}
 
@@ -199,7 +200,7 @@ local function fillTile(tile: Frame, uid: number?, scale: number?)
 	if avatar and avatar:IsA("ImageLabel") then
 		avatar.Visible = occupied
 		if occupied then
-			avatar.Image = string.format("rbxthumb://type=AvatarHeadShot&id=%d&w=150&h=150", uid :: number)
+			PlayerThumb.set(avatar, uid :: number)
 		end
 	end
 	for name, shown in { Shine = occupied, Empty = not occupied } do

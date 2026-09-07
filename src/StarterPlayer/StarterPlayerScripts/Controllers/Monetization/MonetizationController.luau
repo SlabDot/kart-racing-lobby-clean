@@ -210,7 +210,7 @@ function MonetizationController:Init()
 				if type(payload.by) == "string" then
 					RewardNotice.gifted(payload.by, payload.rewards)
 				else
-					RewardNotice.granted(payload.rewards)
+					RewardNotice.granted(payload.rewards, { received = payload.earned == true })
 				end
 			end
 		end)

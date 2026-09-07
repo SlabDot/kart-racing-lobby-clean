@@ -79,10 +79,6 @@ local function paint(claimed: boolean)
 		label.Text = if claimed then CLAIMED_LABEL else CLAIM_LABEL
 	end
 	StateArt.toggle(claim, not claimed, ART_LIVE, ART_DONE)
-	-- A taken reward stops being a button: the only answer a press could still earn is a refusal.
-	if claim then
-		claim.Interactable = not claimed
-	end
 end
 
 -- Named off the grant rather than written out, so retuning the reward retunes the toast with it. Says

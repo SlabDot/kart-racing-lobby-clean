@@ -368,8 +368,13 @@ local function onOpenVote(payload: any)
 	end
 	currentVote = nil
 	voteEndsAt = os.clock() + (payload.duration or 0)
-	isOpen = true
-	MatchBackdrop.show()
+	-- One ref per OPEN, never per PACKET: OpenVote is replayed to this client by every
+	-- RoundPhaseSyncRequest, and releaseVote drops exactly one -- so each replay pinned the scrim over
+	-- the whole selection screen until the countdown reset it.
+	if not isOpen then
+		isOpen = true
+		MatchBackdrop.show()
+	end
 	UI.setContext("vote", true, OWNER)
 
 	-- Deal the ballot in. Safe to SCALE these: the tiles sit inside Row1/Row2 with no layout, so a

@@ -54,6 +54,11 @@ local MatchSpectateController =
 local STACK_LAG = 0.06
 local STATS_DROP = 40 -- px the player card falls from
 local STACK_RISE = 55 -- px the button bar rises from; it sits BELOW the cards, so it comes up, not in
+-- The FLAT bar arrives on transparency alone. That frame IS the authored layout -- the buttons are
+-- centred in Studio and nothing here knows better -- and a travel means writing Position, which a
+-- spring cut off by the screen leaving parks wherever it got to. The variant stack above still flies:
+-- it is a section inside Actions, not the section itself.
+local ENTER_FADE = 0.22
 
 local RematchBarController = {}
 
@@ -294,80 +299,15 @@ local function rematchOffered(): boolean
 	return session.active and session.total > 1
 end
 
--- The authored "this is off" look, BORROWED rather than computed: the garage already ships one in its
--- Equip/Equipped pair, and a second grey derived some other way reads as a second state. Matched by
--- ROLE, because that look is three ramps -- the plate, its rim and the word each have their own, and
--- pasting the fill ramp onto a label is how a grey button ends up with an unreadable word.
+-- The garage's own Equip/Equipped pair, copied onto this button: both looks ship as same-named
+-- gradients on the plate and on the word, so "nothing to play again" is a switch, never a colour
+-- computed here. A derived grey kept enough hue that the button still read green.
 --
--- Colour only. The ramps are opaque at both ends and so is this button: a disabled plate you can read
--- the podium through stops looking like a button at all (same reason the garage tabs grey, never fade).
-local authoredRamp: { [UIGradient]: ColorSequence } = {}
-local offRamps: { [string]: ColorSequence }? = nil
-
-local function roleOf(g: UIGradient): string
-	local p = g.Parent
-	if p and p:IsA("UIStroke") then
-		return "rim"
-	elseif p and p:IsA("TextLabel") then
-		return "label"
-	end
-	return "fill"
-end
-
--- Read off the live garage widget rather than transcribed here, so retinting Equipped in Studio
--- retints this button with it. Cached only once it finds something: a lookup that lands before the
--- zone folders are hoisted would otherwise pin an empty answer for the session.
-local function offRampFor(role: string): ColorSequence?
-	if not offRamps then
-		local garage = UI.get("KartsGarage")
-		local equip = garage and garage:FindFirstChild("Equip", true)
-		local art: { [string]: ColorSequence } = {}
-		local found = false
-		for _, d in (if equip then equip:GetDescendants() else {}) do
-			if d:IsA("UIGradient") and d.Name == "Equipped" then
-				art[roleOf(d)] = d.Color
-				found = true
-			end
-		end
-		if not found then
-			return nil
-		end
-		offRamps = art
-	end
-	return (offRamps :: any)[role]
-end
-
--- Only for a role the Equipped pair doesn't ship: pulled PART of the way to its own luminance so the
--- art keeps its shape and a trace of its hue.
-local GREY_MIX = 0.6
-local GREY_DIM = 0.95
-
-local function greyOf(seq: ColorSequence): ColorSequence
-	local keys = table.create(#seq.Keypoints)
-	for i, k in seq.Keypoints do
-		local c = k.Value
-		local lum = 0.299 * c.R + 0.587 * c.G + 0.114 * c.B
-		local mixed = c:Lerp(Color3.new(lum, lum, lum), GREY_MIX)
-		keys[i] = ColorSequenceKeypoint.new(k.Time, Color3.new(mixed.R * GREY_DIM, mixed.G * GREY_DIM, mixed.B * GREY_DIM))
-	end
-	return ColorSequence.new(keys)
-end
-
--- Interactable, not Visible: the slot stays where the eye already found it, and dropping the button
--- would move Leave under the layout mid-screen. It also takes the hover with it, which is the point --
--- a plate that still lifts under the cursor reads as pressable however grey it is.
+-- Colour only, and NOT Interactable: the press is dead at the handler (doRematch) instead, so the
+-- plate still lifts and clicks under the cursor -- a button that stops answering the pointer reads as
+-- broken art rather than as one with nothing to do. Same rule as the garage tabs.
 local function setDisabled(button: GuiButton, off: boolean)
-	button.Interactable = not off
-	for _, d in button:GetDescendants() do
-		if d:IsA("UIGradient") then
-			local authored = authoredRamp[d]
-			if not authored then
-				authored = d.Color
-				authoredRamp[d] = authored
-			end
-			d.Color = if off then (offRampFor(roleOf(d)) or greyOf(authored)) else authored
-		end
-	end
+	StateArt.toggle(button, not off, "Equip", "Equipped")
 end
 
 -- "Rematch 2/4" — how many of the people you just raced have accepted. ShadowText, so the twin behind
@@ -473,7 +413,8 @@ local function onScoreboard(results: any)
 			end
 			barUp = true
 			postScreen.Visible = true
-			UIAnim.slideIn(postScreen, Vector2.new(0, STACK_RISE))
+			UIAnim.fadeTree(postScreen, 1, 0)
+			UIAnim.fadeTree(postScreen, 0, ENTER_FADE)
 			UiSound.play(UiSound.OPEN, 0.4)
 			-- ...and only NOW, with the buttons actually up: a pointer raised over a screen that has not
 			-- dealt its cards yet has nothing to anchor on (the same "first open is dead" trap the panel

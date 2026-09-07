@@ -17,6 +17,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Network = require(ReplicatedStorage.Scripts.Network)
 local DisplayName = require(ReplicatedStorage.Scripts.DisplayName)
+local PlayerThumb = require(ReplicatedStorage.Scripts.PlayerThumb)
 local Format = require(ReplicatedStorage.Scripts.Format)
 local KartConfigs = require(ReplicatedStorage.Scripts.Kart.Config.KartConfigs)
 local AbilityConfigs = require(ReplicatedStorage.Scripts.Abilities)
@@ -802,7 +803,7 @@ local function reveal(userId: number, displayName: string?, username: string?)
 		UIAnim.riseIn(actionsRow)
 	end
 	UiSound.play(UiSound.OPEN, 0.5)
-	avatarIcon.Image = `rbxthumb://type=AvatarHeadShot&id={userId}&w=150&h=150`
+	PlayerThumb.set(avatarIcon, userId)
 	nameLabel.Text = DisplayName.text(displayName)
 	userLabel.Text = if username then DisplayName.user(username) else ""
 

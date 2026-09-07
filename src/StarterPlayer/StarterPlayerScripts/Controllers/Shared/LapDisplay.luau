@@ -12,16 +12,21 @@ function LapDisplay.count(lap: any): number
 	return math.max(0, math.floor(tonumber(lap) or 0))
 end
 
+-- "Lap" only at exactly one; the goal form pluralises on the goal ("0/3 Laps").
+function LapDisplay.word(n: number): string
+	return if n == 1 then "Lap" else "Laps"
+end
+
 -- The big HUD counter. lapGoal is nil in a time-limited race (no goal, no "FINISHED").
 function LapDisplay.counter(lap: any, lapGoal: number?): string
 	local n = LapDisplay.count(lap)
 	if not lapGoal then
-		return `Lap {n}`
+		return `{n} {LapDisplay.word(n)}`
 	end
 	if n > lapGoal then
 		return "FINISHED"
 	end
-	return `Lap {n}/{lapGoal}`
+	return `{n}/{lapGoal} {LapDisplay.word(lapGoal)}`
 end
 
 -- Compact per-racer chip in a standings row.

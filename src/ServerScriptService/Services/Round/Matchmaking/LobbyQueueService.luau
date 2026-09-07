@@ -149,6 +149,11 @@ local function padUnderPlayer(player: Player): (QueueLayout.Station?, number?, n
 	if player:GetAttribute(Zones.TRAINING_ATTR) == true then
 		return nil, nil, math.huge
 	end
+	-- The match this server was reserved for is still being assembled: a pad party formed in that
+	-- window would launch a second one under it.
+	if MatchService:HostedMatchPending() then
+		return nil, nil, math.huge
+	end
 	-- Deliberately NOT excluding players with the garage open. InGarage is client-asserted, so letting
 	-- it release a pad would hand the client a lever to hold a matchmaking slot indefinitely. Being
 	-- matched out of the showroom is handled where it belongs: ZoneService revokes the garage flag on
@@ -735,8 +740,10 @@ function LobbyQueueService:Init()
 end
 
 function LobbyQueueService:Start()
-	-- Only the hub (lobby / Studio) matchmakes; reserved match servers skip the pads.
-	if not MatchService:IsHubServer() then
+	-- The pads run on EVERY server, reserved ones included: it is the same lobby build, and its party
+	-- keeps it once the match it was reserved for is over (MatchHost). Only the tutorial place has no
+	-- lobby to bind them to. What a match server refuses is players, not pads — see padUnderPlayer.
+	if MatchmakingConfig.IsTutorialPlace() then
 		return
 	end
 
@@ -818,6 +825,11 @@ function LobbyQueueService:Start()
 		if MatchLayer.isMatch(matchId) then
 			return
 		end
+		-- Same gate as padUnderPlayer, and here it moves a BODY: an arrival on a reserved server is
+		-- planted where they landed, and the pivot below would walk them out of their own grid.
+		if MatchService:HostedMatchPending() then
+			return
+		end
 		-- Same gate as padUnderPlayer: training owns that body, and the pivot below would snap it
 		-- across the map against the seat weld.
 		if p:GetAttribute(Zones.TRAINING_ATTR) == true then
@@ -850,6 +862,11 @@ function LobbyQueueService:Start()
 			return
 		end
 		acc = 0
+		-- PARKED until a reserved server's match is on its grid: every pad refuses everyone for the whole
+		-- of that window (padUnderPlayer), so there is nothing here to scan.
+		if MatchService:HostedMatchPending() then
+			return
+		end
 		tick()
 	end)
 end

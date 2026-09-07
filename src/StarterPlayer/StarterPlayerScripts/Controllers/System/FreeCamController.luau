@@ -20,10 +20,10 @@ local FreeCamController = {}
 local OWNER = "FreeCam"
 local BIND = "FreeCamStep"
 
-local BASE_SPEED = 70 -- studs/sec
-local SPEED_MIN, SPEED_MAX = 8, 800
+local BASE_SPEED = 180 -- studs/sec
+local SPEED_MIN, SPEED_MAX = 8, 2000
 local WHEEL_STEP = 1.2
-local FAST_MULT, SLOW_MULT = 4, 0.25
+local FAST_MULT, SLOW_MULT = 6, 0.2
 local LOOK_SENS = 0.005 -- radians per pixel of mouse travel
 local PITCH_LIMIT = math.rad(88)
 

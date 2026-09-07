@@ -86,6 +86,11 @@ local NO_PROGRESS_ADVANCE = 4
 -- workspace.Kart_BotSteerLog = true traces ONE bot's steering at 10Hz (see stepBot); the owner id is
 -- latched so the trace follows one kart instead of interleaving the field.
 local steerLogFor: number? = nil
+local AVATAR_LOG_ATTR = "Kart_AvatarLog"
+local avatarLogOn = workspace:GetAttribute(AVATAR_LOG_ATTR) == true
+workspace:GetAttributeChangedSignal(AVATAR_LOG_ATTR):Connect(function()
+	avatarLogOn = workspace:GetAttribute(AVATAR_LOG_ATTR) == true
+end)
 local STEER_LOG_ATTR = "Kart_BotSteerLog"
 local steerLogOn = workspace:GetAttribute(STEER_LOG_ATTR) == true
 workspace:GetAttributeChangedSignal(STEER_LOG_ATTR):Connect(function()
@@ -719,6 +724,14 @@ local function addBot(layer: string, cf: CFrame, locked: boolean, teamId: string
 		task.delay(seatIndex * RIDER_STAGGER, function()
 			if inst.kartModel.Parent then
 				DummyRider.seat(inst.kartModel, kartId, persona.rigName, persona.look, persona.avatarRig, persona.realUserId)
+				if avatarLogOn then
+					local pooled, described, built = BotIdentity.avatarStats()
+					local route = if persona.avatarRig then "REAL (built)"
+						elseif DummyRider.isPublished(persona.realUserId) then "REAL (cached)"
+						else "fallback rig " .. tostring(persona.rigName)
+					Log.printf("[BotAvatar] %s (%s): %s | pool %d, %d described, %d built",
+						tostring(persona.user), tostring(persona.realUserId), route, pooled, described, built)
+				end
 			end
 		end)
 	end
@@ -1456,6 +1469,10 @@ local function ensureRunning()
 				if type(cap) == "number" and cap > 0 then
 					declared = math.min(declared, cap)
 				end
+				-- The cap is what the MODE will wait for; the scale below is the bot tax on top of it, so a
+				-- capped ability still isn't cast at a player's own cadence.
+				declared *= BotConfig.CastCooldownScale
+					* (BotConfig.CastCooldownPerAbility[pickCast.id] or 1)
 				-- THE TIER IS READ HERE TOO, not just in the driving. Two players in the same kart are
 				-- mostly told apart by what they do with their abilities, so a better bot is back on the
 				-- button sooner (Tier.castScale). Read off the HONEST tier, never the governed copy: a

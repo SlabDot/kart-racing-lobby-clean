@@ -113,7 +113,7 @@ function LevelRewardService.pay(player: Player, level: number): { number }
 				table.insert(rewards, { kind = "Volts", id = "Volts", qty = refund })
 			end
 		end
-		Notify.granted(player, rewards)
+		Notify.earned(player, rewards)
 	end
 	return paid
 end

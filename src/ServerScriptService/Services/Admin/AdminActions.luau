@@ -38,14 +38,11 @@ local MatchLayer = require(ReplicatedStorage.Scripts.MatchLayer)
 
 -- Topic names shared by the publishers and the per-server handlers in Start.
 local ANNOUNCE_TOPIC = "AdminAnnounce"
--- Long enough for a couple of sentences: the row wraps, and the old 200 cut a written-out event
--- notice mid-word. The cap is a sanity bound on a string fanned out to every client, not a style rule.
+-- A sanity bound on a string fanned out to every client, not a style rule; the row wraps.
 local ANNOUNCE_MAX_CHARS = 400
 local ANNOUNCE_MAX_SECONDS = 120
 local KICK_TOPIC = "AdminKick"
--- One panel action, run on every live server. The chat side has had this since `/<cmd> global`; the
--- panel had no equivalent, so every card on it silently meant "the handful of people standing near
--- me" -- which in a hub-plus-match-servers game is a fraction of what the card's label says.
+-- One panel action, run on every live server.
 local PANEL_TOPIC = "AdminPanelAction"
 local AdminRocketRain = require(script.Parent.AdminRocketRain)
 local AdminMothership = require(script.Parent.AdminMothership)
@@ -60,9 +57,8 @@ local Sabotage = require(script.Parent.AdminVehicleSabotage)
 
 local AdminActions = {}
 
--- Intensity-indexed tuning ([1]=Mild, [2]=Wild, [3]=Insane). The CLIENT only
--- sends an intensity level; the actual magnitudes live here so they can't be
--- spoofed into something absurd, and so all balancing is one table.
+-- Intensity-indexed ([1]=Mild, [2]=Wild, [3]=Insane). The client sends only the level, never a
+-- magnitude, so nothing here can be spoofed.
 local T = {
 	speed = { mag = { 22, 46, 82 }, dur = { 5, 9, 14 } },
 	slow = { factor = { 0.5, 0.28, 0.1 }, dur = { 4, 7, 11 } },
@@ -76,13 +72,12 @@ local T = {
 	scramble = { pulses = { 3, 6, 10 }, interval = 0.34, base = 26, growth = 16, up = 7 },
 }
 local BOMB = {
-	radius = { 60, 95, 140 },   -- super-large blast radius (studs)
-	out = { 95, 150, 210 },     -- outward knockback -- harder than a normal bomb
+	radius = { 60, 95, 140 },
+	out = { 95, 150, 210 },
 	up = { 90, 130, 185 },
 	spin = { math.rad(540), math.rad(720), math.rad(900) },
 }
--- Lobby day/night override, read by the client LightingController. An ATTRIBUTE rather than a remote so
--- a player joining mid-override still picks it up; nil hands the lobby back to the timed cycle.
+-- An attribute rather than a remote so a player joining mid-override picks it up; nil = timed cycle.
 local LOBBY_LIGHTING_ATTR = "LobbyLighting"
 
 local BOMB_BEHIND = 20 -- studs the charge drops behind the admin kart
@@ -96,10 +91,7 @@ local function ensureRemote(name: string): RemoteEvent
 	return Network.getRemoteEvent(name)
 end
 
--- Admin omnipotence: strip any active immunity so hostile effects always land
--- (Effects.slow/fling/etc. silently no-op on an immune kart). Cosmetic-only
--- consequence: a popped Shield won't play its break VFX — acceptable for a
--- chaos tool that's meant to always work.
+-- Effects.slow/fling silently no-op on an immune kart. Cost: a popped Shield skips its break VFX.
 local function bypassImmunity(kart: Model)
 	kart:SetAttribute("ShieldActive", nil)
 	Effects.clearImmunity(kart)
@@ -142,7 +134,7 @@ end
 
 -- Persistent FLY: register the kart in flyUsers (re-stamped by the keep-alive loop)
 -- and stamp the Fly effect window. Disables gravity/ground-snap and lets the OWNER
--- fly with WASD + Space/Shift at `speed` studs/sec (see KartFly). Held until Reset.
+-- fly with WASD + the drift key to climb, S to drop, at `speed` studs/sec (see KartFly). Held until Reset.
 local function doFly(kart: Model, uid: number, amount: number?)
 	local speed = if amount then math.clamp(amount, 0, KartFly.MAX_SPEED) else FLY_DEFAULT_SPEED
 	flyUsers[uid] = speed

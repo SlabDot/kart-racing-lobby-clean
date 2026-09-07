@@ -58,9 +58,11 @@ local MatchmakingConfig = {
 	-- Studio cannot reserve anything either way, so a Studio ranked match always runs in-lobby.
 	RankedPlaceId = 0,
 
-	-- Where a match server sends players when it is done. 0 = back to MatchPlaceId's own place,
-	-- which is right for the recommended same-place setup. Set it only when the match place is a
-	-- DIFFERENT place from the lobby.
+	-- Where a match server sends players when it is done -- which today is only the exceptions: a
+	-- tutorial, or a host that could not run its match. An ordinary party KEEPS the server it raced on
+	-- as its own lobby (MatchService:HostedMatchPending). 0 = back to MatchPlaceId's own place, which is
+	-- right for the recommended same-place setup. Set it only when the match place is a DIFFERENT place
+	-- from the lobby.
 	LobbyPlaceId = 0,
 
 	-- THE TUTORIAL PLACE, and it is OFF. A second place in this universe running the same build, whose

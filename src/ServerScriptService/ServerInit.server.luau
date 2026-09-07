@@ -44,7 +44,7 @@ if workspace:GetAttribute("Kart_ForceHub") == true then
 end
 print(string.format(
 	"[ServerRole] %s | IsStudio=%s IsStudioSession=%s PrivateServerId=%s owner=%d JobId=%s PlaceVersion=%d"
-		.. " -> IsMatchServer=%s. A match server sends everyone home when it is done; a hub never teleports.",
+		.. " -> IsMatchServer=%s. A match server keeps its party as a private hub when it is done.",
 	if isMatchServer then "MATCH SERVER" else "HUB (lobby)",
 	tostring(RunService:IsStudio()), tostring(MatchmakingConfig.IsStudioSession()),
 	if game.PrivateServerId == "" then "<empty>" else "<set>", game.PrivateServerOwnerId,

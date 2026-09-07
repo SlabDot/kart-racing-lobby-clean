@@ -230,7 +230,7 @@ local function prizeOf(row: Row): Prize?
 	end
 	if row.rental then
 		local rental = row.rental
-		return { text = `{rental.rarity or "Random"} {rental.minutes}m`, image = IconConfig.ABILITY }
+		return { text = `{rental.rarity or "Random"} {rental.minutes} MIN`, image = IconConfig.ABILITY }
 	end
 	if row.volts > 0 then
 		return { text = `+{Format.comma(row.volts)}`, image = IconConfig.VOLTS }

@@ -597,10 +597,9 @@ local function watchForStrandedPlayers()
 			end
 		end
 		for _, player in Players:GetPlayers() do
-			-- THE BACKSTOP MUST NOT BE KILLABLE, and per player rather than per tick: an unprotected
-			-- throw in here ended the loop for the life of the server -- taking the rescue with it, for
-			-- everyone, with nothing said. Rate-limited because a persistent thrower would otherwise
-			-- flood the log at 2Hz and bury the strandings this exists to report.
+			-- Guarded per player, not per tick: an unprotected throw here ends the loop, and the rescue
+			-- with it, for the life of the server. Rate-limited so a persistent thrower cannot bury the
+			-- strandings at 2Hz.
 			xpcall(function()
 				local character = player.Character
 				local rootInst = character and character:FindFirstChild("HumanoidRootPart")

@@ -224,18 +224,29 @@ local function giftable(offer: any): boolean
 	return offer ~= nil and offer.volts <= 0
 end
 
+-- A SPRAY IS NOT A SPARE. An ability's second copy is a token to gift or trade, so those cards keep
+-- selling forever -- but a paint unlocks PER KART and this card is selling it for one named kart, so
+-- buying the one already on that kart pays for nothing. Those cards stop: the plate says Owned and the
+-- chip goes with it. Gift mode is exempt, because then the card is about the recipient.
+local function soldOut(card: Card): boolean
+	return card.owned and card.offer ~= nil and card.offer.kind == "Paints" and not ShopGift.active()
+end
+
 local function paintOwned(card: Card)
 	-- In gift mode the card answers about the ITEM, not about you: one you already own is still one you
 	-- can send, and one priced in Volts is not sendable at any price.
 	local gifting = ShopGift.active()
-	local owned = card.owned and not gifting
+	local stamped = soldOut(card)
 	if card.buy then
-		(card.buy :: GuiObject).Visible = if gifting then giftable(card.offer) else true
+		(card.buy :: GuiObject).Visible = if gifting then giftable(card.offer) else not stamped
 	end
 	if card.ownedPlate then
-		(card.ownedPlate :: GuiObject).Visible = false
+		(card.ownedPlate :: GuiObject).Visible = stamped
 	end
-	local tint = if owned then OWNED_TINT else WHITE
+	-- ONLY what is actually spent goes grey. Everything but a spray sells forever -- the second copy is
+	-- a spare token in the backpack, same as a wheel drop -- so greying an owned ability or skin told
+	-- the player a card was done when it was still the thing to press.
+	local tint = if stamped then OWNED_TINT else WHITE
 	if card.icon then
 		(card.icon :: ImageLabel).ImageColor3 = tint
 	end
@@ -625,9 +636,11 @@ local function pressCard(card: Card)
 		Monetization:GiftCatalog(giftTo.userId, offer.kind, offer.id)
 		return
 	end
-	-- A VOLTS card you already own still sells: the second copy is a spare token. Robux is refused at
-	-- the prompt (Catalog.canBuy), so that one says so here rather than opening a dead prompt.
-	if card.owned and offer.volts <= 0 then
+	-- A spray on a kart that already wears it is not for sale at any price (soldOut). Owning anything
+	-- ELSE is not a refusal in either currency: the second copy is a spare token, which is what the
+	-- prompt gate already allows (Catalog.canBuy `spareOk`) and what the receipt mints. Refusing the
+	-- Robux half here is what made an owned ability unbuyable while the Volts one beside it sold.
+	if soldOut(card) then
 		return Notice.ok(NoticeConfig.fill(NoticeConfig.Say.AlreadyOwn, { name = CatalogKinds.look({ kind = offer.kind, id = offer.id }).name }), {
 			icon = PrizeModel.icon({ kind = offer.kind, id = offer.id }) or IconConfig.SHOP,
 		})

@@ -694,18 +694,7 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 				state.chassisRoll -= state.chassisRoll * ease
 			end
 
-			-- Ramp-jitter diagnostic (OWN kart). Auto-on while on a ramp (rampTicks>0) or when the vertical
-			-- velocity spikes, so "kart jumps/jitters going up" self-captures with NO attribute needed; set
-			-- Kart_SUSP_LOG=true to force it every tick anywhere. What to read for the infighting:
-			--   * nSup flicker (4->2->4)  = wheels shedding at the Sag reach (raise Kart_SuspSag)
-			--   * maxF huge / chYVel spike = spring slam on ramp entry (missing force clamp)
-			--   * ceilC/floorC = true      = a safety rail is fighting the spring
-			--   * chYVel oscillating sign  = under-damped ring (raise Kart_SuspDampRatio)
-			-- Pair with Kart_AIR_LOG=true: repeated [AIR] TAKEOFF/LAND on the ramp = grounded<->air hop.
-			-- [WHEEL] per-corner contact trace: enable with workspace attr Kart_WHEEL_LOG=true. Shows each
-			-- wheel FL/FR/BL/BR as L(ive raycast) / H(eld stale height, still counts as support for up to
-			-- WheelHoldMaxTicks) / -(miss), its ground Y, spring travel, force, then nSup + torques + the
-			-- resulting body pitch/roll. Reveals WHY a kart over an edge tilts (held wheels keeping nSup=4).
+			-- Per-corner contact trace (Kart_WHEEL_LOG): L = live raycast, H = held stale height that still counts as support, - = miss.
 			if state.debugOwn == true and LiveAttr.bool("Kart_WHEEL_LOG", false) then
 				local wl = surface.wheelLive
 				local wgy = surface.wheelGroundY
@@ -735,10 +724,7 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 			end
 		end
 		state.position = Vector3.new(newX, state.chassisY, newZ)
-		-- Synthesize the COSMETIC ground normal from the body plane's gradient (pitch, roll). This
-		-- IS the plane the body rests parallel to, so on a ramp it equals the real ramp normal
-		-- (round-trips ChassisTilt's asin decode); over a gap it barely tilts. This drives the
-		-- VISUAL tilt only -- collision/rollback use the geometry smoothNormal instead.
+		-- COSMETIC only (round-trips ChassisTilt's asin decode); collision/rollback read the geometry smoothNormal instead.
 		local fwdN = forwardFromYaw(state.yaw)
 		local rightN = Vector3.new(-fwdN.Z, 0, fwdN.X)
 		local synthN = Vector3.yAxis - fwdN * state.chassisPitch - rightN * state.chassisRoll

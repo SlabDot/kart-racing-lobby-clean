@@ -136,7 +136,7 @@ local function fillSlot(tile: Frame, itemId: string, item, qty: number)
 		timer.Visible = false
 	end
 	if icon then
-		RentalBadge.apply(icon, if token then seconds or RentalBadge.PERM else nil)
+		RentalBadge.apply(icon, if token then seconds or RentalBadge.PERM else nil, "Left")
 	end
 
 	ShadowText.set(tile:FindFirstChild("Title"), TokenConfig.untimed(item.name, seconds))

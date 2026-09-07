@@ -166,7 +166,7 @@ local function payTiers(player: Player, trophies: number): { string }
 			Import("Analytics").earnedVolts(player, refund, AnalyticsConfig.Transaction.RankReward, sku)
 			table.insert(rewards, { kind = "Volts", id = "Volts", qty = refund })
 		end
-		Notify.granted(player, rewards)
+		Notify.earned(player, rewards)
 	end
 	return paid
 end

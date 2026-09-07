@@ -3,12 +3,9 @@
 --@author: Catalinz9
 --@copyright: (c) 2026 Catalinz9. All Rights Reserved. Unauthorized use prohibited. See LICENSE in repo root.
 --[[@description:
-	Space hops the skateboard, and once more in mid-air. A quirk of the skin, not an ability: no
-	slot, no cooldown, no remote -- it writes the same sim fields Jump's Apply does, on the local
+	The drift key hops the skateboard, and once more in mid-air. A quirk of the skin, not an ability:
+	no slot, no cooldown, no remote -- it writes the same sim fields Jump's Apply does, on the local
 	kart this client already simulates.
-
-	Space is the handbrake on every other kart, so while this is attached InputGather suppresses
-	`slow`. A skateboard has no handbrake and S still brakes, so nothing is lost.
 ]]
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -60,11 +57,6 @@ function SkateHop.attach(kartModel: Model, state: Types.KartState): Handle
 	local airHopsLeft = AIR_HOPS
 	local lastHopAt = 0
 
-	-- The kart itself is the token, not a bare true: attach and detach across a kart swap are not
-	-- guaranteed to interleave detach-first, and a plain boolean lets the outgoing kart's detach
-	-- clear the incoming one's claim -- which reads as the hop key silently doing nothing.
-	InputGather.slowIsHop = kartModel
-
 	local function hop()
 		if not alive or not kartModel.Parent or not InputGather.driveEnabled then
 			return
@@ -112,7 +104,7 @@ function SkateHop.attach(kartModel: Model, state: Types.KartState): Handle
 		if gameProcessed then
 			return
 		end
-		if Keybinds.matches("slow", input) then
+		if Keybinds.matches("drift", input) then
 			hop()
 		end
 	end))
@@ -129,9 +121,6 @@ function SkateHop.attach(kartModel: Model, state: Types.KartState): Handle
 				return
 			end
 			alive = false
-			if InputGather.slowIsHop == kartModel then
-				InputGather.slowIsHop = nil
-			end
 			trove:Clean()
 		end,
 	}

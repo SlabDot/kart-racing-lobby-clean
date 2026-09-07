@@ -112,9 +112,11 @@ LobbyGuideConfig.LockSeconds = 180
 -- by whatever the player does instead.
 LobbyGuideConfig.HoldLobby = false
 
--- WHAT THE QUEUE BEAT QUEUES. 1v1 because it is the smallest match in the game and so the one that
--- fills fastest -- the worst possible answer to a first queue is a search that never finds anybody.
-LobbyGuideConfig.QueueMode = "1v1"
+-- WHAT THE QUEUE BEAT QUEUES -- the press of PLAY the guide answers itself, so this IS the second race
+-- a new player gets. The same 2v2 they were just taught in: dropping them into a 1v1 instead made the
+-- shape of the game change the moment the coaching stopped. It fills as fast either way, because the
+-- onboarding queues are bot-filled (BotConfig).
+LobbyGuideConfig.QueueMode = "2v2"
 
 -- THE ROUND FINDS THEM. On, the queue beat never points at the PLAY button at all: once the merchant
 -- beat is answered the server queues the player into QueueMode itself, after AutoQueueDelay of
@@ -127,10 +129,8 @@ LobbyGuideConfig.QueueMode = "1v1"
 LobbyGuideConfig.AutoQueue = false
 LobbyGuideConfig.AutoQueueDelay = 3
 
--- ...and what PLAY AGAIN queues, which is NOT the same answer. That press is somebody who has just
--- raced a 2v2 with a partner and asked for another one, so it gives them the mode they actually
--- played; the beat above is teaching a control to somebody who has not asked for anything yet, and
--- wants the fastest fill in the game instead.
+-- ...and what PLAY AGAIN on the first race's win screen queues. A separate knob from the beat above
+-- because the two are different presses, even while they name the same mode.
 LobbyGuideConfig.PlayAgainMode = "2v2"
 
 export type Step = {
@@ -188,7 +188,7 @@ LobbyGuideConfig.Steps = {
 		landmark = "AbilityShop",
 		part = "GroupRing",
 		label = "Buy Mini Mode",
-		banner = "Armin is selling an ability. Go grab it!",
+		banner = "You unlocked a new ability. Go buy it!",
 		shopItem = LobbyGuideConfig.ShopItem,
 		allowMenu = "StockShop",
 	},

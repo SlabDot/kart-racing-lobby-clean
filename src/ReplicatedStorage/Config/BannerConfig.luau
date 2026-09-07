@@ -23,6 +23,11 @@ export type Banner = {
 	-- Resting centre as a fraction of the authored frame; nil keeps the pose drawn in Studio. The rule
 	-- shifts with the word, so both stay one unit.
 	pos: { x: number?, y: number? }?,
+	-- ...and a banner that fires OVER AND OVER picks its x fresh out of this band every play, so the
+	-- twentieth lap tick does not land in the worn patch the first nineteen did. Overrides pos.x. Keep
+	-- the ends off the screen edge: the word is centre-anchored, so half of it hangs past whatever x
+	-- this names.
+	posX: { min: number, max: number }?,
 	-- What `scale` becomes for a player who turned Setting_BigBanners on; `pos` is dropped with it, so
 	-- the banner plays centred at the authored size. nil = the setting does nothing to this banner.
 	bigScale: number?,
@@ -51,9 +56,10 @@ export type Banner = {
 return {
 	Overtime = { word = "rbxassetid://86497904646976", line = "rbxassetid://104687589693528", lineAspect = 984 / 21,
 		motion = "alert", sound = "Go", soundVolume = 0.9, lineSound = "Banner Dash", lineVolume = 0.6,
-		-- Both mid-race banners live off to the left at a fraction of the authored size: they fire
-		-- while the player is driving, and the road is the middle of the screen.
-		scale = 0.3, pos = { x = 0.22, y = 0.5 }, bigScale = 1 },
+		-- Tucked under the top HUD's clock, not over the road: sudden death is about the race rather
+		-- than about you, and it reads as part of the readout it changes. 0.22 is the highest the word
+		-- goes before its box crosses the lap counter (half of a 0.46-scaled word is ~0.114 screens).
+		scale = 0.46, pos = { x = 0.5, y = 0.22 }, bigScale = 1 },
 	-- Shorter hold than the default: these two hand straight over to the win panel, and Match's
 	-- RESULT_BANNER_LEAD is sized to the whole reveal (hold + 1.11s of stroke, drop and exit).
 	Victory = { word = "rbxassetid://92276571540155", line = "rbxassetid://90828239055539", lineAspect = 1013 / 79,
@@ -69,7 +75,10 @@ return {
 	Lap1 = { word = "rbxassetid://98388458270783", line = "rbxassetid://136469312595085", lineAspect = 1020 / 121,
 		-- The lap chime carries the beat and the rarity fanfare is the flourish over it, pitched up so
 		-- its ~1.2s tail doesn't outlive the pop and trail into the next corner.
-		motion = "pop", hold = 0.8, scale = 0.26, pos = { x = 0.22, y = 0.5 }, bigScale = 0.78,
+		-- Anywhere across the screen, a new spot each lap: this is the most-seen banner in the game and
+		-- a tick that always pops in the same corner stops being read after two races.
+		motion = "pop", hold = 0.8, scale = 0.42, pos = { y = 0.5 }, posX = { min = 0.18, max = 0.82 },
+		bigScale = 0.78,
 		sound = "Lap", soundVolume = 1, soundSpeed = 1.15,
 		sting2 = { name = "Summon Rarity 2", volume = 0.95, speed = 1.25 },
 		lineSound = "Banner Dash", lineVolume = 0.8,

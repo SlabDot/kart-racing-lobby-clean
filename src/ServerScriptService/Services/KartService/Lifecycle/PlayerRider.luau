@@ -45,20 +45,37 @@ end
 -- The Wingman route, same as BotIdentity.buildRig: CreateHumanoidModelFromDescription is the only
 -- call that returns a JOINTED rig, and every driver clip in this game is R15. Yields twice (the
 -- description fetch and the build), which is the whole reason this is warmed at join.
+-- Both calls are rate limited, and a refusal used to cost this player their rider for the session.
+local WEB_ATTEMPTS = 3
+
+local function webCall<T>(label: string, fn: () -> T): T?
+	for attempt = 1, WEB_ATTEMPTS do
+		local ok, result = pcall(fn)
+		if ok and result then
+			return result
+		end
+		if attempt == WEB_ATTEMPTS then
+			warn(string.format("[PlayerRider] %s failed %d times: %s", label, attempt, tostring(result)))
+		else
+			task.wait(0.4 * attempt)
+		end
+	end
+	return nil
+end
+
 local function buildRig(userId: number): Model?
-	local ok, desc = pcall(function()
+	local desc = webCall("description for " .. userId, function()
 		return Players:GetHumanoidDescriptionFromUserId(userId)
 	end)
-	if not ok or not desc then
+	if not desc then
 		return nil
 	end
-	local built
-	ok, built = pcall(function()
+	local built = webCall("rig build for " .. userId, function()
 		return Players:CreateHumanoidModelFromDescription(desc, Enum.HumanoidRigType.R15)
 	end)
-	if ok and built and built:IsA("Model") and built:FindFirstChild("HumanoidRootPart") then
+	if built and built:IsA("Model") and built:FindFirstChild("HumanoidRootPart") then
 		return built
-	elseif ok and built then
+	elseif built then
 		(built :: Instance):Destroy()
 	end
 	return nil
@@ -83,6 +100,10 @@ function PlayerRider.warm(player: Player)
 		if rig then
 			DummyRider.publishAvatar(rig, userId)
 			rig:Destroy() -- publish clones; the source is ours to drop
+		end
+		if workspace:GetAttribute("Kart_AvatarLog") == true then
+			print(string.format("[PlayerRider] %s (%d): %s", player.Name, userId,
+				if rig then "avatar published" else "NO avatar -- falls back to the real character"))
 		end
 		-- Cleared either way. A failed fetch (offline, rate-limited) leaves nothing published and
 		-- PlayerRider.seat falls through to the real character, which is the pre-flag behaviour.

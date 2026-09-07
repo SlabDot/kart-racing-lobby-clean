@@ -9,9 +9,9 @@ return {
 	-- own MapConfig.RaceDuration (longer tracks → more time). This replaces the old "first to N laps".
 	RaceDuration = 120,
 
-	-- Ceiling for an UNTIMED map (MapConfig.Untimed), where the race ends at the far end instead: only
-	-- a runaway guard, so it sits far above any real run.
-	UntimedRaceCap = 1800,
+	-- Fallback clock for an UNTIMED map (MapConfig.Untimed) that sets no RaceDuration of its own. The
+	-- race ends at the far end, so this is only the backstop for a field that never arrives.
+	UntimedRaceCap = 600,
 
 	-- Sudden death. Leaders tied on LAP COUNT when the clock hits 0 keep racing for this long, and the
 	-- first of them to complete another lap wins outright. Nobody laps in time → the normal

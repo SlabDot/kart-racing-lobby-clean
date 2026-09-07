@@ -2,8 +2,8 @@
 -- Copyright (c) 2026 Catalinz9. All Rights Reserved. Part of the proprietary kart system -- unauthorized use prohibited. See LICENSE.
 --@title: NavArrowController
 --[[@description:
-	The way home for a lost driver: a lane of flat arrows laid on the road ahead, pointing down-track.
-	Clones Assets.Templates.NavigationArrow. Racing phase only, local to the driver, purely advisory.
+	The way home for a lost driver: ONE arrow floating over their own kart, turned down-track. Clones
+	Assets.Templates.NavigationArrow. Racing phase only, local to the driver, purely advisory.
 
 	LOST, NOT LOSING. Four conditions raise it (see REASONS below) and every one of them is "you are
 	not getting round the track", never "you are behind". Arrows for last place would put a permanent
@@ -22,7 +22,7 @@
 
 	Absorbs the two guides that came before it: the screen-space CheckpointArrow GUI (its AFK case is
 	the `stopped` reason here) and WrongWayController, whose flashing banner is now the authored
-	StarterGui.MatchUI.LostWarning -- raised off THIS detector, so the word and the arrows can never
+	StarterGui.MatchUI.LostWarning -- raised off THIS detector, so the word and the arrow can never
 	disagree. Its look (size, font, colour, stroke, the string) is entirely Studio's; see
 	docs/navigation-arrows.md.
 ]]
@@ -128,37 +128,22 @@ local STALL_TIME = 5
 local AFK_SPEED = 8
 local AFK_TIME = 4
 
--- THE POINTER. One arrow pinned in front of the driver's own view, lying ON THE ROAD and rotated to
--- the road direction. This is the cue that actually gets seen: the lane below runs DOWN-TRACK from
--- where the player is on the road, which when they are facing the wrong way is squarely behind them.
--- Placed off the CAMERA rather than the kart's nose on purpose — "in front of me" means in front of
--- where I am looking, and it dodges the kart-forward convention (forward is -Body.RightVector here).
--- It is dropped onto the ground by the same raycast the lane uses, never floated at the kart's own
--- height: an arrow hanging in the air over the player reads as a HUD marker pointing at them rather
--- than as a direction painted on the road.
--- 40, not 24: pinned close the 23-stud arrow started right at the kart's nose and lay across whatever
--- the player was tangled up with — the thing it points past must not be under it.
-local PIN_AHEAD = 40
--- Smoothing rate for the pointer's frame-to-frame motion (per second; higher = snappier). The raw
--- raycast height jumps on every kerb and camera swing, and an unsmoothed PivotTo turns that into
--- visible jitter.
-local POINTER_SMOOTH = 10
--- THE LANE. Three more arrows down the road, spaced wider than the arrow is long so it reads as a
--- dashed lane rather than a solid stripe.
-local ARROW_COUNT = 4
--- Starts past where the pointer sits (PIN_AHEAD + half its length), so the lane reads as the road
--- continuing beyond it rather than stacking on top of it.
-local ARROW_START = 70
-local ARROW_SPACING = 36
+-- THE ARROW. ONE, floating above the driver's own kart and turned to the road direction. It rides the
+-- kart rather than the road because the answer it owes is "which way from HERE", and a driver who
+-- needs it is by definition not where the road wanted them: a lane laid down-track starts BEHIND a
+-- kart that has turned round, which is the one place its own driver cannot see.
+local HOVER_HEIGHT = 9
+-- A slow hover, so it reads as a marker carried by the kart rather than as scenery it is driving under.
+local BOB_STUDS = 0.5
+local BOB_PERIOD = 1.8
+-- Smoothing rate for the turn (per second; higher = snappier). The road tangent steps at every chain
+-- node, and an unsmoothed PivotTo turns each step into a visible snap.
+local POINTER_SMOOTH = 8
 
--- The template is ~10 studs long, which is nothing at 130 studs/s — the first build simply went
--- unnoticed in play. The pointer is deliberately the bigger of the two: it is the one that has to be
--- read, and the lane behind it is context.
---
--- Model:ScaleTo is safe HERE specifically, unlike on a kart: this is a client-only clone of a template
--- the server never scales, so there is no replicated Model.Scale baseline for it to resolve against.
-local POINTER_SCALE = 2.4
-local LANE_SCALE = 1.7
+-- The template is ~10 studs long. Model:ScaleTo is safe HERE specifically, unlike on a kart: this is a
+-- client-only clone of a template the server never scales, so there is no replicated Model.Scale
+-- baseline for it to resolve against.
+local POINTER_SCALE = 2.0
 -- A step this long between two nodes is a hole in the chain, not road: on a client the far side of
 -- the track may simply not have streamed in. Stop laying arrows there instead of drawing a lane
 -- across the scenery.
@@ -170,24 +155,13 @@ local MAX_SEGMENT_STUDS = 200
 -- returns on its first step) while the forward walk fell straight into the gap.
 local PATH_REFRESH = 1
 
-local RAY_UP = 40
-local RAY_DOWN = 160
-local LIFT = 0.35 -- clear of the road surface, under the kart's ride height
-
--- Re-lay the lane once the kart has moved one full arrow slot. At 12 this re-laid ten times a second
--- at speed, sliding every arrow a few studs each time — the whole lane visibly crawled. One spacing
--- means arrow i lands where arrow i+1 stood, so the lane reads as paint on the road with a new dash
--- appearing at the far end. The pointer's direction is refreshed per tick instead (see tick), so it
--- no longer waits on this.
-local REBUILD_MOVE = ARROW_SPACING
-
--- HOW LONG THE LANE OUTLIVES THE DIAGNOSIS. The arrows used to vanish on the frame the driver stopped
+-- HOW LONG THE ARROW OUTLIVES THE DIAGNOSIS. It used to vanish on the frame the driver stopped
 -- being lost, which is the frame they started following them: the guidance disappeared as the answer
 -- to it began, and a lane that blinks out the instant you turn toward it reads as a glitch rather
 -- than as help. It also punished the correction — swing back, lose the thing you were swinging back
 -- at, and there is nothing left to confirm you got it right.
--- Held from the LAST tick the driver was lost, so an on/off/on wobble is one continuous lane.
--- Only the arrows linger. The banner and the red wash are a DIAGNOSIS ("you are going the wrong
+-- Held from the LAST tick the driver was lost, so an on/off/on wobble is one continuous showing.
+-- Only the arrow lingers. The banner and the red wash are a DIAGNOSIS ("you are going the wrong
 -- way"), which stops being true the moment it stops being true — see tick.
 local ARROW_HOLD = 2
 
@@ -197,8 +171,8 @@ local BRIGHT_FACTOR = 0.2 -- of the template's authored transparency, i.e. the o
 -- THE OUTLINE. The template is neon red at 0.3 transparency, which separates cleanly from asphalt and
 -- disappears into a red rock map or a sunlit surface — a guide that only works on some tracks. A
 -- Highlight rim gives it an edge against whatever it happens to be lying on.
--- Occluded, not AlwaysOnTop: an arrow drawn through the scenery is no longer showing where the road is.
--- Six of them at most (the lane plus the pointer), well inside Roblox's per-client Highlight budget.
+-- AlwaysOnTop, unlike the road lane this replaces: held above the kart the arrow is a marker, and one
+-- the scenery can cut in half vanishes at exactly the wall the driver is stuck against.
 local OUTLINE_COLOR = Color3.fromRGB(255, 255, 255)
 local OUTLINE_REST = 0.45
 
@@ -272,7 +246,6 @@ end
 -- ON in Studio, OFF in a live server), and the per-tick line only prints while a reason is actually
 -- live — so this cannot turn into background noise on a normal lap.
 local probe = { speed = 0, dot = 0, along = 0, heading = false, offBy = 0, nodes = 0, idx = 0, s = 0, surf = 1 }
-local laneShown = 0
 
 type FlashPart = {
 	label: TextLabel,
@@ -371,19 +344,16 @@ local reason: string? = nil
 -- A reason held down by /navarrow, so every surface (arrows, banner, panel, wash) can be looked at
 -- without driving backwards into a wall to earn it. nil = the detector decides, as normal.
 local forced: string? = nil
--- os.clock() the lane may stay up until, refreshed on every lost tick. 0 = nothing to show.
+-- os.clock() the arrow may stay up until, refreshed on every lost tick. 0 = nothing to show.
 local arrowsUntil = 0
 
 local container: Folder? = nil
-local arrows: { Model } = {}
 local pointer: Model? = nil
 local pointerDir: Vector3? = nil
 local pointerCF: CFrame? = nil
-local laidAt: Vector3? = nil
--- Refreshed once per tick for the per-frame pointer update: findByOwner walks the kart folders and
--- rayIgnore allocates a fresh list, and neither answer changes inside a sample interval.
+-- Refreshed once per tick for the per-frame update: findByOwner walks the kart folders, and that
+-- answer cannot change inside a sample interval.
 local cachedKart: Model? = nil
-local cachedIgnore: { Instance }? = nil
 
 -- The GameLogic of the map the local player is actually in: their arena, else the legacy single map.
 local function myGameLogic(): Instance?
@@ -405,37 +375,7 @@ local function clearArrows()
 		container:Destroy()
 		container = nil
 	end
-	table.clear(arrows)
 	pointer, pointerDir, pointerCF = nil, nil, nil
-	laidAt = nil
-end
-
--- Ground under `p`, and the surface normal to lie flat against. Karts are excluded so one parked on
--- the road can't catch the ray; the arrows themselves are CanQuery=false and never can.
-local function groundAt(p: Vector3, ignore: { Instance }): (Vector3, Vector3)
-	local params = RaycastParams.new()
-	params.FilterType = Enum.RaycastFilterType.Exclude
-	params.FilterDescendantsInstances = ignore
-	params.IgnoreWater = true
-	local hit = Workspace:Raycast(p + Vector3.yAxis * RAY_UP, Vector3.yAxis * -(RAY_UP + RAY_DOWN), params)
-	if hit then
-		return hit.Position + hit.Normal * LIFT, hit.Normal
-	end
-	return p + Vector3.yAxis * LIFT, Vector3.yAxis
-end
-
-local function rayIgnore(): { Instance }
-	local ignore: { Instance } = {}
-	if container then
-		table.insert(ignore, container)
-	end
-	for _, kf in MatchScene.allKartFolders() do
-		table.insert(ignore, kf)
-	end
-	if player.Character then
-		table.insert(ignore, player.Character)
-	end
-	return ignore
 end
 
 -- The template lies flat with its tip toward local +Z, so +Z is the direction it points. Built from
@@ -450,9 +390,8 @@ local function arrowCFrame(pos: Vector3, forward: Vector3, up: Vector3): CFrame
 	return CFrame.fromMatrix(pos, right, up, right:Cross(up).Unit)
 end
 
-local function pulse(model: Model, index: number)
-	local info = TweenInfo.new(PULSE_TIME, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true,
-		index * PULSE_TIME / ARROW_COUNT)
+local function pulse(model: Model)
+	local info = TweenInfo.new(PULSE_TIME, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true)
 	for _, part in model:GetDescendants() do
 		if part:IsA("BasePart") then
 			TweenService:Create(part, info, { Transparency = part.Transparency * BRIGHT_FACTOR }):Play()
@@ -505,7 +444,7 @@ end
 
 -- Clone + scrub one arrow. The template ships CanCollide on and casts a shadow; neither belongs on a
 -- guide that has to sit inside the kart sim's own raycasts without existing to them.
-local function newArrow(tpl: Model, index: number, scale: number): Model
+local function newArrow(tpl: Model): Model
 	local arrow = tpl:Clone()
 	for _, part in arrow:GetDescendants() do
 		if part:IsA("BasePart") then
@@ -514,23 +453,21 @@ local function newArrow(tpl: Model, index: number, scale: number): Model
 			part.CastShadow = false
 		end
 	end
-	arrow:ScaleTo(scale)
+	arrow:ScaleTo(POINTER_SCALE)
 	local outline = Instance.new("Highlight")
 	outline.Name = "Outline"
 	outline.FillTransparency = 1 -- rim only; the mesh already draws its own body
 	outline.OutlineColor = OUTLINE_COLOR
 	outline.OutlineTransparency = OUTLINE_REST
-	outline.DepthMode = Enum.HighlightDepthMode.Occluded
+	outline.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
 	outline.Adornee = arrow
 	outline.Parent = arrow
-	pulse(arrow, index)
+	pulse(arrow)
 	return arrow
 end
 
--- THE POINTER, driven per frame. It hangs off the live camera, so anything slower than RenderStepped
--- visibly steps as the player looks around. The ground ray runs per frame with it: the point it is
--- pinned to sweeps across the scenery as the player turns, so a height sampled any less often leaves
--- the arrow buried in a kerb or floating over a dip.
+-- Driven per frame: it is pinned to a kart doing 130 studs/s, and anything slower than RenderStepped
+-- drags visibly behind its own roof.
 local function updatePointer(dt: number?)
 	local arrow = pointer
 	if not arrow then
@@ -541,26 +478,26 @@ local function updatePointer(dt: number?)
 		kart = localKart()
 		cachedKart = kart
 	end
-	local camera = Workspace.CurrentCamera
 	local dir = pointerDir
-	if not (kart and camera and dir) then
+	if not (kart and dir) then
 		arrow.Parent = nil
 		return
 	end
-	local look = camera.CFrame.LookVector
-	look = Vector3.new(look.X, 0, look.Z)
-	local nose = if look.Magnitude > 1e-3 then look.Unit else dir
-	local base = kart:GetPivot().Position
-	local ground, up = groundAt(base + nose * PIN_AHEAD, cachedIgnore or rayIgnore())
-	local target = arrowCFrame(ground, dir, up)
-	-- Lerped toward the target, never snapped: the raw ray height changes on every kerb and camera
-	-- swing, and a hard PivotTo per frame turns that into jitter. No dt (the first placement) snaps.
+	local bob = math.sin(os.clock() * math.pi * 2 / BOB_PERIOD) * BOB_STUDS
+	local at = kart:GetPivot().Position + Vector3.yAxis * (HOVER_HEIGHT + bob)
+	-- Kept level (up is world Y) whatever the kart is doing: it answers where to go, and rolling it
+	-- through a drift or a launch turns a direction into an attitude readout.
+	local target = arrowCFrame(at, dir, Vector3.yAxis)
+	-- Position tracks the kart exactly; only the TURN is smoothed, or the arrow lags its own roof at
+	-- speed. No dt (the first placement) snaps.
 	local prev = pointerCF
-	local cf = if prev and dt then prev:Lerp(target, 1 - math.exp(-dt * POINTER_SMOOTH)) else target
+	local cf = if prev and dt
+		then prev.Rotation:Lerp(target.Rotation, 1 - math.exp(-dt * POINTER_SMOOTH)) + at
+		else target
 	pointerCF = cf
 	arrow:PivotTo(cf)
 	if arrow.Parent ~= container and container then
-		arrow.Parent = container -- self-heal a frame that ran while the kart or camera was missing
+		arrow.Parent = container -- self-heal a frame that ran while the kart was missing
 	end
 end
 
@@ -575,55 +512,31 @@ local function refreshPointerDir(p: RoadPath.Path, fromS: number, kart: Model?)
 	pointerDir = hereDir
 end
 
-local function layArrows(p: RoadPath.Path, fromS: number, kart: Model?)
+-- The DIRECTION comes from the road at the driver's own chain coordinate; the POSITION rides the kart
+-- every frame in updatePointer, so this only has to exist and be pointed the right way.
+local function layArrow(p: RoadPath.Path, fromS: number, kart: Model?)
 	local tpl = template
 	if not tpl then
 		return
 	end
 	local folder = container
 	if not (folder and folder.Parent) then
-		table.clear(arrows)
 		folder = Instance.new("Folder")
 		folder.Name = "NavArrows"
 		folder.Parent = MatchScene.localPropsParent()
 		container = folder
 	end
-	local ignore = rayIgnore()
-
-	laneShown = 0
-	for i = 1, ARROW_COUNT - 1 do
-		local pos, forward = pointAhead(p, fromS, ARROW_START + (i - 1) * ARROW_SPACING)
-		local arrow = arrows[i]
-		if not (pos and forward) then
-			if arrow then
-				arrow.Parent = nil
-			end
-			continue
-		end
-		laneShown += 1
-		if not arrow then
-			arrow = newArrow(tpl, i, LANE_SCALE)
-			arrows[i] = arrow
-		end
-		arrow.Parent = folder
-		local ground, up = groundAt(pos, ignore)
-		arrow:PivotTo(arrowCFrame(ground, forward, up))
-	end
-
-	-- The pointer's DIRECTION comes from the road at the driver's own chain coordinate; its POSITION
-	-- rides the camera every frame in updatePointer. Called per tick as well as here, so a corner is
-	-- never held back by the lane's coarser rebuild step.
 	refreshPointerDir(p, fromS, kart)
-	if pointerDir then
-		local fresh = pointer == nil
-		local arrow: Model = pointer or newArrow(tpl, 0, POINTER_SCALE)
-		pointer = arrow
-		arrow.Parent = folder
-		if fresh then
-			updatePointer() -- first placement snaps; from then on RenderStepped owns the motion
-		end
+	if not pointerDir then
+		return
 	end
-	laidAt = if kart then kart:GetPivot().Position else nil
+	local fresh = pointer == nil
+	local arrow: Model = pointer or newArrow(tpl)
+	pointer = arrow
+	arrow.Parent = folder
+	if fresh then
+		updatePointer() -- first placement snaps; from then on RenderStepped owns the motion
+	end
 end
 
 -- Why the local driver is lost, or nil if they are fine. Also advances the tracked chain position,
@@ -792,13 +705,13 @@ local function tick(dt: number)
 	end
 	local limit = wrongLimit()
 	if reason or wrongLatched or wrongFor > 0 then
-		navLog("[NavArrow]   %-8s spd=%6.1f dot=%+.2f along=%+7.1f wrong=%.2f/%.2fs %5.0f/%.0fst head=%s off=%5.0f surf=%.2f/%.2fs node=%d/%d lane=%d/%d ptr=%s latch=%s rec=%.2f still=%.2f",
+		navLog("[NavArrow]   %-8s spd=%6.1f dot=%+.2f along=%+7.1f wrong=%.2f/%.2fs %5.0f/%.0fst head=%s off=%5.0f surf=%.2f/%.2fs node=%d/%d ptr=%s latch=%s rec=%.2f still=%.2f",
 			tostring(reason), probe.speed, probe.dot, probe.along, wrongFor, limit.time, wrongStuds, limit.studs,
-			tostring(probe.heading), probe.offBy, probe.surf, offSurfaceFor, probe.idx, probe.nodes, laneShown, ARROW_COUNT - 1,
+			tostring(probe.heading), probe.offBy, probe.surf, offSurfaceFor, probe.idx, probe.nodes,
 			tostring(pointer ~= nil and pointer.Parent ~= nil), tostring(wrongLatched), recoveredFor, stillFor)
 	end
-	-- The lane keeps being laid through the hold, so it tracks the road the driver is now taking
-	-- instead of freezing where they were when they were lost.
+	-- The heading keeps being re-read through the hold, so the arrow tracks the road the driver is now
+	-- taking instead of freezing where they were when they were lost.
 	if not reason and os.clock() >= arrowsUntil then
 		clearArrows()
 		return
@@ -814,14 +727,7 @@ local function tick(dt: number)
 		return
 	end
 	cachedKart = kart
-	cachedIgnore = rayIgnore()
-	local moved = laidAt == nil or (kart:GetPivot().Position - laidAt).Magnitude > REBUILD_MOVE
-	if moved or not (container and container.Parent) then
-		layArrows(p, s, kart)
-	elseif pointer then
-		-- The lane only re-lays per slot now, which is too coarse for the pointer's heading on a corner.
-		refreshPointerDir(p, s, kart)
-	end
+	layArrow(p, s, kart)
 end
 
 -- Re-read the chain from the map. Cheap (one pass over the RoadNodes children) and it MUST be
@@ -858,10 +764,10 @@ local function disarm()
 	forced = nil -- a preview never survives the race it was typed in
 	wrongFor, wrongStuds, offLineFor, offSurfaceFor, stallFor, stillFor = 0, 0, 0, 0, 0, 0
 	wrongLatched, recoveredFor, wrongHeldFor = false, 0, 0
-	arrowsUntil = 0 -- or a lane held at the buzzer re-lays itself over the next race's opening seconds
+	arrowsUntil = 0 -- or an arrow held at the buzzer rides into the next race's opening seconds
 	lastPos, prevS = nil, nil
 	path, pathFrom = nil, nil
-	cachedKart, cachedIgnore = nil, nil
+	cachedKart = nil
 	MobileAssist.setRecovery(false)
 	setPanel(nil)
 	clearArrows()
@@ -873,7 +779,7 @@ function NavArrowController:Init()
 	if found and found:IsA("Model") then
 		template = found :: Model
 	else
-		warn("[NavArrow] Assets.Templates.NavigationArrow missing; road arrows disabled")
+		warn("[NavArrow] Assets.Templates.NavigationArrow missing; the guide arrow is disabled")
 	end
 
 	local frame = UI.wait("LostWarning", 20)
@@ -928,7 +834,7 @@ function NavArrowController:Start()
 		Log.printf("[NavArrow] preview -> %s", tostring(forced))
 	end)
 
-	-- The pointer rides the camera, so it updates per frame; everything else is fine on the poll.
+	-- The arrow rides the kart, so it updates per frame; everything else is fine on the poll.
 	RunService.RenderStepped:Connect(function(dt)
 		if not reason then
 			return
@@ -952,7 +858,7 @@ function NavArrowController:Start()
 		-- and the floor keeps a division safe.
 		local dt = math.clamp(now - lastAt, 1 / 120, 0.5)
 		lastAt = now
-		-- The arrows still need a map: with no RoadNodes reachable tick() lays none and says so.
+		-- The arrow still needs a map: with no RoadNodes reachable tick() lays none and says so.
 		if not path or now - pathAt >= PATH_REFRESH then
 			loadPath()
 		end

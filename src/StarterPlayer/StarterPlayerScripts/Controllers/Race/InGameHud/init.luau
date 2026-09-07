@@ -197,11 +197,10 @@ end
 -- pedals and the stick clicks are worth naming too. The legend grows upward to fit (rowMetrics).
 -- `kbd` is the mirror: an action with no pad bind at all, whose chip would otherwise read as unbound.
 local KEYBIND_ROWS = {
+	{ row = "FirstPerson", action = "cameraView", titleFn = viewTitle, kbd = true },
 	{ row = "Drift", action = "drift", title = "Drift" },
-	{ row = "Brake", action = "slow", title = "Brake" },
 	{ row = "Accelerate", action = "throttle", title = "Accelerate", pad = true },
 	{ row = "LookBehind", action = "lookBehind", title = "Look Behind" },
-	{ row = "FirstPerson", action = "cameraView", titleFn = viewTitle, kbd = true },
 }
 
 -- The legend is authored for three rows: each is ROW_H of the frame's height with ROW_PAD between, and
@@ -289,6 +288,18 @@ local function bindConsoleHints(find: (string) -> Instance?)
 			layout.Padding = UDim.new(HINT_ROW_PAD / factor, 0)
 		end
 		return HINT_ROW_H / factor
+	end
+
+	-- A row the legend has dropped (Reverse) still ships in the art, and nothing below ever touches a
+	-- frame no entry names -- so it would sit there wearing the designer's placeholder for the session.
+	local listed: { [string]: true } = {}
+	for _, r in KEYBIND_ROWS do
+		listed[r.row] = true
+	end
+	for _, ch in frame:GetChildren() do
+		if ch:IsA("GuiObject") and not listed[ch.Name] then
+			ch.Visible = false
+		end
 	end
 
 	local function rowShown(r: any, pad: boolean): boolean

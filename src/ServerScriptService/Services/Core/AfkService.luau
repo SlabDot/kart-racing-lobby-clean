@@ -36,8 +36,7 @@ local lastFire: { [Player]: number } = {}
 
 local FIRE_GAP = 90
 
--- A player the round system is holding: yanking them mid-race would end their match for them, and a
--- match server sends its own stragglers home (MatchHost).
+-- A player the round system is holding: yanking them mid-race would end their match for them.
 local function heldByMatch(player: Player): boolean
 	return MatchLayer.isMatch(player:GetAttribute(MatchLayer.KART_ATTR) :: string?)
 		or MatchLayer.isMatch(MatchLayer.viewLayer(player))
@@ -86,11 +85,10 @@ end
 function AfkService:Init() end
 
 function AfkService:Start()
-	-- Studio has no teleports, and match servers hand their own players back to the lobby. Asked of the
-	-- SERVER, not the place: with MatchPlaceId set to this place's own id (the recommended setting)
-	-- IsMatchPlace is true in the hub as well, which would take AFK recycling off the only server that
-	-- has anyone standing around long enough to need it.
-	if MatchmakingConfig.IsStudioSession() or MatchmakingConfig.IsMatchServer() then
+	-- Studio has no teleports. A reserved server is recycled like any other now: its party keeps it as
+	-- their lobby after the race (MatchHost), so it is exactly a server with people standing around on
+	-- it. Racers are held by heldByMatch.
+	if MatchmakingConfig.IsStudioSession() then
 		return
 	end
 

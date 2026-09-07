@@ -52,12 +52,12 @@ local Maps = {
 	-- studs apart), which is about two minutes flat out -- hence Untimed below.
 	LongHallway = {
 		DisplayName = "Long Hallway",
-		ImageId = "rbxassetid://77229676533894",
+		ImageId = "rbxassetid://76925607949806",
 		LightingPreset = "LongHallway",
-		RaceDuration = 180,
+		-- Untimed = this map's own clock outranks the mode's, because no mode timer covers 14,760 studs.
+		-- The race ends at the finish line; 5 minutes is the backstop for a field that never arrives.
+		RaceDuration = 300,
 		MinLapTime = 10,
-		-- Ends at the finish line, not on a clock: no mode's timer covers 14,760 studs. Outranks the
-		-- mode's own duration; RoundConfig.UntimedRaceCap is the runaway guard.
 		Untimed = true,
 	},
 }

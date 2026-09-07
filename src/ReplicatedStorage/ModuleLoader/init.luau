@@ -455,13 +455,9 @@ local function loadModule(module: ModuleScript)
 	end
 	local thread: thread = task.spawn(function()
 		debug.setmemorycategory(`Module::{module.Name}`)
-		-- The CPU twin of the memory category above: without it every module's require, Init and
-		-- Start collapse into one ClientInit block that cannot name the module that cost it.
-		debug.profilebegin(`Load::{module.Name}`)
 		local success, result = xpcall(function()
 			return require(module)
 		end, debug.traceback)
-		debug.profileend()
 		debug.resetmemorycategory()
 		-- If a timeout already abandoned this module, leave it abandoned: mainThread has moved on and
 		-- registering the module now would load it but never Init/Start it.
@@ -597,13 +593,11 @@ local function initializeModule(loadedModule, module: ModuleScript)
 		-- that made it, so leaving it set is what bills this module's connections, loops and closures to
 		-- its own name for the rest of the session. docs/instance-census.md reads the result.
 		debug.setmemorycategory(`Module::{module.Name}`)
-		debug.profilebegin(`Init::{module.Name}`)
 		local success, err = xpcall(function()
 			loadedModule:Init()
 		end, function(err)
 			return `{err}\n{debug.traceback()}`
 		end)
-		debug.profileend()
 		-- If a timeout already settled this module, don't touch shared state: mainThread has moved
 		-- on to a later module and resuming it again would corrupt that module's wait.
 		if not settled then
@@ -711,13 +705,11 @@ local function startModule(loadedModule, module: ModuleScript)
 	end
 	local thread: thread = task.spawn(function()
 		debug.setmemorycategory(`Module::{module.Name}`)
-		debug.profilebegin(`Start::{module.Name}`)
 		local success, err = xpcall(function()
 			loadedModule:Start()
 		end, function(err)
 			return `{err}\n{debug.traceback()}`
 		end)
-		debug.profileend()
 		if not settled then
 			endTime = tick()
 			executionSuccess = success

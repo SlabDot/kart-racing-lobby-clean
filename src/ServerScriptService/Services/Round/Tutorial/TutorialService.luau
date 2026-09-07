@@ -84,6 +84,7 @@ type Coach = {
 	withholdKey: string?,
 	effectLog: string?,
 	awaitingAnswer: string?,
+	hintedOnce: boolean?,
 	shieldedLogged: boolean?,
 	movedLogged: boolean?,
 	stoppedSince: number?,
@@ -1177,7 +1178,13 @@ local function runReactions(coach: Coach, kart: Instance)
 			Log.printf("[Tutorial] reaction %s: %s not ready", reaction.effect, reaction.ability)
 			continue
 		end
+		-- ONCE A RACE. "You were hit, press this" is a lesson, and a lesson repeats as nagging: after the
+		-- first pointer every later hit is just a hit, answered or not.
+		if coach.hintedOnce then
+			return
+		end
 		Log.printf("[Tutorial] reaction %s -> point at %s (slot %d)", reaction.effect, reaction.ability, slot)
+		coach.hintedOnce = true
 		coach.awaitingAnswer = reaction.ability
 		say(coach.player, { id = "react_" .. reaction.effect, trigger = "reaction", action = nil,
 			slot = slot, text = nil, duration = TutorialConfig.ReactionHold })

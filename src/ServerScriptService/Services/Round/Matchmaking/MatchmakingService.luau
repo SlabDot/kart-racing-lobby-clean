@@ -50,7 +50,6 @@ local Config = ReplicatedStorage.Config
 local Network = require(Shared.Network)
 local RateLimit = require(Shared.RateLimit)
 local MatchLayer = require(Shared.MatchLayer)
-local Zones = require(Shared.Zones)
 local MatchModes = require(Config.MatchModes)
 local RankConfig = require(Config.RankConfig)
 local MatchmakingConfig = require(Config.MatchmakingConfig)
@@ -62,7 +61,6 @@ local BotFill = require(script.Parent.BotFill)
 local GlobalQueue = require(script.Parent.GlobalQueue)
 local SkillBand = require(script.Parent.SkillBand)
 local PartyService = Import("PartyService")
-local ZoneService = Import("ZoneService")
 local DataService = Import("DataService")
 
 local MatchmakingService = {}
@@ -346,6 +344,11 @@ local function queueBlock(player: Player): string?
 	end
 	local matchId = player:GetAttribute("MatchId")
 	if MatchLayer.isMatch(matchId) then
+		return "match"
+	end
+	-- Arrived on a reserved server whose match has not begun: they are in it, MatchId is simply not
+	-- stamped yet. Same reason, so the party member's client already has the words for it.
+	if MatchService:HostedMatchPending() then
 		return "match"
 	end
 	-- Lazy: LobbyQueueService requires us for HasTicket, so a top-level require is a cycle.
@@ -876,8 +879,8 @@ end
 -- searching banner off the MatchmakeStatus this sends, the same as any party member pulled into a
 -- search they didn't start.
 function MatchmakingService.EnqueueGroup(players: { Player }, modeId: string, channel: string?): boolean
-	if not MatchService:IsHubServer() then
-		return false
+	if MatchService:HostedMatchPending() then
+		return false -- the match this server was reserved for has not been run yet
 	end
 	-- TUTORIAL ONLY. The dedicated tutorial place hosts first races and nothing else: a queue formed
 	-- there would put a player who has just finished the tutorial into an ordinary match on a server
@@ -940,6 +943,11 @@ local function onRequest(player: Player, payload: any)
 	end
 
 	if payload.action ~= "join" then
+		return
+	end
+	-- The tutorial place runs first races and nothing else; EnqueueGroup says why at length.
+	if MatchmakingConfig.IsTutorialPlace() then
+		fireStatus(player.UserId, { inQueue = false, state = "error" })
 		return
 	end
 
@@ -1102,9 +1110,9 @@ function MatchmakingService:Init()
 end
 
 function MatchmakingService:Start()
-	if not MatchService:IsHubServer() then
-		return
-	end
+	-- Every server queues, reserved ones included: the party keeps the server it raced on (MatchHost),
+	-- so the Play menu they press afterwards has to answer. The tutorial place is the one that must
+	-- not — see EnqueueGroup — and queueBlock refuses anyone while a hosted match is still coming.
 	-- Per second. A join/leave rewrites the queue AND broadcasts it to everyone else waiting in it, so
 	-- an unthrottled flip-flop is a spam channel into every queued player's client, not just our own
 	-- work. Pressing a mode tile is one call; 4 leaves room for a party member being pulled along.
@@ -1112,16 +1120,6 @@ function MatchmakingService:Start()
 	Network.OnServerEvent("MatchmakeRequest"):Connect(function(player, payload)
 		if requestLimit:CheckRate(player) then
 			onRequest(player, payload)
-		end
-	end)
-	-- A ticket can be pulled into a match at any moment, so it only survives while the player is still
-	-- standing around the lobby: training is somewhere they went instead. Walking in drops the group —
-	-- the search is no longer something the client has to be stood still for, so this is the one place
-	-- it ends by itself. Stepping onto a pad ends it too, but LobbyQueueService does that where the pad
-	-- is taken, before the zone has moved.
-	ZoneService.Changed:Connect(function(player: Player, zone: string)
-		if zone == Zones.Zone.Training and ticket[player.UserId] then
-			MatchmakingService.DropQueuedGroup(player.UserId)
 		end
 	end)
 	Players.PlayerRemoving:Connect(function(player)

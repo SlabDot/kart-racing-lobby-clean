@@ -104,6 +104,10 @@ local function pinKart(player: Player, kart: Model)
 	end
 end
 
+-- Assigned once focusParts exists, below: the parts built for one player belong to the layer they are
+-- leaving.
+local releaseFocusParts: ((Player) -> ())? = nil
+
 local function unpinAll(player: Player)
 	local set = pinnedKarts[player]
 	if set then
@@ -127,6 +131,10 @@ local function unpinAll(player: Player)
 	if player.Character then
 		player.ReplicationFocus = nil
 	end
+	-- After the focus is handed back, so a part this player is still streaming around survives the call.
+	if releaseFocusParts then
+		releaseFocusParts(player)
+	end
 end
 
 local function bodyOnLayer(kart: Model?, layer: string): BasePart?
@@ -149,7 +157,7 @@ local PlayerConns = require(script:FindFirstAncestor("Services").Core.PlayerConn
 -- Keyed, not one-per-layer: a bot-only layer gets a single part riding the field, while a racer whose
 -- rider is DRAWN gets one of their own riding their kart's sim position (their kart is parked, so
 -- there is no Body to focus). `at` is how each key re-answers "where is this now".
-type Focus = { part: BasePart, layer: string, at: () -> Vector3?, slow: boolean }
+type Focus = { part: BasePart, layer: string, at: () -> Vector3?, slow: boolean, owner: number? }
 
 local focusParts: { [string]: Focus } = {}
 local focusMoverRunning = false
@@ -169,7 +177,8 @@ local function fieldPosition(layer: string, watched: number?): Vector3?
 	return BotDriver.fieldPosition(layer, watched)
 end
 
-local function focusPart(key: string, layer: string, position: Vector3, at: () -> Vector3?, slow: boolean): BasePart
+local function focusPart(key: string, layer: string, position: Vector3, at: () -> Vector3?, slow: boolean,
+	owner: number?): BasePart
 	local entry = focusParts[key]
 	if not (entry and entry.part.Parent) then
 		local part = Instance.new("Part")
@@ -181,7 +190,7 @@ local function focusPart(key: string, layer: string, position: Vector3, at: () -
 		part.Transparency = 1
 		part.Size = Vector3.one
 		part.Parent = workspace
-		entry = { part = part, layer = layer, at = at, slow = slow }
+		entry = { part = part, layer = layer, at = at, slow = slow, owner = owner }
 		focusParts[key] = entry
 	end
 	entry.at = at
@@ -201,7 +210,41 @@ local function playerFocusPart(player: Player, layer: string, position: Vector3)
 	local userId = player.UserId
 	return focusPart(`{layer}#{userId}`, layer, position, function()
 		return KartRegistry.positionByUserId(userId)
-	end, false)
+	end, false, userId)
+end
+
+-- WHERE THE MATCH IS, for someone who owns no kart on it. Every human kart on a layer can be parked at
+-- once (drawn riders), so there is no Body to focus and BotDriver.fieldPosition only knows bots -- on a
+-- bot-free grid the spectator got no focus at all, their pinned karts arrived (PersistentPerPlayer
+-- ignores distance) and the map they are standing over never streamed in. The sim's own position is
+-- the answer, with the kart's SnapPosition stamp behind it for one not in the registry yet.
+local function watchedPosition(player: Player, layer: string): Vector3?
+	local watched = player:GetAttribute(MatchLayer.VIEW_KART_ATTR)
+	local watchedId = if typeof(watched) == "number" and watched ~= 0 then watched else nil
+	if watchedId then
+		local at = KartRegistry.positionByUserId(watchedId)
+		if at then
+			return at
+		end
+	end
+	local pinned = pinnedKarts[player]
+	for kart in pinned or {} do
+		if kart.Parent and MatchLayer.kartLayer(kart) == layer then
+			local at = KartRegistry.positionByModel(kart) or KartPlacement.position(kart)
+			if at then
+				return at
+			end
+		end
+	end
+	return fieldPosition(layer, watchedId)
+end
+
+-- Re-read each tick rather than re-aimed by refocus: cycling targets has to follow, and the racer being
+-- watched can leave mid-race.
+local function spectatorFocusPart(player: Player, layer: string, position: Vector3): BasePart
+	return focusPart(`{layer}@{player.UserId}`, layer, position, function()
+		return watchedPosition(player, layer)
+	end, false, player.UserId)
 end
 
 -- Someone is still streaming AROUND this part. Destroying it would drop them to no focus at all --
@@ -213,6 +256,16 @@ local function focusedBySomeone(part: BasePart): boolean
 		end
 	end
 	return false
+end
+
+releaseFocusParts = function(player: Player)
+	for key, entry in focusParts do
+		-- One still holding their focus is left alone; the mover reaps it once they have an anchor again.
+		if entry.owner == player.UserId and not focusedBySomeone(entry.part) then
+			entry.part:Destroy()
+			focusParts[key] = nil
+		end
+	end
 end
 
 local function anyPinnedTo(layer: string): boolean
@@ -306,6 +359,13 @@ local function refocus(player: Player)
 				focus = playerFocusPart(player, layer, seed)
 				ensureFocusMover()
 			end
+		end
+	end
+	if not focus and player:GetAttribute(MatchLayer.VIEW_ATTR) == layer then
+		local seed = watchedPosition(player, layer)
+		if seed then
+			focus = spectatorFocusPart(player, layer, seed)
+			ensureFocusMover()
 		end
 	end
 	if not focus then

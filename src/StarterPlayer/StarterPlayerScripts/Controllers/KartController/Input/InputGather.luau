@@ -91,11 +91,6 @@ InputGather.driveEnabled = true
 -- is the honest UI, not an enforcement boundary.
 InputGather.uiLocked = false
 
--- The kart that has claimed the brake key as a hop (SkateHop), or nil. Truthy = suppress `slow`, or
--- every ollie yanks the handbrake too. Holding the KART rather than a boolean is what lets a kart
--- swap release the claim safely; see SkateHop.detach.
-InputGather.slowIsHop = nil :: Model?
-
 local function fireCoin(delta: number)
 	local cb = InputGather.coinDeltaCallback
 	if cb then cb(delta) end
@@ -288,8 +283,7 @@ function InputGather.snapshot(): Types.Input
 	local drift = Keybinds.isDown("drift")
 	-- `slow` is the brake pedal, priority over throttle (see Integrator); held with throttle at a
 	-- standstill is a burnout. Field name kept for back-compat with the Input struct.
-	-- SkateHop takes the key over on the skateboard, which has no handbrake to give up. S still brakes.
-	local slow = (not InputGather.slowIsHop) and Keybinds.isDown("slow")
+	local slow = Keybinds.isDown("slow")
 
 	local steer = 0
 	if steerLeft then steer = steer - 1 end

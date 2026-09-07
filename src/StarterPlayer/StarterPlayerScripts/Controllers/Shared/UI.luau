@@ -86,7 +86,7 @@ local EXCLUSIVE = {
 	-- Race over. EVERY WinPanel section must be named: a renamed one silently stops appearing. RaceBanner and
 	-- HitVignette ride the packet that raises this, so unlisted they are re-hidden the frame they show.
 	results = { Holder = true, Result = true, WashState = true, Actions = true, Banner = true,
-		RaceBanner = true, Notice = true, HitVignette = true },
+		LevelUp = true, RaceBanner = true, Notice = true, HitVignette = true },
 	-- Reachable from training, where the driving HUD would sit over the showroom. ModalBackgrounds is the
 	-- SCREEN and is what must be named. SearchingForPlayer: a queue with no banner is a silent teleport.
 	showcase = { KartsGarage = true, ModalBackgrounds = true, ScreenFade = true, SearchingForPlayer = true },

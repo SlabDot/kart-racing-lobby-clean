@@ -5,7 +5,7 @@
 	The lobby reserves a server, teleports the party in, and sends the whole plan as TeleportData —
 	teams, mode, and the AI fill. This waits for that party to land, hands it to MatchManager (the
 	same code that runs an in-lobby match; there is nothing special about a match server except that
-	it hosts exactly one), and sends everyone home when it's over.
+	it hosts exactly one). Afterwards the party keeps the server as its own lobby.
 
 	This is what MatchmakingConfig's header used to say had to be "restored". It doesn't: the deleted
 	Services/Round/MatchPlace was a whole round LOOP, and none of that is needed — MatchManager and
@@ -15,11 +15,16 @@
 	Three things it owns that an in-lobby match never needs:
 	  • ARRIVAL. A teleport is not instant and not guaranteed. It holds for ArrivalTimeout, starts as
 	    soon as everyone expected is here, and races with whoever made it rather than stranding them.
-	  • THE TRIP HOME. Nothing else would ever move them off this server. The idle window before it
-	    fires is long enough for a REMATCH to relaunch here (MatchLaunch.destination returns Lobby on
-	    a match server precisely so it can) — but only when one is actually coming, which
-	    RematchService.pending() answers. Nobody waits out a window for a rematch nobody asked for.
-	  • STRAGGLERS. Anyone who lands after the match is under way is on the wrong server; they go home.
+	  • THE HANDOVER. A finished match used to teleport everyone home — a public instance of this place
+	    picked per player, which splits up the party the cross-server queue gathered out of several
+	    lobbies. They keep this server instead, and there is nothing to switch on for it: the pads, the
+	    queues and training have been running here since boot, refusing only until the grid was built
+	    (MatchService:HostedMatchDone). The idle window before the handover is long enough for a REMATCH
+	    to relaunch here (MatchLaunch.destination returns Lobby on a match server) — but only when one is
+	    coming, which RematchService.pending() answers. Only a tutorial, or a host that never got a match
+	    to run, still sends anyone home.
+	  • STRAGGLERS. Anyone who lands while the hosted match is running is on the wrong server and goes
+	    home. Once it is over this is a lobby, and a joiner is just a joiner.
 
 	MatchOnly: on the lobby place this module is loaded but never started. ]]
 
@@ -59,7 +64,8 @@ local TUTORIAL_IDLE_RETURN = 0
 -- a decision already made. Not zero: the snapshot empties a beat before a relaunch registers.
 local NO_REMATCH_IDLE_RETURN = 3
 
-local started = false -- the match has been handed to MatchManager; late arrivals go home from here
+local hostedTutorial = false -- a first race is the one hosted match whose party still goes home after it
+local hosting = false -- the hosted match is on a grid: a joiner is a straggler until it ends
 local returning: { [number]: boolean } = {}
 
 -- WHAT THE PARTY IS WAITING FOR, in words. The boot screen covers the whole arrival (docs/loading.md)
@@ -69,6 +75,12 @@ local returning: { [number]: boolean } = {}
 -- before ReplicatedStorage has replicated. It is also the heartbeat that keeps the hold up -- silence
 -- ends it, not a clock -- so every path out of the host loop must clear it.
 local ARRIVAL_ATTR = "MatchArrivalStatus"
+
+-- WALK THROUGH THE ARRIVAL (Studio, dev). The pretence above starts the instant anyone is here, which
+-- skips the one stretch a hub can never show: landing to grid, where the party is planted and every
+-- lobby service refuses them (MatchService:HostedMatchPending). Set this on Workspace and the wait is
+-- real — ArrivalTimeout, or until you clear the attribute. Read live, so it works mid-Play.
+local FORCE_ARRIVAL_ATTR = "Kart_ForceMatchArrival"
 
 local function announce(text: string?)
 	for _, p in Players:GetPlayers() do
@@ -199,7 +211,7 @@ function MatchHost.sendHome(players: { Player }, data: { [string]: any }?)
 				Log.printf("[MatchHost] (Studio) would send %d player(s) home to place %d", #alive, homePlaceId())
 				return
 			end
-			local ok, err = TeleportGuard.send(homePlaceId(), alive, opts, "MatchHost.sendHome (match server has no lobby)")
+			local ok, err = TeleportGuard.send(homePlaceId(), alive, opts, "MatchHost.sendHome (tutorial, or a host with no match to run)")
 			if ok then
 				return
 			end
@@ -219,13 +231,12 @@ function MatchHost.sendHome(players: { Player }, data: { [string]: any }?)
 	end)
 end
 
--- ONE PLAYER PRESSING LEAVE on the win screen. There is nothing here for them once they are out of
--- the match -- the lobby they can see is this reserved server's own copy of it, with no queue pads
--- worth standing on and nobody arriving -- so they go home the moment they ask, instead of waiting
--- out an idle window held open for a rematch they just declined. `started` is what makes this a
--- no-op on a lobby server, where Leave already puts them back in the lobby they were standing in.
+-- ONE PLAYER PRESSING LEAVE on the win screen. Nobody is teleported for it: the lobby they were
+-- released into is this server's own, and it becomes a real one the moment the match ends. A TUTORIAL
+-- server is the exception -- matchmaking refuses to run on the tutorial place, so there is genuinely
+-- nothing here for its leaver.
 function MatchHost.leave(player: Player)
-	if not started then
+	if not hostedTutorial then
 		return
 	end
 	MatchHost.sendHome({ player })
@@ -312,7 +323,7 @@ local function runHostedMatch()
 		-- Studio pretence: this runs at server boot, BEFORE anyone has joined, and no roster is coming
 		-- to say who to wait for. Whoever is here is the party, the moment anyone is here at all —
 		-- without this the loop sat out the full ArrivalTimeout and then hosted nothing.
-		if pretend and #party > 0 then
+		if pretend and #party > 0 and workspace:GetAttribute(FORCE_ARRIVAL_ATTR) ~= true then
 			break
 		end
 	end
@@ -366,6 +377,7 @@ local function runHostedMatch()
 	end
 	if not pretend and not plan.modeId then
 		standDown()
+		MatchService:HostedMatchDone()
 		warn("[MatchHost] no match plan arrived — nobody was teleported here, so this is not a match"
 			.. " server (a Team Test looks exactly like one). Hosting nothing.")
 		return
@@ -373,6 +385,7 @@ local function runHostedMatch()
 	if #party == 0 then
 		-- Nobody made it. Nothing to host and nobody to tell; the empty server closes itself.
 		standDown()
+		MatchService:HostedMatchDone()
 		warn("[MatchHost] no player from the expected roster arrived — this server has nothing to run")
 		return
 	end
@@ -403,6 +416,7 @@ local function runHostedMatch()
 		local mode = MatchModes.byId(if type(wanted) == "string" then wanted else "2v2")
 		if not mode then
 			standDown()
+			MatchService:HostedMatchDone()
 			warn(string.format("[MatchHost] Kart_ForceMatchMode %q is not a mode — nothing to host", tostring(wanted)))
 			return
 		end
@@ -458,7 +472,10 @@ local function runHostedMatch()
 		mapName = mapName,
 		mapBallot = mapBallot,
 	})
-	started = true
+	hostedTutorial = plan.tutorial == true
+	-- MatchId is stamped from here, so the ordinary "are you busy" gates can take over from the blanket
+	-- refusal the arrival window needed — including for whoever presses Leave on the win screen.
+	MatchService:HostedMatchDone()
 	-- The match owns them from here: MatchId is stamped, the training pad refuses on it, and the next
 	-- thing the boot screen hears is the first phase.
 	standDown()
@@ -469,6 +486,7 @@ local function runHostedMatch()
 		MatchHost.sendHome(party)
 		return
 	end
+	hosting = true
 	MatchLog.event(id, "hosted on reserved server %s: %d player(s), %d bot(s)",
 		game.JobId, #party, plan.bots or 0)
 
@@ -506,9 +524,16 @@ local function runHostedMatch()
 					for _, p in Players:GetPlayers() do
 						pcall(Tutorial.complete, p)
 					end
+					MatchHost.sendHome(Players:GetPlayers())
+					idleSince = nil
+				else
+					-- THE PARTY KEEPS THE SERVER. Home is a public instance of this place picked per
+					-- player, so the trip back splits up the group the cross-server queue gathered out of
+					-- several lobbies. This one is the same lobby build and they are already on it together.
+					hosting = false
+					Log.print("[MatchHost] match over — the party keeps this server as its lobby")
+					return
 				end
-				MatchHost.sendHome(Players:GetPlayers())
-				idleSince = nil
 			end
 		end
 	end
@@ -524,13 +549,14 @@ function MatchHost:Start()
 	end
 
 
-	-- A player who lands after the grid is built is on the wrong server — a teleport that resolved
-	-- late, or someone who followed a friend into a reserved instance. There is no lobby here for
-	-- them to wait in.
+	-- A player who lands while the hosted match is running is on the wrong server — a teleport that
+	-- resolved late, or someone who followed a friend into a reserved instance — and there is no lobby
+	-- here for them to wait in. Once that match is over there is: `hosting` is false and a joiner is
+	-- just a joiner.
 	Players.PlayerAdded:Connect(function(player)
-		if started then
+		if hosting then
 			task.wait(1) -- let their TeleportData ingest first, in case they are a legitimate late arrival
-			if started and not MatchManager:MatchOf(player) then
+			if hosting and not MatchManager:MatchOf(player) then
 				MatchHost.sendHome({ player })
 			end
 		end
@@ -562,6 +588,8 @@ function MatchHost:Start()
 		local ok, err = pcall(runHostedMatch)
 		if not ok then
 			standDown()
+			hosting = false
+			MatchService:HostedMatchDone()
 			warn("[MatchHost] host loop failed: " .. tostring(err))
 			MatchHost.sendHome(Players:GetPlayers())
 		end

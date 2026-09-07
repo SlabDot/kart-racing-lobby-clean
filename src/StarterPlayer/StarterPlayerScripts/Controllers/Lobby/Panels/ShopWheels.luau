@@ -29,6 +29,7 @@ local UiSound = require(SharedUI:WaitForChild("UiSound"))
 local Money = require(SharedUI:WaitForChild("Money"))
 local AbilityCard = require(SharedUI:WaitForChild("AbilityCard"))
 local IconBadge = require(SharedUI:WaitForChild("IconBadge"))
+local RentalBadge = require(SharedUI:WaitForChild("RentalBadge"))
 local Telemetry = require(SharedUI:WaitForChild("Telemetry"))
 local Notice = require(SharedUI:WaitForChild("Notice"))
 local Monetization = require(Controllers:WaitForChild("Monetization"):WaitForChild("MonetizationController"))
@@ -207,6 +208,11 @@ function ShopWheels.iconFor(reward: any): string?
 	if reward.kind == "Volts" then
 		return IconConfig.VOLTS
 	end
+	-- A rental is a TIER, not an ability, so it has no art of its own; the generic ability mark plus the
+	-- clock badge says what it is, where the kind emoji only said "something magic".
+	if reward.kind == "Rentals" then
+		return IconConfig.ABILITY
+	end
 	-- Paints deliberately return nothing: a spray is SOLD as a can, and its Pattern is the tiling wrap
 	-- meant to be seen stretched over a kart panel -- at pip size it reads as anonymous noise. The can
 	-- goes in as a SprayPreview viewport instead, the same object the garage tiles show.
@@ -239,6 +245,14 @@ end
 -- to open the garage on the item, which took the player off the page they were deciding on. The
 -- HOURLY shelf is the one place a card still leads somewhere, because there the card IS the buy.
 
+local function rentalSeconds(reward: any): number?
+	if reward.kind ~= "Rentals" then
+		return nil
+	end
+	local minutes = string.match(reward.id, "^.-:(%d+)$")
+	return if minutes then tonumber(minutes) * 60 else nil
+end
+
 -- The whole table, rarest first. That order is what each lane then walks, so a lane shows its best
 -- before its worst. Ties break on odds, so two Mythics sort the longer shot first.
 local function previewDrops(crateId: string)
@@ -260,6 +274,7 @@ local function previewDrops(crateId: string)
 				emoji = look.icon,
 				image = ShopWheels.iconFor(reward),
 				spray = if reward.kind == "Paints" then reward.id else nil,
+				seconds = rentalSeconds(reward),
 				isSkin = reward.kind == "AbilitySkins" or reward.kind == "ModelSkins",
 			})
 		end
@@ -456,6 +471,7 @@ local function paintPip(pip: GuiObject, row: any): Pip?
 				-- The can IS the icon; the flat slot underneath would show through it.
 				if icon and icon:IsA("ImageLabel") then
 					icon.ImageTransparency = 1
+					RentalBadge.apply(icon, nil)
 					local glyph = icon:FindFirstChild("Glyph")
 					if glyph then
 						glyph.Visible = false
@@ -472,6 +488,7 @@ local function paintPip(pip: GuiObject, row: any): Pip?
 				end
 				if icon and icon:IsA("ImageLabel") then
 					paintIcon(icon, row.image, row.emoji)
+					RentalBadge.apply(icon, row.seconds, "Left")
 				end
 			end
 		end
