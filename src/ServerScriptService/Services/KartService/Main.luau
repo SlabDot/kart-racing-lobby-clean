@@ -621,10 +621,11 @@ local QUIET_REASONS = { drowned = true }
 -- floor. The per-rescue lines alone never said this: each one looks reasonable on its own.
 local RESCUE_STORM_COUNT = 3
 local RESCUE_STORM_WINDOW = 20
-local rescueTimes: { [Player]: { number } } = {}
+type RescueMark = { at: number, why: string, from: Vector3 }
+local rescueTimes: { [Player]: { RescueMark } } = {}
 local rescueStormed: { [Player]: boolean } = {}
 
-local function noteRescue(player: Player)
+local function noteRescue(player: Player, why: string?, from: Vector3)
 	local now = os.clock()
 	local times = rescueTimes[player]
 	if not times then
@@ -632,11 +633,11 @@ local function noteRescue(player: Player)
 		rescueTimes[player] = times
 	end
 	for i = #times, 1, -1 do
-		if now - times[i] > RESCUE_STORM_WINDOW then
+		if now - times[i].at > RESCUE_STORM_WINDOW then
 			table.remove(times, i)
 		end
 	end
-	table.insert(times, now)
+	table.insert(times, { at = now, why = why or "unknown", from = from })
 	if #times < RESCUE_STORM_COUNT then
 		rescueStormed[player] = nil
 		return
@@ -645,14 +646,24 @@ local function noteRescue(player: Player)
 		return
 	end
 	rescueStormed[player] = true
+	-- The per-rescue lines are Log.print, i.e. silent in production, so the storm has to carry its own
+	-- evidence: what fired each one, where, and the streaming state that is the usual cause.
+	local detail: { string } = {}
+	for _, m in times do
+		table.insert(detail, string.format("%s @ (%.0f, %.0f, %.0f)", m.why, m.from.X, m.from.Y, m.from.Z))
+	end
+	local ok, streaming = pcall(function()
+		return Import("MatchStreaming").describe(player)
+	end)
 	warn(string.format("[KartService] %s has been rescued %d times in %.0fs - this is not a fall."
-		.. " Their client is most likely missing the track (no floor under the kart): check"
-		.. " MatchStreaming.dump() for their ReplicationFocus.",
-		player.Name, #times, RESCUE_STORM_WINDOW))
+		.. " Their client is most likely missing the track (no floor under the kart)."
+		.. "\n  falls: %s\n  streaming: %s",
+		player.Name, #times, RESCUE_STORM_WINDOW, table.concat(detail, " | "),
+		if ok then streaming else "unavailable"))
 end
 
 local function rescueLog(player: Player, why: string?, from: Vector3, to: Vector3?, how: string, failed: boolean?)
-	noteRescue(player)
+	noteRescue(player, why, from)
 	if not failed and QUIET_REASONS[why or ""] then
 		return
 	end

@@ -301,6 +301,22 @@ function CameraKit.isTop(name: string): boolean
 	return top ~= nil and top.name == name
 end
 
+function CameraKit.topName(): string?
+	local top = topOwner()
+	return top and top.name
+end
+
+-- Drop one owner by name, whoever made the claim. For a parked owner that can prove the top claim is
+-- dead (KartCamera watching its kart drive away under a frozen lens): unclaim() only ever removes
+-- your own, and a claim whose controller was torn down has nobody left to call it.
+function CameraKit.evict(name: string)
+	local i = indexOf(name)
+	if i then
+		table.remove(owners, i)
+		graceUntil = math.max(graceUntil, os.clock() + HANDOFF_GRACE)
+	end
+end
+
 -- Drop every claim in `scope`. Used on the return to the lobby to retire match-scoped owners whose
 -- controller was unloaded before it could unclaim.
 function CameraKit.retireScope(scope: string)

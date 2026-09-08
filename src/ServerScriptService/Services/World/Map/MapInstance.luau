@@ -53,6 +53,19 @@ local function stashProps(clone: Instance, mapName: string): Folder?
 	return stash
 end
 
+--- Make a fresh clone into the variant `mapName` asks for: a normal map drops the obstacle folder
+--- whole. MUST run before stashProps -- the hard set carries tagged props of its own, and stashing
+--- first would hand a normal race barrels it deleted a line later.
+function MapInstance.applyVariant(clone: Instance, mapName: string)
+	if MapConfig.HasObstacles(mapName) then
+		return
+	end
+	local obstacles = clone:FindFirstChild(MapConfig.ObstacleFolder)
+	if obstacles then
+		obstacles:Destroy()
+	end
+end
+
 -- Marker parts (KillPlane, Checkpoints) are logic anchors: never let a stray CanCollide wall a
 -- kart, and hide them in play.
 local function scrubMarker(inst: Instance)
@@ -238,6 +251,7 @@ end
 function MapInstance.new(template: Instance, parent: Instance, mapName: string, offset: Vector3?, layerId: string?): Handle?
 	local off = offset or Vector3.zero
 	local clone = template:Clone()
+	MapInstance.applyVariant(clone, mapName)
 	MapInstance.translate(clone, off)
 	if layerId and layerId ~= "" then
 		clone:SetAttribute(MatchLayer.KART_ATTR, layerId)

@@ -454,9 +454,17 @@ function KartController.audit(reason: string?): number
 			.. " MatchStreaming.dump())",
 			head, strangers, #parts, table.concat(parts, " "), bound))
 	end
-	if Zones.isKarting(tostring(lp:GetAttribute(Zones.ATTR))) and not byOwner[lp.UserId] then
-		problems += 1
-		warn(head .. ": we are meant to be driving but our OWN kart has no view")
+	if Zones.isKarting(tostring(lp:GetAttribute(Zones.ATTR))) then
+		if not byOwner[lp.UserId] then
+			problems += 1
+			warn(head .. ": we are meant to be driving but our OWN kart has no view")
+		-- Lazy: KartCamera pulls in the rider controllers, which is a cycle back to here.
+		elseif not Import("KartCamera").isBound() then
+			problems += 1
+			warn(head .. ": our own kart has a view but the chase camera is UNBOUND -- the lens is"
+				.. " stranded wherever it last wrote, and with the rider stowed there is no character"
+				.. " for CameraKit to hand it back to")
+		end
 	end
 	if problems == 0 and reason == nil then
 		print(string.format("%s: ok, %d kart(s) drawn", head, seen))

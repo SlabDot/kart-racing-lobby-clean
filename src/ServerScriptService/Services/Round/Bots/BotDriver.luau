@@ -53,6 +53,7 @@ local BotIdentity = require(script.Parent.BotIdentity)
 local BotPilot = require(script.Parent.BotPilot)
 local BotGovernor = require(script.Parent.BotGovernor)
 local BotContact = require(script.Parent.BotContact)
+local BotHazards = require(script.Parent.BotHazards)
 local DummyRider = Import("DummyRider")
 
 local BotDriver = {}
@@ -105,6 +106,13 @@ local STUCK_TICKS = 60 -- fixed steps (~1s) nose-in-a-wall before we reverse to 
 -- flips side each time, and after WEDGE_GIVE_UP tries the bot is put back on the road instead.
 local WEDGE_MEMORY = 4 -- seconds within which a fresh wedge counts as the same one
 local WEDGE_GIVE_UP = 3
+-- A bomb (OznInvasionService) is answered with a flinch, not a solve: studs of line held away from
+-- one, for how long, and how far ahead a bot bothers to look for it.
+local BOMB_SHY_STUDS = 11
+local BOMB_SHY_SECONDS = 1.3
+local BOMB_SHY_REACH = 95
+local BOMB_SHY_HEIGHT = 60
+
 local FALL_BELOW = 150 -- studs under the track before a genuinely-fallen bot is set back on its pad
 -- OFF THE ROAD, which a fall plane cannot see. A plane only ever asks HOW LOW, and on a map whose
 -- scenery sits just under the track it never fires: Underwater's seabed is ~26 studs below the lowest
@@ -980,6 +988,9 @@ local function stepBot(b: Bot)
 		end
 		if b.stuck >= STUCK_TICKS then
 			reversing = true
+			if b.mind then
+				BotPilot.shy(b.mind, if b.wedges % 2 == 0 then 1 else -1)
+			end
 			if b.stuck >= STUCK_TICKS + 24 then
 				b.stuck = 0
 			end
@@ -1026,7 +1037,8 @@ local function stepBot(b: Bot)
 	elseif reversing then
 		input = BotPilot.unwedge(mind, b.tick, if b.wedges % 2 == 0 then 1 else -1)
 	else
-		input = BotPilot.step(mind, state, inst.stats, nodePathByLayer[b.layer], b.tick, b.locked, b.peers)
+		input = BotPilot.step(mind, state, inst.stats, nodePathByLayer[b.layer], b.tick, b.locked, b.peers,
+			BotHazards.forLayer(b.layer, nodePathByLayer[b.layer]))
 	end
 
 	-- Kart-vs-kart contact, from the BOT's side. BotConfig.BotContact = "off" leaves the world without
@@ -2042,6 +2054,35 @@ export type RosterEntry = {
 	tier: string,
 }
 
+--- Something is about to land at `pos`: every racing bot near it holds a line away for a beat. The
+--- pilot cannot see a bomb -- BotHazards indexes rocks, which do not move -- so this is the whole of
+--- the AI's answer to a raid, and it is deliberately a flinch rather than a solve.
+function BotDriver.scatter(layer: string, pos: Vector3, radius: number)
+	local reach = radius + BOMB_SHY_REACH
+	for _, b in bots do
+		if b.layer ~= layer or not b.mind or b.locked or b.home then
+			continue
+		end
+		local state = b.inst.state
+		local d = pos - state.position
+		if math.abs(d.Y) > BOMB_SHY_HEIGHT then
+			continue
+		end
+		local fwd = MathUtil.forwardFromYaw(state.yaw)
+		local along = d.X * fwd.X + d.Z * fwd.Z
+		-- Only what is IN FRONT of it: swerving away from a crater it has already passed is a bot
+		-- steering at nothing, and on a narrow road that is how one ends up in the scenery.
+		if along < 0 or along > reach then
+			continue
+		end
+		local lat = d.X * -fwd.Z + d.Z * fwd.X
+		if math.abs(lat) > reach then
+			continue
+		end
+		BotPilot.shy(b.mind, if lat >= 0 then -1 else 1, BOMB_SHY_STUDS, BOMB_SHY_SECONDS)
+	end
+end
+
 function BotDriver.roster(layer: string): { RosterEntry }
 	local out: { RosterEntry } = {}
 	for _, b in bots do
@@ -2087,6 +2128,7 @@ function BotDriver.clearLayer(layer: string)
 	Wallcast.clearCurrentKart()
 	waypointsByLayer[layer] = nil
 	nodePathByLayer[layer] = nil
+	BotHazards.clear(layer)
 	roadReachByLayer[layer] = nil
 	fallYByLayer[layer] = nil
 	mapFallYByLayer[layer] = nil

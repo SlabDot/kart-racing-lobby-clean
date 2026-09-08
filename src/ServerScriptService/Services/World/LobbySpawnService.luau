@@ -40,8 +40,18 @@ end
 
 -- The marker is authored ~6 studs above the spawn deck, so the drop is measured, never assumed.
 local FLOOR_PROBE = 200
--- HumanoidRootPart above the feet: HipHeight 2 + half a 2-stud root, plus clearance.
+-- Fallback for a body with no Humanoid yet: HipHeight 2 + half a 2-stud root, plus clearance.
 local STAND_HEIGHT = 3.5
+-- Landing clearance over the feet. A small drop, deliberately: placed flush, a tall avatar or a body
+-- still resolving an overlap with someone else ends up with its feet inside the deck, and a Humanoid
+-- that starts the frame intersecting the floor is the one that gets wedged there.
+local STAND_CLEARANCE = 1.5
+
+-- Fraction of the spawn pad players are scattered over. Everyone landing on ONE point means every
+-- arrival spawns inside whoever is already standing there, and two bodies resolving that overlap is
+-- how one of them is pushed through the deck. Well inside REASSERT_RADIUS, so the settle check still
+-- reads a scattered landing as held.
+local SPREAD = 0.5
 
 -- The authored spawn marker faces away from the lobby, so land players turned around from it.
 local SPAWN_YAW = CFrame.Angles(0, math.pi, 0)
@@ -65,8 +75,19 @@ local function measureFloorY(spawn: BasePart): number
 	return if hit then hit.Position.Y else spawn.Position.Y
 end
 
--- The marker's XZ and facing, at the height the real floor under it turned out to be.
-local function lobbyLandingCFrame(): CFrame?
+-- Where the feet have to clear, for THIS body: a scaled avatar's hips sit higher than the default
+-- rig's, and the constant is only right for the default one.
+local function standHeight(character: Model?): number
+	local humanoid = if character then character:FindFirstChildOfClass("Humanoid") else nil
+	local root = if character then character:FindFirstChild("HumanoidRootPart") else nil
+	if humanoid and root and root:IsA("BasePart") then
+		return humanoid.HipHeight + root.Size.Y * 0.5 + STAND_CLEARANCE
+	end
+	return STAND_HEIGHT
+end
+
+-- The marker's facing, a scattered spot on it, at the height the real floor under it turned out to be.
+local function lobbyLandingCFrame(character: Model?): CFrame?
 	local spawn = lobbySpawn or findLobbySpawn()
 	if not spawn then
 		return nil
@@ -75,7 +96,14 @@ local function lobbyLandingCFrame(): CFrame?
 		floorY = measureFloorY(spawn)
 	end
 	local at = spawn.Position
-	return CFrame.new(at.X, (floorY :: number) + STAND_HEIGHT, at.Z) * (spawn.CFrame - at) * SPAWN_YAW
+	-- Scattered in the pad's OWN axes, so a rotated marker still scatters along itself.
+	local spread = spawn.CFrame:VectorToWorldSpace(Vector3.new(
+		(math.random() * 2 - 1) * spawn.Size.X * SPREAD * 0.5,
+		0,
+		(math.random() * 2 - 1) * spawn.Size.Z * SPREAD * 0.5
+	))
+	local landAt = Vector3.new(at.X + spread.X, (floorY :: number) + standHeight(character), at.Z + spread.Z)
+	return CFrame.new(landAt) * (spawn.CFrame - at) * SPAWN_YAW
 end
 
 -- No-respawn invariant: client UI caches its ScreenGuis assuming the character loads once, so keep the
@@ -245,7 +273,7 @@ local function landInto(player: Player, character: Model, root: BasePart?, settl
 	end
 	task.spawn(function()
 		xpcall(function()
-			local landing = lobbyLandingCFrame()
+			local landing = lobbyLandingCFrame(character)
 			if not landing then
 				warn(`[LobbySpawnService] no lobby spawn; {player.Name} left where they were`)
 				return

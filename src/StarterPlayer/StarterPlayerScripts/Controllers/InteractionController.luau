@@ -108,6 +108,9 @@ local player = Players.LocalPlayer
 local panels: { [string]: (BasePart?) -> () } = {}
 type Context = { prompt: string, action: string }
 local contexts: { [string]: Context } = {}
+-- What an action's card SAYS, when this server makes the pad mean something else than the place file
+-- authored (ranked off a hub offers the trip home instead). Set by the owning controller.
+local labels: { [string]: { title: string, prompt: string } } = {}
 
 -- Panels that route through MenuManager (every lobby panel + the kart menus, all group "panel")
 -- suppress prompts just by being open — no open/close bookkeeping to get out of sync. `suppressed`
@@ -342,8 +345,9 @@ local function showCard(pad: BasePart, prompt: string, action: string?)
 		return
 	end
 	sizeCard(c) -- the camera can be swapped out from under the resize hook (lobby camera handoff)
-	c.title.Text = tostring(pad:GetAttribute("Title") or pad.Name)
-	c.verb.Text = prompt
+	local label = if action then labels[action] else nil
+	c.title.Text = if label then label.title else tostring(pad:GetAttribute("Title") or pad.Name)
+	c.verb.Text = if label then label.prompt else prompt
 	-- A plain text key rather than an engine glyph image, so a pad button is named by the shape the
 	-- platform prints on it ("ButtonB" would mean nothing).
 	c.key.Text = if InputMode.isTouch()
@@ -449,6 +453,11 @@ end
 -- read per-part attributes, e.g. which garage tab/item a pedestal points at.
 function InteractionController.registerPanel(action: string, openFn: (BasePart?) -> ())
 	panels[action] = openFn
+end
+
+-- Override the card's authored Title/Prompt for an action; nil title restores them.
+function InteractionController.relabel(action: string, title: string?, prompt: string?)
+	labels[action] = if title and prompt then { title = title, prompt = prompt } else nil
 end
 
 -- Set (prompt ~= nil) or clear (prompt == nil) a code-driven prompt with no world part.

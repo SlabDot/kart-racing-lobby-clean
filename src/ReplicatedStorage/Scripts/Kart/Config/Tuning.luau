@@ -105,11 +105,9 @@ local World: World = {
 	-- bends it back down without trimming the launch or the apex. 1 = symmetric (pure ballistics).
 	-- Live-tunable via Kart_FallGravityScale; ability arcs (gravityScale set) are exempt.
 	FallGravityScale = 1.7,
-	-- Slope threshold for the air-branch ramp launch (upward verticalVel when leaving a
-	-- sloped surface) AND for counting a surface as a ramp. Low so ANY real incline
-	-- launches (tag-independent); the launch pop still scales with tan(slope)*speed, so
-	-- gentle inclines give gentle pops. The rampTickCount>=3 + uphill + verticalVel>=0
-	-- gates keep single-tick bumps and descents from launching.
+	-- Slope at which UNTAGGED terrain counts as a ramp, so any real incline launches without being
+	-- authored; the pop still scales with tan(slope)*speed, so gentle inclines give gentle pops. A
+	-- Ramp-TAGGED surface is a ramp at any angle and never consults this.
 	MinRampAngle = math.rad(20),
 	-- Slope threshold above which gravity-along-slope adds velocity to a coasting
 	-- kart, so only noticeable downhills cause coast accel.

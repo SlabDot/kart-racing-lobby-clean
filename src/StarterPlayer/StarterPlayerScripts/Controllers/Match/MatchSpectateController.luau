@@ -300,7 +300,10 @@ local function beginSpectate(matchId: string?, action: string?)
 		end
 		-- Claim BEFORE suspending: suspendOwn stops the KartCamera, whose deferred hand-back checks
 		-- whether anyone owns the camera. Claiming first makes it see us and leave the view alone.
-		CameraKit.claim(CAM_OWNER)
+		-- Match-scoped, like every other camera claim taken on a match side: a Global one is exempt from
+		-- the MatchCameraScope retire below, which is the ONLY thing that catches a claim whose stop()
+		-- never ran -- and a leaked Foreground claim outranks the chase cam for the rest of the session.
+		CameraKit.claim(CAM_OWNER, CameraKit.Scope.Match)
 		KartController.suspendOwn() -- release our own kart's KartCamera so it doesn't fight the spectate cam
 		bindCycle()
 	end

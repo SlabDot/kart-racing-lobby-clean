@@ -40,6 +40,10 @@ local DataService = Import("DataService")
 local Analytics = Import("Analytics")
 
 local MODE_ATTRIBUTE = "RoundMode"
+-- The pending answer below, said out loud for clients: the HUB button (LobbyHUD.Hub) must not offer a
+-- trip the server is going to refuse while the party is still landing. Absent means false, which is
+-- what every hub answers -- this module never starts there.
+local PENDING_ATTRIBUTE = "HostedMatchPending"
 
 local MatchService = {}
 
@@ -318,6 +322,7 @@ function MatchService:HostedMatchDone()
 		return
 	end
 	hostedPending = false
+	workspace:SetAttribute(PENDING_ATTRIBUTE, nil)
 	Log.print("[MatchService] the hosted match is on its grid — the lobby services stop refusing")
 end
 
@@ -428,6 +433,9 @@ end
 
 function MatchService:Init()
 	Network.getRemoteEvent("SetMatchMode")
+	if MatchService:HostedMatchPending() then
+		workspace:SetAttribute(PENDING_ATTRIBUTE, true)
+	end
 end
 
 function MatchService:Start()

@@ -314,6 +314,9 @@ local OCCLUDE_ROAD_DOT = 0.85 -- ~32° of slack, to cover suspension tilt in the
 -- step): every stud of it is a stud of ceiling the probe could mistake for floor.
 local GROUND_PROBE_UP = 8
 local GROUND_PROBE_DOWN = 14
+-- A sphere for the same reason the occlusion probe is one: a ray straddling a ramp lip hits the deck
+-- one frame and the floor 10 studs below it the next, and the lift chases both.
+local GROUND_PROBE_RADIUS = 0.6
 local GROUND_CLEARANCE = 1.5
 local GROUND_NORMAL_MIN = 0.5 -- a downward ray grazing a wall face is not a floor hit
 -- Eased, not a raw clamp on camPos.Y: the probe result jumps by studs over a kerb, ramp lip, kart or
@@ -335,7 +338,14 @@ local filterAge = math.huge
 local ignoreList: { Instance } = {}
 
 -- `roadNormal` is the kart's own ground normal, so a ramp reads as road at any pitch, a wall never.
-local function isRoadLike(normal: Vector3, roadNormal: Vector3?): boolean
+-- `groundInst` is the part the kart is standing on, and it outranks both normals: climbing a ramp
+-- off-centre, the line back to the lens leaves through the ramp's SIDE face, whose normal is neither
+-- floor-like nor parallel to the deck. Read as a wall, that face reeled the boom in -- and the
+-- pull-in is instant -- so the lens snapped down a stud from the surface it was driving on.
+local function isRoadLike(normal: Vector3, roadNormal: Vector3?, inst: Instance?, groundInst: Instance?): boolean
+	if inst ~= nil and inst == groundInst then
+		return true
+	end
 	if math.abs(normal.Y) >= OCCLUDE_FLOOR_NORMAL then
 		return true
 	end
@@ -476,6 +486,39 @@ local function readPose(): (Vector3, number)
 	return pivot.Position, yaw
 end
 
+-- Every park below is a latch that has stuck at least once: a camera claim whose owner was torn down
+-- before it could unclaim, a MatchCameraHold the server never cleared, a Drowning flag left set by a
+-- respawn that raced the attribute. Each one freezes the lens on a kart that is plainly still driving,
+-- and none of them self-heals. So measure the park against the kart: parked this long while it drove
+-- this far means the reason is dead, whatever it was.
+local STALE_HOLD = 5
+local STALE_TRAVEL = 25
+local parkedSince: number? = nil
+local parkedAt: Vector3? = nil
+
+local function parkedTooLong(reason: string): boolean
+	local m = kartModel
+	if not m or not m.Parent then
+		parkedSince = nil
+		return false
+	end
+	local now = os.clock()
+	local pos = m:GetPivot().Position
+	if parkedSince == nil then
+		parkedSince, parkedAt = now, pos
+		return false
+	end
+	local held = now - (parkedSince :: number)
+	local travel = (pos - (parkedAt :: Vector3)).Magnitude
+	if held < STALE_HOLD or travel < STALE_TRAVEL then
+		return false
+	end
+	parkedSince, parkedAt = now, pos
+	warn(string.format("[KartCamera] parked on %s for %.0fs while the kart drove %.0f studs - releasing it",
+		reason, held, travel))
+	return true
+end
+
 local function step(rawDt: number)
 	local dt = math.clamp(rawDt, 0, MAX_STEP_DT)
 	-- Every early return below means we aren't driving the lens this frame. Drop the shake state
@@ -483,15 +526,24 @@ local function step(rawDt: number)
 	if matchHold then
 		CameraShake.reset()
 		CameraPunch.reset()
-		return -- the pre-race match view owns the camera; don't fight it
+		if not parkedTooLong("MatchCameraHold") then
+			return -- the pre-race match view owns the camera; don't fight it
+		end
+		matchHold = false
 	end
 	-- Park while something else holds the camera (garage, spectate): we render at Camera priority and
 	-- would otherwise overwrite their CFrame every frame. Staying bound means we resume on release.
 	if not CameraKit.isTop(CAM_OWNER) then
 		CameraShake.reset()
 		CameraPunch.reset()
-		return
+		local top = CameraKit.topName()
+		if not (top and parkedTooLong("a " .. top .. " camera claim")) then
+			return
+		end
+		CameraKit.evict(top :: string)
+		return -- next frame, with the claim gone
 	end
+	parkedSince = nil
 	local s = stateRef
 	local m = kartModel
 	local stats = statsRef
@@ -503,7 +555,10 @@ local function step(rawDt: number)
 	if drowning then
 		CameraShake.reset()
 		CameraPunch.reset()
-		return
+		if not parkedTooLong("Drowning") then
+			return
+		end
+		drowning = false
 	end
 
 	local punchFov, punchDolly = CameraPunch.step(dt)
@@ -790,6 +845,7 @@ local function step(rawDt: number)
 	local roadNormal = if typeof(groundNormal) == "Vector3" and groundNormal.Magnitude > 1e-3
 		then groundNormal.Unit
 		else nil
+	local groundInst = s.lastGroundInstance
 
 	local toCam = camPos - anchor
 	local camDist = toCam.Magnitude
@@ -805,7 +861,7 @@ local function step(rawDt: number)
 		-- Distance (how far the sphere's centre swept), not (Position - anchor): a spherecast's
 		-- Position is the contact point, a radius off the sweep axis. Radius comes back out of the
 		-- skin so the near-plane clearance is exactly what it was on the ray.
-		local allowed = if hit and not isRoadLike(hit.Normal, roadNormal)
+		local allowed = if hit and not isRoadLike(hit.Normal, roadNormal, hit.Instance, groundInst)
 			then math.max(hit.Distance - (OCCLUDE_SKIN - OCCLUDE_PROBE_RADIUS), OCCLUDE_MIN)
 			else camDist
 		if snap or allowed < Sm.occlude then
@@ -824,13 +880,14 @@ local function step(rawDt: number)
 	-- up and mistake a bridge deck or tunnel roof a few studs overhead for our road and slam the rig
 	-- onto it. The lift then rides an eased channel, so a probe that misses entirely (void,
 	-- unstreamed terrain, a ramp lip flickering in and out) decays instead of dropping in one frame.
-	if occHit ~= nil and isRoadLike(occHit.Normal, roadNormal) then
+	if occHit ~= nil and isRoadLike(occHit.Normal, roadNormal, occHit.Instance, groundInst) then
 		buriedUntil = now + BURIED_HOLD
 	end
 	local buried = now < buriedUntil
 	local probeUp = if buried then GROUND_PROBE_UP else 0
-	local groundHit = if firstPerson then nil else Workspace:Raycast(
+	local groundHit = if firstPerson then nil else Workspace:Spherecast(
 		camPos + Vector3.yAxis * probeUp,
+		GROUND_PROBE_RADIUS,
 		Vector3.yAxis * -(probeUp + GROUND_PROBE_DOWN),
 		occludeParams)
 	local liftTarget = 0
@@ -840,13 +897,20 @@ local function step(rawDt: number)
 	local onRoad = roadNormal ~= nil and groundHit ~= nil
 		and groundHit.Normal:Dot(roadNormal :: Vector3) >= OCCLUDE_ROAD_DOT
 	if groundHit and (groundHit.Normal.Y >= GROUND_NORMAL_MIN or onRoad) then
-		liftTarget = math.max(groundHit.Position.Y + GROUND_CLEARANCE - camPos.Y, 0)
+		-- Contact point + the radius the sphere is held off by: on a slope the touch point sits a
+		-- radius DOWN-hill of the sweep axis, and clamping to it leaves the lens in the deck.
+		local surfaceY = groundHit.Position.Y + GROUND_PROBE_RADIUS * groundHit.Normal.Y
+		liftTarget = math.max(surfaceY + GROUND_CLEARANCE - camPos.Y, 0)
 	end
+	-- Rises any time, but only FALLS with wheels down. The lift is what carried the lens over the
+	-- ramp, and the ground drops out from under it at the lip -- releasing it there sinks the lens
+	-- through the deck it just cleared, in the same beat the kart is launching off it.
 	if snap then
 		Sm.groundLift = liftTarget
-	else
-		local liftTau = if liftTarget > Sm.groundLift then GROUND_LIFT_RISE_TAU else GROUND_LIFT_FALL_TAU
-		Sm.groundLift += (liftTarget - Sm.groundLift) * alpha(dt, liftTau)
+	elseif liftTarget > Sm.groundLift then
+		Sm.groundLift += (liftTarget - Sm.groundLift) * alpha(dt, GROUND_LIFT_RISE_TAU)
+	elseif not airborne then
+		Sm.groundLift += (liftTarget - Sm.groundLift) * alpha(dt, GROUND_LIFT_FALL_TAU)
 	end
 	camPos += Vector3.yAxis * Sm.groundLift
 
@@ -1018,6 +1082,12 @@ function KartCamera.start(model: Model, state: Types.KartState, stats: KartConfi
 	RunService:BindToRenderStep(BIND_NAME, Enum.RenderPriority.Camera.Value, step)
 	bound = true
 	CameraKit.claim(CAM_OWNER, CameraKit.Scope.Global, CameraKit.Priority.Background)
+end
+
+-- For KartController.audit: a view can be attached and driving while the lens is not bound to
+-- anything, which looks from the seat exactly like the camera having come off the kart.
+function KartCamera.isBound(): boolean
+	return bound
 end
 
 function KartCamera.stop()

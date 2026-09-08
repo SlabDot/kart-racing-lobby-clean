@@ -20,6 +20,7 @@ local RunService = game:GetService("RunService")
 local Shared = ReplicatedStorage:WaitForChild("Scripts")
 local Network = require(Shared:WaitForChild("Network"))
 local MatchScene = require(Shared:WaitForChild("MatchScene"))
+local AnimKit = require(Shared:WaitForChild("AnimKit"))
 local VictoryConfig = require(ReplicatedStorage:WaitForChild("Config"):WaitForChild("VictoryConfig"))
 local VictoryVfx = require(script.Parent:WaitForChild("VictoryVfx"))
 
@@ -27,6 +28,7 @@ local VictoryVfx = require(script.Parent:WaitForChild("VictoryVfx"))
 -- driving pose does. Same workspace attribute, same default.
 local SEAT_FIX_ATTR = "Kart_DriverSeatFix"
 local SEAT_FIX_DEFAULT = Vector3.new(0, 0.6, 0.6)
+local CELEBRATION_FADE = 0.25
 
 local VictorySequence = {}
 
@@ -68,10 +70,7 @@ local function playOwnCelebration(cfg: any): (() -> ())?
 	if not hum then
 		return nil
 	end
-	local animator = hum:FindFirstChildOfClass("Animator")
-	if not animator then
-		animator = hum:WaitForChild("Animator", 2) :: Animator?
-	end
+	local animator = AnimKit.animatorOf(hum)
 	if not animator then
 		return nil
 	end
@@ -82,7 +81,11 @@ local function playOwnCelebration(cfg: any): (() -> ())?
 		return nil -- no published clip yet — VFX still plays, just no pose
 	end
 
-	local track = animator:LoadAnimation(animInst)
+	local book = AnimKit.book(animator)
+	local track = book.load(animInst)
+	if not track then
+		return nil
+	end
 	track.Priority = Enum.AnimationPriority.Action
 	track.Looped = true
 	track:Play(0.2)
@@ -98,7 +101,7 @@ local function playOwnCelebration(cfg: any): (() -> ())?
 
 	return function()
 		conn:Disconnect()
-		track:Stop(0.25)
+		book.release(CELEBRATION_FADE)
 	end
 end
 

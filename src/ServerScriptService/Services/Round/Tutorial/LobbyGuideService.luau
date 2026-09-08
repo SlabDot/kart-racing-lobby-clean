@@ -839,15 +839,10 @@ local function logAbandon(guide: Guide)
 	Log.printf("[LobbyGuide] LEAVE %s | %s | %ds into the beats", guide.player.Name, where,
 		math.floor(os.clock() - guide.startedAt))
 	Analytics.custom(guide.player, LEFT_EVENT, 1, { beat })
-	if guide.met.merchant then
-		warn(string.format("[LobbyGuide] LEFT | %s", where))
-	else
-		-- Nothing bought and nothing queued: onboarding got NOTHING done, which is the row worth
-		-- ranking. Same treatment TutorialService gives a player who left before the lights -- own
-		-- thread at level 0, because this is a report rather than a fault in the caller, and
-		-- PlayerRemoving must still finish.
-		task.spawn(error, string.format("[LobbyGuide] ABANDONED | %s", where), 0)
-	end
+	-- warn for BOTH: the tally is the point, and raising the abandon as an `error` only ranked a
+	-- funnel report above every real fault in the log view.
+	warn(string.format("[LobbyGuide] %s | %s",
+		if guide.met.merchant then "LEFT" else "ABANDONED", where))
 end
 
 function LobbyGuideService.stateOf(player: Player): (string?, boolean)

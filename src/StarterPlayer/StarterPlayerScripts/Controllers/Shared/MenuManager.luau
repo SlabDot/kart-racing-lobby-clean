@@ -22,7 +22,6 @@
 ]]
 
 local Players = game:GetService("Players")
-local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local UserInputService = game:GetService("UserInputService")
 
 local BootGate = require(script.Parent:WaitForChild("BootGate"))
@@ -32,7 +31,6 @@ local Blur = require(script.Parent:WaitForChild("Blur"))
 local UI = require(script.Parent:WaitForChild("UI"))
 local UiSound = require(script.Parent:WaitForChild("UiSound"))
 local PadHint = require(script.Parent:WaitForChild("PadHint"))
-local Zones = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Zones"))
 
 -- MODAL PRESENTATION -- the shared "this panel is the whole screen now" treatment: blur the world
 -- behind it and drop the lobby chrome (UI.Huds' "lobby" policy hides on any active context, and
@@ -485,14 +483,18 @@ local function getControls(): any
 end
 
 local movementFrozen = false
+-- The memo is not evidence about the PlayerModule. A respawn rebuilds the character but NOT the
+-- ControlModule, so a Disable taken before it survives with nothing left to answer for it.
+local movementDirty = false
 local function setMovementFrozen(on: boolean)
-	if on == movementFrozen then
+	if on == movementFrozen and not movementDirty then
 		return
 	end
 	local controls = getControls()
 	if not controls then
 		return -- leave `movementFrozen` false so the next open retries once Controls exist
 	end
+	movementDirty = false
 	movementFrozen = on
 	if on then
 		controls:Disable()
@@ -505,27 +507,17 @@ end
 -- PlayerModule left enabled over the gap calls Player:Move against a body that isn't there on every
 -- frame -- by far the loudest line in the analytics, on both sides of the lobby/match split.
 --
--- The one place those controls still have a job with no character is a kart being steered by the
--- "roblox" MobileAssist scheme, where the PlayerModule's own thumbstick IS the steering
--- (InGameHud/RobloxStick polls GetMoveVector). Asked only OUTSIDE the lobby: the scheme answers off a
--- staff dropdown that a PC account can set too, and it must not buy anyone free movement in the hub.
---
--- Lazy require: MobileAssist reaches KartTuning and InputMode, and pulling that whole chain in at the
--- top of MenuManager cycles back through Import.
+-- No exception for the "roblox" MobileAssist scheme: its thumbstick is drawn for a HUMANOID, so a
+-- stowed rider never had one to steer with and the carve-out only bought the warning back.
 local function noBodyToMove(): boolean
 	local lp = Players.LocalPlayer
-	if not lp or lp.Character then
-		return false
-	end
-	local zone = lp:GetAttribute(Zones.ATTR)
-	if typeof(zone) ~= "string" or Zones.isLobbySide(zone :: string) then
-		return true
-	end
-	local ok, scheme = pcall(function()
-		return require(script.Parent:WaitForChild("MobileAssist")).scheme()
-	end)
-	return not (ok and scheme == "roblox")
+	return lp ~= nil and lp.Character == nil
 end
+
+-- Non-menu reasons to hold the built-in controls down. Keyed and additive because the PlayerModule's
+-- Controls are ONE switch: a second module calling Enable on it re-armed Player:Move against a stowed
+-- body for a whole race, while the memo here still read frozen.
+local movementHolds: { [string]: true? } = {}
 
 -- Deferred + coalesced for the same reason the modal reconcile is: a grouped panel swap closes its
 -- peer (open-set momentarily empty) before opening the next, and a direct call would re-enable then
@@ -536,7 +528,7 @@ local function reconcileMovement()
 	-- frame between that replicating and the deferred pass running, the PlayerModule gets a
 	-- RenderStepped and calls Player:Move against a body that is already gone -- one engine warning
 	-- per race. Freezing early can never flicker: there is nothing to move.
-	if noBodyToMove() then
+	if noBodyToMove() or next(movementHolds) ~= nil then
 		setMovementFrozen(true)
 	end
 	if movementReconcileQueued then
@@ -548,7 +540,7 @@ local function reconcileMovement()
 		-- Only menus that ASK to freeze count. Most panels are "stop and look", but Settings is
 		-- reachable from the topbar anywhere and reads as an overlay, not a place you go — being
 		-- rooted to the spot while you turn the volume down is just being stuck.
-		local freeze = noBodyToMove()
+		local freeze = noBodyToMove() or next(movementHolds) ~= nil
 		for _, id in openStack do
 			local e = entries[id]
 			if e and e.def.freeze ~= false then
@@ -560,15 +552,20 @@ local function reconcileMovement()
 	end)
 end
 
--- A respawn hands the player a new character with the default controls ENABLED, whatever we last told
--- the PlayerModule — so dying (or resetting) with a menu up walked you around behind it. The memo is
--- what would swallow the re-freeze, so clear it and let the reconcile above answer again off the
--- open-set. Nothing to do on the way out of a menu: enabling twice is a no-op.
+-- A respawn rebuilds the character but hands back the SAME ControlModule, so whatever we last told it
+-- survives, in either direction. Re-assert off the open-set rather than assume which way it landed.
 local function refreezeAfterRespawn()
-	if not movementFrozen then
+	movementDirty = true
+	reconcileMovement()
+end
+
+--- The only supported way for another module to keep the built-in controls down; nothing outside
+--- this file may call Controls:Enable/Disable itself.
+function MenuManager.setMovementHold(key: string, on: boolean)
+	if (movementHolds[key] ~= nil) == on then
 		return
 	end
-	movementFrozen = false
+	movementHolds[key] = if on then true else nil
 	reconcileMovement()
 end
 
@@ -879,7 +876,6 @@ do
 		-- write and not a respawn -- the two signals above can both miss it, leaving the PlayerModule
 		-- driving a body that is already gone.
 		lp:GetPropertyChangedSignal("Character"):Connect(reconcileMovement)
-		lp:GetAttributeChangedSignal(Zones.ATTR):Connect(reconcileMovement)
 		if not lp.Character then
 			reconcileMovement()
 		end

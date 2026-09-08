@@ -8,6 +8,7 @@
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local MatchScene = require(ReplicatedStorage.Scripts.MatchScene)
+local MapConfig = require(script.Parent.MapConfig)
 local RankConfig = require(script.Parent.RankConfig)
 
 local BoostPadConfig = {}
@@ -39,10 +40,10 @@ BoostPadConfig.SoundVolume = 0.45
 -- reads whether it gets pad boosts rather than deciding it.
 BoostPadConfig.KART_ATTR = "BoostPads"
 
--- RANKED ONLY. Arenas are SHARED (MatchManager.AcquireArena) -- one Underwater clone serves every
--- match that voted for it, ranked and casual alike -- so the pads cannot simply be deleted for a
--- casual match: the same folder is a ranked match's. The gate is per-KART instead, and this is the
--- one place that decides it.
+-- Ranked matches, plus any map running its obstacle set (a hard variant ships the pads as part of
+-- that set). The gate is per-KART rather than per-pad because arenas are SHARED -- one Underwater
+-- clone serves every match that voted for it, ranked and casual alike -- so a casual match cannot
+-- simply delete pads that are also a ranked match's. This is the one place that decides it.
 function BoostPadConfig.activeForLayer(layer: string?): boolean
 	if typeof(layer) ~= "string" or layer == "" then
 		return false
@@ -52,7 +53,11 @@ function BoostPadConfig.activeForLayer(layer: string?): boolean
 		return false
 	end
 	local mode = scene:GetAttribute("Mode")
-	return RankConfig.isRanked(if typeof(mode) == "string" then mode else nil)
+	if RankConfig.isRanked(if typeof(mode) == "string" then mode else nil) then
+		return true
+	end
+	local map = scene:GetAttribute("Map")
+	return MapConfig.HasObstacles(if typeof(map) == "string" then map else nil)
 end
 
 return BoostPadConfig

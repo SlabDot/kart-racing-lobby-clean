@@ -15,6 +15,7 @@ local DebugFlags = require(script.Parent.Parent.Parent.Util.DebugFlags)
 local LiveAttr = require(script.Parent.Parent.Parent.Util.LiveAttr)
 local Types = require(script.Parent.Parent.Parent.Types)
 local DriftTune = require(script.Parent.Parent.Parent.Config.DriftTune)
+local ObstacleConfig = require(game:GetService("ReplicatedStorage").Config.ObstacleConfig)
 
 local M = {}
 
@@ -28,10 +29,30 @@ M.Steering = Steering
 M.DebugFlags = DebugFlags
 M.LiveAttr = LiveAttr
 M.DriftTune = DriftTune
+M.ObstacleConfig = ObstacleConfig
 M.forwardFromYaw = MathUtil.forwardFromYaw
 
 M.KART_PROBE_TAG = WallClassify.KART_PROBE_TAG
 M.RAMP_TAG = WallClassify.RAMP_TAG
+-- Ticks a ramp stays "the ramp we are on" after the wheels last touched it. The final grounded tick
+-- of a jump often lands past the lip, so the launch reads the latch rather than that instance.
+M.RAMP_LATCH_TICKS = 6
+
+-- Is this the deck of an authored ramp? Asked every grounded tick, so the answer is memoised per
+-- part (weak, so a torn-down arena takes its entries with it). Authored at load and never rewritten.
+local rampMemo: { [Instance]: boolean } = setmetatable({}, { __mode = "k" }) :: any
+function M.isRamp(inst: Instance?): boolean
+	if inst == nil then
+		return false
+	end
+	local hit = rampMemo[inst]
+	if hit == nil then
+		hit = inst:GetAttribute(ObstacleConfig.LAUNCH_ATTR) ~= nil
+		rampMemo[inst] = hit
+	end
+	return hit
+end
+
 M.WALL_RIDE_TAG = "WallRide"
 M.WALL_RIDE_GRACE_TICKS = 8
 M.WALL_FOLLOW_ALPHA = 0.5

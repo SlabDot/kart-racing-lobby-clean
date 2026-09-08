@@ -614,37 +614,40 @@ local function onKartAdded(kart: Model)
 	slog("kart %s spawned on layer %q: pinned to %d player(s)", kart.Name, layer, pinned)
 end
 
+-- One player's streaming state, the line dump() prints. Exported so a fault found elsewhere can say
+-- WHY in its own warning instead of needing someone at a console while it happens.
+function MatchStreaming.describe(p: Player): string
+	local set = pinnedKarts[p]
+	local n = 0
+	if set then
+		for _ in set do
+			n += 1
+		end
+	end
+	local line = string.format(
+		"%s  MatchId=%q ViewMatchId=%q perceived=%q pinnedLayer=%q pinnedKarts=%d focus=%s",
+		p.Name,
+		tostring(p:GetAttribute(MatchLayer.KART_ATTR)),
+		tostring(p:GetAttribute(MatchLayer.VIEW_ATTR)),
+		perceivedLayer(p),
+		tostring(pinnedLayer[p]),
+		n,
+		p.ReplicationFocus and p.ReplicationFocus:GetFullName() or "nil"
+	)
+	if perceivedLayer(p) ~= (pinnedLayer[p] or "") then
+		line ..= string.format("\n    ^ MISMATCH: perceived %q but pinned for %q -- reconcile has not caught up",
+			perceivedLayer(p), tostring(pinnedLayer[p]))
+	end
+	return line
+end
+
 -- One-shot picture of who can see what. Call from the server console (or an admin command) the moment
 -- a kart is missing: it is the difference between "the model never replicated" and "it replicated and
 -- the client is not drawing it", which are different bugs in different files.
 function MatchStreaming.dump(): string
 	local lines: { string } = { "=== MatchStreaming ===" }
 	for _, p in Players:GetPlayers() do
-		local set = pinnedKarts[p]
-		local n = 0
-		if set then
-			for _ in set do
-				n += 1
-			end
-		end
-		table.insert(lines, string.format(
-			"  %s  MatchId=%q ViewMatchId=%q perceived=%q pinnedLayer=%q pinnedKarts=%d focus=%s",
-			p.Name,
-			tostring(p:GetAttribute(MatchLayer.KART_ATTR)),
-			tostring(p:GetAttribute(MatchLayer.VIEW_ATTR)),
-			perceivedLayer(p),
-			tostring(pinnedLayer[p]),
-			n,
-			p.ReplicationFocus and p.ReplicationFocus:GetFullName() or "nil"
-		))
-		-- The two must agree after any reconcile. They disagree when reconcile never ran for a layer
-		-- change (so the karts this player should get are unpinned), or ran and left early -- and the
-		-- pair is easy to read past, because each half looks reasonable on its own.
-		if perceivedLayer(p) ~= (pinnedLayer[p] or "") then
-			table.insert(lines, string.format(
-				"    ^ MISMATCH: perceived %q but pinned for %q -- reconcile has not caught up",
-				perceivedLayer(p), tostring(pinnedLayer[p])))
-		end
+		table.insert(lines, "  " .. MatchStreaming.describe(p))
 	end
 	for _, kart in MatchScene.eachKart() do
 		local viewers: { string } = {}

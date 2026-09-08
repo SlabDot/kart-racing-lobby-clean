@@ -12,6 +12,11 @@
 	Tags, the render step and the distance ladder are Shared/PropAnim (docs/lobby-props.md). Client-only.
 ]]
 
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local Network = require(ReplicatedStorage.Scripts.Network)
+local MatchmakingConfig = require(ReplicatedStorage.Config.MatchmakingConfig)
+
 local Controllers = script:FindFirstAncestor("Controllers")
 local InteractionController = require(Controllers:WaitForChild("InteractionController"))
 local Shared = Controllers:WaitForChild("Shared")
@@ -28,6 +33,9 @@ local PLACES: { [string]: number } = { First = 0, Second = 1, Third = 2 }
 -- Degrees per second. A press sets the rate outright and rides SPIN_APPROACH back down, so the kick reads
 -- as the emblem being let go rather than as a speed setting.
 local IDLE_SPIN, NEAR_SPIN, PRESS_SPIN, SPIN_APPROACH = 14, 40, 420, 1.6
+-- Same hold as the HUB button's: the server refuses a trip it is still holding without saying so, so
+-- without it a refused press is a pad that never answers again.
+local TRIP_TITLE, TRIP_PROMPT, TRIP_HOLD = "Ranked", "Go to the Hub", 5
 local NEAR_RANGE, MID_RANGE, CULL_RANGE = 20, 70, 220
 local FLOAT_RISE, FLOAT_RATE, NEAR_LIFT = 0.35, math.pi * 2 / 3.8, 0.5
 local PLACE_RISE, PLACE_RATE, PLACE_PHASE = 0.12, math.pi * 2 / 2.6, 0.8
@@ -57,6 +65,13 @@ type Display = PropAnim.Lod & {
 -- Weak: the podium dies with the streamed-out room, and a bind ledger must not be what keeps it alive.
 local displays: { [Instance]: Display } = setmetatable({}, { __mode = "k" }) :: any
 local rig: PropAnim.Rig
+local travelling = false
+
+-- Ranked is a hub feature: a reserved server's ladder would be one party's, and a private server's is
+-- whoever the owner let in. Both places the pad offers the way home instead.
+local function hubOnly(): boolean
+	return MatchmakingConfig.IsMatchServer() or MatchmakingConfig.IsPrivateServer()
+end
 
 local function tuning(root: Model, name: string, fallback: number): number
 	local value = root:GetAttribute(name)
@@ -242,11 +257,28 @@ local function unbind(root: Model)
 end
 
 function RankedDisplay:Init()
+	if hubOnly() then
+		InteractionController.relabel(ACTION, TRIP_TITLE, TRIP_PROMPT)
+	end
+
 	InteractionController.registerPanel(ACTION, function()
 		for _, display in displays do
 			display.rate = PRESS_SPIN
 		end
-		RankedQueueController.Open()
+		if not hubOnly() then
+			RankedQueueController.Open()
+			return
+		end
+		if travelling then
+			return
+		end
+		travelling = true
+		-- The same request the HUB button sends; TeleportScreen raises the cover on the attribute the
+		-- server sets, so there is nothing to say here.
+		Network:FireServer("HubReturnRequest")
+		task.delay(TRIP_HOLD, function()
+			travelling = false
+		end)
 	end)
 end
 

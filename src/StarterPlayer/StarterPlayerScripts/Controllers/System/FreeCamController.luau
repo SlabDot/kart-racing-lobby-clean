@@ -14,11 +14,14 @@ local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local CameraKit = Import("CameraKit")
 local MatchmakingConfig = Import("Config/MatchmakingConfig")
 local Notice = Import("Notice")
+local MenuManager = Import("MenuManager")
 
 local FreeCamController = {}
 
 local OWNER = "FreeCam"
 local BIND = "FreeCamStep"
+-- Keyed hold on the built-in controls; MenuManager owns the switch itself.
+local HOLD = "freecam"
 
 local BASE_SPEED = 180 -- studs/sec
 local SPEED_MIN, SPEED_MAX = 8, 2000
@@ -41,22 +44,6 @@ local wasUiLocked = false
 local function kartInput(): any?
 	local ok, mod = pcall(Import, "InputGather")
 	return if ok then mod else nil
-end
-
-local function playerControls(): any?
-	local ps = player:FindFirstChild("PlayerScripts")
-	local pm = ps and ps:FindFirstChild("PlayerModule")
-	if not pm then
-		return nil
-	end
-	local ok, module = pcall(require, pm)
-	if not ok then
-		return nil
-	end
-	local ok2, controls = pcall(function()
-		return module:GetControls()
-	end)
-	return if ok2 then controls else nil
 end
 
 local function moveAxis(): Vector3
@@ -111,7 +98,6 @@ local function setActive(on: boolean)
 	end
 	active = on
 
-	local controls = playerControls()
 	local input = kartInput()
 
 	if on then
@@ -125,9 +111,7 @@ local function setActive(on: boolean)
 		speed = BASE_SPEED
 
 		CameraKit.claim(OWNER, CameraKit.Scope.Global, CameraKit.Priority.Foreground)
-		if controls then
-			controls:Disable()
-		end
+		MenuManager.setMovementHold(HOLD, true)
 		if input then
 			-- The kart parks itself on the same flag the loadout screens use, so flying off is not also
 			-- steering a kart nobody can see.
@@ -148,9 +132,7 @@ local function setActive(on: boolean)
 	if input then
 		input.uiLocked = wasUiLocked
 	end
-	if controls then
-		controls:Enable()
-	end
+	MenuManager.setMovementHold(HOLD, false)
 	-- unclaim, never pop: whoever was driving before (the kart chase cam) parked itself on isTop and
 	-- resumes on its own the frame we let go. Only a camera with no owner left is ours to hand back.
 	CameraKit.unclaim(OWNER)

@@ -120,8 +120,10 @@ local STEP_ORDER: { [string]: number } = {
 	Moved = 8,
 	Lesson = 9,
 	Lap = 10,
-	PostRace = 11,
-	Finished = 12,
+	-- Above Lap: the bomb beat gates on afterLap = 1, so a lap lands part-way through the sequence.
+	LessonsDone = 11,
+	PostRace = 12,
+	Finished = 13,
 }
 local STEP_MEANING: { [string]: string } = {
 	Joined = "never reached the ability picker",
@@ -134,6 +136,7 @@ local STEP_MEANING: { [string]: string } = {
 	Moved = "drove, then quit before the first lesson",
 	Lesson = "quit part-way through the lessons",
 	Lap = "quit after a lap, before the finish",
+	LessonsDone = "was taught everything, then quit before the finish",
 	PostRace = "left from the results screen",
 }
 -- Below this they never actually raced, which reads differently from a quit.
@@ -209,12 +212,9 @@ local function auditLeave(player: Player)
 		Log.printf("[Tutorial] %s %s | %s | %.0fs at that step, %.0fs on this server",
 			if raced then "EARLY LEAVE" else "ABANDONED",
 			who(player), where, os.clock() - a.stepAt, secs)
-		if raced then
-			warn(string.format("[Tutorial] EARLY LEAVE | %s", where))
-		else
-			-- Own thread, level 0: this is a report, not a fault, and PlayerRemoving must still finish.
-			task.spawn(error, string.format("[Tutorial] ABANDONED | %s", where), 0)
-		end
+		-- warn for BOTH: the tally is the point, and raising the abandon as an `error` only ranked a
+		-- funnel report above every real fault in the log view.
+		warn(string.format("[Tutorial] %s | %s", if raced then "EARLY LEAVE" else "ABANDONED", where))
 	end
 end
 
@@ -933,6 +933,12 @@ local function runLessons(coach: Coach, kart: Instance)
 	if coach.taught >= #TutorialConfig.Lessons then
 		complete(coach, "abilities")
 	end
+	-- The mid-race gate, and it does NOT care whether they answered any: the question it settles is
+	-- who was still driving when the lessons ran out. How many landed is TutorialLessonTaught.
+	Analytics.funnel(coach.player, "Tutorial", "LessonsDone",
+		{ taught = coach.taught, of = #TutorialConfig.Lessons })
+	mark(coach.player, "LessonsDone", string.format("%d/%d answered",
+		coach.taught, #TutorialConfig.Lessons))
 	Network:FireClient("TutorialCue", coach.player, { kind = "cue", clearHud = true, text = "" })
 	-- Safe on the ability just cast: a release drops only the lesson LOCK, leaving its own recharge.
 	for _, id in TutorialConfig.AllowedAbilities do
@@ -1463,7 +1469,10 @@ function TutorialService.complete(player: Player)
 			if coach then coach.taught else 0, #TutorialConfig.Lessons))
 		Log.printf("[Tutorial] COMPLETE %s | first race done in %.0fs", who(player), os.clock() - a.joinedAt)
 	end
-	Analytics.funnel(player, "Tutorial", "Finished")
+	-- A FIELD, never a step of its own: a result is not a gate. payout writes it before teardown
+	-- releases them, so it is on the profile by now.
+	Analytics.funnel(player, "Tutorial", "Finished",
+		{ result = tostring(profile(player, "Result") or "unknown") })
 	Analytics.onboarding(player, "FirstRaceFinish")
 	Import("BadgeService").evaluate(player)
 	-- Hand straight over to the lobby beats. Started here rather than left to the next join because an

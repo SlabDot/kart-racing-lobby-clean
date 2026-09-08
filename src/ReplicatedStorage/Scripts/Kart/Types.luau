@@ -129,6 +129,13 @@ export type KartState = {
 	-- True while airborne from a real ramp LAUNCH (took off moving upward), so gravity floats the
 	-- whole arc. A downhill-crest float (took off ~flat/down) leaves this false → full gravity hugs.
 	jumpArc: boolean,
+	-- Gravity multiplier the ramp this arc launched off pays for (ObstacleConfig.HANG_ATTR); 1 for
+	-- every other takeoff. Rewritten at each launch, so it can never outlive its jump.
+	jumpHangScale: number?,
+	-- Last authored ramp the wheels were on, and when. The launch reads its numbers from here rather
+	-- than from lastGroundInstance, which by the final grounded tick is often the road past the lip.
+	rampSurface: Instance?,
+	rampSurfaceTick: number?,
 	lastGroundNormal: Vector3,
 	-- Consecutive grounded ticks on a ramp-tilted normal. Ramp launch requires this
 	-- >= a small N so a single-tick seam blip can't fake a launch.

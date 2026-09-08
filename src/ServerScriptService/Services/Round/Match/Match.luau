@@ -553,6 +553,9 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 		if scene then
 			-- Constant for the match's life, written every phase because this is the one place that
 			-- reliably has both the scene and `modeId`.
+			if scene:GetAttribute("Map") ~= self.mapName then
+				scene:SetAttribute("Map", self.mapName)
+			end
 			if scene:GetAttribute("Mode") ~= modeId then
 				scene:SetAttribute("Mode", modeId)
 			end
@@ -606,9 +609,10 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 				return
 			end
 			if not holding then
-				MatchLog.warn(id, "gave up after %.1fs — starting %s with %d client(s) past their dress"
-					.. " ceiling and still loading (%s); they get the resync instead",
-					os.clock() - startedAt, tostring(what or "the grid"), #waiting, table.concat(waiting, ", "))
+				MatchLog.warn(id, "starting %s with %d client(s) past their dress ceiling and still"
+					.. " loading (%s); they get the resync instead (held %.1fs)",
+					tostring(what or "the grid"), #waiting, table.concat(waiting, ", "),
+					os.clock() - startedAt)
 				return
 			end
 			if not announced then
@@ -635,7 +639,6 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 		end
 		if liveVote and last.name == Enums.Phase.Voting then
 			liveVote.syncTo(p)
-			MatchLog.warn(id, "vote re-sent to %s (booted mid-ballot)", p.Name)
 		end
 		MatchLog.trace(id, "resynced %s to %s (%ss left)", p.Name, last.name,
 			if left then string.format("%.0f", left) else "-")
@@ -649,6 +652,40 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			if not ok then
 				MatchLog.warn(id, "%s failed for %s: %s", what, p.Name, tostring(err))
 			end
+		end
+	end
+	-- Same guarantees, run CONCURRENTLY and under a ceiling. For a step whose per-player work yields on
+	-- something outside our control -- destroyKart calls LoadCharacter, which waits on the avatar fetch --
+	-- serialized means the whole grid waits for the SUM of everyone's wait before anyone is sent home.
+	local function forEachPlayerAsync(list: { Player }, what: string, timeout: number, fn: (Player) -> ())
+		local pending = #list
+		if pending == 0 then
+			return
+		end
+		local done: { [Player]: true } = {}
+		for _, p in list do
+			task.spawn(function()
+				local ok, err = pcall(fn, p)
+				if not ok then
+					MatchLog.warn(id, "%s failed for %s: %s", what, p.Name, tostring(err))
+				end
+				done[p] = true
+				pending -= 1
+			end)
+		end
+		local deadline = os.clock() + timeout
+		while pending > 0 and os.clock() < deadline do
+			task.wait(0.05)
+		end
+		if pending > 0 then
+			local late: { string } = {}
+			for _, p in list do
+				if not done[p] then
+					table.insert(late, p.Name)
+				end
+			end
+			MatchLog.warn(id, "%s still running after %.0fs for %s -- going home without waiting on it",
+				what, timeout, table.concat(late, ", "))
 		end
 	end
 
@@ -1140,8 +1177,11 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 		end
 	end
 
+	-- The despawn hands bodies back (LoadCharacter), so the ceiling is what stops one slow avatar fetch
+	-- holding the whole party on the podium. LobbySpawnService sweeps anyone whose body lands late.
+	local DESPAWN_TIMEOUT = 3
 	local function despawnAll()
-		forEachPlayer(players, "despawn", function(p)
+		forEachPlayerAsync(players, "despawn", DESPAWN_TIMEOUT, function(p)
 			if stillOurs(p) then
 				KartService:DespawnFor(p)
 			end
@@ -1322,6 +1362,16 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 		if winnerTeam == nil then
 			winnerTeam = if isFFA then (results[1] and teamOf[results[1].userId]) else scoredWinnerTeam(results)
 		end
+		-- A FIRST RACE CANNOT BE LOST: its order is staged, so scoring it reports on the staging
+		-- (docs/tutorial-design). The whole SIDE takes it, or the ally bot's podium frame disagrees.
+		if modeId == TutorialConfig.ModeId then
+			for _, entry in results do
+				if teamOf[entry.userId] and Players:GetPlayerByUserId(entry.userId) then
+					winnerTeam = teamOf[entry.userId]
+					break
+				end
+			end
+		end
 		local rates = Rewards.forMode(modeId)
 		local ranked = RankConfig.isRanked(modeId)
 		Match.Played[if ranked then "ranked" else "normal"] += 1
@@ -1402,6 +1452,9 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			local vip = DataService:Get(p, { "OwnedGamepasses", "VIP", "owned" }) == true
 			local mult = if vip then (Rewards.VipPayoutMultiplier or 1) else 1
 			mult *= botFieldMultiplier()
+			if MapConfig.HasObstacles(self.mapName) then
+				mult *= Rewards.HardMapPayoutMultiplier or 1
+			end
 			local tier = if vip then "vip" else "std"
 			-- ANTI-FARM GATE. A racer who never completed a lap is paid nothing for the match however it
 			-- ended — a bot parked on the grid takes a share of a team win by doing nothing, and that is
@@ -1483,6 +1536,11 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 				-- thing the bar exists to say: one more race.
 				if level == 1 and curXp == 0 then
 					xp = math.floor(Progression.xpToNext(1) * (Rewards.FirstRaceXPFill or 0.5))
+					entry.xp = xp
+				elseif level == 1 and Rewards.SecondRaceFinishesLevel1 then
+					-- The race after that one pays the rest of the bar: two races to level 2 is what the
+					-- tutorial's half-full bar promised.
+					xp = math.max(xp, Progression.xpToNext(1) - curXp)
 					entry.xp = xp
 				end
 				local nl, nx, gained = Progression.grant(level, curXp, xp)
@@ -1669,6 +1727,7 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 				return
 			end
 			tornDown = true
+			local teardownBegan = os.clock()
 			if self.kartUnlockWatch then
 				self.kartUnlockWatch:Disconnect()
 				self.kartUnlockWatch = nil
@@ -1677,10 +1736,17 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			-- their MatchId cleared, their podium ability lock dropped — and a throw in any one line
 			-- used to skip every line after it, which is how a party ended up anchored in mid-air,
 			-- still "in" a dead match, refused every cast as race-over.
+			-- Timed as well as protected: every step here can YIELD, and a step waiting on a client ack
+			-- that never comes strands the party just as thoroughly as a throw while logging nothing.
+			local SLOW_STEP = 0.5
 			local function step(what: string, fn: () -> ())
+				local began = os.clock()
 				local ok, err = pcall(fn)
+				local took = os.clock() - began
 				if not ok then
-					MatchLog.warn(id, "teardown step %s failed: %s", what, tostring(err))
+					MatchLog.warn(id, "teardown step %s failed after %.1fs: %s", what, took, tostring(err))
+				elseif took >= SLOW_STEP then
+					MatchLog.warn(id, "teardown step %s took %.1fs -- this is what the players are waiting on", what, took)
 				end
 			end
 
@@ -1715,6 +1781,13 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			if lap then
 				step("lap.stop", lap.stop)
 			end
+			-- Idempotent, and the racing path already stopped it: this is for the ends that never reach
+			-- that line (called off, abandoned, a throw mid-race), where the raid would keep its heartbeat.
+			step("invasion", function()
+				Import("OznInvasionService").stop(id)
+			Import("RiftStormService").stop(id)
+			Import("BoulderRunService").stop(id)
+			end)
 			step("despawn", despawnAll)
 			step("unpin", function()
 				pinCharacters(false)
@@ -1743,8 +1816,19 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			-- LobbySpawnService is what recovers them; this is the line that names who lost them.
 			task.delay(HOME_ASSERT_DELAY, function()
 				for _, p in players do
-					if p.Parent == Players and stillOurs(p) and not LobbySpawnService.isHome(p) then
-						MatchLog.warn(id, "%s never made it back to the lobby", p.Name)
+					if p.Parent ~= Players or not stillOurs(p) then
+						continue
+					end
+					-- Home is not the whole handoff. A player standing on the lobby deck still carrying a view
+					-- layer is in the Spectate zone watching a match that no longer exists, and every symptom
+					-- of that reads as "the return did not work" without ever failing the pivot check.
+					local view = p:GetAttribute(MatchLayer.VIEW_ATTR)
+					local kart = p:GetAttribute(MatchLayer.KART_ATTR)
+					local stale = (typeof(view) == "string" and view ~= "") or (typeof(kart) == "string" and kart ~= "")
+					if not LobbySpawnService.isHome(p) or stale or p.Character == nil then
+						MatchLog.warn(id, "%s was not handed back cleanly: home=%s zone=%s MatchId=%q ViewMatchId=%q character=%s",
+							p.Name, tostring(LobbySpawnService.isHome(p)), tostring(p:GetAttribute("Zone")),
+							tostring(kart), tostring(view), tostring(p.Character ~= nil))
 					end
 				end
 			end)
@@ -1772,7 +1856,7 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			step("phase", function()
 				phase(Enums.Phase.Intermission, nil, nil) -- clears the client race HUD back to lobby
 			end)
-			MatchLog.event(id, "ended")
+			MatchLog.event(id, "ended in %.1fs", os.clock() - teardownBegan)
 			if onEnd then
 				onEnd(self)
 			end
@@ -1816,7 +1900,7 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			local revealUntil: number? = nil
 			if #candidates <= 1 then
 				winner = candidates[1]
-				MatchLog.warn(id, "vote SKIPPED — the ballot had one candidate (%s)", winner)
+				MatchLog.event(id, "vote SKIPPED — the ballot had one candidate (%s)", winner)
 			else
 				-- BEFORE THE BALLOT OPENS, not just before Selection. A vote is the first thing a match
 				-- shows and the only one with a deadline the player has to beat: opening it over a boot
@@ -2113,6 +2197,9 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			-- 1v1), and only a map with its own explicit override outranks the global default under it.
 			local mode = if modeId then MatchModes.byId(modeId) else nil
 			local raceDuration = (mode and mode.duration) or (mapCfg and mapCfg.RaceDuration) or RoundConfig.RaceDuration
+			-- The MAP stretches the mode's clock (MapConfig.DurationScale): a hard variant is a longer
+			-- race than its normal twin, and the mode has no way to know which one it is running.
+			raceDuration *= (mapCfg and mapCfg.DurationScale) or 1
 			-- ...except an UNTIMED map, which outranks the mode: a sprint ends at the far end
 			-- (sprintWinnerId below), and a lap-track clock just ends it with nobody having finished.
 			if mapCfg and mapCfg.Untimed then
@@ -2214,6 +2301,11 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			-- death and is swept when the racing stops.
 			local finaleAt = deadline - VoltDropConfig.Finale.Seconds
 			local finale: any = nil
+			-- The raid. Refuses itself unless it is armed and the map is a hard one, so this is a call
+			-- that normally does nothing (OznInvasionService).
+			Import("OznInvasionService").start(mapHandle.root, id, self.mapName)
+			Import("RiftStormService").start(mapHandle.root, id, self.mapName)
+			Import("BoulderRunService").start(mapHandle.root, id, self.mapName)
 			while os.clock() < deadline do
 				task.wait(0.25)
 				if not finale and os.clock() >= finaleAt then
@@ -2325,6 +2417,7 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			if finale then
 				finale.stop()
 			end
+			Import("OznInvasionService").stop(id)
 
 			if dev.abort then
 				return -- /endmatch: straight to teardown, no payout and no win screen

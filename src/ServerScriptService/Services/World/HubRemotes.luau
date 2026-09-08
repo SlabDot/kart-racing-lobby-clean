@@ -17,7 +17,11 @@ local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Network = require(ReplicatedStorage.Scripts.Network)
+local RateLimit = require(ReplicatedStorage.Scripts.RateLimit)
+local MatchLayer = require(ReplicatedStorage.Scripts.MatchLayer)
+local MatchmakingConfig = require(ReplicatedStorage.Config.MatchmakingConfig)
 local Log = require(ReplicatedStorage.Scripts.Log)
+local Import = require(script:FindFirstAncestor("Services").Import)
 
 local HubRemotes = {}
 
@@ -102,9 +106,36 @@ function HubRemotes:Init()
 	-- because MatchLaunch is not a lifecycle module and only fires it on a server that teleports —
 	-- every other client would sit in OnClientEvent's WaitForChild forever.
 	Network.getRemoteEvent("MatchLaunchStatus")
+	-- The HUB button (LobbyHUD.Hub), shown only on a reserved server. Declared everywhere for the same
+	-- reason as the rest: a remote that exists nowhere hangs the client resolving it.
+	Network.getRemoteEvent("HubReturnRequest")
 end
 
 function HubRemotes:Start()
+	-- THE WAY OFF A RESERVED SERVER. Its party keeps it as their lobby once the match is over
+	-- (MatchHost), so nothing else would ever move them back to a public instance of this place. The
+	-- refusals are silent on purpose: the button is hidden in every one of these cases, so a fire that
+	-- reaches them is a client saying something nobody asked it to.
+	local returnLimit = RateLimit.New(1)
+	Network.OnServerEvent("HubReturnRequest"):Connect(function(player: Player)
+		if not returnLimit:CheckRate(player) then
+			return
+		end
+		-- A private server is reserved too, and just as far from the ladder and the queues: the ranked
+		-- pad offers the trip home from both (RankedDisplay).
+		if not (MatchmakingConfig.IsMatchServer() or MatchmakingConfig.IsPrivateServer()) then
+			return -- a hub IS the place this would send them to
+		end
+		if Import("MatchService"):HostedMatchPending() then
+			return -- the party is still landing for the match they were teleported here for
+		end
+		if MatchLayer.isMatch(player:GetAttribute("MatchId") :: string?) then
+			return -- mid-race the way out is the win screen's Leave, which releases them first
+		end
+		Log.printf("[HubRemotes] %s asked for a public lobby — sending them home", player.Name)
+		Import("MatchHost").sendHome({ player })
+	end)
+
 	Network.OnServerEvent("ClientBootDone"):Connect(function(player: Player)
 		if dressed[player.UserId] then
 			return

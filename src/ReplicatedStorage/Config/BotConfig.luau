@@ -444,6 +444,28 @@ BotConfig.Lanes = {
 	AvoidSlew = 22,
 }
 
+-- SOLID hazards (Boulder), which the lane system above cannot see: it only knows about karts, so on
+-- a hard map every bot solved the same line into the same rock. See BotHazards.
+BotConfig.Hazards = {
+	-- Studs of road ahead the line is checked against, ~1s of travel at racing pace.
+	Lookahead = 130,
+	-- Studs either side of a rock the line must leave, on top of its own radius.
+	Clearance = 7.0,
+	-- Ceiling on one dodge, and on where a dodge may leave the bot relative to the road centre. Max is
+	-- wider than Lanes.Max because a rock parked on the racing line has to be worth leaving the lane
+	-- for -- but never wider than the road.
+	Shift = 16.0,
+	Max = 16.0,
+	-- Studs/s the dodge may move, and how far a bot may be from the road centre for it to count as
+	-- scenery rather than a hazard on the line.
+	Slew = 26,
+	MaxFromRoad = 90,
+	-- After backing off something it wedged on, a bot holds this much line away from it for this long
+	-- -- reversing clears a wall, but the aim that put it there drives it straight back onto a rock.
+	Shy = 9.0,
+	ShySeconds = 2.5,
+}
+
 -- Only ever the BOT's side of a contact: a player's client resolves its own bumps against bot karts
 -- either way (RemoteContactProvider). "off" also skips the per-tick contact capture entirely.
 -- "players" = no AI pile-ups on lap one; "bots" = bots shove each other only; "all" = everything.

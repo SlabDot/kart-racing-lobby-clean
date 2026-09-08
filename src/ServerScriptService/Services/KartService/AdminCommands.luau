@@ -3371,6 +3371,82 @@ local function discoLine(rec: any): string
 		if rec.by then " (by " .. rec.by .. ")" else "")
 end
 
+-- /boulder [on|off|now|anymap|status]
+--
+-- Boulder Run: one enormous rock rolling the lap behind the field, shedding smaller ones as it goes.
+-- `now` puts it right behind the caller and lets it off the leash.
+local function cmdBoulder(_deps: Deps, player: Player, args: { string })
+	local Run = Import("BoulderRunService")
+	local word = string.lower(args[1] or "")
+	local every = word == "all" or word == "server"
+	if every then
+		word = string.lower(args[2] or "on")
+		Run.setArmed(word ~= "off" and word ~= "stop", player.DisplayName)
+	elseif word == "off" or word == "stop" then
+		print(string.format("%s /boulder: %s", tag(player), Run.setForPlayer(player, false)))
+		return
+	elseif word == "anymap" or word == "any" then
+		Run.setAnyMap(string.lower(args[2] or "on") ~= "off")
+	elseif word == "now" or word == "here" then
+		print(string.format("%s /boulder now: %s", tag(player), Run.here(player)))
+		return
+	elseif word ~= "status" then
+		print(string.format("%s /boulder: %s", tag(player), Run.setForPlayer(player, true)))
+		return
+	end
+	print(string.format("%s /boulder: %s", tag(player), Run.status()))
+end
+
+-- /rift [on|off|now|anymap|status]
+--
+-- The Rift Storm: wells that tear open on the road and drag a kart off its line. Same shape as /ozn --
+-- this server only, hard maps unless `anymap`, and it opens on whatever is already racing.
+local function cmdRift(_deps: Deps, player: Player, args: { string })
+	local Rift = Import("RiftStormService")
+	local word = string.lower(args[1] or "")
+	if word == "off" or word == "stop" then
+		Rift.setArmed(false, player.DisplayName)
+	elseif word == "anymap" or word == "any" then
+		Rift.setAnyMap(string.lower(args[2] or "on") ~= "off")
+	elseif word == "now" or word == "open" then
+		print(string.format("%s /rift now: %s", tag(player), Rift.openNow(player)))
+		return
+	elseif word ~= "status" then
+		Rift.setArmed(true, player.DisplayName)
+	end
+	print(string.format("%s /rift: %s", tag(player), Rift.status()))
+end
+
+-- /ozn [on|off|status]
+--
+-- The OZN invasion: saucers over the track dropping bombs, for races on a hard map. THIS server only
+-- (the switch is a Workspace attribute), and a race already under one keeps it until it ends.
+local function cmdOzn(_deps: Deps, player: Player, args: { string })
+	local Ozn = Import("OznInvasionService")
+	local word = string.lower(args[1] or "")
+	-- YOUR race by default; `all` is the whole server, which is what the admin panel does.
+	local every = word == "all" or word == "server"
+	if every then
+		word = string.lower(args[2] or "on")
+		Ozn.setArmed(word ~= "off" and word ~= "stop", player.DisplayName)
+	elseif word == "off" or word == "stop" then
+		print(string.format("%s /ozn: %s", tag(player), Ozn.setForPlayer(player, false)))
+		return
+	elseif word == "anymap" or word == "any" then
+		Ozn.setAnyMap(string.lower(args[2] or "on") ~= "off")
+	elseif word == "debug" or word == "why" then
+		print(string.format("%s ozn %s", tag(player), Ozn.debug(player)))
+		return
+	elseif word == "now" or word == "drop" or word == "bomb" then
+		print(string.format("%s /ozn now: %s", tag(player), Ozn.dropNow(player)))
+		return
+	elseif word ~= "status" then
+		print(string.format("%s /ozn: %s", tag(player), Ozn.setForPlayer(player, true)))
+		return
+	end
+	print(string.format("%s /ozn: %s", tag(player), Ozn.status()))
+end
+
 -- /disco [minutes] [here]  ·  /disco stop  ·  /disco status
 --
 -- The Disco Party: a ball out of the lobby hole, and for as long as it runs everyone has Dance Party
@@ -3444,6 +3520,12 @@ local HELP: { { title: string, lines: { string } } } = {
 		"/disco [minutes] [here]        DISCO PARTY: ball out of the lobby hole, everyone gets Dance",
 		"                               Party and it stays on the shelf. EVERY server unless you say here",
 		"/disco stop|status             call it off / report it",
+		"/ozn [on|off]                  OZN INVASION on YOUR race   ·   /ozn all [on|off]  every race",
+		"/ozn anymap [on|off]           ...on ANY map, for watching one without voting Desert Hard",
+		"/ozn now                       drop one on your own race this second, interval be damned",
+		"/ozn debug                     walk the drop path and print where it stops",
+		"/rift [on|off|now|anymap]      RIFT STORM: wells open on the road and drag you off line",
+		"/boulder [on|off|now]          BOULDER RUN on YOUR race   ·   /boulder all [on|off]",
 		"/rental [player|all]           TEMPORARY abilities running right now, and how long is left",
 		"/rental <abilityId> <minutes> [player]   start one without a token (1 min = watch it expire)",
 		"/rental clear [abilityId|all] [player]   end it now",
@@ -3953,6 +4035,12 @@ handlers = {
 	equipability = cmdEquipAbility,
 	loans = cmdLoans,
 	loan = cmdLoans,
+	ozn = cmdOzn,
+	rift = cmdRift,
+	boulder = cmdBoulder,
+	boulderrun = cmdBoulder,
+	riftstorm = cmdRift,
+	invasion = cmdOzn,
 	disco = cmdDisco,
 	discoparty = cmdDisco,
 	party = cmdDisco,

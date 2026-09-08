@@ -13,6 +13,25 @@ local WallProbe = S.WallProbe
 local Steering = S.Steering
 local DebugFlags = S.DebugFlags
 local LiveAttr = S.LiveAttr
+local ObstacleConfig = S.ObstacleConfig
+
+-- The ramp's speed, paid on ENTRY so the ramp drives the kart up its own face -- a bigger launch off
+-- the lip, and the tail of it still running on landing. Max-rule like a panel: never stacks.
+local function bankRampBoost(state: any, ramp: Instance)
+	local mag = ramp:GetAttribute(ObstacleConfig.BOOST_POWER_ATTR)
+	local dur = ramp:GetAttribute(ObstacleConfig.BOOST_DURATION_ATTR)
+	if typeof(mag) ~= "number" or typeof(dur) ~= "number" or mag <= 0 or dur <= 0 then
+		return
+	end
+	if mag > state.boostMagnitude then
+		state.boostMagnitude = mag
+		state.boostCapOnly = false
+	end
+	if dur > state.boostTimer then
+		state.boostTimer = dur
+	end
+	state.padBoostFlag = true
+end
 local DriftTune = S.DriftTune
 local SPIN_STEER_MULT = S.SPIN_STEER_MULT
 local ACCEL_LAUNCH_MULT = S.ACCEL_LAUNCH_MULT
@@ -438,7 +457,7 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 	end
 
 	-- Slide alone gives no rebound on a head-on hit.
-	WallBounce.apply(state, wallNormal, prevVelDirAngle, preTickVel, prevYaw, stats)
+	WallBounce.apply(state, wallNormal, prevVelDirAngle, preTickVel, prevYaw, stats, moveRes.wallInstance)
 
 	-- Two-pass and against PRE-tick velocity so the resolution is order-independent.
 	newX, newZ = KartContact.resolve(state, newX, newZ, prevVelDirAngle, preTickVel, prevYaw, halfL, halfW,
@@ -753,15 +772,30 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 	state.lastGroundInstance = surface.instance
 	state.jumpArc = false -- landed; next takeoff re-decides whether it's a floaty jump
 	-- Tick-count consecutive ticks on a ramp so the air-branch ramp-launch refuses single-tick
-	-- blips. A ramp is any surface steep enough to be one (slope >= MinRampAngle) — purely
-	-- geometric, no tags. Read the geometry normal (smoothNormal), not the springy body tilt,
-	-- so a lagging visual tilt can't mis-time the launch.
+	-- blips. Read the geometry normal (smoothNormal), not the springy body tilt, so a lagging visual
+	-- tilt can't mis-time the launch.
 	local slopeNow = math.acos(math.clamp((state.smoothNormal or Vector3.yAxis).Y, -1, 1))
-	local onRamp = slopeNow >= stats.MinRampAngle
-	if onRamp then
+	-- A TAGGED ramp is a ramp AT ANY ANGLE. Authored ramps differ, and the measured slope is not the
+	-- ramp's own anyway: it flattens the moment part of the kart is off the deck, which is how a ramp
+	-- with two wheels on it used to pay no boost and launch nothing. Untagged terrain still earns the
+	-- title by being steep enough. Memoised, so this is a table lookup a tick.
+	local inst = surface.instance
+	local isRamp = S.isRamp(inst)
+	if isRamp or slopeNow >= stats.MinRampAngle then
 		state.rampTickCount = state.rampTickCount + 1
 	else
 		state.rampTickCount = 0
+	end
+	if isRamp then
+		-- Fresh contact = a different ramp, or this one again after the latch lapsed. Bouncing up one
+		-- ramp is the same contact throughout, so it can only ever pay once.
+		local fresh = inst ~= state.rampSurface
+			or input.tick - (state.rampSurfaceTick or -math.huge) > S.RAMP_LATCH_TICKS
+		state.rampSurface = inst
+		state.rampSurfaceTick = input.tick
+		if fresh then
+			bankRampBoost(state, inst :: Instance)
+		end
 	end
 	if DebugFlags.read("STATE_LOG") then
 		local slip = MathUtil.shortestArcDelta(state.yaw, state.velDirAngle)

@@ -449,10 +449,9 @@ local function runHostedMatch()
 				.. " race doesn't open on a vote screen")
 		end
 	elseif (bots or 0) == 0 and #party < 2 and not pretend then
-		-- Nothing to rebuild from, so all this can do is name it: a solo grid with no fill races nobody
-		-- and is called off a moment later, which reads as the match being broken rather than as the
-		-- party having arrived with an empty plan.
-		warn(string.format("[MatchHost] hosting %d player(s) with NO bots — the plan carried no AI fill", #party))
+		-- Nothing to rebuild from, so all this can do is name it. Match warns for the grid itself when
+		-- it calls the round off, so this stays a report rather than a second row saying the same thing.
+		Log.printf("[MatchHost] hosting %d player(s) with NO bots — the plan carried no AI fill", #party)
 	end
 
 	Log.printf("[MatchHost] hosting: mode=%s party=%d teams=%d bots=%s map=%s ballot=%d tutorial=%s",

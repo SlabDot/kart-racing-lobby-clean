@@ -37,6 +37,18 @@ local pendingIgnoresGap = false
 local trainingSince: number?
 local cache: { list: { any }, at: number }?
 
+-- The Idled door re-fires every ~30s, so a verdict that cannot change until the event list refetches
+-- would otherwise print forever.
+local said: { [string]: true } = {}
+
+local function sayOnce(key: string, fmt: string, ...: any)
+	if said[key] then
+		return
+	end
+	said[key] = true
+	Log.printf(fmt, ...)
+end
+
 local function armed(): boolean
 	return EventPromptConfig.Enabled
 		and (EventPromptConfig.PromptOnTouch or not InputMode.isTouchDevice())
@@ -85,6 +97,7 @@ local function events(): { any }
 		result = {}
 	end
 	cache = { list = result :: { any }, at = os.clock() }
+	said = {}
 	Log.printf("[EventPrompt] fetched %d event(s)", #(result :: { any }))
 	for _, event in result :: { any } do
 		Log.printf("[EventPrompt]   %s | %s | starts %s | started=%s ended=%s | rsvp=%s",
@@ -117,7 +130,7 @@ local function nextEvent(ignoreGap: boolean?): any?
 		if not skip then
 			return event
 		end
-		Log.printf("[EventPrompt] skipping %s: %s", tostring(id), skip)
+		sayOnce("skip:" .. tostring(id) .. skip, "[EventPrompt] skipping %s: %s", tostring(id), skip)
 	end
 	return nil
 end
@@ -128,7 +141,7 @@ local function attempt(reason: string, ignoreGap: boolean?)
 	end
 	local why = blocked()
 	if why then
-		Log.printf("[EventPrompt] %s ask held: %s", reason, why)
+		sayOnce("held:" .. reason .. why, "[EventPrompt] %s ask held: %s", reason, why)
 		return
 	end
 	prompting = true
@@ -138,7 +151,7 @@ local function attempt(reason: string, ignoreGap: boolean?)
 		-- on the grid.
 		local late = blocked()
 		if not event then
-			Log.printf("[EventPrompt] %s ask spent on nothing: no event to raise", reason)
+			sayOnce("nothing:" .. reason, "[EventPrompt] %s ask spent on nothing: no event to raise", reason)
 		elseif late then
 			Log.printf("[EventPrompt] %s ask dropped during the fetch: %s", reason, late)
 		else

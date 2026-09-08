@@ -38,6 +38,17 @@ local MatchLayer = require(ReplicatedStorage.Scripts.MatchLayer)
 
 -- Topic names shared by the publishers and the per-server handlers in Start.
 local ANNOUNCE_TOPIC = "AdminAnnounce"
+
+-- A server-wide sound for an action everyone in the room is affected by. Fired at the ACTION, not
+-- inside the service doing the work: the game calls those services itself (a round's own Volt scatter,
+-- a shelf rotating on its timer) and none of that is an admin announcing something.
+local CUE_REMOTE = "AdminCue"
+-- The one gifted item worth a server-wide sound: the Exclusive Wheel is the rare one (see
+-- LevelRewardConfig), and the basic wheel next to it on the same panel row is not.
+local EXCLUSIVE_WHEEL_ID = "crate_gold"
+local function cue(name: string)
+	Network:FireAllClients(CUE_REMOTE, name)
+end
 -- A sanity bound on a string fanned out to every client, not a style rule; the row wraps.
 local ANNOUNCE_MAX_CHARS = 400
 local ANNOUNCE_MAX_SECONDS = 120
@@ -1026,6 +1037,9 @@ local function stockOp(admin: Player, payload: any): (string, boolean?)
 	if payload.op == "stop" or payload.clear == true then
 		local was = workspace:GetAttribute(STOCK_ATTR)
 		clearStock()
+		if was then
+			cue("Reset All Stocks")
+		end
 		return if was then Msg.Stock.Cleared else Msg.Stock.NothingPinned, true
 	end
 
@@ -1065,6 +1079,23 @@ local function stockOp(admin: Player, payload: any): (string, boolean?)
 		end
 	end
 	return Msg.fill(Msg.Stock.Unknown, { word = word }), false
+end
+
+-- The Chaos page's race-event switches. SERVER-WIDE by design: the panel speaks for every race on the
+-- server, where the chat command speaks for the one race the admin is standing in.
+local RACE_EVENTS: { [string]: { service: string, label: string } } = {
+	ozn = { service = "OznInvasionService", label = "OZN invasion" },
+	boulder = { service = "BoulderRunService", label = "Boulder Run" },
+}
+
+local function raceEventOp(admin: Player, payload: any): (string, boolean?)
+	local entry = RACE_EVENTS[tostring(payload.event)]
+	if not entry then
+		return "unknown event", false
+	end
+	local on = payload.on == true
+	Import(entry.service).setArmed(on, admin.DisplayName)
+	return string.format("%s %s for every race", entry.label, if on then "ON" else "OFF"), true
 end
 
 local function discoOp(admin: Player, payload: any): (string, boolean?)
@@ -1309,6 +1340,9 @@ local function voltsOp(player: Player, payload: any): (string, boolean?)
 			return string.format("⚡ %d pickups at %s", landed, where), true
 		end
 		local placed, maps = VoltDrops.scatter(count, nil, nil, here)
+		if placed > 0 then
+			cue("Volt Spawn")
+		end
 		if placed == 0 then
 			return "Nothing placed: no live map", false
 		end
@@ -1324,6 +1358,7 @@ local function voltsOp(player: Player, payload: any): (string, boolean?)
 		if not rec then
 			return why or "could not arm the global drop", false
 		end
+		cue("Event Start")
 		return string.format("🌍 global drop on %s for %dm — every server", rec.place,
 			math.max(1, (rec.endsAt - os.time()) // 60)), true
 	elseif op == "rush" then
@@ -1341,6 +1376,7 @@ local function voltsOp(player: Player, payload: any): (string, boolean?)
 			if not rec then
 				return why or "could not arm volt day", false
 			end
+			cue("Event Start")
 			return string.format("⚡ volt day on every server for %dm%s",
 				math.max(1, (rec.endsAt - os.time()) // 60),
 				if rec.place then " · " .. rec.place .. " kept stocked" else ""), true
@@ -1458,7 +1494,11 @@ local function dispatch(player: Player, payload: any): (string, boolean?)
 		-- On a relay `payload.by` is the admin who typed it on some other server; locally it is whoever
 		-- is holding this panel. Either way the recipient's toast names a person.
 		local by = if type(payload.by) == "string" then payload.by else player.DisplayName
-		return AdminGifts.request(payload, resolveTargets(payload.target), by)
+		local text, ok = AdminGifts.request(payload, resolveTargets(payload.target), by)
+		if ok and payload.id == EXCLUSIVE_WHEEL_ID then
+			cue("Exclusive Wheel")
+		end
+		return text, ok
 	elseif action == "football" then
 		return footballOp(payload)
 	elseif action == "round" then
@@ -1516,6 +1556,8 @@ local function dispatch(player: Player, payload: any): (string, boolean?)
 		return stockOp(player, payload)
 	elseif action == "disco" then
 		return discoOp(player, payload)
+	elseif action == "raceEvent" then
+		return raceEventOp(player, payload)
 	elseif action == "gunner" then
 		-- ONE player, never the everyone-word: a back seat holds one rider, and "all" would mount
 		-- whoever the loop reached last while reporting success for every one of them.
@@ -1524,7 +1566,11 @@ local function dispatch(player: Player, payload: any): (string, boolean?)
 	elseif action == "poll" then
 		return pollOp(player, payload)
 	elseif action == "forceLoadout" then
-		return forceOp(player, payload)
+		local text, ok = forceOp(player, payload)
+		if ok and payload.mode ~= "stop" then
+			cue("Admin Cart")
+		end
+		return text, ok
 	elseif action == "size" then
 		return AdminActions.sizeOp(resolveTargets(payload.target), amount, payload.step)
 	elseif action == "cooldown" then
@@ -1852,6 +1898,9 @@ function AdminActions:Start()
 	local remote = ensureRemote("AdminActionRequest")
 	local result = ensureRemote("AdminActionResult")
 	ensureRemote("AdminAnnounce")
+	-- Created at boot, not on the first cue: the client binds its listener at boot too, and a
+	-- remote that does not exist yet is marked missing and never healed.
+	ensureRemote(CUE_REMOTE)
 	ensureRemote("AdminSize")
 
 	-- Every server runs this, including the one the admin typed on (Broadcast dispatches locally
