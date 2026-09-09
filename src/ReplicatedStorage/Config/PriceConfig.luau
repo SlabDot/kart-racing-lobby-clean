@@ -195,6 +195,15 @@ function PriceConfig.streakRecoverCost(done: number): number
 	return ladder[math.clamp(done + 1, 1, #ladder)]
 end
 
+-- The Robux half of the same offer: one dashboard product per rung, climbing with it. Shorter than
+-- the Volts ladder, so the top product repeats the way the top Volts rung does.
+PriceConfig.StreakRecoverProducts = { 3712095009, 3712095037, 3712095050, 3712095282, 3712095301 }
+
+function PriceConfig.streakRecoverProduct(done: number): number
+	local ids = PriceConfig.StreakRecoverProducts
+	return ids[math.clamp(done + 1, 1, #ids)]
+end
+
 -- True on the win that completes a run (Match.payout walks the rung back down by one).
 function PriceConfig.streakRefundsRung(streak: number): boolean
 	local every = PriceConfig.StreakRecoverRefundEvery

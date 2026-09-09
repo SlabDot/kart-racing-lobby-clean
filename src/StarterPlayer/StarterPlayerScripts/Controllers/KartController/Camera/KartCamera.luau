@@ -493,8 +493,13 @@ end
 -- this far means the reason is dead, whatever it was.
 local STALE_HOLD = 5
 local STALE_TRAVEL = 25
+-- A gap this long between two parked frames is the renderer having stopped (alt-tab, a streaming
+-- hitch), not a park we watched happen: both tests below read ACROSS it and would both pass on the
+-- first frame back, evicting a live owner. Re-baseline instead of judging.
+local STALE_GAP = 1
 local parkedSince: number? = nil
 local parkedAt: Vector3? = nil
+local parkedSeenAt: number? = nil
 
 local function parkedTooLong(reason: string): boolean
 	local m = kartModel
@@ -504,10 +509,11 @@ local function parkedTooLong(reason: string): boolean
 	end
 	local now = os.clock()
 	local pos = m:GetPivot().Position
-	if parkedSince == nil then
-		parkedSince, parkedAt = now, pos
+	if parkedSince == nil or now - (parkedSeenAt or now) > STALE_GAP then
+		parkedSince, parkedAt, parkedSeenAt = now, pos, now
 		return false
 	end
+	parkedSeenAt = now
 	local held = now - (parkedSince :: number)
 	local travel = (pos - (parkedAt :: Vector3)).Magnitude
 	if held < STALE_HOLD or travel < STALE_TRAVEL then
@@ -1126,7 +1132,10 @@ function KartCamera.stop()
 		-- If another system claimed the camera in the meantime (garage, spectate), it owns it now —
 		-- don't yank it back. This used to compare CFrames as a proxy for "someone else took it",
 		-- which missed any owner that hadn't moved the camera yet and left it stranded.
-		if not CameraKit.isOwned() then
+		-- A DRAWN rider has no character to hand the lens to (PlayerRider.stow), so releasing here does
+		-- not restore a view -- it drops the chase cam for a detach the next bind undoes. The real exit
+		-- is covered by MatchCameraScope, which releases on the way out of the zone.
+		if not CameraKit.isOwned() and Players.LocalPlayer.Character then
 			CameraKit.release()
 		end
 		kartModel = nil

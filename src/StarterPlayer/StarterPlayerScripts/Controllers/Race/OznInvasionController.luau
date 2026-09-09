@@ -34,7 +34,7 @@ local MatchLayer = Import("Scripts/MatchLayer")
 local CameraShake = Import("CameraShake")
 local PerfMode = Import("PerfMode")
 local SoundKit = Import("Scripts/SoundKit")
-local Notice = Import("Notice")
+local NavArrow = Import("NavArrowController")
 
 local Util = ReplicatedStorage.Scripts.Abilities.Util
 local Assets = require(Util.Assets)
@@ -103,6 +103,12 @@ local bombCount = 0
 local saucers: { Saucer } = {}
 local conn: RBXScriptConnection? = nil
 local lockedOnMe = false -- ...so the cue fires on the CHANGE, not once a frame while it has you
+local hunting = false -- ships arrive long before they are dangerous; the warning belongs to the turn
+
+-- An abduction in progress: which ship, whose kart, and the window it runs for. The beam is drawn from
+-- the ship to the KART rather than to a fixed point, because the whole thing is that it follows you.
+type Grab = { ship: number, uid: number, at: number, ends: number, beam: BasePart }
+local grabs: { Grab } = {}
 local moveParts: { BasePart } = {}
 local moveCFs: { CFrame } = {}
 
@@ -528,8 +534,54 @@ local function stepSaucers(now: number, dt: number, eye: Vector3)
 	-- never says it let go leaves you driving away from a ship that stopped caring.
 	if taken ~= lockedOnMe then
 		lockedOnMe = taken
-		Notice.flash(if taken then Config.LockedLine else Config.ClearLine,
-			{ kind = if taken then "bad" else "good" })
+		NavArrow.notify(if taken then "oznLocked" else "oznClear",
+			if taken then Config.LockedLine else Config.ClearLine,
+			if taken then Config.LockedBlurb else Config.ClearBlurb, Config.LockSeconds)
+	end
+end
+
+local function addGrab(row: any)
+	if typeof(row) ~= "table" or typeof(row.u) ~= "number" or typeof(row.e) ~= "number" then
+		return
+	end
+	local beam = beamPart()
+	beam.Color = Config.GrabColor
+	table.insert(grabs, {
+		ship = if typeof(row.s) == "number" then row.s else 0,
+		uid = row.u,
+		at = if typeof(row.t) == "number" then row.t else workspace:GetServerTimeNow(),
+		ends = row.e,
+		beam = beam,
+	})
+	if row.u == player.UserId then
+		NavArrow.notify("oznGrab", Config.GrabLine, Config.GrabBlurb, Config.LockSeconds)
+	end
+end
+
+local function stepGrabs(now: number)
+	for i = #grabs, 1, -1 do
+		local grab = grabs[i]
+		local kart = MatchScene.findByOwner(grab.uid)
+		local saucer = saucerById[grab.ship]
+		if now >= grab.ends or not kart then
+			grab.beam:Destroy()
+			table.remove(grabs, i)
+			continue
+		end
+		local to = kart:GetPivot().Position
+		local from = if saucer then saucer.pos else to + Vector3.yAxis * Config.SaucerHeight
+		local span = from - to
+		local len = span.Magnitude
+		if len <= 1 then
+			continue
+		end
+		-- It widens as it takes hold, so the beat before the lift reads as the beam winding up rather
+		-- than as a light that happened to be there.
+		local a = math.clamp((now - grab.at) / math.max(Config.GrabWindUp, 1e-3), 0, 1)
+		local w = Config.GrabBeamWidth * (0.35 + 0.65 * a)
+		grab.beam.Size = Vector3.new(len, w, w)
+		grab.beam.CFrame = CFrame.lookAt(to + span * 0.5, to) * CFrame.Angles(0, math.rad(90), 0)
+		grab.beam.Transparency = 0.45 - 0.2 * a
 	end
 end
 
@@ -631,6 +683,7 @@ local function step(dt: number)
 	table.clear(moveCFs)
 	stepSaucers(now, dt, eye)
 	stepBombs(now)
+	stepGrabs(now)
 	stepLights(eye)
 	if #moveParts > 0 then
 		workspace:BulkMoveTo(moveParts, moveCFs, Enum.BulkMoveMode.FireCFrameChanged)
@@ -647,11 +700,16 @@ end
 local function stop()
 	live = false
 	lockedOnMe = false
+	hunting = false
 	for _, bomb in bombs do
 		bomb.boomed = true -- torn down, not landed: no bang for a raid that was called off
 		release(bomb)
 	end
 	bombCount = 0
+	for _, grab in grabs do
+		grab.beam:Destroy()
+	end
+	table.clear(grabs)
 	for _, saucer in saucers do
 		destroySaucer(saucer)
 	end
@@ -666,9 +724,21 @@ local function start()
 	end
 	live = true
 	lockedOnMe = false
+	hunting = false
 	refreshProbeFilter()
-	Notice.banner(Config.Title, Config.Blurb, Config.BannerSeconds)
 	wake() -- the fleet arrives on the wire; there is nothing to build up front
+end
+
+-- The raid is announced when it TURNS, not when the ships appear: they patrol overhead through the
+-- lulls, and a warning that fires while nothing is hunting teaches people to ignore the next one.
+local function setHunting(on: boolean)
+	if hunting == on then
+		return
+	end
+	hunting = on
+	if on then
+		NavArrow.notify("ozn", Config.Title, Config.Blurb, Config.BannerSeconds)
+	end
 end
 
 function OznInvasionController:Init() end
@@ -685,6 +755,7 @@ function OznInvasionController:Start()
 		if payload.live == true then
 			stop() -- a snapshot replaces whatever we were drawing; the raid may be another match's
 			start()
+			setHunting(payload.hunt == true)
 			applyShips(payload.ships or {})
 			for _, row in payload.bombs or {} do
 				addBomb(row)
@@ -694,11 +765,18 @@ function OznInvasionController:Start()
 		if not live then
 			return
 		end
+		if typeof(payload.hunt) == "boolean" then
+			setHunting(payload.hunt)
+		end
 		if payload.ships then
 			applyShips(payload.ships)
 		end
 		if payload.bomb then
 			addBomb(payload.bomb)
+			wake()
+		end
+		if payload.grab then
+			addGrab(payload.grab)
 			wake()
 		end
 	end)

@@ -310,18 +310,28 @@ end
 -- designer edits the words and writes no wiring; a reason with no attributes keeps whatever the labels
 -- were authored with rather than going blank.
 local PANEL_BEAT = { wrongWay = WRONG_FLASH, offLine = OFFROAD_FLASH }
+-- A race event borrowing the panel (NavArrowController.notify) beats slower than either lost reason:
+-- it is news, not a diagnosis, and it is on screen while the driver is still driving normally.
+local EVENT_FLASH = { hz = 0.7, punch = 0.04 }
 
 local panel: Frame? = nil
 local panelFlash: Flash? = nil
 local panelTitle: TextLabel? = nil
 local panelMessage: TextLabel? = nil
 
+-- Words for a borrowed reason Studio has no attributes for yet. Studio still wins where it has been
+-- authored: the copy rule does not change because the caller is an event.
+local noticeUntil = 0
+local noticeWhich: string? = nil
+local noticeTitle = ""
+local noticeMessage = ""
+
 local function setPanel(which: string?)
 	local frame = panel
 	if not frame then
 		return
 	end
-	local beat = if which then PANEL_BEAT[which] else nil
+	local beat = if which then (PANEL_BEAT[which] or EVENT_FLASH) else nil
 	if not (which and beat) then
 		frame.Visible = false
 		restFlash(panelFlash)
@@ -329,6 +339,10 @@ local function setPanel(which: string?)
 	end
 	local title = frame:GetAttribute("Title_" .. which)
 	local message = frame:GetAttribute("Message_" .. which)
+	if which == noticeWhich then
+		title = if type(title) == "string" then title else noticeTitle
+		message = if type(message) == "string" then message else noticeMessage
+	end
 	if panelTitle and type(title) == "string" then
 		panelTitle.Text = title
 	end
@@ -702,6 +716,14 @@ local function tick(dt: number)
 		-- after they have turned round makes it a false one. The arrows are not a statement, they are directions, and
 		-- those stay useful for exactly as long as it takes to follow them (ARROW_HOLD).
 		setPanel(found)
+	elseif noticeWhich and not reason then
+		-- Nobody is lost, so the panel is free: hold the event's words until their window runs out.
+		if os.clock() >= noticeUntil then
+			noticeWhich = nil
+			setPanel(nil)
+		else
+			setPanel(noticeWhich)
+		end
 	end
 	local limit = wrongLimit()
 	if reason or wrongLatched or wrongFor > 0 then
@@ -771,6 +793,20 @@ local function disarm()
 	MobileAssist.setRecovery(false)
 	setPanel(nil)
 	clearArrows()
+end
+
+--- Raise the SAME panel the wrong way and off road warnings use, with an event's words, for a few
+--- seconds. One warning surface for the whole race: a second banner is a second thing to restyle, a
+--- second thing to keep legible over a bright road, and two of them can collide on screen.
+---
+--- Being lost outranks it. That warning is about the road under the wheels right now; an event notice
+--- is news, and news waits for the driver to be pointed the right way again.
+function NavArrowController.notify(which: string, title: string, message: string, seconds: number)
+	noticeWhich, noticeTitle, noticeMessage = which, title, message
+	noticeUntil = os.clock() + seconds
+	if not reason then
+		setPanel(which)
+	end
 end
 
 function NavArrowController:Init()

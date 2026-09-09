@@ -25,6 +25,7 @@ local Network = require(Shared.Network)
 local RateLimit = require(Shared.RateLimit)
 local Signal = require(Shared.Signal)
 local ShopConfig = require(Config.ShopConfig)
+local PriceConfig = require(Config.PriceConfig)
 local CatalogKinds = require(Config.CatalogKinds)
 local AnalyticsConfig = require(Config.AnalyticsConfig)
 local Log = require(Shared.Log)
@@ -70,7 +71,13 @@ local function buildPayload(): any
 		products = {} :: { any },
 		passes = {} :: { any },
 		probe = nil :: number?,
+		-- The streak buy-back is priced per RUNG rather than per item, so it rides its own list.
+		-- 0 where the rung's product hasn't been made: the modal hides its Robux button on one.
+		streak = {} :: { number },
 	}
+	for i, productId in PriceConfig.StreakRecoverProducts do
+		out.streak[i] = products.GetPriceById(productId) or 0
+	end
 	for _, kind in Catalog.ORDER do
 		out.catalog[kind] = {}
 	end
@@ -133,7 +140,7 @@ local function getPayload(): any
 			payload = result
 		else
 			warn(`[Storefront] failed to build: {result}`)
-			payload = { catalog = {}, products = {}, passes = {} }
+			payload = { catalog = {}, products = {}, passes = {}, streak = {} }
 		end
 		built:Fire()
 	end
@@ -166,7 +173,11 @@ local function payloadFor(player: Player): any
 		products = scaleCards(base.products, level),
 		passes = scaleCards(base.passes, level),
 		probe = base.probe,
+		streak = {} :: { number },
 	}
+	for i, price in base.streak do
+		out.streak[i] = PriceLevels.scale(price, level)
+	end
 	for kind, byId in base.catalog do
 		local scaled = {}
 		for id, price in byId do

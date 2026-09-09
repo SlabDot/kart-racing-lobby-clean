@@ -26,7 +26,7 @@ BoulderRunConfig.Enabled = true
 BoulderRunConfig.HardOnly = true
 
 BoulderRunConfig.Title = "BOULDER RUN"
-BoulderRunConfig.Blurb = "Something is rolling. Do not be last."
+BoulderRunConfig.Blurb = "Big rock behind you. Do not be last."
 BoulderRunConfig.BannerSeconds = 4
 BoulderRunConfig.CaughtLine = "FLATTENED"
 
@@ -35,6 +35,10 @@ BoulderRunConfig.CaughtLine = "FLATTENED"
 -- rumble building again, is the same rock scaring people three times a race instead of once.
 BoulderRunConfig.WaveOn = NumberRange.new(28, 42)
 BoulderRunConfig.WaveOff = NumberRange.new(24, 40)
+
+-- A MINUTE IN, and deliberately later than the raid: two events arriving together is one event nobody
+-- can read. Nothing exists before this -- the session itself opens here (see start).
+BoulderRunConfig.OpenDelay = 0 -- RaceEventConfig.Plan owns when this takes its turn
 
 -- It starts a lap behind the grid and takes this long to arrive, so the race has a beginning before it
 -- has a monster in it.
@@ -70,13 +74,20 @@ BoulderRunConfig.HitGrace = 3.5
 -- THE DEBRIS, and the reason the leader cannot relax. Shed from the roller and rolling FORWARD faster
 -- than the field, so each one sweeps up through the pack from last to first and dies somewhere near
 -- the front. Small enough to dodge on a line change, often enough that the road is never clean.
-BoulderRunConfig.ShedInterval = NumberRange.new(1.6, 3.2)
-BoulderRunConfig.MaxDebris = 7
+-- Same two ends as the raid: the director walks an intensity and the shedding is read between them,
+-- so a run arrives sparse, peaks, and thins out as it leaves rather than stopping like a switch.
+BoulderRunConfig.ShedInterval = NumberRange.new(6.5, 10.0)
+BoulderRunConfig.ShedIntervalPeak = NumberRange.new(3.2, 5.0)
+BoulderRunConfig.MaxDebris = 3
 BoulderRunConfig.DebrisSpeed = NumberRange.new(150, 195)
 BoulderRunConfig.DebrisRadius = 13
 BoulderRunConfig.DebrisLife = 11
 BoulderRunConfig.DebrisSpread = 26 -- studs off the racing line it wanders as it rolls
 BoulderRunConfig.DebrisWeave = 7 -- seconds for one weave across the road
+-- A rock that hits somebody SHATTERS. It has done its job, and one that keeps rolling through the
+-- pack takes three drivers out with a hazard the second and third of them never saw coming; it also
+-- reads as the rock being solid rather than as the game deciding to hit you twice.
+BoulderRunConfig.DebrisBreaksOnHit = true
 BoulderRunConfig.DebrisFlingOut = 34
 BoulderRunConfig.DebrisFlingUp = 26
 BoulderRunConfig.DebrisStun = 0.3

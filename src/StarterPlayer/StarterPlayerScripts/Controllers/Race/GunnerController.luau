@@ -326,6 +326,12 @@ local function setMounted(on: boolean, fromDriverId: number?)
 	end
 	if on then
 		driverId = fromDriverId
+		-- The ride locks the cursor to the crosshair, so the panel is stranded with no pointer to
+		-- close it. Imported here, not at the top: this file loads during boot, MenuManager does not.
+		local menus = require(SharedUI:WaitForChild("MenuManager"))
+		if menus.isOpen("AdminPanel") then -- unregistered for everyone but staff, and close() warns
+			menus.close("AdminPanel")
+		end
 		startAnims()
 		if fromDriverId then
 			GunnerAim.attach(fromDriverId)
@@ -397,8 +403,11 @@ function GunnerController:Start()
 		if processed then
 			return
 		end
-		-- The cursor is locked to the crosshair while riding, so a click is a trigger pull and can't
-		-- be a UI press.
+		-- The cursor is locked to the crosshair while riding, so a click is a trigger pull -- unless
+		-- the rider freed it, and it is over the panel they freed it for.
+		if GunnerAim.cursorFree() and input.UserInputType == Enum.UserInputType.MouseButton1 then
+			return
+		end
 		if input.KeyCode == FIRE_KEY
 			or input.KeyCode == Enum.KeyCode.ButtonR2
 			or input.UserInputType == Enum.UserInputType.MouseButton1

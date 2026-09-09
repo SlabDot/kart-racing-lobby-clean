@@ -20,7 +20,7 @@ local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local Config = Import("Config/BoulderRunConfig")
 local Network = Import("Scripts/Network")
 local MatchScene = Import("Scripts/MatchScene")
-local Notice = Import("Notice")
+local NavArrow = Import("NavArrowController")
 local CameraShake = Import("CameraShake")
 local PerfMode = Import("PerfMode")
 local SoundKit = Import("Scripts/SoundKit")
@@ -125,7 +125,7 @@ local function applyRoller(row: any)
 		startRumble()
 		-- Announced when the rock ARRIVES rather than at the flag: it is a lap behind at the start, and
 		-- two events banner over each other into one banner nobody read.
-		Notice.banner(Config.Title, Config.Blurb, Config.BannerSeconds)
+		NavArrow.notify("boulder", Config.Title, Config.Blurb, Config.BannerSeconds)
 	end
 	rock.want = row.p
 	-- It grows across a wave, and the drawn size IS the hit size: the server sends the number it uses.

@@ -60,6 +60,8 @@ type Session = {
 	debris: { Rock },
 	nextShed: number,
 	rolling: boolean, -- a wave is running; between them there is no rock at all
+	intensity: number, -- 0 to 1 from the director; 0 parks the rock, and it owns the shedding rate
+	directed: boolean, -- a director is driving it, so the internal wave timer stands down
 	waveAt: number, -- ...and when that changes
 	waveStart: number, -- when THIS wave began, which is what its size is measured from
 	startAt: number,
@@ -69,6 +71,9 @@ type Session = {
 }
 
 local sessions: { [string]: Session } = {}
+-- Asked for, waiting out its opening delay. Held so a second start (an admin arming what Match already
+-- queued) cannot open the same race twice.
+local pending: { [string]: boolean } = {}
 local nextId = 0
 local heartbeat: RBXScriptConnection? = nil
 local accumulated = 0
@@ -236,7 +241,7 @@ local function stepSession(session: Session, dt: number, now: number)
 
 	-- THE WAVE. Between waves there is no rock and no debris at all: the relief is half of what makes
 	-- the next rumble work, and a hazard nobody can do anything about stops being looked at.
-	if now >= session.waveAt then
+	if not session.directed and now >= session.waveAt then
 		session.rolling = not session.rolling
 		local band = if session.rolling then Config.WaveOn else Config.WaveOff
 		session.waveAt = now + band.Min + math.random() * (band.Max - band.Min)
@@ -296,18 +301,26 @@ local function stepSession(session: Session, dt: number, now: number)
 		end
 		local lat = rock.lat * math.sin(now / Config.DebrisWeave * math.pi * 2 + rock.weave)
 		rock.pos = pointAt(session, rock.idx, lat) + Vector3.yAxis * (Config.DebrisRadius * 0.5)
+		local spent = false
 		for _, kart in karts do
 			if (Vector3.new(kart.pos.X - rock.pos.X, 0, kart.pos.Z - rock.pos.Z)).Magnitude
 				<= Config.DebrisRadius + 4 then
 				hit(session, kart, rock.pos, Config.DebrisFlingOut, Config.DebrisFlingUp,
 					Config.DebrisTumbleSeconds, Config.DebrisStun)
+				spent = Config.DebrisBreaksOnHit
 			end
+		end
+		if spent then
+			table.remove(session.debris, i)
 		end
 	end
 
 	if now >= session.nextShed then
-		local band = Config.ShedInterval
-		session.nextShed = now + band.Min + math.random() * (band.Max - band.Min)
+		local heat = session.intensity
+		local lo, hi = Config.ShedInterval, Config.ShedIntervalPeak
+		session.nextShed = now
+			+ (lo.Min + (hi.Min - lo.Min) * heat)
+			+ math.random() * ((lo.Max + (hi.Max - lo.Max) * heat) - (lo.Min + (hi.Min - lo.Min) * heat))
 		shed(session)
 	end
 end
@@ -402,8 +415,8 @@ local function arenaUnder(layer: string): (Instance?, number)
 end
 
 --- Start the run for one race. Every refusal says which gate shut it.
-function BoulderRunService.start(mapRoot: Instance?, layer: string, mapName: string?): boolean
-	if sessions[layer] then
+function BoulderRunService.start(mapRoot: Instance?, layer: string, mapName: string?, delay: number?): boolean
+	if sessions[layer] or pending[layer] then
 		return false
 	end
 	if not armedFor(layer) then
@@ -418,6 +431,21 @@ function BoulderRunService.start(mapRoot: Instance?, layer: string, mapName: str
 			layer, tostring(mapName))
 		return false
 	end
+	-- NOTHING EXISTS UNTIL THE DELAY IS UP -- no ships, no rock, no session at all. A hard race has to
+	-- be a race before it is an event, and everything the world is read for (who is last, where they
+	-- are) is read when it opens rather than at the flag, when the grid has not moved yet. An admin
+	-- arming it by hand passes 0: they are asking to see it, not to wait for it.
+	local wait = delay or Config.OpenDelay
+	if wait > 0 then
+		pending[layer] = true
+		Log.printf("[Boulder] run opens on %s in %ds", layer, wait)
+		task.delay(wait, function()
+			pending[layer] = nil
+			BoulderRunService.start(mapRoot, layer, mapName, 0)
+		end)
+		return true
+	end
+
 	local path = if mapRoot then RoadPath.read(mapRoot:FindFirstChild("GameLogic")) else nil
 	if not path or #path.positions < 2 then
 		Log.printf("[Boulder] not opened on %s: %s has no RoadNodes", layer, tostring(mapName))
@@ -434,6 +462,8 @@ function BoulderRunService.start(mapRoot: Instance?, layer: string, mapName: str
 		debris = {},
 		nextShed = os.clock() + Config.FirstDelay,
 		rolling = false,
+		intensity = 1,
+		directed = false,
 		waveAt = os.clock() + Config.FirstDelay,
 		waveStart = os.clock() + Config.FirstDelay,
 		startAt = os.clock() + Config.FirstDelay,
@@ -464,6 +494,48 @@ function BoulderRunService.start(mapRoot: Instance?, layer: string, mapName: str
 	return true
 end
 
+--- Roll for `seconds` without the wave machinery interrupting: what the director hands out IS the
+--- wave, and a rock that vanishes halfway through its own act is a chase nobody got to finish.
+function BoulderRunService.roll(layer: string, seconds: number)
+	local session = sessions[layer]
+	if not session then
+		return
+	end
+	local now = os.clock()
+	session.startAt = 0
+	session.rolling = true
+	session.waveStart = now
+	session.waveAt = now + seconds + 1
+	session.nextShed = now + 1
+	placeBehind(session, kartsOf(session), Config.TrailStuds * 1.6)
+end
+
+--- 0 to 1, from the director. 0 parks the rock entirely (there is no gentle version of being run over)
+--- and everything above it is how heavily it sheds; the internal wave timer stands down while a
+--- director is driving, because the running order is the wave now.
+function BoulderRunService.setIntensity(layer: string, heat: number)
+	local session = sessions[layer]
+	if not session then
+		return
+	end
+	session.directed = true
+	session.intensity = math.clamp(heat, 0, 1)
+	local rolling = session.intensity > 0
+	if rolling == session.rolling then
+		return
+	end
+	session.rolling = rolling
+	if rolling then
+		session.startAt = 0
+		session.waveStart = os.clock()
+		session.nextShed = os.clock() + 1
+		placeBehind(session, kartsOf(session), Config.TrailStuds * 1.6)
+	else
+		table.clear(session.debris)
+		fire(session.layer, { rolling = false })
+	end
+end
+
 function BoulderRunService.stop(layer: string)
 	local session = sessions[layer]
 	if not session then
@@ -472,6 +544,7 @@ function BoulderRunService.stop(layer: string)
 	session.active = false
 	sessions[layer] = nil
 	overrides[layer] = nil -- the race is over; the argument about it goes with it
+	pending[layer] = nil -- ...and one that was still counting down never opens at all
 	fire(layer, { live = false })
 	stopHeartbeat()
 end
@@ -489,7 +562,7 @@ function BoulderRunService.openLive(): number
 		end
 		local arena = arenaUnder(layer)
 		local map = scene:GetAttribute("Map")
-		if BoulderRunService.start(arena, layer, if typeof(map) == "string" then map else nil) then
+		if BoulderRunService.start(arena, layer, if typeof(map) == "string" then map else nil, 0) then
 			opened += 1
 		end
 	end
@@ -545,7 +618,7 @@ function BoulderRunService.setForPlayer(player: Player, on: boolean): string
 	local arena = arenaUnder(layer)
 	local scene = MatchScene.scene(layer)
 	local map = if scene then scene:GetAttribute("Map") else nil
-	if BoulderRunService.start(arena, layer, if typeof(map) == "string" then map else nil) then
+	if BoulderRunService.start(arena, layer, if typeof(map) == "string" then map else nil, 0) then
 		return "on for your race"
 	end
 	return "could not open (see console)"

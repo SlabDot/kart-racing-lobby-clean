@@ -50,6 +50,7 @@ local GunnerConfig = {
 	PadSensitivity = 2.4, -- radians/sec at full stick
 	PadDeadzone = 0.16,
 	UnlockKey = Enum.KeyCode.LeftAlt, -- held: hand the cursor back so the rider can reach other UI
+	UnlockToggleKey = Enum.KeyCode.LeftControl, -- the same, latched: a panel needs both hands
 
 	Cooldown = 2.5,
 	-- The server's copy runs this much shorter, so a press that arrives a hair early on jitter isn't
@@ -57,14 +58,18 @@ local GunnerConfig = {
 	CooldownGrace = 0.15,
 
 	SeatAttach = "NpcMountSit", -- the NPC gunner's own seat: pose, audit and skins all carry over
-	SeatYawDeg = 90, -- the seat's LookVector is sideways; 90 faces the kart's rear
+	-- NpcMountSit is authored facing the kart's SIDE; +90 turns the rider to face the kart's FRONT,
+	-- the same pose the NPC gunner rig takes. They shoot back over their shoulder -- GunnerAim's
+	-- poseRider turns the BODY round from the aim, it does not follow it.
+	SeatYawDeg = 90,
 	SeatLiftStuds = 0,
 
 	LauncherAbility = "Rocket",
 	LauncherModel = "Rocket Launcher",
 	MountAttach = "LauncherMount",
 	HandOffset = CFrame.new(0, 0, -1.2),
-	LauncherYawDeg = 90,
+	-- Degrees about the launcher's own X/Y/Z, applied to the hand mount pose.
+	LauncherRotDeg = Vector3.new(0, 90, 0),
 	WeldName = "_gunnerRideWeld",
 
 	AnimSourceRig = "Kart1", -- Assets/Rigs/RocketGunners/<rig>/Animations

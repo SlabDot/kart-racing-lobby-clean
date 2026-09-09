@@ -170,11 +170,11 @@ local MatchmakingConfig = {
 	-- 0 = the Play-menu queue never launches against bots and simply waits for humans.
 	--
 	-- MENU QUEUE ONLY. The pad stations count their own wait off PadBotFillSeconds below.
-	BotFillSeconds = 20,
+	BotFillSeconds = 60,
 
 	-- PER-MODE overrides of that wait, by mode id -- the menu queue's twin of PadWaitSeconds below.
-	-- A twelve-seat grid cannot gather in the same half minute a 1v1 does, so ffa holds the queue open
-	-- long enough for a lobby to walk over. Read through MenuWaitFor, never directly.
+	-- A twelve-seat grid cannot gather in the time a 1v1 does, so ffa may hold the queue open longer
+	-- than the base above. Read through MenuWaitFor, never directly.
 	ModeBotFillSeconds = {
 		ffa = 60,
 	},
@@ -247,7 +247,7 @@ local MatchmakingConfig = {
 		-- bot fill, whichever comes first (SkillBand.openFor). Opening after the fill would mean it never
 		-- opened at all -- the bots would have taken the players first, and an off-band human is a better
 		-- race than an AI grid. So this binds only where the fill is switched off (humans-only), and every
-		-- other queue opens off its own wait: 20s casual, 45..90s up the ranked ladder (RankConfig.BotFill).
+		-- other queue opens off its own wait: 60s casual, 45..90s up the ranked ladder (RankConfig.BotFill).
 		OpenAfter = 120,
 		-- How long the band stays open before the bots arrive. The whole point of widening is to find an
 		-- off-band human rather than an AI grid, and it needs a beat in which to actually do it.

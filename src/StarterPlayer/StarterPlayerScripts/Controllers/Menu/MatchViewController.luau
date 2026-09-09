@@ -319,6 +319,12 @@ local function leave()
 	Blur.hide()
 	CameraKit.pop()
 	CameraKit.unclaim(CAM_OWNER)
+	-- pop() restores Custom pointed at the Humanoid we pushed on, and a match aborted after Selection
+	-- has since destroyed it (PlayerRider.stow) -- a dead subject the watchdog cannot strike on either,
+	-- because it needs a Humanoid to compare against. release() waits for the body to come back.
+	if not player.Character then
+		CameraKit.release()
+	end
 end
 
 -- Race start: the karts are spawned on the grid and the kart chase camera is taking the view. Drop

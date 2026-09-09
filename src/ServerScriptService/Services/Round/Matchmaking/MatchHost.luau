@@ -538,6 +538,12 @@ local function runHostedMatch()
 	end
 end
 
+-- Is this server's own match still on? Read by MatchLaunch: a launch relaunches HERE while it is,
+-- and travels once the party is only keeping the server as a lobby.
+function MatchHost.hosting(): boolean
+	return hosting
+end
+
 function MatchHost:Init() end
 
 function MatchHost:Start()

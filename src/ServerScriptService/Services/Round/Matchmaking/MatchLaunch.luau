@@ -130,11 +130,15 @@ function MatchLaunch.destination(runHere: boolean?, modeId: string?): string
 	if runHere then
 		return MatchLaunch.Lobby
 	end
-	-- We ARE a match server. A rematch accepted on the win screen must relaunch right here, or every
-	-- rematch reserves a fresh server and bounces the party through another teleport — and the one we
-	-- are standing on empties and dies. Import is lazy: MatchService is MatchOnly, so on a lobby
-	-- server it is loaded but never started, and this branch is false there anyway.
-	if MatchmakingConfig.HostsReservedMatches() and Import("MatchService"):ShouldRunRaceLoop() then
+	-- A match server STILL ON ITS OWN MATCH relaunches here, so a rematch does not reserve a fresh
+	-- server and leave the one being stood on to empty and die. ONLY while it hosts: a party that KEEPS
+	-- a finished match server as its lobby is matchmaking like anyone else, and answering Lobby for ever
+	-- switched the cross-server queue off there (GlobalQueue.available), so Play saw nobody but the
+	-- people already on this server and every match it formed was the bot fill.
+	-- Import is lazy: both are MatchOnly, and this branch is false on a lobby server anyway.
+	if MatchmakingConfig.HostsReservedMatches() and Import("MatchService"):ShouldRunRaceLoop()
+		and (Import("MatchHost").hosting() or Import("MatchService"):HostedMatchPending())
+	then
 		return MatchLaunch.Lobby
 	end
 	-- A tutorial goes to the TUTORIAL place when one is configured; everything else to the match

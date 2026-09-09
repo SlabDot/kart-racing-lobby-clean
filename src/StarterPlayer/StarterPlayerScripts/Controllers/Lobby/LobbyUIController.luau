@@ -305,26 +305,35 @@ local function endCelebration()
 	task.delay(CELEBRATE.RETURN, refreshStrip)
 end
 
+-- Can the moment be SEEN right now? Each answer is "not now", never "never": the debt is paid once the
+-- screen frees up. The strip is "lobby" in UI, a panel or a wheel owns the screen this would blank, and
+-- ANY exclusive already up outranks tasksDone (EXCLUSIVE_RANK) — so firing under one blanks the strip
+-- and its scrim while the blur and the fanfare run anyway, which is 3s of empty blurred screen.
+local function canCelebrate(): boolean
+	return tasksFrame.Visible
+		and not MenuManager.anyOpen()
+		and not WheelReveal.isPlaying()
+		and UI.blockedBy(tasksFrame) == nil
+end
+
 local function celebrateAllDone()
 	if celebrating then
 		return
 	end
-	-- The strip is registered "lobby" in UI, so it is hidden during a race — and finishing the last
-	-- daily by RACING is the common way to finish it. Hold the moment until the strip is back on screen
-	-- instead of spending it behind the results screen. A panel being up counts as "not now" for the
-	-- same reason: this raises an exclusive context, and it would blank the screen the player is
-	-- actually using. It is not a menu itself, so the registry can't arbitrate for it — it just yields.
-	-- A wheel on the floor counts as "not now" for the same reason a panel does, and it is the common
-	-- case: opening one is how the last daily gets finished, and the reveal closes every menu itself --
-	-- which is exactly what pays this debt, a beat before the prize is out of the lid.
-	if not tasksFrame.Visible or MenuManager.anyOpen() or WheelReveal.isPlaying() then
+	if not canCelebrate() then
 		celebrationOwed = true
 		return
 	end
 	celebrating = true
 	task.delay(CELEBRATE.LEAD_IN, function()
 		-- Cancelled during the lead-in (the chip was pressed), so the strip must stay where that left it.
+		-- Re-asked here as well: the lead-in is exactly the beat the win screen and the zone flip land in.
 		if not celebrating then
+			return
+		end
+		if not canCelebrate() then
+			celebrating = false
+			celebrationOwed = true
 			return
 		end
 		if collapsed then
@@ -375,13 +384,23 @@ end
 -- (or the last menu closing) is when the debt is paid.
 local function watchDeferredCelebration()
 	local function retry()
-		if celebrationOwed and tasksFrame.Visible and not MenuManager.anyOpen() and not WheelReveal.isPlaying() then
+		if celebrationOwed and canCelebrate() then
 			celebrationOwed = false
 			celebrateAllDone()
 		end
 	end
 	tasksFrame:GetPropertyChangedSignal("Visible"):Connect(retry)
 	WheelReveal.onIdle(retry)
+	-- The screen changing hands mid-flourish is the other half of this: taken away, the moment is owed
+	-- again rather than left holding a blur over a strip nobody can see.
+	UI.onChanged(function()
+		if celebrating and not canCelebrate() then
+			celebrationOwed = true
+			endCelebration()
+			return
+		end
+		retry()
+	end)
 	MenuManager.observe(function(_, open)
 		if open then
 			if celebrating then

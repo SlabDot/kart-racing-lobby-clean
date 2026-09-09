@@ -69,6 +69,13 @@ local FUNNEL_STEP_BY_PHASE = {
 	[Enums.Phase.PostRace] = "ResultsSeen",
 }
 
+-- WHO THIS RACE WAS AGAINST. Nothing else in analytics can tell an AI grid from a lobby full of
+-- people: the Match funnel's three dimensions are spent on device/teamSize/mapName, and RaceFinished's
+-- on map/kart/won. Fired at the lights and again at the flag with the SAME label, so the drop between
+-- them is finish rate per kind of field.
+local MATCH_FIELD_EVENT = "MatchField"
+local FIELD = table.freeze({ humans = "humans", mixed = "mixed", solo = "solo-bots" })
+
 -- Grace between firing WinnerShowcase (clients release local kart control) and the server planting
 -- the podium poses, so the anchored Body CFrame is what the now-frozen clients see.
 local SHOWCASE_FREEZE_LEAD = 0.25
@@ -175,6 +182,10 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 	self.phase = nil :: string?
 	self.kartUnlockWatch = nil :: RBXScriptConnection?
 	self.mapName = nil :: string?
+
+	-- The field this race actually ran, latched at the lights (see phase). nil until then.
+	local fieldTag: string? = nil
+	local fieldHumans = 0
 
 	local mapHandle: any = nil
 	local releaseMarshal: (() -> ())? = nil -- set only on a SHARED arena: the rig is a per-match copy
@@ -541,6 +552,16 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 		if funnelStep then
 			for _, p in members() do
 				Analytics.funnel(p, "Match", funnelStep, { mapName = self.mapName })
+			end
+		end
+		-- Read once, at the lights: by the flag the quitters are gone, and a 1v1 whose opponent left
+		-- would report as an AI grid it never was. Overtime re-enters Racing, hence the latch.
+		if name == Enums.Phase.Racing and fieldTag == nil then
+			local field = members()
+			fieldHumans = #field
+			fieldTag = if fillBots == 0 then FIELD.humans elseif fieldHumans <= 1 then FIELD.solo else FIELD.mixed
+			for _, p in field do
+				Analytics.custom(p, MATCH_FIELD_EVENT, fieldHumans, { modeId or "?", fieldTag, "start" })
 			end
 		end
 		-- After ResultsSeen: the offer only reaches a player once the win screen is up.
@@ -1518,6 +1539,9 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 				Analytics.onboarding(p, "FirstRaceFinish")
 			end
 			Analytics.custom(p, "RaceFinished", 1, { self.mapName, entry.kartId, tostring(won) })
+			if fieldTag then
+				Analytics.custom(p, MATCH_FIELD_EVENT, fieldHumans, { modeId or "?", fieldTag, "finish" })
+			end
 
 			local xp = entry.lap * (Rewards.XPPerLap or 0)
 			if entry.finished then
@@ -1784,9 +1808,7 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			-- Idempotent, and the racing path already stopped it: this is for the ends that never reach
 			-- that line (called off, abandoned, a throw mid-race), where the raid would keep its heartbeat.
 			step("invasion", function()
-				Import("OznInvasionService").stop(id)
-			Import("RiftStormService").stop(id)
-			Import("BoulderRunService").stop(id)
+				Import("RaceEventDirector").stop(id)
 			end)
 			step("despawn", despawnAll)
 			step("unpin", function()
@@ -2301,11 +2323,10 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			-- death and is swept when the racing stops.
 			local finaleAt = deadline - VoltDropConfig.Finale.Seconds
 			local finale: any = nil
-			-- The raid. Refuses itself unless it is armed and the map is a hard one, so this is a call
-			-- that normally does nothing (OznInvasionService).
-			Import("OznInvasionService").start(mapHandle.root, id, self.mapName)
-			Import("RiftStormService").start(mapHandle.root, id, self.mapName)
-			Import("BoulderRunService").start(mapHandle.root, id, self.mapName)
+			-- The race's events, as a RUNNING ORDER rather than a pile: raid, quiet, rocks, quiet, raid,
+			-- then the finish is theirs. The director refuses itself on anything but a hard map, so this
+			-- is a call that normally does nothing (RaceEventConfig.Plan).
+			Import("RaceEventDirector").start(mapHandle.root, id, self.mapName, raceDuration)
 			while os.clock() < deadline do
 				task.wait(0.25)
 				if not finale and os.clock() >= finaleAt then

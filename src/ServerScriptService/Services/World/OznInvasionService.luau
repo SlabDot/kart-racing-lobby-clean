@@ -58,6 +58,7 @@ type Ship = {
 	loseAt: number?, -- ...and when it gives up, if that kart stays away this long
 	cooldown: { [number]: number }, -- userId -> os.clock before it may take them again
 	nextDrop: number,
+	nextGrab: number, -- ...and before it may pick anybody up again
 }
 
 type Kart = { model: Model, uid: number, pos: Vector3 }
@@ -72,14 +73,21 @@ type Session = {
 	liveCount: number,
 	rayParams: RaycastParams,
 	huntAt: number, -- nothing is bombed until here: the grid is packed at the flag
+	-- 0 to 1, driven by the director. 0 is CALM: the ships stay in the sky, patrolling and taking
+	-- nobody, so a lull is a breath rather than an empty map. 1 is everything it has.
+	intensity: number,
 	nextDrop: number, -- THE RAID'S OWN CLOCK, not a ship's: see stepShips
 	sendAt: number,
 	hitAt: { [number]: number }, -- userId -> os.clock it was last caught (Config.HitGrace)
+	grabbedAt: { [number]: number }, -- ...and when it was last picked up (Config.GrabVictimCooldown)
 	said: boolean, -- the first bomb reports itself; after that the console stays quiet
 	missed: boolean, -- ...and so does the first aim that finds nothing, with its numbers
 }
 
 local sessions: { [string]: Session } = {}
+-- Asked for, waiting out its opening delay. Held so a second start (an admin arming what Match already
+-- queued) cannot open the same race twice.
+local pending: { [string]: boolean } = {}
 local nextId = 0
 local nextShipId = 0
 local heartbeat: RBXScriptConnection? = nil
@@ -190,7 +198,7 @@ local function snapshotFor(session: Session): any
 	for _, bomb in session.live do
 		table.insert(bombs, wireBomb(bomb))
 	end
-	return { live = true, ships = shipRows(session), bombs = bombs }
+	return { live = true, hunt = session.intensity > 0, ships = shipRows(session), bombs = bombs }
 end
 
 local function releaseLock(ship: Ship, uid: number, now: number)
@@ -297,7 +305,8 @@ local function bombTarget(session: Session, ship: Ship, kart: Kart): number
 	local own = math.clamp((kart.pos.X - node.X) * side.X + (kart.pos.Z - node.Z) * side.Z,
 		-Config.MaxLateral, Config.MaxLateral)
 
-	local salvo = if math.random() < Config.SalvoChance then Config.SalvoCount else 1
+	local chance = Config.SalvoChanceLow + (Config.SalvoChance - Config.SalvoChanceLow) * session.intensity
+	local salvo = if math.random() < chance then Config.SalvoCount else 1
 	local sent = 0
 	for k = 0, salvo - 1 do
 		if session.liveCount >= Config.MaxLive then
@@ -314,6 +323,35 @@ local function bombTarget(session: Session, ship: Ship, kart: Kart): number
 		sent += 1
 	end
 	return sent
+end
+
+-- IT PICKS YOU UP. A locked ship that is genuinely overhead holds its beam for a beat, lifts the kart,
+-- carries it, and lets go: the lift is the UFO ability's own (Effects.levitate), and the fall is most
+-- of what it costs. The beat before it is the only warning, which is why the ship has to be close
+-- enough to be seen doing it.
+local function tryGrab(session: Session, ship: Ship, kart: Kart, now: number): boolean
+	if now < ship.nextGrab or now < (session.grabbedAt[kart.uid] or -math.huge) then
+		return false
+	end
+	if flat(ship.pos, kart.pos) > Config.GrabRange or Effects.isImmune(kart.model) then
+		return false
+	end
+	ship.nextGrab = now + Config.GrabCooldown
+	session.grabbedAt[kart.uid] = now + Config.GrabVictimCooldown
+	local at = workspace:GetServerTimeNow()
+	fire(session.layer, { grab = {
+		s = ship.id,
+		u = kart.uid,
+		t = at,
+		e = at + Config.GrabWindUp + Config.GrabSeconds,
+	} })
+	task.delay(Config.GrabWindUp, function()
+		if session.active and kart.model.Parent then
+			Effects.levitate(kart.model, Config.GrabLift, Config.GrabSeconds)
+		end
+	end)
+	Log.printf("[Ozn] %s: ship %d took %d", session.layer, ship.id, kart.uid)
+	return true
 end
 
 local function pointOnPath(session: Session, ship: Ship, now: number): Vector3
@@ -359,12 +397,14 @@ local function stepShips(session: Session, dt: number, now: number)
 	for _, kart in karts do
 		byId[kart.uid] = kart
 	end
-	local hunting = now >= session.huntAt
+	local hunting = now >= session.huntAt and session.intensity > 0
 
 	for _, ship in session.ships do
 		local kart = if ship.target then byId[ship.target] else nil
-		if ship.target and not kart then
-			ship.target, ship.loseAt = nil, nil -- it left the race; nothing to chase
+		if ship.target and (not kart or session.intensity <= 0) then
+			-- Calm lets everyone go. The ships stay up there -- the map never empties between acts --
+			-- but nothing in the sky is coming for anybody.
+			ship.target, ship.loseAt, kart = nil, nil, nil
 		end
 
 		if kart then
@@ -395,6 +435,9 @@ local function stepShips(session: Session, dt: number, now: number)
 			local reach = Config.ChaseSpeed * dt
 			ship.pos = if step.Magnitude <= reach then want else ship.pos + step.Unit * reach
 			ship.idx = RoadPath.nearestIndex(session.path, ship.pos)
+			if hunting then
+				tryGrab(session, ship, kart, now)
+			end
 		else
 			ship.idx += Config.PatrolSpeed * dt / session.spacing
 			local n = #session.path.positions
@@ -414,11 +457,21 @@ end
 -- a cooldown that never clears -- is a raid that drops nothing at all, and that has now happened twice.
 -- Locked karts are simply bombed FIRST: the hunt decides who, never whether.
 local function bombSomeone(session: Session, now: number)
-	if now < session.huntAt or now < session.nextDrop or session.liveCount >= Config.MaxLive then
+	local heat = session.intensity
+	if heat <= 0 or now < session.huntAt or now < session.nextDrop then
 		return
 	end
-	local gap = Config.DropInterval
-	session.nextDrop = now + gap.Min + math.random() * (gap.Max - gap.Min)
+	-- Everything about how hard it is bombing rides the intensity: the gap between bombs, how many may
+	-- be in the air, and how often one is a salvo. Read together they are the difference between a
+	-- raid warming up and a raid at its worst, which is the thing a flat rate could never say.
+	local ceiling = Config.MaxLiveLow + (Config.MaxLive - Config.MaxLiveLow) * heat
+	if session.liveCount >= ceiling then
+		return
+	end
+	local lo, hi = Config.DropInterval, Config.DropIntervalPeak
+	local gapMin = lo.Min + (hi.Min - lo.Min) * heat
+	local gapMax = lo.Max + (hi.Max - lo.Max) * heat
+	session.nextDrop = now + gapMin + math.random() * (gapMax - gapMin)
 
 	local all = kartsOf(session.layer)
 	local karts: { Kart } = {}
@@ -465,7 +518,7 @@ local function stepAll(dt: number)
 		bombSomeone(session, now)
 		if now >= session.sendAt then
 			session.sendAt = now + 1 / Config.ShipSendHz
-			fire(session.layer, { ships = shipRows(session) })
+			fire(session.layer, { hunt = session.intensity > 0, ships = shipRows(session) })
 		end
 	end
 end
@@ -499,8 +552,8 @@ end
 
 --- Start the raid for one race. Every refusal SAYS SO: this is armed by hand and then watched for, and
 --- a silent no leaves an admin staring at an empty sky with no way to tell which gate shut it.
-function OznInvasionService.start(mapRoot: Instance?, layer: string, mapName: string?): boolean
-	if sessions[layer] then
+function OznInvasionService.start(mapRoot: Instance?, layer: string, mapName: string?, delay: number?): boolean
+	if sessions[layer] or pending[layer] then
 		return false -- already raiding this one; not a refusal worth a line
 	end
 	if not armedFor(layer) then
@@ -515,6 +568,21 @@ function OznInvasionService.start(mapRoot: Instance?, layer: string, mapName: st
 			layer, tostring(mapName))
 		return false
 	end
+	-- NOTHING EXISTS UNTIL THE DELAY IS UP -- no ships, no rock, no session at all. A hard race has to
+	-- be a race before it is an event, and everything the world is read for (who is last, where they
+	-- are) is read when it opens rather than at the flag, when the grid has not moved yet. An admin
+	-- arming it by hand passes 0: they are asking to see it, not to wait for it.
+	local wait = delay or Config.OpenDelay
+	if wait > 0 then
+		pending[layer] = true
+		Log.printf("[Ozn] raid opens on %s in %ds", layer, wait)
+		task.delay(wait, function()
+			pending[layer] = nil
+			OznInvasionService.start(mapRoot, layer, mapName, 0)
+		end)
+		return true
+	end
+
 	local path = if mapRoot then RoadPath.read(mapRoot:FindFirstChild("GameLogic")) else nil
 	if not path or #path.positions < 2 then
 		Log.printf("[Ozn] not opened on %s: %s has no RoadNodes to bomb along", layer, tostring(mapName))
@@ -552,9 +620,11 @@ function OznInvasionService.start(mapRoot: Instance?, layer: string, mapName: st
 		liveCount = 0,
 		rayParams = rayParams,
 		huntAt = now + Config.FirstDropDelay,
+		intensity = 1,
 		nextDrop = now + Config.FirstDropDelay,
 		sendAt = 0,
 		hitAt = {},
+		grabbedAt = {},
 		said = false,
 		missed = false,
 	}
@@ -573,6 +643,7 @@ function OznInvasionService.start(mapRoot: Instance?, layer: string, mapName: st
 			loseAt = nil,
 			cooldown = {},
 			nextDrop = 0,
+			nextGrab = os.clock() + Config.GrabCooldown,
 		}
 		ship.pos = pointOnPath(session, ship, now)
 		table.insert(session.ships, ship)
@@ -585,6 +656,28 @@ function OznInvasionService.start(mapRoot: Instance?, layer: string, mapName: st
 	return true
 end
 
+--- 0 to 1, from the director. At 0 the ships are still up there and still patrolling -- a lull in the
+--- running order should be a breath, not the sky switching off -- they simply take nobody and drop
+--- nothing. Everything between is the raid finding its peak and coming back down.
+function OznInvasionService.setIntensity(layer: string, heat: number)
+	local session = sessions[layer]
+	if not session then
+		return
+	end
+	local was = session.intensity
+	session.intensity = math.clamp(heat, 0, 1)
+	if session.intensity <= 0 then
+		for _, ship in session.ships do
+			ship.target, ship.loseAt = nil, nil
+		end
+	elseif was <= 0 then
+		session.huntAt = math.min(session.huntAt, os.clock() + Config.FirstDropDelay)
+	end
+	if (was > 0) ~= (session.intensity > 0) then
+		fire(layer, { hunt = session.intensity > 0, ships = shipRows(session) })
+	end
+end
+
 function OznInvasionService.stop(layer: string)
 	local session = sessions[layer]
 	if not session then
@@ -593,6 +686,7 @@ function OznInvasionService.stop(layer: string)
 	session.active = false
 	sessions[layer] = nil
 	overrides[layer] = nil -- the race is over; the argument about it goes with it
+	pending[layer] = nil -- ...and one that was still counting down never opens at all
 	fire(layer, { live = false })
 	stopHeartbeat()
 end
@@ -646,7 +740,7 @@ function OznInvasionService.openLive(): number
 		seen += 1
 		local arena = arenaUnder(layer)
 		local map = if scene then scene:GetAttribute("Map") else nil
-		if OznInvasionService.start(arena, layer, if typeof(map) == "string" then map else nil) then
+		if OznInvasionService.start(arena, layer, if typeof(map) == "string" then map else nil, 0) then
 			opened += 1
 		end
 	end
@@ -715,7 +809,7 @@ function OznInvasionService.setForPlayer(player: Player, on: boolean): string
 	local arena = arenaUnder(layer)
 	local scene = MatchScene.scene(layer)
 	local map = if scene then scene:GetAttribute("Map") else nil
-	if OznInvasionService.start(arena, layer, if typeof(map) == "string" then map else nil) then
+	if OznInvasionService.start(arena, layer, if typeof(map) == "string" then map else nil, 0) then
 		return "on for your race"
 	end
 	return "could not open (see console)"

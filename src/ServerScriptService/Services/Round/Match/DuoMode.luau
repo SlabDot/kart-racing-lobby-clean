@@ -189,7 +189,7 @@ function DuoMode.new(matchId: string, teams: { { number } }, promote: (Player, n
 			local driver, shooter = playerOf(entry.driverId), playerOf(entry.shooterId)
 			if driver and shooter and GunnerService.riderOf(driver.UserId) ~= shooter.UserId then
 				GunnerService.mount(driver, shooter, {
-					stayOnDismount = true,
+					stay = true,
 					notice = `You're the GUNNER — aim with the mouse, FIRE (or F) to shoot`,
 				})
 			end
