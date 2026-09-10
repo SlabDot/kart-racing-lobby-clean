@@ -69,6 +69,7 @@ type Kind = {
 	checkTilt: boolean, -- also return it if knocked over
 	fallBelow: number, -- studs below home Y ⇒ fell out of the world
 	explosive: boolean?, -- detonates on a hard hit instead of just rolling
+	drag: { factor: number, seconds: number }?, -- costs the kart that hits it some speed
 }
 
 local KINDS: { Kind } = {
@@ -96,6 +97,16 @@ local KINDS: { Kind } = {
 		knockTag = "KnockWheel",
 		physics = PhysicalProperties.new(0.5, 0.4, 0.5, 1, 1),
 		returnIdle = 10, homeThreshold = 30, checkTilt = false, fallBelow = 60,
+	},
+	{
+		-- Roadside signs: they knock over and fly like any other prop, and they are the one kind that
+		-- costs the kart something -- under half top speed for well over two seconds, which is a place
+		-- lost rather than a scratch, and still not the dead stop a boulder is.
+		tag = "PropSign",
+		knockTag = "KnockSign",
+		physics = PhysicalProperties.new(1.6, 0.75, 0.05, 1, 1), -- heaviest prop: drops where it is hit
+		returnIdle = 8, homeThreshold = 8, checkTilt = true, fallBelow = 40,
+		drag = { factor = 0.45, seconds = 2.4 },
 	},
 	{
 		-- Same as PropBarrel (shares KnockBarrel so the client kick rolls it identically) but it blows up.
@@ -136,6 +147,7 @@ local lastPos: { [BasePart]: Vector3 } = {}
 local idle: { [BasePart]: number } = {}
 local lastSpeed: { [BasePart]: number } = {} -- explosive only: previous sample's horizontal speed
 local explosiveCount = 0 -- >0 gates the detonation scan; a count, since arenas come and go
+local dragCount = 0 -- ...and the same for the kinds that cost a kart speed on contact
 
 local CLAIM_RANGE = 120
 local HANDOFF_MARGIN = 30
@@ -296,6 +308,9 @@ local function unregister(prop: Prop)
 	if prop.kind.explosive then
 		explosiveCount -= 1
 	end
+	if prop.kind.drag then
+		dragCount -= 1
+	end
 end
 
 -- Register a tagged instance (Model or part) as a prop. Idempotent per drive-part.
@@ -336,6 +351,9 @@ local function register(inst: Instance, kind: Kind)
 	table.insert(props, prop)
 	if kind.explosive then
 		explosiveCount += 1
+	end
+	if kind.drag then
+		dragCount += 1
 	end
 	makeKnockable(prop)
 	log("registered", inst:GetFullName(), "as", kind.tag, "layer", if prop.layer == "" then "<free-roam>" else prop.layer)
@@ -613,6 +631,26 @@ local function checkDetonate(prop: Prop, karts: { KartInfo }, prev: { [number]: 
 	end
 end
 
+-- A bump costs speed, it does not stop the kart: the prop is in the kart-passthrough group, so the
+-- sim never sees a wall here and the cost has to be applied to the kart itself. Same swept contact
+-- test as the barrel, because a sign is just as easy to drive past between two 10Hz samples.
+local function checkDrag(prop: Prop, karts: { KartInfo }, prev: { [number]: Vector3 })
+	local cost = prop.kind.drag
+	if not cost then
+		return
+	end
+	local origin = prop.part.Position
+	local radius = math.max(prop.part.Size.X, prop.part.Size.Z) / 2
+	for _, k in karts do
+		local at = sweptClosest(prev[k.uid] or k.pos, k.pos, origin)
+		local gap = Karts.flatGap(k.cf + (at - k.pos), k.half, origin)
+		local vert = math.abs(k.pos.Y - origin.Y)
+		if gap <= radius + CONTACT_PAD and vert <= prop.part.Size.Y / 2 + VERT_PAD then
+			Effects.slow(k.model, cost.factor, cost.seconds)
+		end
+	end
+end
+
 -- Register everything tagged under `root`, for content that is BUILT and then parented in one go
 -- (a match's copy of an arena's props): whether the tag signal fires on the clone or on the parenting
 -- is not something a caller should have to know. Idempotent -- a prop already registered is skipped.
@@ -677,17 +715,25 @@ function InteractiblePropService:Start()
 			end
 		end
 		sinceBoom += dt
-		if sinceBoom >= DETONATE_INTERVAL and explosiveCount > 0 then
+		if sinceBoom >= DETONATE_INTERVAL and explosiveCount + dragCount > 0 then
 			sinceBoom = 0
 			local byLayer: { [string]: { KartInfo } } = {}
+			local function kartsFor(prop: Prop): { KartInfo }
+				local karts = byLayer[prop.layer]
+				if not karts then
+					karts = kartsInfo(prop.layer)
+					byLayer[prop.layer] = karts
+				end
+				return karts
+			end
 			for _, prop in props do
-				if prop.kind.explosive and not prop.fusing and not prop.exploding and prop.part.Parent then
-					local karts = byLayer[prop.layer]
-					if not karts then
-						karts = kartsInfo(prop.layer)
-						byLayer[prop.layer] = karts
-					end
-					checkDetonate(prop, karts, prevKartPos)
+				if not prop.part.Parent then
+					continue
+				end
+				if prop.kind.explosive and not prop.fusing and not prop.exploding then
+					checkDetonate(prop, kartsFor(prop), prevKartPos)
+				elseif prop.kind.drag then
+					checkDrag(prop, kartsFor(prop), prevKartPos)
 				end
 			end
 			table.clear(prevKartPos)

@@ -490,10 +490,16 @@ local function play(kind: string)
 
 	local home = wordHome :: UDim2
 	local linePos = lineHomePos or UDim2.new()
-	local at = if bigBanners() and art.bigScale then nil else art.pos
-	if at then
-		local nx = tonumber(at.x) or home.X.Scale
-		local ny = tonumber(at.y) or home.Y.Scale
+	-- BigBanners drops both: that setting plays every banner centred at the authored size, and a
+	-- roaming x is the first thing somebody who asked for big obvious banners does not want.
+	local big = bigBanners() and art.bigScale
+	local at = if big then nil else art.pos
+	local band = if big then nil else art.posX
+	if at or band then
+		local nx = if band
+			then band.min + math.random() * (band.max - band.min)
+			else (tonumber(at and at.x) or home.X.Scale)
+		local ny = tonumber(at and at.y) or home.Y.Scale
 		local shift = UDim2.fromScale(nx - home.X.Scale, ny - home.Y.Scale)
 		home += shift
 		linePos += shift

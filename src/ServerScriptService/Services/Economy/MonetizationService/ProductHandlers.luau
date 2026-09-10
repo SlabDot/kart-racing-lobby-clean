@@ -124,4 +124,13 @@ for _, entry in Catalog.entries() do
 	end
 end
 
+-- The streak buy-back is not a grant: it writes the profile's own streak back, one product per rung
+-- of the ladder it shares with the Volts price. Pinned by id only -- these carry dashboard names no
+-- convention reproduces, and the service answers the buyer on its own remote.
+for _, productId in PriceConfig.StreakRecoverProducts do
+	handlers[productId] = function(player, receipt)
+		Import("StreakRecoverService").grantPaid(player, receipt)
+	end
+end
+
 return handlers

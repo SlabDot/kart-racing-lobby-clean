@@ -40,6 +40,10 @@ local DataService = Import("DataService")
 local Analytics = Import("Analytics")
 
 local MODE_ATTRIBUTE = "RoundMode"
+-- The pending answer below, said out loud for clients: the HUB button (LobbyHUD.Hub) must not offer a
+-- trip the server is going to refuse while the party is still landing. Absent means false, which is
+-- what every hub answers -- this module never starts there.
+local PENDING_ATTRIBUTE = "HostedMatchPending"
 
 local MatchService = {}
 
@@ -54,6 +58,20 @@ local teleportRoster: { number }? = nil
 local teleportBots: number? = nil
 local teleportBotTeamIds: { string }? = nil
 local teleportTutorial = false
+-- THE MATCH THIS SERVER WAS RESERVED FOR, not yet on a grid. True from the first ask on a reserved
+-- server until MatchHost has built that grid, or found there was nothing to build. It is the ONLY
+-- thing the lobby services refuse on: everything else about this server -- pads, queues, duels,
+-- training, the HUD -- runs from boot exactly as it does on the hub, so nothing has to be switched on
+-- halfway through a session and nothing races anything else to do it.
+--
+-- The window it covers is landing to grid, and only that: MatchId is not stamped until the match
+-- begins, so for those seconds the ordinary "are you busy" gates say a party being assembled is free.
+-- After it those gates are the truth again, including for someone who has just pressed Leave.
+--
+-- Resolved on first use rather than at require: this module is loaded during the boot, and in Studio
+-- the pretence flag (Kart_ForceMatchServer) can be written after it. Latched either way, so the answer
+-- cannot change under a match that is already being assembled.
+local hostedPending: boolean? = nil
 -- The map the launching server pinned (the tutorial pins Desert) and the ballot it sent. Without
 -- these the hosted match built its own random ballot, so a first race on the tutorial place ran a
 -- random track behind a map VOTE — the one screen a first race is meant never to show.
@@ -95,7 +113,7 @@ local function ingestTeleportData(player: Player)
 	-- ONLY WHERE A PLAN WAS EXPECTED. On a hub NOBODY is teleported in: every ordinary join has no
 	-- TeleportData and warning about it made a normal lobby boot look broken, once per player.
 	if typeof(td) ~= "table" then
-		if MatchmakingConfig.IsMatchServer() then
+		if MatchService:HostedMatchPending() then
 			warn(string.format("[MatchService] %s arrived with no TeleportData — team sizes fall back"
 				.. " to RoundConfig", player.Name))
 		else
@@ -287,6 +305,27 @@ function MatchService:IsHubServer(): boolean
 	return not isReservedMatchServer()
 end
 
+-- Is the party this server was reserved for still waiting for its grid? Pads, queues, duels and
+-- training all refuse while this is true — a second match formed under the one being assembled is the
+-- only thing a match server has ever needed protecting from.
+function MatchService:HostedMatchPending(): boolean
+	if hostedPending == nil then
+		hostedPending = MatchmakingConfig.IsMatchServer()
+	end
+	return hostedPending == true
+end
+
+-- MatchHost, once that grid is built — or once it knows none is coming. From here this server answers
+-- like any other lobby, and whoever is racing is refused by their MatchId like anywhere else.
+function MatchService:HostedMatchDone()
+	if hostedPending == false then
+		return
+	end
+	hostedPending = false
+	workspace:SetAttribute(PENDING_ATTRIBUTE, nil)
+	Log.print("[MatchService] the hosted match is on its grid — the lobby services stop refusing")
+end
+
 function MatchService:SetModeOverride(teamSize: number?)
 	if teamSize == nil then
 		overrideTeamSize = nil
@@ -394,6 +433,9 @@ end
 
 function MatchService:Init()
 	Network.getRemoteEvent("SetMatchMode")
+	if MatchService:HostedMatchPending() then
+		workspace:SetAttribute(PENDING_ATTRIBUTE, true)
+	end
 end
 
 function MatchService:Start()

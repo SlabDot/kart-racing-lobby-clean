@@ -58,8 +58,9 @@ local function buildCandidatePayload(ballot: { string })
 		local config = MapConfig.Get(mapName)
 		table.insert(list, {
 			name = mapName,
-			displayName = config and config.DisplayName or mapName,
+			displayName = MapConfig.VoteName(mapName),
 			imageId = config and config.ImageId or "",
+			hard = MapConfig.HasObstacles(mapName), -- the client draws this one in its tile's hard state
 		})
 	end
 	return list
@@ -286,7 +287,7 @@ function VoteSession.new(members: { Player }, candidates: { string }, duration: 
 		Network:FireClient("VoteUpdated", player, votersByMap())
 	end
 
-	-- Top candidate; random among ties; random of all if nobody voted.
+	-- Top candidate; a tie goes to a map a HUMAN voted for, then random; random of all if nobody voted.
 	function self.close(): string
 		if closed then
 			return candidates[1]
@@ -308,6 +309,24 @@ function VoteSession.new(members: { Player }, candidates: { string }, duration: 
 				if count == maxVotes then
 					table.insert(top, name)
 				end
+			end
+		end
+		-- A BOT NEVER BREAKS A TIE AGAINST A PLAYER. The AI votes so a solo player's ballot reads as a
+		-- lobby rather than a form they fill in alone -- it is there to make the field feel populated,
+		-- not to outvote the person who is actually here. So a tie drops every map only bots wanted.
+		if #top > 1 then
+			local humanFor: { [string]: boolean } = {}
+			for _, name in votes do
+				humanFor[name] = true
+			end
+			local wanted: { string } = {}
+			for _, name in top do
+				if humanFor[name] then
+					table.insert(wanted, name)
+				end
+			end
+			if #wanted > 0 then
+				top = wanted
 			end
 		end
 		local winner = top[math.random(1, #top)]

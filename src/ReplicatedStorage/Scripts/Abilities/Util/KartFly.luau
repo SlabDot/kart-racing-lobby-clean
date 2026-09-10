@@ -58,8 +58,8 @@ function KartFly.register()
 			local steer = if input then input.steer or 0 else 0
 			local throttle = if input then input.throttle == true else false
 			local brake = if input then input.brake == true else false
-			local up = if input then input.slow == true else false   -- Space
-			local down = if input then input.drift == true else false -- Shift
+			local up = if input then input.drift == true else false  -- Space / Shift
+			local down = if input then input.brake == true else false -- S, which also flies you back
 
 			local dt = stats.FixedDt
 

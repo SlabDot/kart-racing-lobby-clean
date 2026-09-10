@@ -58,7 +58,7 @@ local counter = 0
 local SLOT_SPACING = 20000
 local SLOT_HALF_SPAN = 4 -- columns run -4..4 * spacing, so x stays inside +/-80000
 local SLOT_ROWS_Z = { 50000, 70000, 90000, -50000, -70000, -90000 }
-local VOTE_CANDIDATES = 5 -- ballot size (matches the authored vote grid; Random is added by VoteSession)
+local VOTE_CANDIDATES = 6 -- ballot size; every configured map fits, so nothing is dropped (Random is added by VoteSession)
 local usedSlots: { [number]: boolean } = {}
 
 local slotPositions: { Vector3 } = {}
@@ -292,15 +292,15 @@ function MatchManager:Begin(party: { players: { Player }, teams: { { number } }?
 
 	-- Never put a player who's already in a match into a second one: their kart would inherit the new
 	-- layer while the old match still lists them, and the old match's teardown would despawn it out
-	-- from under this one. Drop any already-in-match member (the queue path can't hit this, but the
-	-- debug entrypoints can).
+	-- from under this one. isMatch, not `mid ~= ""`: TRAINING is a layer and not a match, and testing
+	-- for a non-empty layer silently dropped every player who queued from the training area.
 	local players: { Player } = {}
 	local inParty: { [number]: boolean } = {}
 	for _, p in party.players do
 		local mid = p:GetAttribute("MatchId")
 		if inParty[p.UserId] then
 			warn(string.format("[MatchManager] %s listed twice in the party — ignoring the repeat", p.Name))
-		elseif typeof(mid) == "string" and mid ~= "" then
+		elseif MatchLayer.isMatch(mid) then
 			warn(string.format("[MatchManager] %s already in match %q — not starting a duplicate", p.Name, mid))
 		else
 			inParty[p.UserId] = true
@@ -384,18 +384,16 @@ function MatchManager:Begin(party: { players: { Player }, teams: { { number } }?
 		warn("[MatchManager] no loadable maps — match request dropped")
 		return nil
 	end
-	-- WHY THIS BALLOT. A healthy ballot is the common case and says nothing in a live server. The two
-	-- ways it goes wrong stay loud, because both are indistinguishable from a broken vote from the
-	-- outside and only ever show up on a server nobody can attach a Studio session to: a
-	-- one-candidate ballot skips the vote outright (Match), and a library that could not load every
-	-- configured map silently shrinks the pool.
+	-- WHY THIS BALLOT. Only a SHRINKING pool is loud: a library that could not load every configured
+	-- map is invisible from outside. One candidate is how a caller pins a map, so it speaks only when
+	-- the library itself came back with one.
 	local loadable, configured = #loadableNames(), #MapConfig.GetAll()
 	local ballotLine = string.format("[MatchManager] ballot (%s): {%s} | %d of %d configured map(s) loadable",
 		tostring(ballotSource), table.concat(candidates, ", "), loadable, configured)
-	if #candidates <= 1 then
-		warn(ballotLine .. "  <-- SINGLE CANDIDATE: the vote is SKIPPED")
-	elseif loadable < configured then
+	if loadable < configured then
 		warn(ballotLine .. "  <-- MAPS MISSING from the library")
+	elseif #candidates <= 1 and ballotSource == "picked from the library" then
+		warn(ballotLine .. "  <-- SINGLE CANDIDATE: the vote is SKIPPED")
 	else
 		Log.print(ballotLine)
 	end

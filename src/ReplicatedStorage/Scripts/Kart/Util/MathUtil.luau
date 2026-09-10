@@ -10,18 +10,33 @@ local MathUtil = {}
 local TWO_PI = math.pi * 2
 
 -- Broadcast pose position is sent as i16 offsets from a per-kart origin (its spawn), at
--- POSE_POS_SCALE units/stud. Range = ±(32767/SCALE) studs from origin; SCALE 4 -> ±8192 studs at a
--- 0.25-stud grid (imperceptible once the two endpoints are interpolated). The encoder CLAMPS, so a
+-- POSE_POS_SCALE units/stud. Range = ±(32767/SCALE) studs from origin; SCALE 2 -> ±16383 studs at a
+-- 0.5-stud grid (imperceptible once the two endpoints are interpolated). The encoder CLAMPS, so a
 -- kart beyond range degrades to the boundary instead of wrapping. Server encodes, spectator decodes
 -- with the SAME origin (the kart's replicated PoseOrigin attribute) — keep the two in lockstep.
-local POSE_POS_SCALE = 4
+--
+-- THE RANGE IS A MAP-SIZE LIMIT, and it must clear the LONGEST run a kart can make from its grid pad:
+-- at SCALE 4 every kart on LongHallway (14,760 studs point to point) froze on every spectator's screen
+-- 8,192 studs in, still streaming poses, while the server drove on. warnOnce below is why that took a
+-- day to find rather than a minute.
+local POSE_POS_SCALE = 2
+
+local clampWarned = false
 
 function MathUtil.encodePoseOffset(worldPos: Vector3, origin: Vector3): (number, number, number)
 	local s = POSE_POS_SCALE
+	local x, y, z = (worldPos.X - origin.X) * s, (worldPos.Y - origin.Y) * s, (worldPos.Z - origin.Z) * s
+	if not clampWarned and (math.abs(x) > 32767 or math.abs(y) > 32767 or math.abs(z) > 32767) then
+		clampWarned = true
+		warn(string.format(
+			"[MathUtil] pose position CLAMPED: %.0f studs from origin, past the ±%.0f the wire can carry."
+				.. " Every viewer freezes this kart at the boundary while it keeps driving.",
+			(worldPos - origin).Magnitude, 32767 / s))
+	end
 	return
-		math.clamp(math.round((worldPos.X - origin.X) * s), -32768, 32767),
-		math.clamp(math.round((worldPos.Y - origin.Y) * s), -32768, 32767),
-		math.clamp(math.round((worldPos.Z - origin.Z) * s), -32768, 32767)
+		math.clamp(math.round(x), -32768, 32767),
+		math.clamp(math.round(y), -32768, 32767),
+		math.clamp(math.round(z), -32768, 32767)
 end
 
 function MathUtil.decodePoseOffset(dx: number, dy: number, dz: number, origin: Vector3): Vector3

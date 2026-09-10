@@ -15,6 +15,7 @@ local Workspace = game:GetService("Workspace")
 local DriverSeat = require(ReplicatedStorage.Scripts.Kart.Util.DriverSeat)
 local Cfg = require(script.Parent:WaitForChild("KartShowcaseConfig"))
 local Log = require(ReplicatedStorage.Scripts.Log)
+local AnimKit = require(ReplicatedStorage.Scripts.AnimKit)
 
 local GarageDriver = {}
 
@@ -211,6 +212,7 @@ end
 local seatRef: Instance? = nil
 local root: any = nil -- Motor6D or AnimationConstraint; see rootMotor
 local track: AnimationTrack? = nil
+local book: AnimKit.Book? = nil
 local building = false
 local detached = false
 -- Where the driver should currently be sitting. show() writes it; the async avatar build reads it on
@@ -246,7 +248,12 @@ local function stopTrack()
 		if track.IsPlaying and track.Length > 0 then
 			lastIdleTime = track.TimePosition
 		end
-		track:Stop(0)
+		-- Released, not stopped: the mannequin outlives every kart swap in the ring, so a merely
+		-- stopped idle stayed a live child of its Animator once per kart the player browsed past.
+		if book then
+			book.release(0)
+			book = nil
+		end
 		track = nil
 	end
 end
@@ -503,19 +510,18 @@ local function playIdle(kart: Model, kartId: string)
 		warn(`[GarageDriver] pack '{pack.Name}' Idle has an empty AnimationId`)
 		return
 	end
-	local hum = model:FindFirstChildOfClass("Humanoid")
-	local animator = hum and hum:FindFirstChildOfClass("Animator")
+	local animator = AnimKit.animatorOf(model)
 	if not animator then
 		warn("[GarageDriver] driver rig has no Animator; idle skipped")
 		return
 	end
-	local ok, t = pcall(function()
-		return animator:LoadAnimation(clip)
-	end)
-	if not ok or not t then
-		warn(`[GarageDriver] LoadAnimation failed for {pack.Name}.Idle: {tostring(t)}`)
+	local b = AnimKit.book(animator)
+	local t = b.load(clip :: Animation)
+	if not t then
+		warn(`[GarageDriver] LoadAnimation failed for {pack.Name}.Idle`)
 		return
 	end
+	book = b
 	verifyClip(t, (clip :: Animation).AnimationId, `{pack.Name}.Idle`)
 	-- Idle priority beats the Humanoid's Core sit pose, same as DriverAnimator relies on.
 	t.Priority = Enum.AnimationPriority.Idle

@@ -12,8 +12,9 @@
 	  DataService:SendMessage -> ONE user's profile, queued until they next play, exactly-once.
 	                          For anything you OWE someone.
 
-	Publishing dispatches LOCALLY first and stamps the sender's JobId, so a handler runs on this
-	server immediately whether or not MessagingService loops the message back -- and never twice.
+	Publishing dispatches LOCALLY first and stamps the sender's JobId and a message id, so a handler runs
+	on this server immediately whether or not MessagingService loops the message back -- and never twice
+	on any server, however many times delivery repeats a packet.
 ]]
 
 local MessagingService = game:GetService("MessagingService")
@@ -27,6 +28,25 @@ local MAX_PAYLOAD_BYTES = 900
 
 local handlers: { [string]: { (any) -> () } } = {}
 local subscribed: { [string]: boolean } = {}
+
+-- MessagingService is at-LEAST-once: the same packet can arrive twice, and a global chat line
+-- delivered twice reads as two separate unboxes. Every publish carries an id and a repeat is dropped.
+local SEEN_SECONDS = 120
+local seen: { [string]: number } = {}
+
+local function firstSight(id: string): boolean
+	if seen[id] then
+		return false
+	end
+	local now = os.clock()
+	for key, at in seen do
+		if now - at > SEEN_SECONDS then
+			seen[key] = nil
+		end
+	end
+	seen[id] = now
+	return true
+end
 
 local function dispatch(topic: string, payload: any)
 	for _, fn in handlers[topic] or {} do
@@ -52,6 +72,9 @@ local function ensureSubscription(topic: string)
 				-- Already dispatched locally by publish(). Dropped here rather than relying on
 				-- MessagingService's loopback behaviour, which is not something to depend on either way.
 				if payload.__from == game.JobId then
+					return
+				end
+				if type(payload.__id) == "string" and not firstSight(payload.__id) then
 					return
 				end
 				dispatch(topic, payload)
@@ -80,6 +103,8 @@ end
 function Broadcast.publish(topic: string, payload: { [string]: any }): boolean
 	local body = table.clone(payload)
 	body.__from = game.JobId
+	body.__id = game:GetService("HttpService"):GenerateGUID(false)
+	firstSight(body.__id)
 
 	ensureSubscription(topic)
 	dispatch(topic, body)

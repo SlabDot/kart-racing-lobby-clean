@@ -49,6 +49,9 @@ local touchInput: InputObject? = nil
 local conns: { RBXScriptConnection } = {}
 local savedMouseIcon = true
 local mouseTaken = false
+-- Latched cursor release. UnlockKey is hold-to-unlock, which is fine for one click and useless for a
+-- panel you actually want to work in -- and the admin panel is exactly that.
+local cursorFree = false
 
 -- Smoothed aim per REMOTE rider: packets land at AimSendHz, so posing straight off them steps the
 -- gunner round in visible notches.
@@ -129,8 +132,11 @@ local function poseRider(kart: Model, character: Model, aimYaw: number, aimPitch
 	if not (body and weld and seat and dir) then
 		return
 	end
+	-- Turned ROUND from the aim: the rider is seated facing the kart's front (SeatYawDeg, the same
+	-- pose the NPC gunner rig takes) and shoots back over their shoulder. The lean flips with them.
 	local pose = CFrame.lookAt(seat, seat + dir)
-		* CFrame.Angles(aimPitch * GunnerConfig.BodyLeanFrac, 0, 0)
+		* CFrame.Angles(0, math.pi, 0)
+		* CFrame.Angles(-aimPitch * GunnerConfig.BodyLeanFrac, 0, 0)
 	;(weld :: Weld).C0 = (body :: BasePart).CFrame:Inverse() * pose
 end
 
@@ -182,7 +188,7 @@ local function upkeepMouse()
 	if not InputMode.isKeyboard() then
 		return
 	end
-	local want = not UserInputService:IsKeyDown(GunnerConfig.UnlockKey)
+	local want = not cursorFree and not UserInputService:IsKeyDown(GunnerConfig.UnlockKey)
 	if want then
 		if not mouseTaken then
 			savedMouseIcon = UserInputService.MouseIconEnabled
@@ -277,6 +283,11 @@ function GunnerAim.localAim(): (number, number)
 	return yaw, pitch
 end
 
+-- The rider has taken the cursor back, so a click belongs to whatever it is over, not to the trigger.
+function GunnerAim.cursorFree(): boolean
+	return cursorFree
+end
+
 function GunnerAim.attach(driverId: number)
 	if activeDriverId == driverId then
 		return
@@ -285,11 +296,18 @@ function GunnerAim.attach(driverId: number)
 	activeDriverId = driverId
 	yaw, yawTarget, pitch, pitchTarget = 0, 0, 0, 0
 	padVec = Vector2.zero
+	cursorFree = false
 
 	CameraKit.claim(CAM_OWNER, CameraKit.Scope.Match)
 	RunService:BindToRenderStep(CAM_BIND, Enum.RenderPriority.Camera.Value, cameraStep)
 
 	table.insert(conns, UserInputService.InputBegan:Connect(function(input, processed)
+		-- Ahead of the `processed` guard: once the cursor is free it sits over the panel it was freed
+		-- for, so every press is processed -- and the key that takes it back would never be heard.
+		if input.KeyCode == GunnerConfig.UnlockToggleKey then
+			cursorFree = not cursorFree
+			return
+		end
 		if processed then
 			return
 		end
@@ -354,6 +372,7 @@ function GunnerAim.detach()
 	activeDriverId = nil
 	touchInput = nil
 	padVec = Vector2.zero
+	cursorFree = false
 
 	RunService:UnbindFromRenderStep(CAM_BIND)
 	-- Holds the kart and both characters from the last frame, and only a later gunner ride overwrites it.

@@ -66,9 +66,18 @@ function MobileAssist.assistLevel(): string
 	return pref(ASSIST_ATTR, DEFAULTS.assist, true)
 end
 
--- "off" (no drift at all) | "normal" | "tame" (the live drift, softened) | "auto" (the corner arms it)
+-- "off" (no drift at all) | "normal" | "tame" (the live drift, softened)
+-- A retired "auto" mode still sits in saved attributes; it reads as tame rather than as an unknown
+-- string, which would take the drift button away and hand back a mode nothing implements.
+local DRIFT_MODES = { off = true, normal = true, tame = true, auto = "tame" }
+
 function MobileAssist.driftMode(): string
-	return pref(DRIFT_ATTR, DEFAULTS.drift)
+	local mode = pref(DRIFT_ATTR, DEFAULTS.drift)
+	local known = DRIFT_MODES[mode]
+	if type(known) == "string" then
+		return known
+	end
+	return if known then mode else DEFAULTS.drift
 end
 
 -- Is the drift control gone from this device entirely? TouchControls asks so it can put a gas pedal in
@@ -85,7 +94,7 @@ function MobileAssist.changed(fn: () -> ()): RBXScriptConnection
 	end)
 end
 
--- STAT OVERRIDES for the tame/auto drift. The 74-degree slip angle that gives the drift its character
+-- STAT OVERRIDES for the tame drift. The 74-degree slip angle that gives the drift its character
 -- on a keyboard is what makes it unreadable through a thumb: by the time a phone player sees where the
 -- kart is pointing they are already off the road. This halves the slide and slows the re-grip, and
 -- stops punishing the counter-steer a thumb makes by accident (DriftChargeOutwardScale) -- so the tier
@@ -98,8 +107,10 @@ local TAME: { [string]: number } = {
 	DriftSteerNeutralMul = 0.8,
 	DriftSteerOutwardMul = 0.55,
 	DriftChargeOutwardScale = 0.85,
-	DriftFlipSteerThreshold = 0.8,
-	DriftFlipHoldTime = 0.22,
+	-- The flip gate is the ONE place tame was slower than the keyboard rather than softer: 0.8 of a
+	-- 54px stick radius held for 0.22s is over a third of a second before an S-curve starts to answer.
+	DriftFlipSteerThreshold = 0.6,
+	DriftFlipHoldTime = 0.08,
 }
 
 -- The live table handed back by tuneStats. Held so a settings change repaints it in place: the caller
@@ -117,7 +128,7 @@ local function repaintStats()
 		t.out[k] = v
 	end
 	local mode = MobileAssist.driftMode()
-	if mode == "tame" or mode == "auto" then
+	if mode == "tame" then
 		for k, v in TAME do
 			t.out[k] = v
 		end
@@ -141,7 +152,9 @@ MobileAssist.changed(repaintStats)
 -- that is what "hard" means here: it will hold you on the road through a steer you did not mean.
 local ASSIST: { [string]: { gain: number, floor: number } } = {
 	light = { gain = 0.5, floor = 0 },
-	strong = { gain = 0.85, floor = 0.2 },
+	-- Floor 0.1, not 0.2: a fifth of the lock answering to the road while the thumb is at full lock is
+	-- the part that reads as the steering being late rather than assisted.
+	strong = { gain = 0.85, floor = 0.1 },
 	full = { gain = 1, floor = 0.45 },
 }
 -- WRONG-WAY RECOVERY. Held down by NavArrowController while its wrongWay latch is up, on EVERY
@@ -247,10 +260,6 @@ local ffSmoothed = 0
 -- 1 = ask for exactly the steer the corner needs. The level's gain and `room` still scale it down,
 -- so this is only the ceiling of what feed-forward may contribute.
 local FF_GAIN = 1
--- Mid-drift the NOSE is up to DriftMaxSlipAngle away from where the kart is actually going, and the
--- steer axis is feeding the sim's arc blend rather than a wheel angle. The assist reads the course
--- rather than the nose (below) so it is not chasing that gap, and eases off besides: the player has
--- committed to an arc the sim owns, and an assist arguing with it is what threw them off the road.
 -- Mid-drift the NOSE is up to DriftMaxSlipAngle away from where the kart is actually going, and the
 -- steer axis is feeding the sim's arc blend rather than a wheel angle. The assist reads the course
 -- rather than the nose (below) so it is not chasing that gap, and eases off besides: the player has
@@ -504,61 +513,19 @@ local function steerAssist(input: any, state: any, stats: any)
 	input.steer = math.clamp(input.steer + want * room, -1, 1)
 end
 
--- The corner itself is the button. Enter on a committed, held turn at speed; hold through the thumb
--- easing off mid-corner; release when it straightens, which is what pays out the tier boost. The
--- hold/exit gap is the hysteresis -- without it a phone's steer jitter would flutter the drift on and
--- off and never bank a tier.
-local AUTO_ENTER_STEER = 0.55
-local AUTO_HOLD_STEER = 0.25
-local AUTO_ENTER_TIME = 0.18
-local AUTO_EXIT_TIME = 0.12
-
-local autoHeld = false
-local enterFor = 0
-local exitFor = 0
-
-local function autoDrift(input: any, state: any, stats: any)
-	local mode = MobileAssist.driftMode()
-	if mode ~= "auto" then
-		autoHeld = false
-		enterFor, exitFor = 0, 0
-		-- Not just "no auto-drift": OFF takes the drift away from the sim outright, so a stray touch
-		-- struct or a paired keyboard cannot start one on a device that has no control to end it with.
-		if mode == "off" then
-			input.drift = false
-		end
-		return
+-- OFF takes the drift away from the sim outright, so a stray touch struct or a paired keyboard cannot
+-- start one on a device that has no control to end it with.
+local function clampDrift(input: any)
+	if MobileAssist.driftMode() == "off" then
+		input.drift = false
 	end
-	local dt = stats.FixedDt
-	local mag = math.abs(input.steer)
-	-- state.velocity is signed, so reversing never reads as fast enough.
-	local fast = state.velocity > stats.DriftMinSpeed * 2
-	if autoHeld then
-		if mag >= AUTO_HOLD_STEER and fast then
-			exitFor = 0
-		else
-			exitFor += dt
-			if exitFor >= AUTO_EXIT_TIME then
-				autoHeld = false
-			end
-		end
-	elseif mag >= AUTO_ENTER_STEER and fast and input.throttle then
-		enterFor += dt
-		if enterFor >= AUTO_ENTER_TIME then
-			autoHeld = true
-			enterFor, exitFor = 0, 0
-		end
-	else
-		enterFor = 0
-	end
-	input.drift = autoHeld
 end
 
 -- Called from OwnKartView's fixed step, between the input snapshot and Tick.run, so the sim sees one
 -- ordinary Input struct and knows nothing about any of this.
 function MobileAssist.applyInput(input: any, state: any, stats: any)
 	steerAssist(input, state, stats)
-	autoDrift(input, state, stats)
+	clampDrift(input)
 end
 
 return MobileAssist

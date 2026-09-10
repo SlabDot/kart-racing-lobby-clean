@@ -108,6 +108,9 @@ local player = Players.LocalPlayer
 local panels: { [string]: (BasePart?) -> () } = {}
 type Context = { prompt: string, action: string }
 local contexts: { [string]: Context } = {}
+-- What an action's card SAYS, when this server makes the pad mean something else than the place file
+-- authored (ranked off a hub offers the trip home instead). Set by the owning controller.
+local labels: { [string]: { title: string, prompt: string } } = {}
 
 -- Panels that route through MenuManager (every lobby panel + the kart menus, all group "panel")
 -- suppress prompts just by being open — no open/close bookkeeping to get out of sync. `suppressed`
@@ -323,10 +326,13 @@ local function hideCard(instant: boolean?)
 	if instant then
 		c.card.Visible = false
 		c.anchor.Visible = false
+		-- A cut leaves the spring holding the position it was cut at and the fade parked mid-alpha, so the
+		-- next entrance would rise from mid-air, half see-through.
+		UIAnim.reseat(c.card, "Position")
+		UIAnim.clearFade(c.card)
 		return
 	end
-	UIAnim.springTo(c.card, { Position = UDim2.fromOffset(0, DROP) })
-	UIAnim.popOut(c.card, function()
+	UIAnim.sinkOut(c.card, DROP, function()
 		if not shownPad then
 			c.anchor.Visible = false
 		end
@@ -339,8 +345,9 @@ local function showCard(pad: BasePart, prompt: string, action: string?)
 		return
 	end
 	sizeCard(c) -- the camera can be swapped out from under the resize hook (lobby camera handoff)
-	c.title.Text = tostring(pad:GetAttribute("Title") or pad.Name)
-	c.verb.Text = prompt
+	local label = if action then labels[action] else nil
+	c.title.Text = if label then label.title else tostring(pad:GetAttribute("Title") or pad.Name)
+	c.verb.Text = if label then label.prompt else prompt
 	-- A plain text key rather than an engine glyph image, so a pad button is named by the shape the
 	-- platform prints on it ("ButtonB" would mean nothing).
 	c.key.Text = if InputMode.isTouch()
@@ -353,11 +360,14 @@ local function showCard(pad: BasePart, prompt: string, action: string?)
 	-- Where the card floats is still authored in the world: drag the PadHolder, that is where it sits.
 	targetPart = (pad:FindFirstChild("PadHolder") :: BasePart?) or pad
 	c.anchor.Visible = true
-	c.card.Visible = true
-	track() -- placed before the pop, or the card springs in from wherever the last pad was
-	c.card.Position = UDim2.fromOffset(0, DROP)
-	UIAnim.popIn(c.card)
-	UIAnim.springTo(c.card, { Position = UDim2.fromOffset(0, 0) })
+	track() -- placed before the rise, or the card springs in from wherever the last pad was
+	-- riseIn owns Position, scale and the fade under ONE generation stamp. Hand-rolled as popIn plus a
+	-- springTo, the entrance raced the hide's still-running Position spring and started from mid-air.
+	UIAnim.riseIn(c.card, DROP)
+	-- Walking pad to pad never hides the card, so the previous loop is still writing this scale.
+	if stopPulse then
+		stopPulse()
+	end
 	stopPulse = UIAnim.pulse(c.key.Parent :: GuiObject, 1.09, 1.3)
 end
 
@@ -443,6 +453,11 @@ end
 -- read per-part attributes, e.g. which garage tab/item a pedestal points at.
 function InteractionController.registerPanel(action: string, openFn: (BasePart?) -> ())
 	panels[action] = openFn
+end
+
+-- Override the card's authored Title/Prompt for an action; nil title restores them.
+function InteractionController.relabel(action: string, title: string?, prompt: string?)
+	labels[action] = if title and prompt then { title = title, prompt = prompt } else nil
 end
 
 -- Set (prompt ~= nil) or clear (prompt == nil) a code-driven prompt with no world part.

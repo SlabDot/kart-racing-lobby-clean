@@ -126,6 +126,7 @@ local gridLayout: UIGridLayout? = nil
 local authoredCell: UDim2? = nil -- the design's scale cell, re-resolved to px on every resize
 local authoredPadding: UDim2? = nil
 local tileProto: GuiObject? = nil
+local REF_ASPECT = 16 / 9 -- the aspect the selector was authored at; cell heights are re-derived from it
 -- The state art a tile can wear, and the whole reason the grid picks its prototype by inspection: a
 -- sample missing one of these is a tile that can never show it.
 local BLOCKED_NAME = "Blocked"
@@ -237,8 +238,12 @@ local function syncCells()
 	if size.X <= 0 or size.Y <= 0 then
 		return -- not laid out yet (hidden screen); the AbsoluteSize signal brings us back
 	end
+	-- Width-dominant (docs/responsive-ui): Y resolves against the height this frame WOULD have at the
+	-- design aspect, so a cell keeps its authored shape instead of going squat on a 4:3 tablet.
+	local vp = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize
+	local refY = if vp and vp.Y > 0 then size.Y * (vp.X / vp.Y) / REF_ASPECT else size.Y
 	local function px(v: UDim2): UDim2
-		return UDim2.fromOffset(v.X.Scale * size.X + v.X.Offset, v.Y.Scale * size.Y + v.Y.Offset)
+		return UDim2.fromOffset(v.X.Scale * size.X + v.X.Offset, v.Y.Scale * refY + v.Y.Offset)
 	end
 	gridLayout.CellSize = px(authoredCell)
 	gridLayout.CellPadding = px(authoredPadding)

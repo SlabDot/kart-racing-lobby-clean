@@ -32,8 +32,8 @@ WallClassify.MIN_WALL_NORMAL_Y = -0.3
 WallClassify.SURFACE_KIND_ATTR = "SurfaceKind"
 
 WallClassify.KART_PROBE_TAG = "KartProbe"
--- Legacy classification tags -- NO LONGER consulted for drive/wall (kept only so
--- lingering map tags and the RAMP_TAG re-export resolve; safe to delete once maps are clean).
+-- Never consulted for drive/wall -- geometry decides that. RAMP_TAG is live again as
+-- ObstacleService's discovery tag (launch numbers), so do NOT strip it from maps.
 WallClassify.RAMP_TAG = "Ramp"
 WallClassify.ROAD_SURFACE_TAG = "RoadSurface"
 

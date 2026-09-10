@@ -30,6 +30,16 @@ function Notify.granted(player: Player, rewards: { CatalogKinds.Reward })
 	Network:FireClient(Notify.REMOTE, player, { rewards = rewards })
 end
 
+-- The same door for something the player EARNED: a level-up, a ranked tier. It travels apart from
+-- `granted` for one word -- the client's composer says "Bought" over an item, which is true of a till
+-- and a lie about a reward ladder.
+function Notify.earned(player: Player, rewards: { CatalogKinds.Reward })
+	if #rewards == 0 then
+		return
+	end
+	Network:FireClient(Notify.REMOTE, player, { rewards = rewards, earned = true })
+end
+
 -- The same door for a grant nobody paid for: an admin handing wheels out. `by` is the giver's display
 -- name, and it is what turns the card from "you got a wheel" (which reads as a bug) into news. Same
 -- remote on purpose -- one channel for "the server just gave you something", one composer at the far

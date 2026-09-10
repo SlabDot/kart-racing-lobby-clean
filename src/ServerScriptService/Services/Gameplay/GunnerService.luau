@@ -45,6 +45,24 @@ local function hrpOf(character: Model?): BasePart?
 	return if hrp and hrp:IsA("BasePart") then hrp :: BasePart else nil
 end
 
+-- A rider whose kart was DRAWN has no character at all: PlayerRider stows the real body for as long
+-- as one is drawn, and destroyKart is what hands it back -- a frame or two later, via LoadCharacter.
+local CHARACTER_WAIT = 5
+
+local function waitForCharacter(rider: Player): Model?
+	local deadline = os.clock() + CHARACTER_WAIT
+	while true do
+		local character = rider.Character
+		if character and hrpOf(character) then
+			return character
+		end
+		if rider.Parent ~= Players or os.clock() >= deadline then
+			return nil
+		end
+		task.wait(0.1)
+	end
+end
+
 local function seatCFrame(kart: Model, body: BasePart): CFrame
 	local att = kart:FindFirstChild(GunnerConfig.SeatAttach, true)
 	local base = if att and att:IsA("Attachment") then (att :: Attachment).WorldCFrame else body.CFrame
@@ -146,7 +164,8 @@ local function giveLauncher(character: Model)
 
 	local launcher = source:Clone()
 	launcher.Name = "GunnerLauncher"
-	place = place * CFrame.Angles(0, math.rad(GunnerConfig.LauncherYawDeg), 0)
+	local rot = GunnerConfig.LauncherRotDeg
+	place = place * CFrame.Angles(math.rad(rot.X), math.rad(rot.Y), math.rad(rot.Z))
 	if launcher.PrimaryPart then
 		launcher:PivotTo(place)
 	else
@@ -263,23 +282,26 @@ function GunnerService.mount(driver: Player, rider: Player, opts: MountOptions?)
 		return false, `{rider.Name} is not where you are (different match)`
 	end
 
-	local body = Karts.getBody(driverKart)
-	if not body then
-		return false, "your kart has no body part"
-	end
-	local character = rider.Character
-	if not character or not hrpOf(character) then
-		return false, `{rider.Name} has no character loaded`
-	end
-
 	GunnerService.dismount(driver.UserId)
 	local previous = riderToDriver[rider.UserId]
 	if previous then
 		GunnerService.dismount(previous)
 	end
 
-	if riderKart then
-		KartService:DespawnFor(rider)
+	-- Unconditional, and BEFORE the character is read: destroyKart is the one restore path for a
+	-- stowed body, and it runs for a kartless player too. Reading rider.Character any earlier is what
+	-- made every duo gunner fail -- Match stows its members at Selection, gunner included.
+	KartService:DespawnFor(rider)
+	local character = waitForCharacter(rider)
+	if not character then
+		return false, `{rider.Name} has no character loaded`
+	end
+
+	-- Re-read: the despawn yields while a stowed rider is handed a body, and the kart can go in the gap.
+	driverKart = Karts.findByOwner(driver.UserId)
+	local body = if driverKart then Karts.getBody(driverKart) else nil
+	if not (driverKart and body) then
+		return false, `{driver.Name} has no kart to ride on`
 	end
 
 	if not weldRider(body, character, seatCFrame(driverKart, body)) then

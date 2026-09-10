@@ -149,6 +149,11 @@ local function padUnderPlayer(player: Player): (QueueLayout.Station?, number?, n
 	if player:GetAttribute(Zones.TRAINING_ATTR) == true then
 		return nil, nil, math.huge
 	end
+	-- The match this server was reserved for is still being assembled: a pad party formed in that
+	-- window would launch a second one under it.
+	if MatchService:HostedMatchPending() then
+		return nil, nil, math.huge
+	end
 	-- Deliberately NOT excluding players with the garage open. InGarage is client-asserted, so letting
 	-- it release a pad would hand the client a lever to hold a matchmaking slot indefinitely. Being
 	-- matched out of the showroom is handled where it belongs: ZoneService revokes the garage flag on
@@ -163,9 +168,9 @@ local function padUnderPlayer(player: Player): (QueueLayout.Station?, number?, n
 	if committed[player.UserId] then
 		return nil, nil, math.huge
 	end
-	-- A Play-menu ticket used to release the pad here. It's the other way round now: stepping onto a
-	-- pad ENDS the menu search (dropped at the call site, which is where a side effect belongs), because
-	-- the pad is what the player is looking at. Holding both would commit them to two matchmaking flows.
+	-- A Play-menu ticket used to release the pad here, and then the reverse -- any pad ended the search.
+	-- Neither: recomputeOccupancy ends it only for a station someone else is queueing on, and leaves a
+	-- searcher walking over an empty one unseated. Holding both would commit them to two flows.
 	local pos = hrp.Position
 	-- Someone already queued keeps their slot a little past the edge. Without it a player parked on the
 	-- boundary flickers in and out at the poll rate, and the poll is 20Hz — that's a strobing beam and a
@@ -201,10 +206,31 @@ local function recomputeOccupancy()
 	type Claim = { uid: number, station: string, pad: number, teamSize: number, dist: number }
 	local claims: { Claim } = {}
 	local claimedKey: { [number]: string } = {}
+	-- Who is stood where, and how many of them are actually QUEUEING on each station -- everyone but
+	-- the searchers walking over it. A menu ticket is only ended by a station somebody is standing on
+	-- (below), so the count has to exist before the first player is seated.
+	type Standing = { player: Player, station: QueueLayout.Station?, pad: number?, dist: number }
+	local standing: { Standing } = {}
+	local queueing: { [string]: number } = {}
 	for _, player in Players:GetPlayers() do
 		local station, padIndex, dist = padUnderPlayer(player)
+		table.insert(standing, { player = player, station = station, pad = padIndex, dist = dist })
+		if station and not MatchmakingService.HasTicket(player.UserId) then
+			queueing[station.name] = (queueing[station.name] or 0) + 1
+		end
+	end
+	for _, stood in standing do
+		local player, station, padIndex, dist = stood.player, stood.station, stood.pad, stood.dist
+		-- WALKING OVER AN EMPTY STATION IS NOT A CHOICE. The pads sit in the middle of the lobby, so a
+		-- search that ended on contact ended on the way past -- with nothing to show for it, since a
+		-- station nobody else is on has nobody to race. Joining someone who IS stood there is the
+		-- deliberate act, and that one still ends the search (the pad is what they walked up to).
 		if station and MatchmakingService.HasTicket(player.UserId) then
-			MatchmakingService.DropQueuedGroup(player.UserId)
+			if (queueing[station.name] or 0) > 0 then
+				MatchmakingService.DropQueuedGroup(player.UserId)
+			else
+				station, padIndex = nil, nil
+			end
 		end
 		if optOut[player] then
 			if station == nil then
@@ -735,8 +761,10 @@ function LobbyQueueService:Init()
 end
 
 function LobbyQueueService:Start()
-	-- Only the hub (lobby / Studio) matchmakes; reserved match servers skip the pads.
-	if not MatchService:IsHubServer() then
+	-- The pads run on EVERY server, reserved ones included: it is the same lobby build, and its party
+	-- keeps it once the match it was reserved for is over (MatchHost). Only the tutorial place has no
+	-- lobby to bind them to. What a match server refuses is players, not pads — see padUnderPlayer.
+	if MatchmakingConfig.IsTutorialPlace() then
 		return
 	end
 
@@ -818,6 +846,11 @@ function LobbyQueueService:Start()
 		if MatchLayer.isMatch(matchId) then
 			return
 		end
+		-- Same gate as padUnderPlayer, and here it moves a BODY: an arrival on a reserved server is
+		-- planted where they landed, and the pivot below would walk them out of their own grid.
+		if MatchService:HostedMatchPending() then
+			return
+		end
 		-- Same gate as padUnderPlayer: training owns that body, and the pivot below would snap it
 		-- across the map against the seat weld.
 		if p:GetAttribute(Zones.TRAINING_ATTR) == true then
@@ -826,8 +859,8 @@ function LobbyQueueService:Start()
 		if committed[p.UserId] then
 			return
 		end
-		-- Same rule as walking onto the pad: taking a station ends the Play-menu search rather than
-		-- being refused by it.
+		-- Pressing Join is the deliberate act walking over a pad is not: it ends the Play-menu search
+		-- rather than being refused by it.
 		if MatchmakingService.HasTicket(p.UserId) then
 			MatchmakingService.DropQueuedGroup(p.UserId)
 		end
@@ -850,6 +883,11 @@ function LobbyQueueService:Start()
 			return
 		end
 		acc = 0
+		-- PARKED until a reserved server's match is on its grid: every pad refuses everyone for the whole
+		-- of that window (padUnderPlayer), so there is nothing here to scan.
+		if MatchService:HostedMatchPending() then
+			return
+		end
 		tick()
 	end)
 end

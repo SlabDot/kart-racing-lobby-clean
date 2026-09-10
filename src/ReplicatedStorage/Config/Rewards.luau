@@ -43,6 +43,12 @@ local Rewards = {
 	-- no XP at all (Match.payout).
 	FirstRaceXPFill = 0.5,
 
+	-- ...and the SECOND race finishes that level, whatever it earned. The half-full bar is the tutorial's
+	-- closing promise -- one more race -- and the honest curve does not keep it: 3 laps and a finish is
+	-- 70 XP against the 125 still owed, so a promise made in two races was paid in four. A top-up, never
+	-- a cut: a race worth more than the rest of the bar keeps its own XP. Level 1 only.
+	SecondRaceFinishesLevel1 = true,
+
 	-- Volts dropped per level GAINED (a 2-level jump pays twice). Flat against a curve that gets
 	-- steadily more expensive (Progression.xpToNext), so this decays on its own: at ~120 XP a race it is
 	-- a level every ~1 race at level 1 and every ~5 by level 20. What it must NOT be is large -- at 100
@@ -70,6 +76,12 @@ local Rewards = {
 	-- Multiplies the race payout (placement + finish bonus) for VIP owners. The pass was a one-time
 	-- 250-Volt drop, which is nothing to keep paying for; this is what makes it worth owning.
 	VipPayoutMultiplier = 1.5,
+
+	-- ...and the same again for a HARD map (MapConfig.HasObstacles). The variant is all risk today --
+	-- same payout, boulders and barrels on top -- so the ballot's red tile needs a reason to be picked.
+	-- Multiplies the placement + finish bonus only, like VIP does; laps, overtime and bolts are paid
+	-- live at face value, and the race's Volt ceiling still caps the total.
+	HardMapPayoutMultiplier = 1.5,
 
 	-- A FIELD OF BOTS PAYS LESS, scaled by how much of it was AI: a full human grid pays 1x, an
 	-- all-bot field pays this. Farming Volts against AI is the cheapest exploit in a racer and it needs
@@ -123,6 +135,12 @@ Rewards.Modes = {
 	["4v4"] = { win = 10, lose = 4, overtime = 6 },
 	["2v2v2"] = { win = 10, second = 7, lose = 3, overtime = 5 },
 	["5v5"] = { win = 10, lose = 3, overtime = 5 },
+
+	-- A series pays ONCE, for the whole best-of-three, so it pays about double its one-race twin --
+	-- three rounds of racing for a single 1v1's five Volts is the worst rate in the game.
+	["series1v1"] = { win = 11, lose = 4, overtime = 3 },
+	["series2v2"] = { win = 14, lose = 6, overtime = 4 },
+	["series3v3"] = { win = 18, lose = 8, overtime = 5 },
 
 	-- Ranked pays the same Volts as its unranked twin: the trophies are the reward, and paying more
 	-- here would make ranked the grind rather than the ladder.

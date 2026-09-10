@@ -49,6 +49,9 @@ local claimSeq = 0
 local graceUntil = 0
 local accum = 0
 local strikes = 0
+-- Latched: the no-character fault below cannot self-heal, so it would otherwise print four times a
+-- second for the rest of the match. Cleared by the next claim.
+local unownedWarned = false
 
 -- Highest priority wins, most recent claim breaks ties. KartCamera is Background because it re-claims
 -- on its own schedule (any kart respawn restarts it) and must never outrank a screen the player
@@ -144,6 +147,8 @@ function CameraKit.pop(info: TweenInfo?): Tween?
 		-- nobody claimed it during the tween — a new owner's CameraType must not be overwritten.
 		if state == Enum.PlaybackState.Completed and not CameraKit.isOwned() then
 			c.CameraType = saved.cameraType
+		elseif state ~= Enum.PlaybackState.Completed and not CameraKit.isOwned() then
+			warn("[CameraKit] pop() was cancelled with nobody owning the camera - CameraType not restored")
 		end
 	end)
 	t:Play()
@@ -234,6 +239,7 @@ function CameraKit.release()
 			cc.CameraSubject = h
 		end
 	end
+	warn("[CameraKit] released with no character to point at - the lens holds its last pose until one spawns")
 	local lp = Players.LocalPlayer
 	if lp then
 		releaseWaiter = lp.CharacterAdded:Connect(retake)
@@ -261,6 +267,8 @@ function CameraKit.claim(name: string, scope: string?, priority: number?)
 	if i then
 		table.remove(owners, i)
 	end
+	strikes = 0
+	unownedWarned = false
 	claimSeq += 1
 	table.insert(owners, {
 		name = name,
@@ -301,13 +309,36 @@ function CameraKit.isTop(name: string): boolean
 	return top ~= nil and top.name == name
 end
 
+function CameraKit.topName(): string?
+	local top = topOwner()
+	return top and top.name
+end
+
+-- Drop one owner by name, whoever made the claim. For a parked owner that can prove the top claim is
+-- dead (KartCamera watching its kart drive away under a frozen lens): unclaim() only ever removes
+-- your own, and a claim whose controller was torn down has nobody left to call it.
+function CameraKit.evict(name: string)
+	local i = indexOf(name)
+	if i then
+		table.remove(owners, i)
+		graceUntil = math.max(graceUntil, os.clock() + HANDOFF_GRACE)
+	end
+end
+
 -- Drop every claim in `scope`. Used on the return to the lobby to retire match-scoped owners whose
 -- controller was unloaded before it could unclaim.
 function CameraKit.retireScope(scope: string)
+	local retired: { string } = {}
 	for i = #owners, 1, -1 do
 		if owners[i].scope == scope then
+			table.insert(retired, owners[i].name)
 			table.remove(owners, i)
 		end
+	end
+	-- Only when there was something to retire: every one of these is a claim its owner never released.
+	if #retired > 0 then
+		warn(string.format("[CameraKit] retired %s claim(s) that were never unclaimed: %s",
+			scope, table.concat(retired, ", ")))
 	end
 	graceUntil = math.max(graceUntil, os.clock() + HANDOFF_GRACE)
 end
@@ -328,8 +359,15 @@ local function watch(dt: number)
 		return
 	end
 	local hum = localHumanoid()
+	-- A RACER HAS NO CHARACTER (PlayerRider.stow), so bailing here disarmed this watchdog for exactly
+	-- the state it exists to catch: nobody claiming and nothing writing CFrame, which is a lens frozen
+	-- wherever the last owner left it. There is nothing to hand back to, so say so instead.
 	if not hum then
-		strikes = 0
+		strikes += 1
+		if strikes >= WATCH_STRIKES and not unownedWarned then
+			unownedWarned = true
+			warn("[CameraKit] camera is unowned with no character to hand it back to - nothing is driving the lens")
+		end
 		return
 	end
 	if c.CameraType == Enum.CameraType.Custom and c.CameraSubject == hum then

@@ -86,7 +86,7 @@ local EXCLUSIVE = {
 	-- Race over. EVERY WinPanel section must be named: a renamed one silently stops appearing. RaceBanner and
 	-- HitVignette ride the packet that raises this, so unlisted they are re-hidden the frame they show.
 	results = { Holder = true, Result = true, WashState = true, Actions = true, Banner = true,
-		RaceBanner = true, Notice = true, HitVignette = true },
+		LevelUp = true, RaceBanner = true, Notice = true, HitVignette = true },
 	-- Reachable from training, where the driving HUD would sit over the showroom. ModalBackgrounds is the
 	-- SCREEN and is what must be named. SearchingForPlayer: a queue with no banner is a silent teleport.
 	showcase = { KartsGarage = true, ModalBackgrounds = true, ScreenFade = true, SearchingForPlayer = true },
@@ -202,12 +202,13 @@ local index: { [string]: Instance } = {}
 local indexed = false
 local ambiguous: { [string]: string } = {}
 
--- Deeper than the index reaches: addressed by path rather than found. These three are the whole set --
--- every other addressed name is a screen or sits directly under one.
+-- Deeper than the index reaches: addressed by path rather than found. This is the whole set -- every
+-- other addressed name is a screen or sits directly under one.
 local DEEP: { [string]: string } = {
 	Banner = "Notice/Root/Banner",
 	BottomHotbar = "LobbyUI/LobbyHUD/Main/BottomHotbar",
 	RaceInfoHud = "MatchTop/Inset/RaceInfoHud",
+	SeriesTop = "MatchTop/Inset/Top",
 }
 
 local function walkPath(root: Instance, path: string): Instance?

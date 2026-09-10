@@ -47,6 +47,13 @@ type Tile = {
 	picTemplate: GuiObject?, -- the authored PlayerPic, cloned per voter
 	scatterYMax: number?, -- lowest avatar CENTRE that still clears the MapName strip
 	isShuffle: boolean?, -- the authored Random tile; takes the ballot's Random candidate, never a map
+	-- The hard variant's look, authored whole (MapName.Hard + WashState) rather than assembled here:
+	-- the name moves above the strip and the strip turns into the HARD MODE tag.
+	hardState: GuiObject?,
+	hardTitle: TextLabel?,
+	wash: GuiObject?,
+	winner: GuiObject?, -- authored WINNER! overlay, ships Visible in Studio and is hidden on adopt
+	winnerTitle: TextLabel?,
 }
 
 local mainFrame: GuiObject? = nil -- MapVoting.Main; animated out at the end of the winner hold
@@ -62,6 +69,7 @@ local tiles: { Tile } = {}
 -- Defined near bind(), which is where the tile builders it needs live — declared up here because
 -- onOpenVote calls it, and a local declared below is a global read (nil) from above.
 local growTiles: (needed: number) -> ()
+local sizeCanvas: (shown: number) -> ()
 -- Attention pulse on ONE map tile (the tutorial's). Same rule as the ability picker: point at the
 -- authored tile the player is about to click rather than drawing anything over it. Gentle, because
 -- the headline countdown beside it is already applying pressure.
@@ -139,6 +147,25 @@ local function setTileTitle(t: Tile, suffix: string?)
 	local text = (t.displayName or "") .. (suffix or "")
 	if t.title then t.title.Text = text end
 	if t.shadow then t.shadow.Text = text end
+	if t.hardTitle then t.hardTitle.Text = text end
+end
+
+local function setTileHard(t: Tile, hard: boolean)
+	if t.hardState then t.hardState.Visible = hard end
+	if t.wash then t.wash.Visible = hard end
+	if t.title then t.title.Visible = not hard end
+end
+
+-- The authored overlay says "Winner!" on its own, so the tile's name keeps the tally suffix it had
+-- all ballot instead of gaining a second one.
+local function setTileWinner(t: Tile, on: boolean)
+	if not t.winner then
+		return
+	end
+	t.winner.Visible = on
+	if on and t.winnerTitle then
+		UIAnim.punch(t.winnerTitle, 1.3)
+	end
 end
 
 local function paintTileLight(t: Tile, immediate: boolean?)
@@ -339,10 +366,12 @@ local function onOpenVote(payload: any)
 				t.image.Image = cand.imageId or ""
 			end
 			t.displayName = cand.displayName
+			setTileHard(t, cand.hard == true)
 			setTileTitle(t)
 			t.badge.Text = ""
 			t.badge.Visible = false -- superseded by the count in the title
 			t.shownVoters = nil -- a fresh ballot: every voter is an arrival again
+			setTileWinner(t, false)
 			UIAnim.fadeTree(t.frame, 0, 0) -- undo the losers' dim from the previous resolve
 			t.hovered = false
 			paintTileLight(t, true)
@@ -368,8 +397,13 @@ local function onOpenVote(payload: any)
 	end
 	currentVote = nil
 	voteEndsAt = os.clock() + (payload.duration or 0)
-	isOpen = true
-	MatchBackdrop.show()
+	-- One ref per OPEN, never per PACKET: OpenVote is replayed to this client by every
+	-- RoundPhaseSyncRequest, and releaseVote drops exactly one -- so each replay pinned the scrim over
+	-- the whole selection screen until the countdown reset it.
+	if not isOpen then
+		isOpen = true
+		MatchBackdrop.show()
+	end
 	UI.setContext("vote", true, OWNER)
 
 	-- Deal the ballot in. Safe to SCALE these: the tiles sit inside Row1/Row2 with no layout, so a
@@ -380,6 +414,7 @@ local function onOpenVote(payload: any)
 			table.insert(shown, t.frame)
 		end
 	end
+	sizeCanvas(#shown)
 	UIAnim.staggerIn(shown, 0.06)
 	UiSound.play(UiSound.OPEN, 0.5)
 
@@ -487,9 +522,12 @@ local function onVoteResolved(winner: string)
 			-- Rim flash + staying lit while the losers dim, deliberately no scale: the cards never
 			-- resize, not on hover and not here.
 			UIAnim.flash(t.frame, VOTE_STROKE)
-			setTileTitle(t, "  WINNER!")
-			if t.title then
-				UIAnim.punch(t.title.Parent :: GuiObject, 1.35)
+			setTileWinner(t, true)
+			if not t.winner then
+				setTileTitle(t, "  WINNER!")
+				if t.title then
+					UIAnim.punch(t.title.Parent :: GuiObject, 1.35)
+				end
 			end
 			paintTileLight(t)
 		elseif t.frame.Visible then
@@ -631,6 +669,7 @@ local tileTemplate: GuiObject? = nil
 
 local function adoptTile(frame: GuiObject)
 	local mapName = frame:FindFirstChild("MapName")
+	local hardState = (mapName and mapName:FindFirstChild("Hard")) :: GuiObject?
 	local voterScatter, picTemplate, scatterYMax = setupVoterScatter(frame)
 	local tile: Tile = {
 		frame = frame,
@@ -643,7 +682,13 @@ local function adoptTile(frame: GuiObject)
 		picTemplate = picTemplate,
 		scatterYMax = scatterYMax,
 		isShuffle = frame.Name == SHUFFLE_TILE,
+		hardState = hardState,
+		hardTitle = (hardState and hardState:FindFirstChild("Title")) :: TextLabel?,
+		wash = frame:FindFirstChild("WashState") :: GuiObject?,
+		winner = frame:FindFirstChild("Winner") :: GuiObject?,
 	}
+	tile.winnerTitle = (tile.winner and tile.winner:FindFirstChild("Title")) :: TextLabel?
+	if tile.winner then tile.winner.Visible = false end
 	frame.Visible = false
 	overlayButton(frame, function()
 		if isOpen and tile.candidateId and tile.candidateId ~= currentVote then
@@ -685,6 +730,31 @@ growTiles = function(needed: number)
 	Log.printf("[Voting] grid grown from %d authored tile(s) to %d for this ballot", had, #tiles)
 end
 
+-- The grid as AUTHORED, in fractions of the visible frame. Kept because sizeCanvas rewrites the live
+-- cell size every ballot and would otherwise compound its own last answer.
+local grid: UIGridLayout? = nil
+local cellRatio, padRatio = Vector2.zero, Vector2.zero
+
+-- A ScrollingFrame resolves its children's SCALE against the canvas, not the frame -- so a taller
+-- canvas shrinks every tile unless the cell is divided by the same factor. Keeping both in scale is
+-- what stops the canvas running away (offsets here would fight the responsive sizing instead).
+sizeCanvas = function(shown: number)
+	local holder = mapsHolder
+	if not grid or not (holder and holder:IsA("ScrollingFrame")) then
+		return
+	end
+	local perRow = if grid.FillDirectionMaxCells > 0
+		then grid.FillDirectionMaxCells
+		else math.max(1, math.floor(1 / math.max(cellRatio.X + padRatio.X, 0.01)))
+	local rows = math.max(1, math.ceil(shown / perRow))
+	local canvas = math.max(1, rows * (cellRatio.Y + padRatio.Y))
+	holder.CanvasSize = UDim2.fromScale(0, canvas)
+	holder.ScrollingEnabled = canvas > 1
+	holder.CanvasPosition = Vector2.zero -- a ballot always opens on its first row
+	grid.CellSize = UDim2.fromScale(cellRatio.X, cellRatio.Y / canvas)
+	grid.CellPadding = UDim2.fromScale(padRatio.X, padRatio.Y / canvas)
+end
+
 local function bind(): boolean
 	local screen = UI.wait("MapVoting", 10)
 	local main = screen and screen:FindFirstChild("Main")
@@ -702,6 +772,11 @@ local function bind(): boolean
 	titleShadow = (titleHolder and titleHolder:FindFirstChild("Shadow")) :: TextLabel?
 
 	mapsHolder = maps
+	grid = maps:FindFirstChildOfClass("UIGridLayout")
+	if grid then
+		cellRatio = Vector2.new(grid.CellSize.X.Scale, grid.CellSize.Y.Scale)
+		padRatio = Vector2.new(grid.CellPadding.X.Scale, grid.CellPadding.Y.Scale)
+	end
 	local authored = ballotTiles(maps)
 	for _, frame in authored do
 		-- The template is taken BEFORE anything is wired onto a tile: cloning an adopted one would ship

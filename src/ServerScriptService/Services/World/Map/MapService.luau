@@ -152,7 +152,7 @@ function MapService:Load(mapName: string, offset: Vector3?): Instance?
 		warn(`[{script.Name}]: cannot load '{mapName}' - no map library (ServerStorage.Maps) found`)
 		return nil
 	end
-	local template = library:FindFirstChild(mapName)
+	local template = library:FindFirstChild(MapConfig.FolderName(mapName))
 	-- A map is a Folder (preferred) or a Model — anything carrying GameLogic.
 	if not template or not isMapRoot(template) then
 		warn(`[{script.Name}]: no map named '{mapName}' (Folder/Model) in {library:GetFullName()}`)
@@ -170,6 +170,7 @@ function MapService:Load(mapName: string, offset: Vector3?): Instance?
 	end
 
 	local clone = template:Clone()
+	MapInstance.applyVariant(clone, mapName)
 	MapInstance.translate(clone, offset or Vector3.zero)
 	clone.Parent = currentFolder
 
@@ -196,7 +197,7 @@ end
 -- Returns a MapInstance.Handle, or nil if the map is unusable.
 function MapService:LoadInstance(mapName: string, offset: Vector3?, layerId: string?): MapInstance.Handle?
 	local library = MapService.library()
-	local template = library and library:FindFirstChild(mapName)
+	local template = library and library:FindFirstChild(MapConfig.FolderName(mapName))
 	if not template or not isMapRoot(template) then
 		warn(`[{script.Name}]: LoadInstance — no map '{mapName}' (Folder/Model) in the map library`)
 		return nil
@@ -213,7 +214,7 @@ end
 -- selection filters on this so a config entry without a real map folder can't be picked.
 function MapService:Exists(mapName: string): boolean
 	local library = MapService.library()
-	local template = library and library:FindFirstChild(mapName)
+	local template = library and library:FindFirstChild(MapConfig.FolderName(mapName))
 	return template ~= nil and isMapRoot(template)
 end
 

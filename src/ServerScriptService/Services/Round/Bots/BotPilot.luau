@@ -37,6 +37,8 @@ local BotConfig = require(ReplicatedStorage.Config.BotConfig)
 local LANES = BotConfig.Lanes
 local Import = require(script:FindFirstAncestor("Services").Import)
 local RoadPath = Import("Scripts/RoadPath")
+local BotHazards = require(script.Parent.BotHazards)
+local HAZ = BotConfig.Hazards
 
 local BotPilot = {}
 
@@ -165,6 +167,12 @@ export type Mind = {
 	-- Lateral aim shift away from whoever is in the way, slewed toward avoidTarget.
 	avoid: number,
 	avoidTarget: number,
+	-- Lateral shift around the solid hazards of a hard map (BotHazards), on the same slewed channel as
+	-- the avoidance above, plus the bias held after backing off one (see shy()).
+	hazard: number,
+	hazardTarget: number,
+	shy: number,
+	shyUntil: number,
 	steer: number, -- lagged steering output, the thing reaction time acts on
 	prevErr: number, -- last step's heading error, for the steering damping term
 	err: number, -- ...and the live one, kept for the steer trace (BotDriver's Kart_BotSteerLog)
@@ -280,6 +288,10 @@ function BotPilot.newMind(tier: BotConfig.Tier, yaw: number, sense: RaycastParam
 		lane = math.clamp(lane or 0, -LANES.Max, LANES.Max),
 		avoid = 0,
 		avoidTarget = 0,
+		hazard = 0,
+		hazardTarget = 0,
+		shy = 0,
+		shyUntil = 0,
 		steer = 0,
 		prevErr = 0,
 		err = 0,
@@ -405,7 +417,7 @@ end
 
 -- Pure pursuit along the racing line, offset by this bot's personal line. Returns the raw steer and
 -- the radius (studs) of the corner it is entering.
-local function lineSteer(mind: Mind, state: any, path: RoadPath.Path, tick: number, dt: number, peers: { any }?): (number, number)
+local function lineSteer(mind: Mind, state: any, path: RoadPath.Path, tick: number, dt: number, peers: { any }?, hazards: BotHazards.Index?): (number, number)
 	local pos = state.position
 	mind.nodeIdx = RoadPath.track(path, pos, mind.nodeIdx, 10)
 	local aim = RoadPath.aimAhead(path, mind.nodeIdx, pos, AIM_BASE_STUDS + math.abs(state.velocity) * AIM_SPEED_SECONDS)
@@ -418,7 +430,8 @@ local function lineSteer(mind: Mind, state: any, path: RoadPath.Path, tick: numb
 	-- The corner solve walks the node chain twice and a corner does not change shape between frames;
 	-- neither does a neighbour move far in the same window. Both are held between solves, and the
 	-- STEERING that uses them still runs every tick.
-	if tick - mind.bendTick >= mind.bendEvery then
+	local solving = tick - mind.bendTick >= mind.bendEvery
+	if solving then
 		mind.bendTick = tick
 		mind.bend, mind.grade = RoadPath.shapeAhead(path, mind.nodeIdx, BEND_STUDS)
 		-- SCAN, don't sample: a short window only sees a hairpin once it is inside it, which on
@@ -452,6 +465,17 @@ local function lineSteer(mind: Mind, state: any, path: RoadPath.Path, tick: numb
 	-- WHERE THIS BOT DRIVES: its own lane, plus a few studs of wander, plus whatever it takes to miss
 	-- the kart in front. Clamped so the sum can never lane a bot off the road.
 	local offset = math.clamp(mind.lane + mind.lineOffset + mind.avoid, -LANES.Max, LANES.Max)
+	-- ...and then around the rocks, which unlike a kart will not move and cost the race rather than a
+	-- place. Solved on the corner's cadence and slewed in, so it is a line change, not a swerve.
+	if hazards then
+		if solving then
+			mind.hazardTarget = BotHazards.avoid(hazards, mind.nodeIdx, offset)
+		end
+		local hazSlew = HAZ.Slew * dt
+		mind.hazard += math.clamp(mind.hazardTarget - mind.hazard, -hazSlew, hazSlew)
+		local shy = if os.clock() < mind.shyUntil then mind.shy else 0
+		offset = math.clamp(offset + mind.hazard + shy, -HAZ.Max, HAZ.Max)
+	end
 	local target = aim + side * offset
 	local toTarget = Vector3.new(target.X - pos.X, 0, target.Z - pos.Z)
 	if toTarget.Magnitude > 1e-3 then
@@ -493,7 +517,7 @@ end
 -- racing line (nil = sense-drive). `locked` holds it on the grid; `launching` is the window between
 -- GO and this bot's own reaction, where it still holds the brake with the throttle on (a burnout,
 -- which the sim pays out as a launch kick the moment the brake comes off).
-function BotPilot.step(mind: Mind, state: any, stats: any, path: RoadPath.Path?, tick: number, locked: boolean, peers: { any }?): any
+function BotPilot.step(mind: Mind, state: any, stats: any, path: RoadPath.Path?, tick: number, locked: boolean, peers: { any }?, hazards: BotHazards.Index?): any
 	local now = os.clock()
 
 	if locked then
@@ -529,7 +553,7 @@ function BotPilot.step(mind: Mind, state: any, stats: any, path: RoadPath.Path?,
 
 	local rawSteer, radius
 	if path then
-		rawSteer, radius = lineSteer(mind, state, path, tick, stats.FixedDt or 1 / 60, peers)
+		rawSteer, radius = lineSteer(mind, state, path, tick, stats.FixedDt or 1 / 60, peers, hazards)
 	else
 		rawSteer, radius = senseSteer(mind, state)
 	end
@@ -587,6 +611,13 @@ function BotPilot.unwedge(mind: Mind, tick: number, escape: number?): any
 		mind.steer = escape * UNWEDGE_STEER
 	end
 	return emit(mind, tick, mind.steer, false, true, false)
+end
+
+-- Hold the line a few studs to `escape` for a beat once the reverse is done. Without it the aim that
+-- wedged the bot is the aim it drives away on, and it re-wedges on the same rock within a second.
+function BotPilot.shy(mind: Mind, escape: number, studs: number?, seconds: number?)
+	mind.shy = escape * (studs or HAZ.Shy)
+	mind.shyUntil = os.clock() + (seconds or HAZ.ShySeconds)
 end
 
 return BotPilot

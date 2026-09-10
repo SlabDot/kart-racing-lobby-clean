@@ -14,6 +14,7 @@ local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local UIAnim = Import("UIAnim")
 local UiSound = Import("UiSound")
 local DisplayName = Import("Scripts/DisplayName")
+local PlayerThumb = Import("Scripts/PlayerThumb")
 local Zones = Import("Scripts/Zones")
 local Network = Import("Scripts/Network")
 local PlayerProfileController = Import("PlayerProfileController")
@@ -222,7 +223,7 @@ function PlayerInfoPanel.show(p: Player)
 	end
 	-- They can climb onto a kart or leave while the card is up; the actions go with them.
 	zoneConn = p:GetAttributeChangedSignal(Zones.ATTR):Connect(refreshRows)
-	;(avatar :: ImageLabel).Image = `rbxthumb://type=AvatarHeadShot&id={p.UserId}&w=150&h=150`
+	PlayerThumb.set(avatar :: ImageLabel, p.UserId)
 	DisplayName.fit(nameLabel)
 	DisplayName.fit(userLabel)
 	;(nameLabel :: TextLabel).Text = p.DisplayName

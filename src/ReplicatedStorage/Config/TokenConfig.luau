@@ -29,7 +29,8 @@ TokenConfig.MAX_STACK = 99
 -- rounded: the label on the card is the contract, and an unlisted length has no label.
 TokenConfig.Durations = { 900, 1800, 3600 }
 
-local DURATION_LABEL = { [900] = "15m", [1800] = "30m", [3600] = "1h" }
+-- Spelled out: "30m" beside a name reads as a quantity (30 million) rather than as a clock.
+local DURATION_LABEL = { [900] = "15 MIN", [1800] = "30 MIN", [3600] = "1 HR" }
 local DURATION_WORDS = { [900] = "15 minutes", [1800] = "30 minutes", [3600] = "an hour" }
 
 
@@ -165,7 +166,7 @@ function TokenConfig.untimed(name: string, seconds: number?): string
 end
 
 function TokenConfig.durationLabel(seconds: number): string
-	return DURATION_LABEL[seconds] or `{math.floor(seconds / 60)}m`
+	return DURATION_LABEL[seconds] or `{math.floor(seconds / 60)} MIN`
 end
 
 return TokenConfig

@@ -202,8 +202,17 @@ local function setCta(opts: {
 			widget.Visible = on
 		end
 	end
+	-- Never fall back to PriceConfig's number: a price the prompt cannot honour takes a press and stalls.
+	local robuxPrice = if forSale and not toWheels and not toBundle and not blocked and opts.robux
+		then Monetization.robuxFor(opts.robux.kind, opts.robux.id)
+		else nil
 	-- One button, the rest stands down -- except a SOLD-OUT limited skin, where the shop is a dead end.
-	local toShop = forSale and opts.shop ~= nil and not (blocked and blocked.reason == "soldout")
+	-- A LIVE PRODUCT OUTRANKS THE SHOP CTA. The fullscreen shop has no catalogue shelf (ShopController,
+	-- which had one, stands down for it), so a skin sent there landed on the Wheels crates instead of
+	-- anything selling it -- every skin off the hourly shelf was unbuyable. The CTA is now the fallback
+	-- for a skin with nothing to prompt: crate-only, bundle-only, unpriced.
+	local toShop = forSale and opts.shop ~= nil and robuxPrice == nil
+		and not (blocked and blocked.reason == "soldout")
 	S.shopTarget = if toShop then opts.shop else nil
 	if toShop then
 		S.robuxTarget = nil
@@ -217,10 +226,6 @@ local function setCta(opts: {
 		return
 	end
 	show(S.shopWidget, false)
-	-- Never fall back to PriceConfig's number: a price the prompt cannot honour takes a press and stalls.
-	local robuxPrice = if forSale and not toWheels and not toBundle and not blocked and opts.robux
-		then Monetization.robuxFor(opts.robux.kind, opts.robux.id)
-		else nil
 	S.robuxTarget = if robuxPrice then opts.robux else nil
 	local toShelf = forSale and opts.offShelf == true and not toWheels and not toBundle and not blocked
 	-- A price the shelf will not honour is worse than none: the press already refuses (GarageActions).
@@ -366,23 +371,19 @@ local function updateLevelCard(kartId: string)
 		-- Size only, NOT fillBar: fillBar also rewrites Position and would walk this left-anchored Filler off track.
 		UIAnim.springTo(S.card.xpFill, { Size = UDim2.new(filled, 0, 1, 0) })
 	end
-	-- The badge rides the head of the fill on its own spring, its anchor sliding so it stays on the track.
+	-- The badge rides the head of the fill on its own spring. Only Position travels: the authored 0.5
+	-- anchor is what makes the chip straddle the bar's left edge on an empty bar, which is the drawn look.
 	local badge = S.card.levelBadge
 	if badge and S.card.xpFill and badge.Parent == S.card.xpFill.Parent then
 		local x = math.min(filled, 0.95)
 		-- Every travel starts at BarHolder's LEFT EDGE: springing out of the authored centre read as a part-filled bar.
 		if not badgeSeated then
 			badgeSeated = true
-			badge.AnchorPoint = Vector2.new(0, badge.AnchorPoint.Y)
 			badge.Position = UDim2.new(0, 0, 0.5, 0)
 			-- spr remembers its position per property; without this the next target starts from where it last drove.
 			UIAnim.reseat(badge, "Position")
-			UIAnim.reseat(badge, "AnchorPoint")
 		end
-		UIAnim.springTo(badge, {
-			AnchorPoint = Vector2.new(x, badge.AnchorPoint.Y),
-			Position = UDim2.new(x, 0, 0.5, 0),
-		})
+		UIAnim.springTo(badge, { Position = UDim2.new(x, 0, 0.5, 0) })
 	end
 	-- Asked of Rewards, never multiplied out here: the rate is level-scaled and capped, and a copy would lie.
 	if S.card.rewardVolts then

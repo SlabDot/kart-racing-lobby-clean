@@ -37,7 +37,7 @@ KeybindConfig.Devices = {
 -- bind, so its cells are read-only and the per-action `touch` flag only says one exists.
 KeybindConfig.FixedDevices = { touch = true } :: { [string]: boolean }
 
--- Slot N's default key. Deliberately avoids drive (WASD/arrows), drift (Shift), brake (Space),
+-- Slot N's default key. Deliberately avoids drive (WASD/arrows), drift (Shift/Space), reverse (S),
 -- unstuck (C), the view toggle (V), look-behind (Ctrl), the charged modifier (LeftAlt), the menu close
 -- key (X) and every debug key (P/J/H/K/O/F2/F7/1/2) -- V and H used to be here and double-fired with
 -- unstuck and the hitbox viz. Slot 5 gave C back to unstuck and took I, the one letter nothing claims.
@@ -60,6 +60,13 @@ local ABILITY_KEYS = {
 local ABILITY_PAD = { Enum.KeyCode.ButtonX, Enum.KeyCode.ButtonY, Enum.KeyCode.ButtonA }
 
 local Actions: { Action } = {
+	-- Flips Settings > Camera > View (KartCamera.toggleView), so the key and the dropdown are the same
+	-- saved preference rather than two views of it. V, which unstuck gave up for C: the view you drive in
+	-- gets reached for mid-race, unstuck does not. MMB is the mouse half, the only button on it nothing
+	-- else claims. No pad bind -- the D-pad belongs to the panel shortcuts and the face cluster to the
+	-- abilities.
+	{ id = "cameraView", title = "First Person", group = "movement",
+		keyboard = { Enum.KeyCode.V }, mouse = { Enum.UserInputType.MouseButton3 } },
 	-- PAD: triggers are the pedals (R2 gas, L2 brake/reverse), both shoulders drift, and the LEFT STICK IS THE
 	-- ONLY STEERING -- the D-pad is deliberately not a fallback, it belongs to the abilities and the
 	-- panel shortcuts. Steering and `brake` (REVERSE, a distinct action from `slow`) therefore carry no
@@ -80,16 +87,20 @@ local Actions: { Action } = {
 	-- BOTH shoulders, so the hand that isn't on the stick can drift too. L1 is also the UI back button
 	-- (PadHint.BACK), but that one only acts with a menu UP (see MenuManager) — the one binding that read
 	-- L1 mid-drive was training's Leave, and it moved to the D-pad with the rest of the training controls.
+	-- Space as well as Shift: the handbrake it used to hold is gone (see `slow`), and drift is the one
+	-- control a first-timer reaches for with the thumb already on the space bar.
 	{ id = "drift", title = "Drift", group = "movement", touch = true,
-		keyboard = { Enum.KeyCode.LeftShift, Enum.KeyCode.RightShift },
+		keyboard = { Enum.KeyCode.LeftShift, Enum.KeyCode.RightShift, Enum.KeyCode.Space },
 		gamepad = { Enum.KeyCode.ButtonR1, Enum.KeyCode.ButtonL1 } },
 	-- No pad bind. The handbrake and reverse are the same left trigger on a controller, and `slow` wins
 	-- over `brake` in the sim (GroundedStep: "ease to 0 and HOLD, no reverse") — so binding both to L2
 	-- meant a pad player braked to a standstill and could never back up. L2 is `brake` alone, which
 	-- already decelerates at the same BrakeAccel and then reverses once stopped: the console-racer
 	-- behaviour the comment above describes, which the double bind was quietly preventing.
-	{ id = "slow", title = "Brake", group = "movement",
-		keyboard = { Enum.KeyCode.Space } },
+	-- UNBOUND by default, and that is the point: Space is drift now. The action stays because the sim
+	-- still runs on it (the brake-to-a-stop below, the grid burnout InputGather forces on) and the touch
+	-- pedal still sends it, so a handbrake is one rebind away for anyone who wants one.
+	{ id = "slow", title = "Brake", group = "movement", keyboard = {} },
 	-- L3, the last free button once the triggers took the pedals, both shoulders took drift and the face
 	-- cluster went to abilities. Clicking the STEERING stick would be a bad home for anything you reach
 	-- for mid-corner (which is why lookBehind sits on R3, not L3) — but unstuck is pressed when you are
@@ -101,13 +112,6 @@ local Actions: { Action } = {
 	-- one you trigger by accident mid-corner and can't reach on purpose. Nothing else uses the right one.
 	{ id = "lookBehind", title = "Look Behind", group = "movement",
 		keyboard = { Enum.KeyCode.LeftControl, Enum.KeyCode.RightControl }, gamepad = { Enum.KeyCode.ButtonR3 } },
-	-- Flips Settings > Camera > View (KartCamera.toggleView), so the key and the dropdown are the same
-	-- saved preference rather than two views of it. V, which unstuck gave up for C: the view you drive in
-	-- gets reached for mid-race, unstuck does not. MMB is the mouse half, the only button on it nothing
-	-- else claims. No pad bind -- the D-pad belongs to the panel shortcuts and the face cluster to the
-	-- abilities.
-	{ id = "cameraView", title = "First Person", group = "movement",
-		keyboard = { Enum.KeyCode.V }, mouse = { Enum.UserInputType.MouseButton3 } },
 }
 
 for slot = 1, AbilitySlotConfig.MAX_SLOTS do

@@ -60,6 +60,10 @@ local function isFree(player: Player?): boolean
 	if MatchmakingService.HasTicket(player.UserId) then
 		return false
 	end
+	-- On a reserved server whose match is still being assembled everyone here is already spoken for.
+	if MatchService:HostedMatchPending() then
+		return false
+	end
 	-- Mid-onboarding, on EITHER side of the challenge: this gate is asked about the challenger and the
 	-- target, so a stranger cannot pull a first-timer out of the beats they are being walked through
 	-- any more than the first-timer can walk out of them.
@@ -155,9 +159,6 @@ function DuelService:Init()
 end
 
 function DuelService:Start()
-	if not MatchService:IsHubServer() then
-		return
-	end
 	-- Per second, and lower than the party invite's: this one puts a popup on someone else's screen
 	-- AND can yank them out of the lobby, so spamming it costs the target more than it costs the sender.
 	local challengeLimit = RateLimit.New(1)

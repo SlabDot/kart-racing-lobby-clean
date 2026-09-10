@@ -51,7 +51,9 @@ InputGather.touch = {
 -- made drifting on a phone cost speed no matter how you did it. Hold the released touch throttle for
 -- this long instead. A deliberate slow-down (brake or handbrake, from either source) cuts it
 -- immediately, and touch.stickPedals (two-axis joystick) opts out: there the thumb stays on the gas.
-local TOUCH_THROTTLE_GRACE = 1.0
+-- Long enough for the thumb to cross the pad, not long enough to be a lift-off the player can feel: a
+-- full second of phantom throttle is the thing that reads as the brake being ignored.
+local TOUCH_THROTTLE_GRACE = 0.25
 local touchThrottleUntil = 0
 
 -- The left stick STEERS AND NOTHING ELSE, which is how every console racer does it -- the triggers are
@@ -90,11 +92,6 @@ InputGather.driveEnabled = true
 -- Client-side only. The server does not yet refuse a cast from a player who has not locked in, so this
 -- is the honest UI, not an enforcement boundary.
 InputGather.uiLocked = false
-
--- The kart that has claimed the brake key as a hop (SkateHop), or nil. Truthy = suppress `slow`, or
--- every ollie yanks the handbrake too. Holding the KART rather than a boolean is what lets a kart
--- swap release the claim safely; see SkateHop.detach.
-InputGather.slowIsHop = nil :: Model?
 
 local function fireCoin(delta: number)
 	local cb = InputGather.coinDeltaCallback
@@ -288,8 +285,7 @@ function InputGather.snapshot(): Types.Input
 	local drift = Keybinds.isDown("drift")
 	-- `slow` is the brake pedal, priority over throttle (see Integrator); held with throttle at a
 	-- standstill is a burnout. Field name kept for back-compat with the Input struct.
-	-- SkateHop takes the key over on the skateboard, which has no handbrake to give up. S still brakes.
-	local slow = (not InputGather.slowIsHop) and Keybinds.isDown("slow")
+	local slow = Keybinds.isDown("slow")
 
 	local steer = 0
 	if steerLeft then steer = steer - 1 end

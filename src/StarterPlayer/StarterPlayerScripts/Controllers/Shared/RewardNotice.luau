@@ -33,10 +33,11 @@ local RewardNotice = {}
 
 type Reward = CatalogKinds.Reward
 
--- Only the one-line fallback still needs a verb -- see NoticeCore.Reward. An item or a Volts payout is
--- only ever handed over by a till; an UNLOCK can arrive from a purchase, a wheel, a gift or a code, so
--- "Bought" over a crate drop would be a lie.
+-- Only the one-line fallback still needs a verb -- see NoticeCore.Reward. An UNLOCK can arrive from a
+-- purchase, a wheel, a gift or a code, so it never claims one; an item or a Volts payout comes from a
+-- till OR from a reward ladder, and `opts.received` is which -- "Bought" over a level-up is a lie.
 local BOUGHT_VERB, UNLOCK_VERB = NoticeConfig.Reward.Bought, NoticeConfig.Reward.Unlocked
+local RECEIVED_VERB = NoticeConfig.Reward.Received
 
 -- Two systems can notice the same unlock -- the receipt lands on the RewardGranted remote while the
 -- garage's own ownership watcher sees the profile change -- and the player must be told once. Keyed by
@@ -161,6 +162,7 @@ end
 export type Opts = {
 	title: string?, -- overrides the card's headline; the fallback line keeps its own verb
 	duration: number?,
+	received: boolean?, -- earned, not bought: a level-up or a ranked tier
 }
 
 -- One toast for a whole grant. Rewards already announced (see DEDUPE) drop out, and a grant left with
@@ -191,11 +193,17 @@ function RewardNotice.granted(rewards: { Reward }, opts: Opts?)
 	if extras > 0 then
 		what = NoticeConfig.fill(NoticeConfig.Reward.AndMore, { line = what, count = extras })
 	end
+	-- A tiered kind keeps Unlocked either way: it describes what happened to the thing, not who paid.
+	-- A DUPLICATE is the exception: it unlocked nothing -- the copy the player already had is untouched
+	-- and what they bought is a spare token, so Unlocked is a lie and the garage is where it is NOT.
+	local untiered = if o.received then RECEIVED_VERB else BOUGHT_VERB
+	local spare = hero.duplicate == true
 	local head = o.title or NoticeConfig.fill(NoticeConfig.Reward.Line,
-		{ verb = if rarityOf(hero) then UNLOCK_VERB else BOUGHT_VERB, what = what })
+		{ verb = if rarityOf(hero) and not spare then UNLOCK_VERB else untiered, what = what })
 
-	-- The subtitle is the surface to go and find it on.
-	local surface = SURFACE[hero.kind]
+	-- The subtitle is the surface to go and find it on -- the backpack for a spare, wherever the kind
+	-- lives for a first copy.
+	local surface = if spare then SURFACE.Items else SURFACE[hero.kind]
 
 	Notice.panel(head, if surface then surface.where else nil, {
 		icon = if surface then surface.icon else iconFor(hero),

@@ -120,7 +120,7 @@ return {
 
 	Say = {
 		Unlocked = "{name} unlocked!",
-		RankedLevel = "Reach level {level} to play Ranked!",
+		RankedLevel = "You need level {level} to play ranked races!",
 		-- The stock shelf reset while the ability it lent was still slotted. Names what stopped
 		-- working, because the card gives no reason on its own once it greys out.
 		StockExpired = "{ability} left the shop!",
@@ -195,6 +195,9 @@ return {
 		-- Exactly one "!" in the finished line, and `Line` is the one that adds it. Every fragment
 		-- below ends bare: they used to carry their own, so an ability read "Unlocked! BEWARE!!".
 		Bought = "Bought",
+		-- Nobody paid for a level-up or a ranked tier, so "Bought" over one is a lie about how the
+		-- player got it -- and the ladder's whole promise is that racing pays.
+		Received = "Received",
 		Unlocked = "Unlocked",
 		Volts = "{amount} Volts",
 		-- `{count!}` here was outside the {placeholder} pattern, so every item toast printed a literal

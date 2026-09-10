@@ -4,8 +4,8 @@
 	lobby PLAY button opens. One tile per MatchModes row (found by name: "1v1" -> 1v1Button, "ffa" ->
 	FfaButton); tapping one fires MatchmakeRequest and hands the screen to the authored "Searching for
 	players..." banner (LobbyUI.SearchingForPlayer), which tracks MatchmakeStatus. The banner is ALL a
-	search shows: the lobby stays usable underneath it and the queue ends only when the player commits
-	to something else (training, or a queue pad), which the server decides. Registered with
+	search shows: the lobby and the training area stay usable underneath it, and the queue ends only
+	when the player commits to a queue pad, which the server decides. Registered with
 	MenuManager as a grouped modal, so opening a lobby panel closes it and X dismisses it.
 	Missing GUI disables it.
 ]]
@@ -146,8 +146,8 @@ end
 -- — so the ones that were actually up are hidden here and put back on release.
 -- A GLOBAL SEARCH DELIBERATELY TAKES NO HOLD. It runs for as long as it takes to find players, and
 -- blanking the lobby for the whole of it makes waiting the only thing you can do — so the banner is
--- all a search shows and the lobby stays yours underneath it. It ends when you commit to something
--- else instead (training, or a queue pad), and the server is what ends it — see MatchmakingService.
+-- all a search shows and the lobby stays yours underneath it. It ends when you commit to a queue
+-- pad instead, and the server is what ends it — see MatchmakingService.
 -- QueueCard is deliberately NOT here: the queue card IS the thing the pad is for, and VsHudController
 -- owns when it shows (and sizes itself to the station), so this list is everything it replaces.
 local FOCUS_HIDES = { "BottomHotbar", "Play", "PartyStrip", "InvitePrompt" }
@@ -455,11 +455,9 @@ local function onStatus(payload: any)
 	end
 end
 
--- "1v1" -> 1v1Button, "ffa" -> FfaButton. Naming the tiles after the config means adding a mode is a
--- MatchModes row plus a tile, with nothing in here to update.
-local function tileNameFor(modeId: string): string
-	return modeId:sub(1, 1):upper() .. modeId:sub(2) .. "Button"
-end
+-- "1v1" -> 1v1Button, "ffa" -> FfaButton, or whatever the row's `tile` names. Naming the tiles after
+-- the config means adding a mode is a MatchModes row plus a tile, with nothing in here to update.
+local tileNameFor = MatchModes.tileName
 
 -- The WHOLE card moves — art, glow and label as one object. It couldn't while the tile was itself
 -- the UIListLayout child: a UIScale changes AbsoluteSize, so the row re-measured and shoved its
@@ -548,10 +546,9 @@ local function tileOpts(btn: GuiButton)
 	return opts
 end
 
--- THE RANKED TILE HAS TWO AUTHORED LOOKS: `Overlay` (the ordinary card) and `Locked` (a padlock, the
--- same title, and a line under it saying what is owed). Which one is up answers two different
--- questions with one piece of art -- ranked switched off entirely, and ranked on but this player not
--- yet level enough for it -- so the tile never has to be explained twice.
+-- THE RANKED TILE'S `Locked` plate (a padlock and a line saying what is owed) LAYERS OVER the card
+-- rather than replacing it: `Overlay` carries the "Ranked" title, and answers both shut states --
+-- ranked switched off entirely, and ranked on but this player not yet level enough for it.
 --
 -- The line itself is authored "Unlocked at Level 50"; it is written here instead, off
 -- RankConfig.Unlock.MinLevel, or the art and the gate drift the first time that number moves.
@@ -632,6 +629,7 @@ local function dressRank(btn: GuiButton, shut: boolean)
 	-- panel's headline -- but the same number, off RankConfig, so the two can never disagree.
 	local season = btn:FindFirstChild("Season", true)
 	if season and season:IsA("GuiObject") then
+		season.Visible = not shut
 		ShadowText.set(season:FindFirstChild("Title"), `S{RankConfig.Season}`)
 	end
 
@@ -652,25 +650,24 @@ local function dressRank(btn: GuiButton, shut: boolean)
 	end
 end
 
+local function rankedShut(): boolean
+	return not RankConfig.Enabled or (tonumber(DataController:Get("Level")) or 1) < RankConfig.Unlock.MinLevel
+end
+
 local function dressRankedTile()
 	local btn = rankedButton
 	if not btn then
 		return
 	end
-	local overlay = btn:FindFirstChild("Overlay")
 	local locked = btn:FindFirstChild("Locked")
-	local level = tonumber(DataController:Get("Level")) or 1
-	local shut = not RankConfig.Enabled or level < RankConfig.Unlock.MinLevel
-	if overlay and overlay:IsA("GuiObject") then
-		overlay.Visible = not shut
-	end
+	local shut = rankedShut()
 	dressRank(btn, shut)
 	if not (locked and locked:IsA("GuiObject")) then
 		return
 	end
 	locked.Visible = shut
-	-- The DIRECT child, not the one nested inside GamemodeText[Shadow] -- that pair is the tile's title
-	-- and stays "Ranked" in both states.
+	-- The lock's own line. The tile's title lives in `Overlay` and is never hidden with it: a padlock
+	-- over a nameless card says nothing about which mode is shut.
 	local why = locked:FindFirstChild("GamemodeText[Text]")
 	if why and why:IsA("TextLabel") then
 		ShadowText.set(why, if RankConfig.Enabled
@@ -694,9 +691,13 @@ local function bindModeTiles(grid: Instance)
 		if RankConfig.isRanked(mode.id) then
 			continue
 		end
-		local btn = grid:FindFirstChild(tileNameFor(mode.id), true)
+		local btn = grid:FindFirstChild(tileNameFor(mode), true)
 		if btn and btn:IsA("GuiButton") then
 			wrapTile(btn) -- before binding: everything below measures the card in its final home
+			-- THE CONFIG NAMES THE MODE, not the art: the tile was drawn with its name baked in, so a
+			-- renamed row (or a row riding a tile drawn for another mode) read as the old one everywhere
+			-- but the search banner. The art still owns the font, the size and the shadow.
+			ShadowText.set(btn:FindFirstChild("GamemodeText[Shadow]", true), mode.label)
 			UIAnim.bindButton(btn, tileOpts(btn))
 			bindHoverCue(btn)
 			btn.Activated:Connect(function()
@@ -836,12 +837,10 @@ function PlayMenuController:Start()
 		end,
 	})
 
-	-- Leaving the lobby side takes the banner down with no waiting for the server to answer: training
-	-- and a starting match both end the search, and a banner still counting up over either of them
-	-- reads as a queue the player is still in. The ticket itself is the server's to drop
-	-- (MatchmakingService watches the same transition), so its "left" lands on a banner already gone.
+	-- The banner comes down the moment the player leaves for a match, without waiting for the server
+	-- to answer: one still counting up over a starting race reads as a queue they are still in.
 	Transitions.register("PlayMenuSearch", {
-		zones = { Transitions.Zone.Lobby, Transitions.Zone.Queue, Transitions.Zone.Garage },
+		zones = { Transitions.Zone.Lobby, Transitions.Zone.Queue, Transitions.Zone.Garage, Transitions.Zone.Training },
 		exit = function()
 			hideBanner()
 		end,
@@ -874,10 +873,15 @@ function PlayMenuController:Start()
 			wrapTile(rankedButton)
 			UIAnim.bindButton(rankedButton, tileOpts(rankedButton))
 			bindHoverCue(rankedButton)
-			-- A level lock changes how the tile LOOKS, not whether it opens: the ladder, its prizes and
-			-- the season board are worth reading before you can queue, and the panel itself says what is
-			-- still owed.
 			rankedButton.Activated:Connect(function()
+				if rankedShut() then
+					UiSound.play(DENY_CUE, DENY_VOL, DENY_PITCH)
+					Notice.fail(
+						NoticeConfig.fill(NoticeConfig.Say.RankedLevel, { level = RankConfig.Unlock.MinLevel }),
+						{ icon = IconConfig.LOCK }
+					)
+					return
+				end
 				require(script.Parent.RankedQueueController).Open()
 			end)
 			-- The profile usually lands after this runs, so the first honest paint is the ready one; the

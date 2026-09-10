@@ -14,6 +14,7 @@ local pushDirFromContacts = S.pushDirFromContacts
 local Steering = S.Steering
 local CollectionService = S.CollectionService
 local DebugFlags = S.DebugFlags
+local ObstacleConfig = S.ObstacleConfig
 local WALL_RIDE_TAG = S.WALL_RIDE_TAG
 local WALL_RIDE_GRACE_TICKS = S.WALL_RIDE_GRACE_TICKS
 local WALL_FOLLOW_ALPHA = S.WALL_FOLLOW_ALPHA
@@ -58,6 +59,28 @@ local AIR_ANTICIPATE_MIN_NY = 0.2
 -- still breaks into the slide immediately.
 local LANDING_REGRIP_TICKS = 12
 
+-- Held past the apex, so the switch to the loose air follow lands on the way DOWN.
+local FOLLOW_AIR_MARGIN = 0.15
+
+-- An authored ramp's own launch numbers, off the surface the kart just left. Read once per takeoff,
+-- so no memo: the sim only asks at the instant the wheels leave the lip.
+local function rampNum(inst: Instance?, attr: string, fallback: number): number
+	local v = if inst then inst:GetAttribute(attr) else nil
+	return if typeof(v) == "number" then v else fallback
+end
+
+
+local function rampAt(state, tick: number): Instance?
+	local lip = state.lastGroundInstance
+	if lip and lip:GetAttribute(ObstacleConfig.LAUNCH_ATTR) ~= nil then
+		return lip
+	end
+	if state.rampSurface and tick - (state.rampSurfaceTick or -math.huge) <= S.RAMP_LATCH_TICKS then
+		return state.rampSurface
+	end
+	return nil
+end
+
 -- Mutates `state` in place; returns wallStuck (an overlap loop exhausted its
 -- budget) for the caller's anti-tunneling rollback. `ctx` = top-of-step locals.
 function AirborneStep.run(state, input, surface, stats, dt, world, ctx): boolean
@@ -90,13 +113,54 @@ function AirborneStep.run(state, input, surface, stats, dt, world, ctx): boolean
 		local launchVel = state.groundVel3D
 			or forwardFromYaw(state.velDirAngle) * state.velocity -- fallback (flat, no vertical)
 		state.airHorizontalVel = Vector3.new(launchVel.X, 0, launchVel.Z)
-		local launchVY = math.max(0, launchVel.Y) * stats.RampLaunchVelocityScale
+		-- An authored ramp adds its own pop and its own float on top of the ballistics; ordinary
+		-- terrain carries neither attribute and launches exactly as before.
+		local lip = rampAt(state, input.tick)
+		-- A ramp PROMISES a launch, so an authored one takes its climb rate from the deck's own
+		-- measured slope rather than from the sampled one. The sampled rate collapses exactly when it
+		-- matters -- crossing the lip, or riding up with two wheels on the ramp and two on the road,
+		-- the blended normal flattens and the kart drives off the end instead of leaving it.
+		--
+		-- Only when CLIMBING it, though: the slope is a magnitude, and a ramp can be authored as a hump
+		-- whose far face descends. Leaving that one, the floor would fling a kart that is driving DOWN.
+		-- The normal's horizontal part points downhill, so travelling with it is the descent.
+		local climb = math.max(0, launchVel.Y)
+		local slopeTan = rampNum(lip, ObstacleConfig.SLOPE_ATTR, 0)
+		if slopeTan > 0 then
+			local n = state.lastGroundNormal
+			local downhill = if typeof(n) == "Vector3" then Vector3.new(n.X, 0, n.Z) else Vector3.zero
+			local descending = downhill.Magnitude > 0.05
+				and Vector3.new(launchVel.X, 0, launchVel.Z):Dot(downhill) > 0
+			if not descending then
+				climb = math.max(climb, math.abs(state.velocity) * slopeTan)
+			end
+		end
+		local launchVY = climb
+			* stats.RampLaunchVelocityScale
+			* rampNum(lip, ObstacleConfig.LAUNCH_ATTR, 1)
 		if launchVY > 0 then
 			state.verticalVel = math.max(state.verticalVel or 0, launchVY)
 		end
 		-- A meaningful upward takeoff floats its whole arc (hang time); a flat/rolling crest keeps
 		-- full gravity so it snaps back onto the descent.
 		state.jumpArc = (state.verticalVel or 0) > 5
+		state.jumpHangScale = if state.jumpArc then rampNum(lip, ObstacleConfig.HANG_ATTR, 1) else 1
+		-- A ramp launch is a deliberate arc, exactly like an ability's, so it takes the same tight
+		-- camera follow every ability sets: the loose air tau (6x the grounded one) lags a climbing
+		-- kart, and at the lip that reads as the camera sinking while the kart flies out of frame.
+		-- Sized to the CLIMB, so the loose follow returns for the descent where it belongs. Never
+		-- shortens a window an ability opened.
+		if state.jumpArc then
+			local gUp = stats.Gravity
+				* LiveAttr.num("Kart_JumpGravityScale", stats.JumpGravityScale)
+				* (state.jumpHangScale or 1)
+			if gUp > 1e-3 then
+				local until_ = os.clock() + (state.verticalVel or 0) / gUp + FOLLOW_AIR_MARGIN
+				if until_ > (state.cameraFollowAirUntil or 0) then
+					state.cameraFollowAirUntil = until_
+				end
+			end
+		end
 		if airLog then
 			local slip = angleDeltaDeg(math.deg(state.yaw), math.deg(state.velDirAngle))
 			Log.printf(
@@ -173,6 +237,7 @@ function AirborneStep.run(state, input, surface, stats, dt, world, ctx): boolean
 			-- Ramp jump arc: < 1 floats it (arcade hang time), 1 = real gravity (a natural kart arc). Live
 			-- Kart_JumpGravityScale so the air feel can be dialed toward "real" without a resync.
 			gravMul = gravMul * LiveAttr.num("Kart_JumpGravityScale", stats.JumpGravityScale)
+				* (state.jumpHangScale or 1)
 		end
 		-- Asymmetric fall (see Tuning.FallGravityScale): a symmetric arc descends far too shallowly at
 		-- race speed, so a crest reads as a straight glide over the downhill instead of a fall onto it.

@@ -96,6 +96,19 @@ function AdminPageChaos.build(section: Frame, row: Frame?, ctx: AdminKit.Ctx)
 	speed("Everyone faster", nil)
 	speed("Normal speed", false)
 
+	-- The hard-map events, for EVERY race on this server. The chat commands aim at the one race the
+	-- admin is standing in; this is the switch that speaks for all of them.
+	local function raceEvent(label: string, event: string, on: boolean)
+		card(label, function()
+			ctx.send({ action = "raceEvent", event = event, on = on },
+				string.format("%s for every race", label))
+		end)
+	end
+	raceEvent("OZN Invasion on", "ozn", true)
+	raceEvent("OZN Invasion off", "ozn", false)
+	raceEvent("Boulder Run on", "boulder", true)
+	raceEvent("Boulder Run off", "boulder", false)
+
 	fit(order)
 end
 

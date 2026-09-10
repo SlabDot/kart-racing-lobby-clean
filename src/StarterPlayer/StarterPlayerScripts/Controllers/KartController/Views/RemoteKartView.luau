@@ -68,7 +68,7 @@ local FITTED_NORMAL_TAU = 0.05
 local VIEW_STEP_CEILING = 64
 -- Grid hold. How far an incoming pose has to travel before a PARKED kart is redrawn. Two things move
 -- a kart that is going nowhere: its driver's sim still micro-settles under it, and the broadcast
--- quantizes position onto a 0.25-stud grid (MathUtil.POSE_POS_SCALE) -- so a true Y sitting on a grid
+-- quantizes position onto a 0.5-stud grid (MathUtil.POSE_POS_SCALE) -- so a true Y sitting on a grid
 -- boundary flips between two values packet to packet, which the interpolator draws as a bob. Hence
 -- ABOVE one quantum, or the dither walks straight through. A settle drop or a shove clears it on its
 -- first frame, so nothing that actually moves is ever held.

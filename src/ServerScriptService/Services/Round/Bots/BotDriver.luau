@@ -53,6 +53,7 @@ local BotIdentity = require(script.Parent.BotIdentity)
 local BotPilot = require(script.Parent.BotPilot)
 local BotGovernor = require(script.Parent.BotGovernor)
 local BotContact = require(script.Parent.BotContact)
+local BotHazards = require(script.Parent.BotHazards)
 local DummyRider = Import("DummyRider")
 
 local BotDriver = {}
@@ -86,6 +87,11 @@ local NO_PROGRESS_ADVANCE = 4
 -- workspace.Kart_BotSteerLog = true traces ONE bot's steering at 10Hz (see stepBot); the owner id is
 -- latched so the trace follows one kart instead of interleaving the field.
 local steerLogFor: number? = nil
+local AVATAR_LOG_ATTR = "Kart_AvatarLog"
+local avatarLogOn = workspace:GetAttribute(AVATAR_LOG_ATTR) == true
+workspace:GetAttributeChangedSignal(AVATAR_LOG_ATTR):Connect(function()
+	avatarLogOn = workspace:GetAttribute(AVATAR_LOG_ATTR) == true
+end)
 local STEER_LOG_ATTR = "Kart_BotSteerLog"
 local steerLogOn = workspace:GetAttribute(STEER_LOG_ATTR) == true
 workspace:GetAttributeChangedSignal(STEER_LOG_ATTR):Connect(function()
@@ -100,6 +106,13 @@ local STUCK_TICKS = 60 -- fixed steps (~1s) nose-in-a-wall before we reverse to 
 -- flips side each time, and after WEDGE_GIVE_UP tries the bot is put back on the road instead.
 local WEDGE_MEMORY = 4 -- seconds within which a fresh wedge counts as the same one
 local WEDGE_GIVE_UP = 3
+-- A bomb (OznInvasionService) is answered with a flinch, not a solve: studs of line held away from
+-- one, for how long, and how far ahead a bot bothers to look for it.
+local BOMB_SHY_STUDS = 11
+local BOMB_SHY_SECONDS = 1.3
+local BOMB_SHY_REACH = 95
+local BOMB_SHY_HEIGHT = 60
+
 local FALL_BELOW = 150 -- studs under the track before a genuinely-fallen bot is set back on its pad
 -- OFF THE ROAD, which a fall plane cannot see. A plane only ever asks HOW LOW, and on a map whose
 -- scenery sits just under the track it never fires: Underwater's seabed is ~26 studs below the lowest
@@ -281,6 +294,8 @@ local concedeStepByLayer: { [string]: number } = {}
 local pressedByLayer: { [string]: BotConfig.Profile } = {}
 local pressureByLayer: { [string]: BotGovernor.Pressure } = {}
 local pressureStepByLayer: { [string]: number } = {}
+local pressureLoggedAt: { [string]: number } = {}
+local PRESSURE_LOG_PERIOD = 5
 local lastPaceAt: { [string]: number } = {}
 local ownerCounter = 0
 -- Rolling cost of the whole bot loop, so "are the bots what's lagging?" is a measurement rather than
@@ -719,6 +734,14 @@ local function addBot(layer: string, cf: CFrame, locked: boolean, teamId: string
 		task.delay(seatIndex * RIDER_STAGGER, function()
 			if inst.kartModel.Parent then
 				DummyRider.seat(inst.kartModel, kartId, persona.rigName, persona.look, persona.avatarRig, persona.realUserId)
+				if avatarLogOn then
+					local pooled, described, built = BotIdentity.avatarStats()
+					local route = if persona.avatarRig then "REAL (built)"
+						elseif DummyRider.isPublished(persona.realUserId) then "REAL (cached)"
+						else "fallback rig " .. tostring(persona.rigName)
+					Log.printf("[BotAvatar] %s (%s): %s | pool %d, %d described, %d built",
+						tostring(persona.user), tostring(persona.realUserId), route, pooled, described, built)
+				end
 			end
 		end)
 	end
@@ -967,6 +990,9 @@ local function stepBot(b: Bot)
 		end
 		if b.stuck >= STUCK_TICKS then
 			reversing = true
+			if b.mind then
+				BotPilot.shy(b.mind, if b.wedges % 2 == 0 then 1 else -1)
+			end
 			if b.stuck >= STUCK_TICKS + 24 then
 				b.stuck = 0
 			end
@@ -1013,7 +1039,8 @@ local function stepBot(b: Bot)
 	elseif reversing then
 		input = BotPilot.unwedge(mind, b.tick, if b.wedges % 2 == 0 then 1 else -1)
 	else
-		input = BotPilot.step(mind, state, inst.stats, nodePathByLayer[b.layer], b.tick, b.locked, b.peers)
+		input = BotPilot.step(mind, state, inst.stats, nodePathByLayer[b.layer], b.tick, b.locked, b.peers,
+			BotHazards.forLayer(b.layer, nodePathByLayer[b.layer]))
 	end
 
 	-- Kart-vs-kart contact, from the BOT's side. BotConfig.BotContact = "off" leaves the world without
@@ -1456,6 +1483,10 @@ local function ensureRunning()
 				if type(cap) == "number" and cap > 0 then
 					declared = math.min(declared, cap)
 				end
+				-- The cap is what the MODE will wait for; the scale below is the bot tax on top of it, so a
+				-- capped ability still isn't cast at a player's own cadence.
+				declared *= BotConfig.CastCooldownScale
+					* (BotConfig.CastCooldownPerAbility[pickCast.id] or 1)
 				-- THE TIER IS READ HERE TOO, not just in the driving. Two players in the same kart are
 				-- mostly told apart by what they do with their abilities, so a better bot is back on the
 				-- button sooner (Tier.castScale). Read off the HONEST tier, never the governed copy: a
@@ -1592,7 +1623,14 @@ function BotDriver.pace(layer: string, standings: { BotGovernor.Standing })
 			else
 				pressedByLayer[layer] = nil
 			end
-			Log.printf("[BotDriver] %s pressure %.2f (human %.2f laps up on the best bot)", layer, step, gap)
+			-- On the change AND on a clock: the step is quantised to 0.05, so a human steadily pulling
+			-- away walks it down a notch at a time and prints a line for each -- several a second, all
+			-- saying the same thing. This is a readout, not an event log.
+			local now = os.clock()
+			if now - (pressureLoggedAt[layer] or 0) >= PRESSURE_LOG_PERIOD then
+				pressureLoggedAt[layer] = now
+				Log.printf("[BotDriver] %s pressure %.2f (human %.2f laps up on the best bot)", layer, step, gap)
+			end
 		end
 	end
 
@@ -2025,6 +2063,35 @@ export type RosterEntry = {
 	tier: string,
 }
 
+--- Something is about to land at `pos`: every racing bot near it holds a line away for a beat. The
+--- pilot cannot see a bomb -- BotHazards indexes rocks, which do not move -- so this is the whole of
+--- the AI's answer to a raid, and it is deliberately a flinch rather than a solve.
+function BotDriver.scatter(layer: string, pos: Vector3, radius: number)
+	local reach = radius + BOMB_SHY_REACH
+	for _, b in bots do
+		if b.layer ~= layer or not b.mind or b.locked or b.home then
+			continue
+		end
+		local state = b.inst.state
+		local d = pos - state.position
+		if math.abs(d.Y) > BOMB_SHY_HEIGHT then
+			continue
+		end
+		local fwd = MathUtil.forwardFromYaw(state.yaw)
+		local along = d.X * fwd.X + d.Z * fwd.Z
+		-- Only what is IN FRONT of it: swerving away from a crater it has already passed is a bot
+		-- steering at nothing, and on a narrow road that is how one ends up in the scenery.
+		if along < 0 or along > reach then
+			continue
+		end
+		local lat = d.X * -fwd.Z + d.Z * fwd.X
+		if math.abs(lat) > reach then
+			continue
+		end
+		BotPilot.shy(b.mind, if lat >= 0 then -1 else 1, BOMB_SHY_STUDS, BOMB_SHY_SECONDS)
+	end
+end
+
 function BotDriver.roster(layer: string): { RosterEntry }
 	local out: { RosterEntry } = {}
 	for _, b in bots do
@@ -2070,6 +2137,7 @@ function BotDriver.clearLayer(layer: string)
 	Wallcast.clearCurrentKart()
 	waypointsByLayer[layer] = nil
 	nodePathByLayer[layer] = nil
+	BotHazards.clear(layer)
 	roadReachByLayer[layer] = nil
 	fallYByLayer[layer] = nil
 	mapFallYByLayer[layer] = nil

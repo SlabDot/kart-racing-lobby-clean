@@ -34,9 +34,7 @@ PlayerCard.STREAK_ICON = "rbxassetid://133944058361242"
 -- What the headshot shows for a slot nobody is standing on.
 PlayerCard.EMPTY_ICON = "rbxassetid://83364699793865"
 
-local function avatarUrl(userId: number): string
-	return "rbxthumb://type=AvatarHeadShot&id=" .. userId .. "&w=150&h=150"
-end
+local PlayerThumb = require(script.Parent.PlayerThumb)
 
 -- The authored prefab lives on the training board, which is the surface it was drawn for. Both
 -- surfaces clone it from here so they can't drift into two cards that nearly match; moving the art
@@ -156,7 +154,11 @@ function PlayerCard.fillAuthored(card: Frame, info: Info?)
 
 	local head = pathTo(card, "Main", "PlayerHeadshot")
 	if head and head:IsA("ImageLabel") then
-		head.Image = if occupied then avatarUrl((info :: Info).userId) else PlayerCard.EMPTY_ICON
+		if occupied then
+			PlayerThumb.set(head, (info :: Info).userId)
+		else
+			head.Image = PlayerCard.EMPTY_ICON
+		end
 	end
 
 	for _, child in card:GetChildren() do

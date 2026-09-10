@@ -503,6 +503,14 @@ local function draw(root: BasePart, target: BasePart)
 	liveTarget = target
 end
 
+-- Re-asserted rather than shown once: the race cue retires every teaching overlay on the way out of
+-- the race, which lands after this beat's banner has already gone up on the return to the lobby.
+local function keepBanner(step: LobbyGuideConfig.Step?)
+	if step and step.banner and not TutorialText.isShowing() then
+		TutorialText.show(step.banner, nil, { gradient = false })
+	end
+end
+
 -- The beam re-aims itself off its attachments, so this is not an update loop: it only watches for the
 -- target being replaced by streaming, destroyed, or beaten by a nearer one.
 local function ensureLoop()
@@ -536,6 +544,7 @@ local function ensureLoop()
 			-- Here as well as off MenuManager: the wall rebuilds its cards on a shelf rotation, so the
 			-- node the icon is parked on can be destroyed under it while the panel stays open.
 			updatePointer()
+			keepBanner(step)
 			expireLock()
 			task.wait(RECHECK)
 		end

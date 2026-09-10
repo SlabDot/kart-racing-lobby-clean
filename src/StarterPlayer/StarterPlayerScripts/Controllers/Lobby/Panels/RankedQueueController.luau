@@ -38,9 +38,8 @@ local PANEL_SPRING = { 0.85, 5 }
 -- splits its growth above and below. Measured: 15px of clearance to the Rewards / Season / Leaderboard
 -- row, and 1.045 spent 12.3 of it. Wide art moves less, same rule as the strip below.
 local TILE_MOTION = { hover = 1.03, press = 0.98, lightDim = 0.42 }
--- The strip is full-bleed, so its own scale stays tiny; the reaction lives in the two badges and the
--- Shine plates authored over them.
-local STRIP_MOTION = { hover = 1.015, press = 0.995, lightDim = 0.55 }
+-- The strip is full-bleed, so its own scale stays tiny; the reaction lives in the two badges.
+local STRIP_MOTION = { hover = 1.015, press = 0.995 }
 local BADGE_LEAN = 1.07
 local DENY_CUE, DENY_VOL, DENY_PITCH = "Ability Denied", 0.35, 0.9
 
@@ -326,16 +325,15 @@ function RankedQueueController:Start()
 	toLadder(if seasonLabel then seasonLabel:FindFirstChild("InfoButton") else nil, nil)
 
 	local stripHit = if strip then UIAnim.cardHit(strip) else nil
-	local shines: { GuiObject } = {}
+	-- The badge Shine plates read as the tier's finish, not as a hover cue, so they stay lit.
 	for _, card in { currentCard, nextCard } do
 		local shine = if card then card:FindFirstChild("Shine") else nil
 		if shine and shine:IsA("GuiObject") then
-			table.insert(shines, shine)
+			shine.Visible = true
 		end
 	end
 	local motion = table.clone(STRIP_MOTION) :: any
 	motion.target = strip
-	motion.lights = shines
 	toLadder(stripHit, motion)
 	if stripHit then
 		-- Both badges lean in off the ONE hit target. GuiState rather than MouseEnter/Leave: the panel

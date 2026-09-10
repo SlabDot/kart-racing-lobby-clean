@@ -52,7 +52,7 @@ local function rewardLine(data): string
 	if type(data.rental) == "string" then
 		local minutes = tonumber(data.rentalMinutes) or 0
 		local name = CatalogKinds.look({ kind = "Abilities", id = data.rental }).name
-		table.insert(parts, if minutes > 0 then `{name} ({minutes}m)` else name)
+		table.insert(parts, if minutes > 0 then `{name} ({minutes} MIN)` else name)
 	end
 	return table.concat(parts, " · ")
 end

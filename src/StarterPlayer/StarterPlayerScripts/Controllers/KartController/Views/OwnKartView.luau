@@ -50,6 +50,7 @@ local AbilityClient = Import("AbilityClient")
 local Karts = Import("Scripts/Abilities/Util/Karts")
 local Effects = Import("Scripts/Abilities/Util/Effects")
 local KartCamera = Import("KartCamera")
+local Loop = Import("Loop")
 local CameraShake = Import("CameraShake")
 local CameraPunch = Import("CameraPunch")
 local ChassisTilt = Import("ChassisTilt")
@@ -78,9 +79,29 @@ local OwnKartViewUnstuck = require(script.Parent:WaitForChild("OwnKartView_Unstu
 local DebugFlags = require(Kart:WaitForChild("Util"):WaitForChild("DebugFlags"))
 local Log = Import("Scripts/Log")
 
+local localPlayer = Players.LocalPlayer
+
 -- Cap sim ticks per Heartbeat so one long hitch doesn't burn CPU catching up;
 -- dropped ticks are skipped (the kart just doesn't move during the hitch).
 local MAX_SIM_TICKS_PER_HEARTBEAT = 4
+
+-- WORLD HOLD. This sim is Luau raycasts, so a region that has not streamed in yet does not read as
+-- "unloaded" to it -- every probe simply misses and the kart falls through a floor that is on its way.
+-- The server's fall watchdog then rescues, the region is still missing, and it repeats: the rescue
+-- storm. Roblox's own guard is the engine pause (StreamingIntegrityMode PauseOutsideLoadedArea,
+-- decided on the replication focus's bounding box), and an engine pause does not stop a Luau loop --
+-- so read it here and stop stepping instead of driving on nothing.
+local WORLD_HOLD_ATTR = "Kart_WorldHold"
+local HOLD_PROBE_UP = 6
+local HOLD_PROBE_DOWN = 250
+-- How long after leaving the ground a missing floor still counts as streaming rather than a fall:
+-- driving off a real edge leaves ground BEHIND you, and this window is what keeps that a fall.
+local HOLD_GROUND_MEMORY = 1
+-- Past this it is not a streaming gap any more; let the fall and the rescue happen rather than
+-- parking the player in the air forever.
+local HOLD_MAX_SECONDS = 12
+-- Below this a hold is the streaming trickle working as intended and not worth a live line.
+local HOLD_WARN_SECONDS = 1
 
 -- Ticks are produced on Heartbeat (frame end) but rendered on RenderStep (frame
 -- start), so the interp phase rides the [0,1] ceiling at 60Hz and the kart
@@ -217,6 +238,11 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 
 	local accumulator = 0
 	local lastHeartbeatClock = os.clock()
+	local holdingSince: number? = nil
+	local lastGroundedAt = os.clock()
+	-- Seeded at the spawn pose, not at the origin: the origin is the lobby floor, so an unstreamed
+	-- grid would have answered "there was ground where you came from" and refused to hold.
+	local lastGroundedPos = state.position
 	local latestInput: Types.Input? = nil
 	local clientTick = 0
 	-- Monotonic outbound pose sequence; spectators discard out-of-order broadcasts
@@ -691,6 +717,10 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 
 		-- Abilities-driven per-tick mutations (pull, speed floor, no-collide expiry).
 		Effects.apply(state, kartModel, stats)
+		if state.onGround then
+			lastGroundedAt = os.clock()
+			lastGroundedPos = state.position
+		end
 
 		-- Measured AFTER Effects, so an ability that moves the chassis is in the number the pose stream
 		-- ships. This is the whole tick's vertical motion, which is what a spectator has to predict along.
@@ -808,7 +838,63 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 	end)
 	viewTrove:Add(function() unstuckConn:Disconnect() end)
 
+	local function groundUnder(at: Vector3): boolean
+		return workspace:Raycast(at + Vector3.yAxis * HOLD_PROBE_UP,
+			Vector3.yAxis * -(HOLD_PROBE_UP + HOLD_PROBE_DOWN), world.rcParams) ~= nil
+	end
+
+	local function releaseHold(why: string)
+		local held = os.clock() - (holdingSince :: number)
+		holdingSince = nil
+		local say = if held >= HOLD_WARN_SECONDS then warn else Log.print
+		say(string.format("[OwnKartView] world hold %.1fs (%s) at (%.0f, %.0f, %.0f)",
+			held, why, state.position.X, state.position.Y, state.position.Z))
+	end
+
+	-- Frozen, not slowed: the state is left exactly as it was, so the resume carries no fall speed and
+	-- the server keeps the last pose it accepted (no pose leaves here while this is true).
+	local function worldHeld(): boolean
+		if workspace:GetAttribute(WORLD_HOLD_ATTR) == false then
+			return false
+		end
+		local paused = localPlayer.GameplayPaused
+		if holdingSince then
+			if os.clock() - holdingSince > HOLD_MAX_SECONDS then
+				releaseHold("gave up waiting")
+			elseif not paused and groundUnder(state.position) then
+				releaseHold("the world arrived")
+			else
+				return true
+			end
+			return false
+		end
+		if paused then
+			holdingSince = os.clock()
+			return true
+		end
+		-- onGround means the sim found a floor this tick, which is the answer without a probe.
+		if state.onGround or os.clock() - lastGroundedAt > HOLD_GROUND_MEMORY then
+			return false
+		end
+		if groundUnder(state.position) then
+			return false
+		end
+		-- THE ROAD WE JUST LEFT DECIDES IT. Jumping a chasm also has nothing underneath, and holding
+		-- there would park the kart in mid-air; a region that streamed out takes the takeoff with it,
+		-- and that is a few studs behind us, well inside the minimum radius.
+		if groundUnder(lastGroundedPos) then
+			return false
+		end
+		holdingSince = os.clock()
+		return true
+	end
+
 	viewTrove:Connect(RunService.Heartbeat, function(dt)
+		if worldHeld() then
+			accumulator = 0
+			lastHeartbeatClock = os.clock()
+			return
+		end
 		accumulator = math.min(accumulator + dt, stats.FixedDt * MAX_SIM_TICKS_PER_HEARTBEAT)
 		while accumulator >= stats.FixedDt do
 			accumulator = accumulator - stats.FixedDt
@@ -817,6 +903,19 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 		end
 		lastHeartbeatClock = os.clock()
 	end)
+
+	-- A BOUND lens is this view's own invariant: KartCamera.stop() is only ever called from the trove
+	-- below, so unbound while we are still simming means a teardown ran without the re-attach that
+	-- should have followed -- and nothing puts it back on its own, so the camera sits where it last
+	-- wrote while the kart drives off. KartController.audit already names this; healing it here bounds
+	-- it to a second instead of the rest of the race.
+	local cameraWatch = Loop.every(1, function()
+		if kartModel.Parent and not KartCamera.isBound() then
+			warn("[OwnKartView] chase camera came unbound while driving - rebinding")
+			KartCamera.start(kartModel, state, stats)
+		end
+	end)
+	viewTrove:Add(function() cameraWatch.stop() end)
 
 	-- Yaw-only PivotTo. ChassisTilt sets Body.PivotOffset = tilt:Inverse() AFTER this
 	-- write (Camera-1), so net Body.CFrame = yaw_only * tilt while Model:GetPivot() stays

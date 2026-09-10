@@ -314,6 +314,16 @@ function MonetizationService:GetProductIdByName(name: string): number?
 	return Products.GetIdByName(name)
 end
 
+-- For a product a SERVICE prompts rather than a shop card (the streak buy-back): the id is already
+-- known, so there is no name to resolve. False when the dashboard never returned it.
+function MonetizationService:PromptProductId(player: Player, productId: number): boolean
+	local ok, reason = Products.PromptById(player, productId)
+	if not ok then
+		warn(`[MonetizationService] {reason}`)
+	end
+	return ok
+end
+
 function MonetizationService:GetAllProducts(): { string }
 	return Products.GetAllNames()
 end

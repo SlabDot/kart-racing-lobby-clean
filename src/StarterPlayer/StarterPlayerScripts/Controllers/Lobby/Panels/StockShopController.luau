@@ -50,7 +50,6 @@ local Money = require(SharedUI:WaitForChild("Money"))
 local Telemetry = require(SharedUI:WaitForChild("Telemetry"))
 local UiSound = require(SharedUI:WaitForChild("UiSound"))
 local StateArt = require(SharedUI:WaitForChild("StateArt"))
-local AbilityCard = require(SharedUI:WaitForChild("AbilityCard"))
 local IconBadge = require(SharedUI:WaitForChild("IconBadge"))
 
 local StockShopController = {}
@@ -75,25 +74,11 @@ local CARD_ENTER = { scale = 0.9, tilt = 3 }
 -- Longest the wall may stay hidden waiting for the description fit before it shows anyway.
 local REVEAL_DEADLINE = 0.3
 
--- The buttons SWIRL where the tier art scrolls. Their fills are asymmetric plates (the buy button's
--- green runs pale -> green -> dark), and sliding an asymmetric ramp drags its dark end across the plate
--- and parks it there -- which is what made the green read wrong. Turning the angle keeps every stop on
--- the button and just moves where the light falls.
-local BUTTON_SWIRL = { arc = 22, period = 4.1 }
 local ICON_GLOSS = { mult = 1.05, period = 5.5 }
 -- The digits start breathing inside this many seconds of the reset. Kept well under
 -- StockShopConfig.ResetSeconds: on a 10-minute cycle a five-minute warning is on for half the shelf's
 -- life, which reads as decoration rather than as a warning.
 local URGENT_RESET = 60
-
--- An owned card's body wears this over its tier art: the rim and the halo stay, just dimmed, so the
--- wall still reads as a rarity ladder while what you own steps back from what you don't. Both of the
--- body's channels take it: the card's fill is a BACKGROUND with a near-transparent texture over it, so
--- tinting the image alone dimmed nothing anyone could see. Authored colours pinned per card at clone
--- time (BODY_BASE / BODY_BASE_BG) and put back on the flip.
-local OWNED_TINT = Color3.fromRGB(122, 123, 123)
-local BODY_BASE = "BodyBaseColor"
-local BODY_BASE_BG = "BodyBaseBackground"
 
 -- Why the server refused, in words. A repaint alone made a refusal look like a success minus the
 -- balance change.
@@ -124,7 +109,6 @@ local live: { [string]: any } = {}
 -- longer rebuilds the wall, that binding has to come and go with the shelf.
 local buyHover: { [string]: () -> () } = {}
 local cards: { [string]: Frame } = {} -- abilityId -> the authored Unit clone
-local ownedSeen: { [string]: boolean } = {} -- abilityId -> owned last paint, so only the FLIP celebrates
 local shines: { [string]: { rarity: string?, stop: () -> () } } = {}
 -- What the last completed description fit was measured against. The search costs ~6 frames of stepped
 -- TextSize, so re-running it for a repaint that changed neither the strings nor the box (a coin change
@@ -156,8 +140,8 @@ end
 
 -- One button carries both answers the card can give -- a price or NO STOCK. The bolt + digits and the
 -- word share a UIListLayout slot, so exactly ONE of them may be visible: both on screen lays them out
--- side by side. OWNING it is not one of the answers any more: the second copy is sold as a spare token
--- to gift or trade, and the OwnedFrame stamp is what says you already have it.
+-- side by side. OWNING it is not one of the answers: the second copy is sold as a spare token to gift
+-- or trade, so the wall never says what you already have.
 --
 -- An off-shelf card keeps the button rather than dropping it: a button you can see you can't press says
 -- more than one that vanished. It ships BOTH looks as named gradients (green Stock / grey NoStock), so
@@ -267,11 +251,10 @@ local function paintCard(offer: any)
 		return
 	end
 	local ability = AbilityConfigs.get(offer.abilityId)
-	-- In gift mode the question is what the RECIPIENT has, not what you have: your own copy is no
-	-- reason not to send them one, and theirs is every reason.
-	local owned = if giftTo
-		then giftOwned[offer.abilityId] == true
-		else GarageData.ownsOutright("Abilities", offer.abilityId)
+	-- ONLY ever the RECIPIENT's shelf: your own copy is no reason not to send them one, and theirs is
+	-- every reason. Nothing marks what YOU own any more -- the second copy is a spare to gift or trade
+	-- (docs/trading.md), so the wall sells it to you exactly like the first.
+	local owned = giftTo ~= nil and giftOwned[offer.abilityId] == true
 	-- Written on BOTH branches: a card hidden while gifting has to come back when the errand ends, and
 	-- leaving Visible alone outside gift mode left the shop permanently short a few cards.
 	if giftTo then
@@ -284,16 +267,7 @@ local function paintCard(offer: any)
 	end
 	local tier = offer.rarity
 
-	if body:IsA("ImageLabel") then
-		local fill = body :: ImageLabel
-		local function pinned(attr: string, fallback: Color3): Color3
-			local base = card:GetAttribute(attr)
-			return if typeof(base) == "Color3" then base else fallback
-		end
-		fill.BackgroundColor3 = if owned then OWNED_TINT else pinned(BODY_BASE_BG, fill.BackgroundColor3)
-		fill.ImageColor3 = if owned then OWNED_TINT else pinned(BODY_BASE, Color3.new(1, 1, 1))
-	end
-	StateArt.toggle(card:FindFirstChild("Glow"), owned, "Owned", "Normal")
+	StateArt.set(card:FindFirstChild("Glow"), "Normal", "Owned")
 
 	setLabel(body:FindFirstChild("Title"), if ability then ability.Name else offer.abilityId)
 	setLabel(body:FindFirstChild("Description"), if ability then ability.Description else "")
@@ -308,7 +282,6 @@ local function paintCard(offer: any)
 		icon.Visible = image ~= nil and image ~= ""
 	end
 
-	local rarityColor = RarityConfig.color(tier)
 	-- NOTHING here paints the tier any more. The wall ships one authored card per tier and this clone
 	-- came off the right one, so the body ramp, the halo behind it and the rim are the design's own --
 	-- overwriting them from RarityConfig would throw away the four cards the sheet was drawn for.
@@ -326,14 +299,13 @@ local function paintCard(offer: any)
 	-- of a tier read as that tier. Restarted only when the tier changes, or a repaint for a coin change
 	-- would capture a mid-scroll frame as the card's resting colour.
 	--
-	-- The BUTTONS are not a tier and keep their own motion (swirl), for the same reason the buy chips on
-	-- the hourly shelf do: a button that moves like a rarity reads as one.
+	-- The BUY BUTTONS hold still. Their fills are asymmetric plates (green runs pale -> green -> dark)
+	-- and any motion on one reads as the price changing rather than as light.
 	local shine = shines[offer.abilityId]
 	if shine == nil or shine.rarity ~= tier then
 		if shine then
 			shine.stop()
 		end
-		local phase = AbilityCard.phaseFor(card.LayoutOrder)
 		local stops: { () -> () } = {}
 
 		-- The card's own ramp, wherever this design keeps it: a fill gradient on older art, and on the
@@ -352,8 +324,8 @@ local function paintCard(offer: any)
 		end
 
 		-- The halo behind the card and the white flash drawn into the rarity word: where the movement
-		-- actually reads. The Glow ships two (Owned/Normal) and only one is ever enabled -- both are
-		-- driven so the shine survives the ownership flip without being restarted.
+		-- actually reads. The Glow ships two states (Normal is the live one) and both are
+		-- driven, so the shine is on whichever the art has enabled.
 		local wordGradient = rarityLabel and rarityLabel:FindFirstChildOfClass("UIGradient")
 		if wordGradient then
 			table.insert(tierLit, wordGradient)
@@ -366,23 +338,6 @@ local function paintCard(offer: any)
 		end
 		if #tierLit > 0 then
 			table.insert(stops, UIAnim.scroll(tierLit))
-		end
-
-		-- Each button's own FILL only. Its strokes and price label carry gradients too, and moving those
-		-- alongside made the button look like it was melting rather than catching light.
-		local buttonLit: { UIGradient } = {}
-		local holder = body:FindFirstChild("ButtonsHolder")
-		for _, b in if holder then holder:GetChildren() else {} do
-			if b:IsA("GuiButton") then
-				for _, g in b:GetChildren() do
-					if g:IsA("UIGradient") then
-						table.insert(buttonLit, g)
-					end
-				end
-			end
-		end
-		if #buttonLit > 0 then
-			table.insert(stops, UIAnim.swirl(buttonLit, { arc = BUTTON_SWIRL.arc, period = BUTTON_SWIRL.period, phase = phase }))
 		end
 
 		-- The gloss sitting BEHIND the ability icon (ZIndex -1). It has no gradient to slide, so it
@@ -455,30 +410,10 @@ local function paintCard(offer: any)
 		end
 	end
 
-	-- The overlay stamps the card as yours instead of covering it, which is what lets the price row
-	-- underneath keep talking.
+	-- The authored stamp stays in the art, never on screen: the wall no longer says what you own.
 	local ownedFrame = body:FindFirstChild("OwnedFrame")
 	if ownedFrame and ownedFrame:IsA("GuiObject") then
-		-- Celebrate the flip, not the state: a repaint for someone else's purchase must not re-punch
-		-- every card the player already owns. The stamp POPS on (it is arriving, not already there --
-		-- punching a check inside a frame that blinked into place read as a stutter), the button behind
-		-- it kicks so the eye lands on the new word, and the card's rim flashes its tier.
-		if owned and ownedSeen[offer.abilityId] == false then
-			UIAnim.popIn(ownedFrame)
-			if volts and volts:IsA("GuiObject") and volts.Visible then
-				UIAnim.punch(volts, 1.12)
-			end
-			UIAnim.flash(card, rarityColor)
-		else
-			ownedFrame.Visible = owned
-		end
-	end
-	-- Only what the PROFILE said, never what an unreplicated one implies. A shelf update can land
-	-- before the data does -- neither round trip waits for the other -- and every card then reads as
-	-- unowned; recording that guess makes the real answer arrive as a flip, and the wall celebrates
-	-- everything the player has owned for weeks. A paint with no data paints, and remembers nothing.
-	if DataController:IsReady() then
-		ownedSeen[offer.abilityId] = owned
+		ownedFrame.Visible = false
 	end
 end
 
@@ -563,7 +498,6 @@ local function clearCards()
 	end
 	table.clear(buyHover)
 	table.clear(cards)
-	table.clear(ownedSeen)
 	-- The rebuild clones fresh labels back at their authored TextScaled, so the previous fit describes
 	-- nothing on screen any more -- and an identical wall would otherwise match the cache key and skip
 	-- the search that has to run.
@@ -640,12 +574,6 @@ local function build(ordered: { any })
 		card.Visible = true
 		card.LayoutOrder = rank
 		local body = card:FindFirstChild("Body")
-		if body and body:IsA("ImageLabel") then
-			-- What OWNED_TINT is put back to, both channels: the fill is a background now, with the
-			-- texture over it.
-			card:SetAttribute(BODY_BASE_BG, (body :: ImageLabel).BackgroundColor3)
-			card:SetAttribute(BODY_BASE, (body :: ImageLabel).ImageColor3)
-		end
 		local buttons = body and body:FindFirstChild("ButtonsHolder")
 		local volts = buttons and buttons:FindFirstChild("BuyButton")
 		local robux = buttons and buttons:FindFirstChild("Buy2Button")
@@ -962,7 +890,7 @@ end
 -- The thing to press to buy an ability, scrolled into view. The lobby guide parks its click icon on
 -- what this returns; the wall is taller than the window, so a card sitting three screens down would
 -- otherwise be pointed at off-screen. Falls back to the card when the Volts button is not the live
--- one (off-shelf, or already owned), which is still the right thing to look at.
+-- one (off the shelf today), which is still the right thing to look at.
 function StockShopController.reveal(abilityId: string): GuiObject?
 	local card = cards[abilityId]
 	if not (card and scroll) then
@@ -1192,8 +1120,6 @@ function StockShopController:Start()
 			else
 				RewardNotice.one("Abilities", abilityId)
 			end
-			-- The card's own punch + flash rides on the OwnedFrame flip in paintCard, which the repaint
-			-- below triggers once the profile lands.
 			UiSound.play(BUY_CUE, 0.55)
 		elseif reason == "not-enough-volts" then
 			local offer = live[abilityId]

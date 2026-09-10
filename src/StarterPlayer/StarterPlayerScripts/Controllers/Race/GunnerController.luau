@@ -15,6 +15,7 @@ local UserInputService = game:GetService("UserInputService")
 
 local Shared = ReplicatedStorage.Scripts
 local Network = require(Shared.Network)
+local AnimKit = require(Shared.AnimKit)
 local Karts = require(Shared.Abilities.Util.Karts)
 local RocketLauncher = require(Shared.Abilities.Util.RocketLauncher)
 local AbilityConfigs = require(Shared.Abilities)
@@ -52,6 +53,7 @@ local driverId: number? = nil
 local readyAt = 0
 local wasReady = true
 local tracks: { idle: AnimationTrack?, shoot: AnimationTrack? } = {}
+local book: AnimKit.Book? = nil
 
 -- Four ticks and a dot at dead centre: the camera converges on the aim ray, so screen centre IS
 -- where the rocket goes. Sized in offset, not scale -- a crosshair that grows with the window stops
@@ -230,12 +232,7 @@ local function fire()
 end
 
 local function animator(): Animator?
-	local char = player.Character
-	local hum = char and char:FindFirstChildOfClass("Humanoid")
-	if not hum then
-		return nil
-	end
-	return hum:FindFirstChildOfClass("Animator")
+	return AnimKit.animatorOf(player.Character)
 end
 
 local function clip(name: string): Animation?
@@ -285,33 +282,34 @@ local function startAnims()
 		t:Stop(0)
 	end
 
-	local idleAnim, shootAnim = clip(GunnerConfig.AnimIdle), clip(GunnerConfig.AnimShoot)
-	if idleAnim then
-		local ok, t = pcall(function()
-			return a:LoadAnimation(idleAnim)
-		end)
-		if ok and t then
-			tracks.idle = t
-			playIdle(t)
-		end
+	local prev = book -- a second mount without an unmount would otherwise strand the previous book
+	if prev then
+		prev.release(0)
 	end
-	if shootAnim then
-		local ok, t = pcall(function()
-			return a:LoadAnimation(shootAnim)
-		end)
-		if ok and t then
-			t.Priority = Enum.AnimationPriority.Action4
-			t.Looped = false
-			tracks.shoot = t
-		end
+	local b = AnimKit.book(a)
+	book = b
+	local idleAnim, shootAnim = clip(GunnerConfig.AnimIdle), clip(GunnerConfig.AnimShoot)
+	local idle = if idleAnim then b.load(idleAnim) else nil
+	if idle then
+		tracks.idle = idle
+		playIdle(idle)
+	end
+	local shoot = if shootAnim then b.load(shootAnim) else nil
+	if shoot then
+		shoot.Priority = Enum.AnimationPriority.Action4
+		shoot.Looped = false
+		tracks.shoot = shoot
 	end
 end
 
+-- Released, not merely stopped: this Animator belongs to the lobby character and is never
+-- reloaded, so two stopped tracks per mount stacked up to the engine's 64-track cap.
+local FADE = 0.15
+
 local function stopAnims()
-	for _, t in tracks do
-		if t then
-			t:Stop(0.15)
-		end
+	if book then
+		book.release(FADE)
+		book = nil
 	end
 	tracks = {}
 end
@@ -328,6 +326,12 @@ local function setMounted(on: boolean, fromDriverId: number?)
 	end
 	if on then
 		driverId = fromDriverId
+		-- The ride locks the cursor to the crosshair, so the panel is stranded with no pointer to
+		-- close it. Imported here, not at the top: this file loads during boot, MenuManager does not.
+		local menus = require(SharedUI:WaitForChild("MenuManager"))
+		if menus.isOpen("AdminPanel") then -- unregistered for everyone but staff, and close() warns
+			menus.close("AdminPanel")
+		end
 		startAnims()
 		if fromDriverId then
 			GunnerAim.attach(fromDriverId)
@@ -399,8 +403,11 @@ function GunnerController:Start()
 		if processed then
 			return
 		end
-		-- The cursor is locked to the crosshair while riding, so a click is a trigger pull and can't
-		-- be a UI press.
+		-- The cursor is locked to the crosshair while riding, so a click is a trigger pull -- unless
+		-- the rider freed it, and it is over the panel they freed it for.
+		if GunnerAim.cursorFree() and input.UserInputType == Enum.UserInputType.MouseButton1 then
+			return
+		end
 		if input.KeyCode == FIRE_KEY
 			or input.KeyCode == Enum.KeyCode.ButtonR2
 			or input.UserInputType == Enum.UserInputType.MouseButton1

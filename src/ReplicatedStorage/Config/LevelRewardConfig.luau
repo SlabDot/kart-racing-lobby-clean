@@ -40,13 +40,21 @@ local ABILITY_ROLL = "An Ability You're Missing"
 -- EVERY LEVEL PAYS. The named ones below are the milestones; every level between them is filled by
 -- the band table under it -- an even level hands over a Basic Wheel, an odd one hands over Volts. A
 -- gap that pays nothing is a level-up the win screen has to apologise for.
+--
+-- A LEVEL'S VOLTS SIT NEAR A THIRD OF WHAT THE RACES THAT EARNED IT PAID (Rewards.MaxVoltsPerRace x
+-- Progression.xpToNext). Retune against that ratio, never on feel: unanchored it reached 3x, which
+-- made the ladder rather than the race the game's Volts faucet. Wheels and rentals mint no currency.
+--
+-- AND NO SINGLE ROW PAYS OVER 400, level 100 excepted at 500. A ratio alone still allowed 1,000 in one
+-- popup -- fifty races' worth, against a 200-Volt cheapest kart -- and the number a player READS is the
+-- row, not the ladder. A big milestone is made big by the ITEM on it; the Volts beside it are trim.
 LevelRewardConfig.MaxLevel = 100
 
 LevelRewardConfig.Rewards = {
 	[2] = { grant = { items = { crate_basic = 1 } } },
 	[3] = { grant = { volts = 100 } },
 	[4] = { grant = { items = { crate_basic = 1 }, paints = { LevelRewardConfig.StarterSpray } } },
-	[5] = { grant = { volts = 500 } },
+	[5] = { grant = { volts = 150 } },
 
 	-- THE RENTAL LADDER. Twelve rows, and the tier climbs with the level: Rare through the first dozen
 	-- levels, Epic through the twenties, Legendary through the middle, Mythic at the top. Inside each
@@ -64,12 +72,12 @@ LevelRewardConfig.Rewards = {
 	[8] = { grant = { items = { crate_basic = 2 } } },
 	[9] = { grant = { rentals = { { rarity = "Rare", minutes = 30 } } } },
 	[10] = { grant = { items = { crate_basic = 5 } } },
-	[12] = { grant = { volts = 500 } },
-	[13] = { grant = { volts = 200, rentals = { { rarity = "Rare", minutes = 60 } } } },
+	[12] = { grant = { volts = 150 } },
+	[13] = { grant = { volts = 100, rentals = { { rarity = "Rare", minutes = 60 } } } },
 	[15] = { grant = { rentals = { { rarity = "Epic", minutes = 15 } } } },
 	[20] = { grant = { items = { crate_basic = 2 }, rentals = { { rarity = "Epic", minutes = 30 } } } },
 	[25] = { grant = { items = { crate_basic = 8 } } },
-	[27] = { grant = { volts = 300, rentals = { { rarity = "Epic", minutes = 60 } } } },
+	[27] = { grant = { volts = 125, rentals = { { rarity = "Epic", minutes = 60 } } } },
 
 	-- THREE PERMANENT ABILITIES: 30, 60 and 90. Every other ability the ladder pays expires, which is
 	-- what makes those cheap to give; these are unlocks, drawn at pay time from what the player does
@@ -80,39 +88,40 @@ LevelRewardConfig.Rewards = {
 	-- THE EXCLUSIVE WHEEL IS THE RARE ONE and the ladder is the only place that gives it away, so those
 	-- five rows are the whole supply: NINE wheels across 100 levels, none of them before 30. It rolls
 	-- ability skins that otherwise cost Robux -- handing out ten in one row makes the shelf worthless.
-	[30] = { roll = { "Abilities" }, grant = { items = { crate_gold = 1 }, volts = 500 },
+	[30] = { roll = { "Abilities" }, grant = { items = { crate_gold = 1 }, volts = 200 },
 		label = ABILITY_ROLL, image = IconConfig.ABILITY },
 	[35] = { grant = { rentals = { { rarity = "Legendary", minutes = 15 } } } },
-	[40] = { grant = { items = { crate_gold = 1 }, volts = 750 } },
-	[45] = { grant = { items = { crate_basic = 5 }, volts = 500,
+	[40] = { grant = { items = { crate_gold = 1 }, volts = 250 } },
+	[45] = { grant = { items = { crate_basic = 5 }, volts = 200,
 		rentals = { { rarity = "Legendary", minutes = 30 } } } },
-	[50] = { grant = { items = { crate_gold = 2 }, volts = 1000 } },
-	[55] = { grant = { volts = 400, rentals = { { rarity = "Legendary", minutes = 60 } } } },
-	[60] = { roll = { "Abilities" }, grant = { volts = 1000 },
+	[50] = { grant = { items = { crate_gold = 2 }, volts = 300 } },
+	[55] = { grant = { volts = 200, rentals = { { rarity = "Legendary", minutes = 60 } } } },
+	[60] = { roll = { "Abilities" }, grant = { volts = 300 },
 		label = ABILITY_ROLL, image = IconConfig.ABILITY },
 	-- MYTHIC IS THE TOP TIER and there are only two of them, so the last three rentals are the only
 	-- time most players will drive one at all.
-	[65] = { grant = { volts = 500, rentals = { { rarity = "Mythic", minutes = 15 } } } },
-	[70] = { grant = { volts = 1000 } },
+	[65] = { grant = { volts = 250, rentals = { { rarity = "Mythic", minutes = 15 } } } },
+	[70] = { grant = { volts = 300 } },
 	[75] = { grant = { items = { crate_gold = 3 } } },
 	[78] = { grant = { items = { crate_basic = 2 }, rentals = { { rarity = "Mythic", minutes = 30 } } } },
-	[80] = { grant = { items = { crate_gold = 2 }, volts = 1500 } },
-	[90] = { roll = { "Abilities" }, grant = { items = { crate_basic = 10 }, volts = 2000 },
+	[80] = { grant = { items = { crate_gold = 2 }, volts = 350 } },
+	[90] = { roll = { "Abilities" }, grant = { items = { crate_basic = 10 }, volts = 400 },
 		label = ABILITY_ROLL, image = IconConfig.ABILITY },
-	[95] = { grant = { volts = 700, rentals = { { rarity = "Mythic", minutes = 60 } } } },
+	[95] = { grant = { volts = 250, rentals = { { rarity = "Mythic", minutes = 60 } } } },
 	-- The top of the ladder is a SKIN, not wheels that roll for one. Five Exclusive Wheels could still
 	-- hand a player nothing but duplicates; reaching 100 has to be the one prize that cannot miss.
-	[100] = { roll = { "ModelSkins", "AbilitySkins" }, grant = { volts = 2500 },
+	[100] = { roll = { "ModelSkins", "AbilitySkins" }, grant = { volts = 500 },
 		label = "Random Skin", image = IconConfig.KART },
 } :: { [number]: Row }
 
 -- What an unnamed level pays, by band, so level 60 is not paid like level 6. First row whose `upTo`
--- the level is at or under wins.
+-- the level is at or under wins. These bands are most of the ladder's Volts (11,600 of 25,550 before
+-- the anchor above was applied), so they move first when the faucet needs closing.
 LevelRewardConfig.Gap = {
-	{ upTo = 20, wheels = 1, volts = 100 },
-	{ upTo = 50, wheels = 2, volts = 200 },
-	{ upTo = 75, wheels = 2, volts = 350 },
-	{ upTo = math.huge, wheels = 3, volts = 500 },
+	{ upTo = 20, wheels = 1, volts = 50 },
+	{ upTo = 50, wheels = 2, volts = 75 },
+	{ upTo = 75, wheels = 2, volts = 125 },
+	{ upTo = math.huge, wheels = 3, volts = 200 },
 }
 
 local function gapRow(level: number): Row?

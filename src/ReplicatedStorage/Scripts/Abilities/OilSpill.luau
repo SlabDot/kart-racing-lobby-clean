@@ -56,7 +56,7 @@ local CONFIG = {
 	TripHalfWidthStuds = 9,
 	-- Each segment is spent by the first kart that crosses it, so this is only how long an UNUSED
 	-- stretch of oil waits for one.
-	SlickLifetimeSeconds = 8,
+	SlickLifetimeSeconds = 5,
 
 	-- Sanity bounds on one segment. Under Min the kart has barely moved and the segments would stack
 	-- on each other; over Max is a respawn or a teleport, not a drift, and would paint a stripe
@@ -70,8 +70,8 @@ local CONFIG = {
 	SlipSteerFactor = 0.35, -- steering authority left on the oil (SlimeThrow's blind leaves 0.55)
 	SlipWanderRad = math.rad(34),
 	SlipSpeedCap = 0.88,
-	SlipSeconds = 2,
-	BrakesCutSeconds = 1.1,
+	SlipSeconds = 1.2,
+	BrakesCutSeconds = 0.7,
 	-- Sounds/Spill is the press, Sounds/Skid the moment a kart goes through it.
 	CastVolume = 0.6,
 	HitVolume = 0.65,

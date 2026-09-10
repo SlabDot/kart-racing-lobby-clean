@@ -3,8 +3,9 @@
 --[[@description:
 	The "You lost your win streak" offer: the authored StarterGui.ModalUI.RecoverStreak modal, opened
 	once when the player lands back in the lobby with a `LostStreak` on their profile. The button
-	charges the Volts rung PriceConfig.StreakRecover says the server will ask (StreakRecoverService);
-	closing it declines, but the offer itself stands until it is bought or the streak is rebuilt.
+	charges the Volts rung PriceConfig.StreakRecover says the server will ask (StreakRecoverService),
+	and BuyRobux next to it buys the same rung for Robux; closing it declines, but the offer itself
+	stands until it is bought or the streak is rebuilt.
 
 	The LobbyHUD.Main.Streak badge is the way BACK to that offer, which otherwise has none — close the
 	modal and the streak was gone for good. It shows ONLY while a recovery is really on the table,
@@ -24,6 +25,7 @@ local PriceConfig = require(ReplicatedStorage.Config.PriceConfig)
 
 local Controllers = script:FindFirstAncestor("Controllers")
 local DataController = require(Controllers.DataController)
+local Monetization = require(Controllers:WaitForChild("Monetization"):WaitForChild("MonetizationController"))
 local SharedUI = Controllers:WaitForChild("Shared")
 local UI = require(SharedUI:WaitForChild("UI"))
 local UIAnim = require(SharedUI:WaitForChild("UIAnim"))
@@ -69,6 +71,8 @@ local panel: Frame?
 local scrim: Frame?
 local streakLabel: TextLabel?
 local priceLabel: TextLabel?
+local robuxButton: GuiObject?
+local robuxLabel: TextLabel?
 
 -- The LobbyHUD badge. Held apart from the modal's own nodes because it binds on its own thread and
 -- must survive the modal being missing entirely.
@@ -100,14 +104,32 @@ local function lostStreak(): number
 	return tonumber(DataController:Get("LostStreak")) or 0
 end
 
+local function rung(): number
+	return tonumber(DataController:Get("StreakRecoverRung")) or 0
+end
+
+-- Both halves climb the SAME rung: the Robux price is the dashboard's (region + subscriber discount
+-- already applied), and a rung with no product made hides the button rather than quoting nothing.
+local function paintRobux()
+	local button = robuxButton
+	if not button then
+		return
+	end
+	local price = Monetization.streakRobux(rung())
+	button.Visible = price ~= nil
+	if price and robuxLabel then
+		robuxLabel.Text = Money.robuxSpaced(price)
+	end
+end
+
 local function refresh()
 	if streakLabel then
 		streakLabel.Text = tostring(lostStreak())
 	end
 	if priceLabel then
-		local done = tonumber(DataController:Get("StreakRecoverRung")) or 0
-		priceLabel.Text = Money.comma(PriceConfig.streakRecoverCost(done))
+		priceLabel.Text = Money.comma(PriceConfig.streakRecoverCost(rung()))
 	end
+	paintRobux()
 end
 
 -- WHAT THE BADGE IS WORTH, and 0 when there is nothing to sell. Mirrors StreakRecoverService's own
@@ -220,15 +242,22 @@ end
 local FAIL_TEXT = {
 	["not-enough-volts"] = "Not enough Volts",
 	["nothing-to-recover"] = "Nothing to recover",
+	-- The receipt landed after the streak was already back: the Robux came home as Volts.
+	["refunded"] = "Streak already back; paid back in Volts",
 }
 
+-- Held for promptSettle: a Robux receipt lands while Roblox's own dialog may still be covering the
+-- screen, and a toast fired under it has expired by the time the player can see it. 0 on the Volts
+-- path, where no prompt was opened.
 local function onResult(ok: boolean, reason: any)
-	if ok then
-		Notice.ok("Streak recovered!")
-		MenuManager.close(MENU_ID)
-	else
-		Notice.fail(FAIL_TEXT[reason] or "Could not recover your streak")
-	end
+	task.delay(Monetization.promptSettle(), function()
+		if ok then
+			Notice.ok("Streak recovered!")
+			MenuManager.close(MENU_ID)
+		else
+			Notice.fail(FAIL_TEXT[reason] or "Could not recover your streak")
+		end
+	end)
 end
 
 function StreakRecoverController:Init()
@@ -262,6 +291,20 @@ function StreakRecoverController:Init()
 		end)
 	else
 		warn("[StreakRecover] RecoverStreak.ButtonsHolder.BuyTier3 missing; the offer cannot be bought")
+	end
+
+	local robux = buttons and buttons:FindFirstChild("BuyRobux")
+	if robux and robux:IsA("GuiButton") then
+		robuxButton = robux
+		robuxLabel = robux:FindFirstChild("Title") :: TextLabel?
+		robux.Visible = false -- the art ships visible; nothing is priced until the storefront lands
+		UIAnim.bindButton(robux)
+		robux.Activated:Connect(function()
+			UiSound.play(UiSound.TICK, 0.3, 1.35)
+			Monetization.expectPrompt()
+			Network:FireServer("StreakRecoverRequest", "robux")
+		end)
+		Monetization.onStorefront(paintRobux)
 	end
 
 	local exit = panel:FindFirstChild("ExitButton")

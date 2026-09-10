@@ -40,18 +40,37 @@ end
 
 -- The marker is authored ~6 studs above the spawn deck, so the drop is measured, never assumed.
 local FLOOR_PROBE = 200
--- HumanoidRootPart above the feet: HipHeight 2 + half a 2-stud root, plus clearance.
+-- Fallback for a body with no Humanoid yet: HipHeight 2 + half a 2-stud root, plus clearance.
 local STAND_HEIGHT = 3.5
+-- Landing clearance over the feet. A small drop, deliberately: placed flush, a tall avatar or a body
+-- still resolving an overlap with someone else ends up with its feet inside the deck, and a Humanoid
+-- that starts the frame intersecting the floor is the one that gets wedged there.
+local STAND_CLEARANCE = 1.5
+
+-- Fraction of the spawn pad players are scattered over. Everyone landing on ONE point means every
+-- arrival spawns inside whoever is already standing there, and two bodies resolving that overlap is
+-- how one of them is pushed through the deck. Well inside REASSERT_RADIUS, so the settle check still
+-- reads a scattered landing as held.
+local SPREAD = 0.5
 
 -- The authored spawn marker faces away from the lobby, so land players turned around from it.
 local SPAWN_YAW = CFrame.Angles(0, math.pi, 0)
 
--- Cacheable: the deck under the spawn is Persistent (Workspace.Lobby.Pad) and never moves.
+-- The last MEASURED deck height, kept only as the fallback for a probe that finds nothing. It is not
+-- the answer for every landing: players are scattered across the pad (SPREAD) and the deck under one
+-- edge of it is not always the deck under the middle.
 local floorY: number? = nil
+
+-- How far above the pad the probe starts. The near one clears the marker itself; the far one is for a
+-- marker SUNK INTO the deck, where a ray starting inside the floor part reports no hit at all and the
+-- landing falls back to the marker's own Y -- which is under the surface, i.e. inside the floor.
+local PROBE_LIFT = 4
+local PROBE_LIFT_FAR = 60
 
 -- Characters are excluded, or the first person on the pad becomes the floor for everyone after them.
 
-local function measureFloorY(spawn: BasePart): number
+-- The deck under one POINT. Called per landing, at the spot the player is actually being put down on.
+local function measureFloorY(spawn: BasePart, x: number, z: number): number
 	local ignore: { Instance } = { spawn }
 	for _, p in Players:GetPlayers() do
 		if p.Character then
@@ -61,21 +80,51 @@ local function measureFloorY(spawn: BasePart): number
 	local params = RaycastParams.new()
 	params.FilterType = Enum.RaycastFilterType.Exclude
 	params.FilterDescendantsInstances = ignore
-	local hit = workspace:Raycast(spawn.Position + Vector3.new(0, 2, 0), Vector3.new(0, -FLOOR_PROBE, 0), params)
-	return if hit then hit.Position.Y else spawn.Position.Y
+	local top = spawn.Position.Y + spawn.Size.Y * 0.5
+	for _, lift in { PROBE_LIFT, PROBE_LIFT_FAR } do
+		local from = Vector3.new(x, top + lift, z)
+		local hit = workspace:Raycast(from, Vector3.new(0, -(FLOOR_PROBE + lift), 0), params)
+		if hit then
+			floorY = hit.Position.Y -- only a REAL floor is ever remembered
+			return hit.Position.Y
+		end
+	end
+	-- Nothing under this spot: the deck has not streamed in yet, or the scatter reached past its edge.
+	-- The last measured floor is a better answer than the marker, which may sit inside the deck.
+	return floorY or spawn.Position.Y
 end
 
--- The marker's XZ and facing, at the height the real floor under it turned out to be.
-local function lobbyLandingCFrame(): CFrame?
+-- Where the feet have to clear, for THIS body: a scaled avatar's hips sit higher than the default
+-- rig's, and the constant is only right for the default one.
+local function standHeight(character: Model?): number
+	local humanoid = if character then character:FindFirstChildOfClass("Humanoid") else nil
+	local root = if character then character:FindFirstChild("HumanoidRootPart") else nil
+	if humanoid and root and root:IsA("BasePart") then
+		return humanoid.HipHeight + root.Size.Y * 0.5 + STAND_CLEARANCE
+	end
+	return STAND_HEIGHT
+end
+
+-- The marker's facing, a scattered spot on it, at the height the real floor under it turned out to be.
+local function lobbyLandingCFrame(character: Model?): CFrame?
 	local spawn = lobbySpawn or findLobbySpawn()
 	if not spawn then
 		return nil
 	end
-	if not floorY then
-		floorY = measureFloorY(spawn)
-	end
 	local at = spawn.Position
-	return CFrame.new(at.X, (floorY :: number) + STAND_HEIGHT, at.Z) * (spawn.CFrame - at) * SPAWN_YAW
+	-- Scattered in the pad's OWN axes, so a rotated marker still scatters along itself.
+	local spread = spawn.CFrame:VectorToWorldSpace(Vector3.new(
+		(math.random() * 2 - 1) * spawn.Size.X * SPREAD * 0.5,
+		0,
+		(math.random() * 2 - 1) * spawn.Size.Z * SPREAD * 0.5
+	))
+	-- MEASURED UNDER THE SCATTERED SPOT, every time. One height taken once at the pad's centre was
+	-- wrong twice over: a step or a ramp at the edge of the marker put a player inside it, and a first
+	-- measurement taken before the deck had streamed cached a miss that landed everyone after them in
+	-- the floor for the life of the server.
+	local x, z = at.X + spread.X, at.Z + spread.Z
+	local landAt = Vector3.new(x, measureFloorY(spawn, x, z) + standHeight(character), z)
+	return CFrame.new(landAt) * (spawn.CFrame - at) * SPAWN_YAW
 end
 
 -- No-respawn invariant: client UI caches its ScreenGuis assuming the character loads once, so keep the
@@ -245,7 +294,7 @@ local function landInto(player: Player, character: Model, root: BasePart?, settl
 	end
 	task.spawn(function()
 		xpcall(function()
-			local landing = lobbyLandingCFrame()
+			local landing = lobbyLandingCFrame(character)
 			if not landing then
 				warn(`[LobbySpawnService] no lobby spawn; {player.Name} left where they were`)
 				return
@@ -597,10 +646,9 @@ local function watchForStrandedPlayers()
 			end
 		end
 		for _, player in Players:GetPlayers() do
-			-- THE BACKSTOP MUST NOT BE KILLABLE, and per player rather than per tick: an unprotected
-			-- throw in here ended the loop for the life of the server -- taking the rescue with it, for
-			-- everyone, with nothing said. Rate-limited because a persistent thrower would otherwise
-			-- flood the log at 2Hz and bury the strandings this exists to report.
+			-- Guarded per player, not per tick: an unprotected throw here ends the loop, and the rescue
+			-- with it, for the life of the server. Rate-limited so a persistent thrower cannot bury the
+			-- strandings at 2Hz.
 			xpcall(function()
 				local character = player.Character
 				local rootInst = character and character:FindFirstChild("HumanoidRootPart")

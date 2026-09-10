@@ -9,9 +9,9 @@ return {
 	-- own MapConfig.RaceDuration (longer tracks → more time). This replaces the old "first to N laps".
 	RaceDuration = 120,
 
-	-- Ceiling for an UNTIMED map (MapConfig.Untimed), where the race ends at the far end instead: only
-	-- a runaway guard, so it sits far above any real run.
-	UntimedRaceCap = 1800,
+	-- Fallback clock for an UNTIMED map (MapConfig.Untimed) that sets no RaceDuration of its own. The
+	-- race ends at the far end, so this is only the backstop for a field that never arrives.
+	UntimedRaceCap = 600,
 
 	-- Sudden death. Leaders tied on LAP COUNT when the clock hits 0 keep racing for this long, and the
 	-- first of them to complete another lap wins outright. Nobody laps in time → the normal
@@ -21,6 +21,23 @@ return {
 	-- Legacy: kept only so old lap-goal code paths (LapTracker.lapGoal) still resolve. Unused by the
 	-- time-limited Match loop.
 	DefaultLapGoal = 3,
+
+	-- SERIES (MatchModes.bestOf). Laps that end a round when the mode names no goal of its own.
+	SeriesLapGoal = 2,
+	-- The beat BETWEEN rounds: the point lands on the plate, the karts are put back on the grid, and
+	-- the next countdown starts. No phase change and no screen of its own -- the players are sitting in
+	-- their karts looking at the track they just raced, and every second here is one they are waiting.
+	SeriesRoundEndTime = 3,
+	-- Does a later round re-open the ability picker? This is the point of the mode: you answer the
+	-- loadout that just beat you (docs/series-mode.md). Off, the series carries the rack it started with.
+	SeriesReselect = true,
+	-- ...on its own clock, well under SelectionTime. A later round is a RE-pick over a rack the player
+	-- already chose and a grid they are already sitting on, so most of them change nothing and the rest
+	-- know what they came to swap -- and every second here is one nobody is racing in.
+	SeriesReselectTime = 8,
+	-- Sudden death inside a round, on top of its own clock: a level round is not a result, and 30s is
+	-- one more lap to settle it in.
+	SeriesOvertimeDuration = 30,
 
 	MinPlayers = 1,
 	-- Where the pre-round "players needed" count (the loading-screen wait target) comes

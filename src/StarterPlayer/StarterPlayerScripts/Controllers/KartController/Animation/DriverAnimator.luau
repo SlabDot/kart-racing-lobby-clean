@@ -39,6 +39,7 @@ local ModuleUtils = require(Utilities:WaitForChild("ModuleUtils"))
 local Log = require(Shared:WaitForChild("Log"))
 local DriverActionRegistry = require(Shared:WaitForChild("DriverActionRegistry"))
 local DriverActionTrack = require(Shared:WaitForChild("DriverActionTrack"))
+local AnimKit = require(Shared:WaitForChild("AnimKit"))
 local DriverActionConfig = require(ReplicatedStorage:WaitForChild("Config"):WaitForChild("DriverActionConfig"))
 local TurretAnimator = require(script.Parent.TurretAnimator)
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
@@ -276,14 +277,10 @@ function DriverAnimator.attach(
 	-- Arm-only hold clips, same keys. Only present for a grip style that has one authored.
 	local holdOverlays: { [string]: AnimationTrack } = {}
 	local loaded = false
-	-- One load's tracks + the Animation objects built for the overlays. The driver's Animator outlives
-	-- the kart (LobbySpawnService keeps the lobby character alive and never reloads it), so a merely
-	-- stopped track stays a live child of it -- they stacked up one full set per kart attach for the
-	-- session. Deliberately NOT a Trove: it cleans with Destroy alone, and a track destroyed while
-	-- playing leaves its pose applied to the joints AND drops out of GetPlayingAnimationTracks, so
-	-- nothing downstream can undo it. Stop first, then destroy.
-	local ownedTracks: { AnimationTrack } = {}
-	local ownedAnims: { Animation } = {}
+	-- One load's tracks. The driver's Animator outlives the kart (LobbySpawnService keeps the lobby
+	-- character alive and never reloads it), so a merely stopped track stays a live child of it --
+	-- they stacked up one full set per kart attach for the session. See Shared/AnimKit.
+	local book: AnimKit.Book? = nil
 	-- The Root joint (HumanoidRootPart -> LowerTorso). These animations carry root motion, which
 	-- would slide the welded driver around the seat; we pin this joint to its rest pose every frame
 	-- so only the limbs/torso animate. Typed loose because it is a Motor6D on legacy rigs and an
@@ -291,6 +288,8 @@ function DriverAnimator.attach(
 	local rootMotor: any = nil
 
 	local function loadInto(animator: Animator)
+		local b = AnimKit.book(animator)
+		book = b
 		local function track(name: string, optional: boolean?): AnimationTrack?
 			local anim = clip(name)
 			if not anim then
@@ -299,9 +298,11 @@ function DriverAnimator.attach(
 				end
 				return nil
 			end
-			local t = animator:LoadAnimation(anim)
+			local t = b.load(anim)
+			if not t then
+				return nil
+			end
 			verifyClip(t, anim.AnimationId, `{pack.Name}.{name}`)
-			table.insert(ownedTracks, t)
 			return t
 		end
 
@@ -342,24 +343,25 @@ function DriverAnimator.attach(
 		-- triggered via playAction.
 		overlays = {}
 		holdOverlays = {}
-		local function loadOverlay(id: string, label: string): AnimationTrack
-			local anim = Instance.new("Animation")
-			anim.AnimationId = id
-			local t = animator:LoadAnimation(anim)
+		local function loadOverlay(id: string, label: string): AnimationTrack?
+			local t = b.load(id) -- the book owns the Animation built for a raw id
+			if not t then
+				return nil
+			end
 			verifyClip(t, id, label)
 			t.Priority = OVERLAY_PRIORITY
 			t.Looped = false
-			table.insert(ownedTracks, t)
-			table.insert(ownedAnims, anim)
 			return t
 		end
 		for action in DriverActionConfig.Actions do
 			local id = DriverActionConfig.animIdFor(kartId, action)
-			if id then
-				overlays[action] = loadOverlay(id, `{kartId}.{action}`)
+			local t = if id then loadOverlay(id :: string, `{kartId}.{action}`) else nil
+			if t then
+				overlays[action] = t
 				local holdId = DriverActionConfig.holdClipIdFor(kartId, action)
-				if holdId then
-					holdOverlays[action] = loadOverlay(holdId, `{kartId}.{action}.Hold`)
+				local h = if holdId then loadOverlay(holdId :: string, `{kartId}.{action}.Hold`) else nil
+				if h then
+					holdOverlays[action] = h
 				end
 			end
 		end
@@ -374,15 +376,10 @@ function DriverAnimator.attach(
 		if driftL then driftL.dispose() end
 		if driftR then driftR.dispose() end
 		if jump then jump.dispose() end
-		for _, t in ownedTracks do
-			t:Stop(0) -- must precede Destroy, or the pose sticks on the joints with no way to clear it
-			t:Destroy()
+		if book then
+			book.release(0)
+			book = nil
 		end
-		for _, a in ownedAnims do
-			a:Destroy()
-		end
-		table.clear(ownedTracks)
-		table.clear(ownedAnims)
 		overlays = {}
 		holdOverlays = {}
 		idle, moving, steerL, steerR, brake = nil, nil, nil, nil, nil

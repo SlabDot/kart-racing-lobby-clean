@@ -655,14 +655,29 @@ end
 -- Fakes a RESERVED MATCH SERVER. The flag is read at SERVER BOOT by the MatchOnly gate and Play-mode
 -- writes are discarded on Stop, so arming it for real means setting the attribute in EDIT mode.
 local FORCE_MATCH_ATTR = "Kart_ForceMatchServer"
+-- Hold the arrival window instead of skipping it (MatchHost reads it live, so this one needs no re-Play).
+local FORCE_ARRIVAL_ATTR = "Kart_ForceMatchArrival"
 
 local function cmdMatchServer(_deps: Deps, player: Player, args: { string })
 	local arg = string.lower(args[1] or "")
 	if arg == "status" then
-		print(string.format("%s /matchserver — forced=%s mode=%s RaceServer=%s (really reserved=%s)",
+		print(string.format("%s /matchserver — forced=%s mode=%s arrival=%s RaceServer=%s (really reserved=%s)",
 			tag(player), tostring(workspace:GetAttribute(FORCE_MATCH_ATTR)),
 			tostring(workspace:GetAttribute("Kart_ForceMatchMode") or "2v2"),
+			tostring(workspace:GetAttribute(FORCE_ARRIVAL_ATTR)),
 			tostring(workspace:GetAttribute("RaceServer")), tostring(game.PrivateServerId ~= "")))
+		return
+	end
+	-- The one part of a match server the pretence skips: the wait between landing and the grid, where
+	-- the party is planted and every lobby service refuses them.
+	if arg == "arrival" then
+		local want = string.lower(args[2] or "")
+		local hold = if want == "" then workspace:GetAttribute(FORCE_ARRIVAL_ATTR) ~= true
+			else (want == "on" or want == "true" or want == "1" or want == "yes")
+		workspace:SetAttribute(FORCE_ARRIVAL_ATTR, if hold then true else nil)
+		print(string.format("%s /matchserver arrival %s — %s", tag(player), if hold then "on" else "off",
+			if hold then "the next hosted match waits out ArrivalTimeout before building its grid"
+			else "the grid is built as soon as anyone is here"))
 		return
 	end
 	-- A mode argument is the grid it hosts: /matchserver on 3v3.
@@ -685,6 +700,15 @@ end
 
 local function cmdMatchmaking(_deps: Deps, player: Player, args: { string })
 	local MatchDebug = Import("MatchDebug")
+
+	-- A MODE ID first, so `/matchmaking series1v1` runs that mode rather than the plain 1v1 its shape
+	-- resolves to. It is the only way to walk a mode that has no authored tile yet.
+	local mode = args[1] and MatchModes.byId(args[1])
+	if mode then
+		MatchDebug.matchmakeFormat(player, table.create(mode.teamCount, mode.teamSize), mode.id)
+		print(string.format("%s /matchmaking %s (%s)", tag(player), mode.id, mode.label))
+		return
+	end
 
 	local sizes = args[1] and MatchDebug.parseFormat(args[1])
 	if sizes then
@@ -716,30 +740,17 @@ local TARGET_WORDS: { [string]: true } = {
 	global = true, allservers = true, everyserver = true, crossserver = true,
 }
 
--- /ffa [map] [count] [global] — sweep everyone STANDING IN THE LOBBY into ONE free-for-all with you.
---
---   /ffa                  everyone free here, map put to the usual vote
---   /ffa desert           …straight onto Desert (a named map skips the Voting phase)
---   /ffa desert 12        …and bots fill the grid up to 12
---   /ffa 12               fill to 12, still vote for the map
---   /ffa global           every live server runs its own gather (see the relay at the bottom)
---
--- Every side is one player, which is what MatchManager already does with an empty `teams` — so this
--- is a gather, not a new match type. Players already racing or spectating are left alone.
 local function cmdFFA(_deps: Deps, player: Player, args: { string })
 	local MapConfig = require(ReplicatedStorage.Config.MapConfig)
 
-	-- Read by SHAPE, not position: a number is the grid size, a word is the map. "/ffa desert 12" and
-	-- "/ffa 12 desert" are the same thing, because remembering an argument order under pressure is not
-	-- the job.
+	-- Read by SHAPE, not position: a number is the grid size, a word is the map.
 	local mapName: string?, fill: number? = nil, nil
 	for _, word in args do
 		local asCount = tonumber(word)
 		if asCount then
 			fill = asCount
 		elseif TARGET_WORDS[string.lower(word)] then
-			-- An FFA has no target — it already means everyone free. The word is tolerated rather
-			-- than refused so a typed `/ffa all` still starts the race it obviously meant.
+			-- An FFA has no target; tolerated so a typed `/ffa all` still starts the race.
 		else
 			local needle = string.lower(word)
 			for _, name in MapConfig.GetAll() do
@@ -777,15 +788,12 @@ local function cmdMatchSplit(_deps: Deps, _player: Player, _args: { string })
 	Import("MatchDebug").startSplit()
 end
 
--- /matchstatus — print every live match's phase / map / players / bots.
 local function cmdMatchStatus(_deps: Deps, _player: Player, _args: { string })
 	Import("MatchDebug").status()
 end
 
--- /visible [fix] — WHY IS SOMEBODY INVISIBLE. Every hide in the game is one of the states below, and
--- none of them announces itself: a body whose MatchId names a dead match is hidden from every other
--- client for the rest of the session, and the player it happens to sees nothing wrong. `fix` clears the
--- stale ones and reloads a missing body (the same repairs LobbySpawnService's sweep makes on its own).
+-- Why somebody is invisible: a body whose MatchId names a dead match is hidden from every other client
+-- for the rest of the session, and the player it happens to sees nothing wrong. `fix` clears them.
 local function cmdVisible(_deps: Deps, player: Player, args: { string })
 	local MatchLayer = require(ReplicatedStorage.Scripts.MatchLayer)
 	local MatchManager = Import("MatchManager")
@@ -830,7 +838,6 @@ local function cmdVisible(_deps: Deps, player: Player, args: { string })
 	end
 end
 
--- /matchverbose [on|off] — toggle the gated MatchLog.trace stream (arena slots, vote detail, …).
 local function cmdMatchVerbose(_deps: Deps, player: Player, args: { string })
 	local MatchLog = Import("MatchLog")
 	local arg = (args[1] or ""):lower()
@@ -839,7 +846,6 @@ local function cmdMatchVerbose(_deps: Deps, player: Player, args: { string })
 	print(string.format("%s /matchverbose: %s", tag(player), if on then "ON" else "off"))
 end
 
--- /leak [mark] — what has grown on this server since the baseline (memory tags, containers, classes).
 local function cmdLeak(_deps: Deps, player: Player, args: { string })
 	local LeakProbe = Import("LeakProbe")
 	print(string.format("%s /leak", tag(player)))
@@ -856,18 +862,8 @@ local function cmdLeak(_deps: Deps, player: Player, args: { string })
 	end
 end
 
--- Round-flow dev commands, cutting a LIVE race short. All four relay to AdminActions.roundOp — the
--- same door the panel's ROUND section uses — which picks the round system the caller's race is on.
---   /skip                     cut the current phase (vote / selection / loading / countdown / race /
---                             the post-race hold) short. One phase per call.
---   /endrace [player]         stop racing now and run the real result path (payout, VICTORY / DEFEAT
---                             banner, podium, scoreboard) off the laps actually driven. A named
---                             player is handed 1st.
---   /fastwin [player|none]    fast-forward EVERY phase to the win screen with you (or the named
---                             player) on top. Post-race itself plays at full length -- it's the part
---                             you came to look at.
---   /endmatch                 bin the match outright: teardown, karts gone, everyone home. No payout
---                             and no win screen (that's /endrace). In-lobby matches only.
+-- skip / endrace / fastwin / endmatch, all through AdminActions.roundOp so the round system the
+-- caller's race is on is the one that answers.
 local function roundCmd(op: string, winnerDefault: boolean)
 	return function(_deps: Deps, player: Player, args: { string })
 		local winner: Player? = if winnerDefault then player else nil
@@ -890,8 +886,6 @@ local function roundCmd(op: string, winnerDefault: boolean)
 	end
 end
 
--- /additem <itemId> [qty] [player] — grant inventory items (goes through the same AddItem the
--- crate/shop paths use, so maxStack + replication behave identically).
 local function cmdAddItem(_deps: Deps, player: Player, args: { string })
 	local itemId = args[1]
 	if not itemId then
@@ -937,14 +931,12 @@ local function cmdListItems(_deps: Deps, player: Player, _args: { string })
 	for id, item in ItemConfig.Items do
 		print(string.format("  %-16s %s  %s [%s]", id, item.icon, item.name, item.kind))
 	end
-	-- TOKENS have no rows: their id IS the thing they hand over, so /additem takes one straight
-	-- (Config/TokenConfig). Printed here because there is nowhere else to find the spelling.
+	-- Tokens have no rows: their id IS the thing they hand over (Config/TokenConfig).
 	print("  token:<Kind>:<id>          a spare to gift or redeem, e.g. token:Abilities:UFO")
 	print(`  tempab:<{table.concat(TokenConfig.Durations, "|")}>:<abilityId>   a rental, e.g. tempab:1800:UFO`)
 end
 
--- /grantabilityskin <skinId> [player] — the only acquisition path for ability skins today; the garage
--- skins tab equips owned skins but deliberately refuses to sell locked ones (crate/premium ship later).
+-- The only acquisition path for ability skins today: the garage tab refuses to sell locked ones.
 local function cmdGrantAbilitySkin(_deps: Deps, player: Player, args: { string })
 	local skinId = args[1]
 	if not skinId then
@@ -968,8 +960,6 @@ local function cmdGrantAbilitySkin(_deps: Deps, player: Player, args: { string }
 		skinId, skin.Rarity, abilityId, target.Name))
 end
 
--- /resetdots [player] — forget every "seen" mark, so each owned cosmetic goes back to being NEW and
--- the garage lights its whole trail again. Repairs a profile whose seen list outlived its wardrobe.
 local function cmdResetDots(_deps: Deps, player: Player, args: { string })
 	local target = resolveTarget(player, args[1])
 	if not target then
@@ -980,12 +970,8 @@ local function cmdResetDots(_deps: Deps, player: Player, args: { string })
 	print(string.format("%s /resetdots %s — %d owned cosmetic(s) are NEW again", tag(player), target.Name, n))
 end
 
--- /wipe [full] [player] — reset a profile to DataTemplate: every kart, skin, volt, level, quest and
--- setting back to a first-join account, live, no rejoin needed.
---
--- Robux-bought things survive unless `full` is typed: a wipe can't refund a gamepass, and clearing
--- PurchaseIdCache lets an unconsumed receipt grant a second time. Role survives for the same kind of
--- reason — it was granted by staff, not earned in game.
+-- Robux-bought things survive unless `full`: a wipe can't refund a gamepass, and clearing
+-- PurchaseIdCache lets an unconsumed receipt grant a second time.
 local WIPE_KEEP: { [string]: true } = {
 	OwnedGamepasses = true,
 	PurchaseIdCache = true,
@@ -1029,8 +1015,6 @@ local function cmdWipe(deps: Deps, player: Player, args: { string })
 		tag(player), target.Name, if full then " (FULL: purchases and role gone too)" else ""))
 end
 
--- /banner <kind> [off] — slam a race banner (overtime / victory / defeat / lap1) onto YOUR screen.
--- Case-insensitive; matched against Config.BannerConfig so a new banner needs no command change.
 local function cmdBanner(_deps: Deps, player: Player, args: { string })
 	local BannerConfig = require(ReplicatedStorage.Config.BannerConfig)
 	local wanted = string.lower(args[1] or "")
@@ -1059,22 +1043,13 @@ local function cmdBanner(_deps: Deps, player: Player, args: { string })
 	print(string.format("%s /banner %s", tag(player), match))
 end
 
--- /preloadaudit — YOUR client prints AssetPreload.audit() into your own F9 console: failed fetches
--- (with TimedOut vs Failure per id), boot state, and the hidden/unfetched split for the screen. The
--- audit is client state, so the server can only ask; a live client has no other way to run it.
+-- The audit is client state, so the server can only ask; the answer lands in the caller's F9 console.
 local function cmdPreloadAudit(_deps: Deps, player: Player, _args: { string })
 	Network:FireClient("PreloadAudit", player, {})
 	print(string.format("%s /preloadaudit: printed to your F9 console (Log tab)", tag(player)))
 end
 
--- /navarrow <wrongway|offroad|stopped|stalled|off> — hold one lost-driver state down on YOUR screen.
--- Each reason drives a different set of surfaces, which is the whole point of being able to pick one:
--- wrongway is the flashing banner + red wash + arrows, offroad is the OFF THE ROAD panel + arrows,
--- and stopped/stalled are the wordless ones (arrows only). Earning any of them for real means driving
--- backwards for a couple of seconds or parking 100 studs off the line, which is not a thing you can do
--- while looking at the art. The client runs its REAL tick under this, so what shows up is the feature.
---
--- The road arrows still need a map, so in the lobby you get the panels and nothing on the ground.
+-- The road arrows still need a map, so in the lobby this shows the panels and nothing on the ground.
 local NAV_REASONS = {
 	wrongway = "wrongWay", wrong = "wrongWay", ww = "wrongWay",
 	offroad = "offLine", offline = "offLine", road = "offLine", line = "offLine",
@@ -1091,8 +1066,7 @@ local function cmdNavArrow(_deps: Deps, player: Player, args: { string })
 	end
 	local wanted = NAV_REASONS[raw]
 	if not wanted then
-		-- Every line here is mirrored onto the caller's screen, which fits 42 characters on one line,
-		-- so the usage names the SHORT aliases rather than the canonical spellings.
+		-- The screen mirror fits 42 characters, so the usage names the SHORT aliases.
 		warn(string.format("%s /navarrow wrong|road|stopped|stalled|off", tag(player)))
 		return
 	end
@@ -1100,10 +1074,7 @@ local function cmdNavArrow(_deps: Deps, player: Player, args: { string })
 	print(string.format("%s /navarrow %s held; off to clear", tag(player), wanted))
 end
 
--- /volthud [amount|off] — hold the Volts wallet's payout window open on YOUR screen, wherever you are
--- standing: the lobby wallet, the garage's own pill, or the transient one a race raises for a couple of
--- seconds. That window is the whole problem with looking at this — it is 2.6s long and only opens when
--- Volts actually land. An amount also throws that many bolts at it. Nothing is paid.
+-- Holds the wallet's payout window open; nothing is paid.
 local function cmdVoltHud(_deps: Deps, player: Player, args: { string })
 	local raw = string.lower(args[1] or "")
 	if raw == "off" or raw == "clear" or raw == "none" then
@@ -1116,9 +1087,7 @@ local function cmdVoltHud(_deps: Deps, player: Player, args: { string })
 	print(string.format("%s /volthud held (+%d bolts); off to release", tag(player), amount))
 end
 
--- /testinvite [party|1v1] — put the shared Accept/Decline popup on YOUR screen, with your own name on
--- it. Both real ones need a second player to send one, which is not something you can arrange while
--- looking at the animation. Answering it prints and nothing else: no party, no duel, no server state.
+-- Answering it prints and nothing else: no party, no duel, no server state.
 local function cmdTestInvite(_deps: Deps, player: Player, args: { string })
 	local raw = string.lower(args[1] or "")
 	local kind = if raw == "party" or raw == "invite" then "party" else "duel"
@@ -1126,10 +1095,7 @@ local function cmdTestInvite(_deps: Deps, player: Player, args: { string })
 	print(string.format("%s /testinvite %s — answering it does nothing", tag(player), kind))
 end
 
--- /overtime [off] — put YOUR OWN client in sudden death without racing one: the OVERTIME banner
--- slams and the music drops into the final-stretch set (the same one the last 30 seconds of a race
--- use — louder, and looping). `off` hands you back to the lobby music. Client-side only: a live
--- match, if there is one, keeps running exactly as it was.
+-- Client-side only: a live match, if there is one, keeps running exactly as it was.
 local function cmdOvertime(_deps: Deps, player: Player, args: { string })
 	if string.lower(args[1] or "") == "off" then
 		Network:FireClient("RoundPhase", player, { phase = Enums.Phase.Intermission, duration = 0 })
@@ -1142,19 +1108,10 @@ local function cmdOvertime(_deps: Deps, player: Player, args: { string })
 		tag(player), RoundConfig.OvertimeDuration))
 end
 
--- Centred on the caller's kart when the map has nothing better, same as the panel's card --
--- otherwise a lobby summon can arrive somewhere nobody is looking.
--- /size <scale|big|small|reset> [player] — the chat door onto AdminActions.sizeOp, so it moves the
--- model, the hitbox, the contact mass and the camera together exactly like the panel's Size cards.
--- big/small step off the CURRENT size, so you can dial one in by eye without picking a number.
+-- big/small step off the CURRENT size, so a size can be dialled in by eye.
 local SIZE_STEP = 1.4
 
--- /speed [amount|off] [player] — a HELD top-speed bonus, not a boost pad: it is re-stamped until
--- /speed off or a /reset, so the whole server can be left fast for as long as the bit is funny.
---
--- Server-wide is the point of it, and it needs no special case to get there: `/speed 250 all` is
--- everyone here, `/speed 250 all global` is everyone everywhere, through the same two words every
--- other command uses.
+-- A HELD top-speed bonus, not a boost pad: re-stamped until /speed off or a /reset.
 local SPEED_DEFAULT = 200
 
 local function cmdSpeed(_deps: Deps, player: Player, args: { string })
@@ -1225,7 +1182,6 @@ end
 
 local GOLD = { Rank = RarityConfig.rank("Legendary"), Tries = 40 }
 
--- One drop from a crate's own table, as the { kind, id, qty } triple the reveal draws.
 local function wheelRoll(crateId: string)
 	local drops = CrateConfig.dropsFor(crateId)
 	local drop = drops and CrateConfig.roll(drops)
@@ -1233,9 +1189,7 @@ local function wheelRoll(crateId: string)
 	return rewards and rewards[1]
 end
 
--- What a bare /wheel rolls. Deliberately the FREE wheel: rolling across every crate meant half of a
--- `/wheel x10` came out of the paid one, which is 100% ability skins, and a test of "what does a wheel
--- drop" answered with the wrong table's odds.
+-- What a bare /wheel rolls: the FREE wheel, so a test never reads the paid crate's odds by accident.
 local DEFAULT_CRATE = "crate_basic"
 
 local function anyCrate(): string
@@ -1249,14 +1203,12 @@ end
 
 local WHEEL_MAX = 10 -- more than the client lays out cleanly, and past a point it is just noise
 
--- Pulls a count out of the args and hands back the rest. Written `x5` or plainly `5`; a bare 1 is what
--- every /wheel already does, so only 2+ counts, which also keeps a player literally named "5" reachable.
+-- Pulls a count (`x5` or `5`) out of the args and hands back the rest.
 local function wheelCount(args: { string }): (number, { string })
 	local rest = {}
 	local count = 1
-	-- Tracked as "have we taken one yet", NOT as `count == 1`: those read the same until somebody types
-	-- the count they meant. `x1` left the token in `rest`, where the next reader took it for the
-	-- player's name and the command answered "no player matching \"x1\"" instead of handing over a wheel.
+	-- "Have we taken one yet", NOT `count == 1`: an explicit `x1` must still be consumed, or the next
+	-- reader takes it for the player's name.
 	local took = false
 	for _, word in args do
 		local n = tonumber(string.match(word, "^x(%d+)$") or (string.match(word, "^%d+$") and word))
@@ -1270,10 +1222,8 @@ local function wheelCount(args: { string }): (number, { string })
 	return count, rest
 end
 
--- /testchat [player] — one of every economy chat line, on ONE screen. Real composer, real colours,
--- real [Server] / [Global] tag; only the delivery is redirected, so checking the wording can't put a
--- fake Mythic pull in front of every live server. The rolls are drawn from the crates' own tables,
--- and the Mothership line is forced because it is the one the global tier exists for.
+-- Real composer, real tags; only the DELIVERY is redirected, so a fake Mythic pull can't reach a live
+-- server.
 local function cmdTestChat(_deps: Deps, player: Player, args: { string })
 	local target = resolveTarget(player, args[1]) or player
 	local ChatAnnounce = Import("ChatAnnounce")
@@ -1292,9 +1242,6 @@ local function cmdTestChat(_deps: Deps, player: Player, args: { string })
 	print(string.format("%s /testchat → %s", tag(player), target.DisplayName))
 end
 
--- /cover [seconds] [player] — play the zone-transition cover without going anywhere. The animation is
--- normally only reachable by actually travelling between the lobby, training and an arena, which is a
--- slow way to look at a 0.6s wipe. Default hold is long enough to watch the loading loop run.
 local COVER = { Default = 3, Max = 30 }
 local function cmdCover(_deps: Deps, player: Player, args: { string })
 	local seconds = tonumber(args[1])
@@ -1311,19 +1258,14 @@ local function cmdCover(_deps: Deps, player: Player, args: { string })
 	print(string.format("%s /cover %.1fs → %s", tag(player), seconds, target.DisplayName))
 end
 
--- /wheel [crateId | Kind:id | gold] [xN] [player] — play the prize-wheel reveal on someone, off
--- DEFAULT_CRATE's table unless a crate is named. It lands in
--- the world at THEIR feet and everyone nearby watches it happen, so this is broadcast rather than sent
--- to the one screen (the client anchors it on the player it is given).
--- Nothing is granted: this is the ANIMATION, and /give is how anything actually changes hands.
+-- The ANIMATION only; nothing is granted. Broadcast rather than sent to one screen because the reveal
+-- lands in the world at the target's feet.
 local function cmdWheel(_deps: Deps, player: Player, args: { string })
 	local count: number
 	count, args = wheelCount(args)
 	local spec = args[1]
 	local reward, consumed = nil, false
-	-- How to roll ANOTHER one, for a repeat count. Left nil where the spec named an exact reward: that
-	-- one repeats verbatim, because asking for five of a thing and getting five different things is not
-	-- what was asked. A crate (or no spec at all) re-rolls, so `xN` fans out across its table.
+	-- nil where the spec named an exact reward: that one repeats verbatim rather than re-rolling.
 	local reroll: (() -> any)? = nil
 
 	if spec and string.find(spec, ":", 1, true) then
@@ -1354,8 +1296,7 @@ local function cmdWheel(_deps: Deps, player: Player, args: { string })
 		reward = reroll()
 	elseif spec and string.lower(spec) == "gold" then
 		consumed = true
-		-- Rerolled rather than given a second reveal path: the shell is picked from the TIER, so
-		-- "make it gold" really means "roll me a good one".
+		-- The shell is picked from the TIER, so "gold" means rerolling until a good one comes up.
 		reroll = function()
 			for _ = 1, GOLD.Tries do
 				local rolled = wheelRoll(anyCrate())
@@ -1393,9 +1334,7 @@ local function cmdWheel(_deps: Deps, player: Player, args: { string })
 	if count <= 1 then
 		return
 	end
-	-- The rest are staggered so they are THROWN one after another rather than all on one frame, and
-	-- each is rolled fresh where the spec was a crate — five identical prizes is a worse test than five
-	-- different ones, and an explicit Kind:id still repeats exactly as asked.
+	-- Staggered so they are thrown one after another rather than all on one frame.
 	for i = 2, count do
 		task.delay((i - 1) * 0.45, function()
 			if not target.Parent then
@@ -1406,9 +1345,7 @@ local function cmdWheel(_deps: Deps, player: Player, args: { string })
 	end
 end
 
--- /rollsim [crateId] [n] — roll a crate's real table n times and print what came out. Grants nothing
--- and shows nobody a wheel; the same CrateConfig.roll the payout uses, so the tally IS the odds.
--- Ten opens cannot measure a 0.04% row, and this is what to reach for instead of guessing from them.
+-- Rolls the real CrateConfig.roll n times, so the tally IS the odds. Grants nothing.
 local SIM = { Default = 10000, Max = 200000 }
 local function cmdRollSim(_deps: Deps, player: Player, args: { string })
 	local crateId, n = DEFAULT_CRATE, SIM.Default
@@ -1457,21 +1394,16 @@ local function cmdRollSim(_deps: Deps, player: Player, args: { string })
 	end
 end
 
--- /gunner <player> — put anyone but yourself on the back of your kart with a rocket launcher and a
--- fire button. /gunner off drops them. Works in a match and in training; you both have to be in the
--- SAME one (GunnerService compares layers exactly, so nobody reaches across matches).
+-- Both players must be on the SAME layer: GunnerService compares them exactly.
 local function cmdGunner(_deps: Deps, player: Player, args: { string })
 	local GunnerService = Import("GunnerService")
 	local GunnerConfig = require(ReplicatedStorage.Config.GunnerConfig)
-	-- Answers on the caller's SCREEN too: this one is meant to be run in a live game, where the
-	-- server console isn't visible and a silent refusal reads as a broken command.
+	-- Answers on the caller's SCREEN too: run in a live game, a silent refusal reads as broken.
 	local function say(text: string)
 		Network:FireClient(GunnerConfig.StateRemote, player, { notice = text })
 	end
 
-	-- `/gunner ride <player>` is the command turned around: it puts YOU on THEIR back seat. Same
-	-- mount, driver and rider swapped -- the only reason it needed a verb is that the bare form
-	-- already means "give me a rider", and a content creator wants both directions.
+	-- `ride` is the same mount with driver and rider swapped; the bare form already means "give me a rider".
 	local first = string.lower(args[1] or "")
 	if first == "ride" or first == "me" or first == "join" or first == "hop" then
 		local host = resolveTarget(player, args[2])
@@ -1495,10 +1427,8 @@ local function cmdGunner(_deps: Deps, player: Player, args: { string })
 
 	local who = args[1]
 	local off = who ~= nil and (string.lower(who) == "off" or string.lower(who) == "stop")
-	-- A bare /gunner drops the rider only when there IS one; otherwise it's someone reaching for the
-	-- command without knowing its shape, and a refusal would read as the command being broken.
-	-- dropRidesFor, not dismount: since `/gunner ride` exists you can be at either end of a ride, and
-	-- dismount only knows how to let go of the DRIVER's. This ends whichever one you are in.
+	-- dropRidesFor, not dismount: the caller can be at either end of a ride, and dismount only lets go
+	-- of the DRIVER's.
 	local riding = GunnerService.riderOf(player.UserId) ~= nil or GunnerService.driverOf(player.UserId) ~= nil
 	if off or (who == nil and riding) then
 		if riding then
@@ -1533,12 +1463,10 @@ local function cmdGunner(_deps: Deps, player: Player, args: { string })
 	end
 end
 
--- /duo [2|3|4] — start a duo-gunner race with whoever is standing in the lobby. Teams are PAIRS, so
--- the number is how many of them: 2 = 2v2, 4 = 2v2v2v2. The party votes a map as usual, then each
--- pair picks who drives and who takes the back seat (DuoMode). /duo status lists who'd be pulled in.
+-- Teams are PAIRS, so the number is how many of them: 2 = 2v2, 4 = 2v2v2v2.
 local function cmdDuo(_deps: Deps, player: Player, args: { string })
-	-- Blocked HERE as well as at the mount: a duo match that forms and then can't seat its gunners
-	-- leaves every shooter kartless in a race they can't drive.
+	-- Blocked HERE as well as at the mount: a duo match that can't seat its gunners leaves every
+	-- shooter kartless in a race they can't drive.
 	if not require(ReplicatedStorage.Config.GunnerConfig).Enabled then
 		warn(string.format("%s /duo — the gunner is disabled (GunnerConfig.Enabled)", tag(player)))
 		return
@@ -1565,19 +1493,8 @@ local function cmdDuo(_deps: Deps, player: Player, args: { string })
 	end
 end
 
--- /testwin [n] [lose] [team] [cam] [karts [map]] [off] — put the authored win screen on YOUR screen
--- without racing. Fires the real ShowBanner + WinnerShowcase + Scoreboard remotes at the caller only,
--- so the VICTORY slam, the banner, the stat cards and the rematch bar each run their real reveal
--- against fake rows.
---   n      1-8 racers to fake (default 3); you finish 1st, the rest are other players then CPUs
---   lose   finish LAST instead — the defeat half of the screen (red wash, "YOU LOST", no fanfare)
---   team   split them into two teams — the team-match layout (Slot1 only, "{TEAM} TEAM WINS")
---   karts  stage the WORLD showcase too: load a map, pose placeholder karts on its podium Spots and
---          use the payload PodiumShowcase built from them, so the cards are checked against the real
---          framing. Add a map name (desert/forest/studs/underwater) to pick one; default Desert.
---   cam    take the camera + freeze kart views without staging a map (the bare cinematic path)
---   off    clear it: sweeps any staged map and sends an Intermission phase to the caller
--- The default is neither — UI only, no camera, no map, which is what makes it runnable in the lobby.
+-- Fires the real ShowBanner + WinnerShowcase + Scoreboard remotes at the caller only, against fake
+-- rows. The default stages no map and takes no camera, so it is runnable from the lobby.
 local TESTWIN = {
 	Duration = 20, -- banner hold; longer than the real ShowcaseTime so it can be iterated on
 	Lead = 0.35, -- banner before cards, mirroring Match's showcase -> Scoreboard gap
@@ -1586,9 +1503,7 @@ local TESTWIN = {
 	Offset = Vector3.new(0, 2000, 0), -- staged well clear of any live arena
 }
 
--- A staged world showcase from `/testwin karts`: a real map instance with placeholder karts posed on
--- its podium. Module-scoped so `/testwin off`, or the next /testwin, tears the previous one down --
--- an orphaned map instance is the one thing this command could leave behind.
+-- Module-scoped so `/testwin off`, or the next /testwin, tears the previous staged map down.
 local testWinStage: { destroy: () -> (), gen: number }? = nil
 local testWinGen = 0
 
@@ -1600,9 +1515,7 @@ local function clearTestWinStage()
 	end
 end
 
--- A map name from the loose args, matched case-insensitively ("desert" -> Desert). Asks MapService
--- where the library lives rather than naming the path: it moved to ServerStorage, and one more copy
--- of the old path here is exactly how a move ends up half-done.
+-- Asks MapService where the library lives rather than naming the path, which has moved once already.
 local function resolveMapName(tokens: { string }): string?
 	local maps = Import("MapService").library()
 	if not maps then
@@ -1618,12 +1531,9 @@ local function resolveMapName(tokens: { string }): string?
 	return nil
 end
 
--- Load `mapName`, drop a placeholder kart on each podium Spot, and hand back the REAL showcase payload
--- -- PodiumShowcase.build/present, the same two calls Match makes -- so what you are looking at is the
--- production framing, not a mock of it. nil if the map or its Showcase markers are missing.
+-- Hands back the REAL PodiumShowcase payload; nil if the map or its Showcase markers are missing.
 local function stageTestWinPodium(mapName: string, results: { any }, player: Player): any?
-	-- Lifted clear of its baked coords so this can't land on top of a match already running the same
-	-- map. The whole clone translates together, so the Showcase markers stay consistent with it.
+	-- Offset clear of its baked coords so this can't land on a match already running the same map.
 	local handle = Import("MapService"):LoadInstance(mapName, TESTWIN.Offset)
 	if not handle then
 		return nil
@@ -1644,7 +1554,6 @@ local function stageTestWinPodium(mapName: string, results: { any }, player: Pla
 		return nil
 	end
 
-	-- Under the map root, so destroying the handle takes the karts with it: one cleanup path.
 	local folder = Instance.new("Folder")
 	folder.Name = "TestWinKarts"
 	folder.Parent = handle.root
@@ -1654,7 +1563,7 @@ local function stageTestWinPodium(mapName: string, results: { any }, player: Pla
 		local kart = template:Clone()
 		for _, d in kart:GetDescendants() do
 			if d:IsA("BasePart") then
-				d.Anchored = true -- nothing drives these; the podium poses them and they hold
+				d.Anchored = true
 				d.CanCollide = false
 			end
 		end
@@ -1670,10 +1579,8 @@ local function stageTestWinPodium(mapName: string, results: { any }, player: Pla
 	end
 	Import("PodiumShowcase").present(showcase)
 
-	-- StreamingEnabled is on, and content streams around the CHARACTER. Leaving it in the lobby while
-	-- the camera flies to a map 2000 studs up shows a void, so park the character just behind the
-	-- showcase camera (out of shot, anchored so it can't fall) and ask the client to stream there.
-	-- Undone by the teardown below, which is also what `/testwin off` runs.
+	-- Content streams around the CHARACTER, so leaving it in the lobby shows a void at the staged map:
+	-- park it just behind the showcase camera, anchored, and stream there. Undone by the teardown.
 	local restoreChar: (() -> ())? = nil
 	local camCF = showcase.payload.cameraCFrame
 	local char = player.Character
@@ -1736,14 +1643,13 @@ local function cmdTestWin(_deps: Deps, player: Player, args: { string })
 		return
 	end
 
-	-- Every run supersedes the last: sweep any staged map (and un-park the character) up front, or a
-	-- second /testwin would orphan the first map — its own sweep is generation-guarded and would no
-	-- longer recognise it — and would save the arena as the character's "home" to return to.
+	-- Swept up front: a second /testwin would otherwise orphan the first map (its own sweep is
+	-- generation-guarded) and save the arena as the character's home.
 	clearTestWinStage()
 
 	local isTeam = flags.team == true
 	if isTeam then
-		count = math.max(count, 4) -- FFA is decided by team SIZE: below 4 every team still has one member
+		count = math.max(count, 4) -- below 4 every team still has one member, which reads as an FFA
 	end
 	if flags.lose then
 		count = math.max(count, 2) -- somebody has to finish ahead of you
@@ -1774,8 +1680,6 @@ local function cmdTestWin(_deps: Deps, player: Player, args: { string })
 		})
 	end
 
-	-- `lose` puts you in last place instead of first, by trading identities with the back row — the only
-	-- way to see the defeat half of the end screen (red wash, "YOU LOST", no fanfare) without losing one.
 	if flags.lose then
 		local first, last = results[1], results[#results]
 		first.userId, last.userId = last.userId, first.userId
@@ -1785,9 +1689,6 @@ local function cmdTestWin(_deps: Deps, player: Player, args: { string })
 		end
 	end
 
-	-- `karts` stages the real thing: a map instance, karts posed on its podium, and the payload
-	-- PodiumShowcase itself produced (its Camera marker, its focus centroid). Falls back to the flat
-	-- UI test if the map can't be staged, so the command always shows you something.
 	local mapName = if flags.karts then (resolveMapName(words) or "Desert") else nil
 	local payload = if mapName then stageTestWinPodium(mapName, results, player) else nil
 	local staged = payload ~= nil
@@ -1797,8 +1698,7 @@ local function cmdTestWin(_deps: Deps, player: Player, args: { string })
 	end
 
 	if not payload then
-		-- No world staged, so spell the banner ourselves: the winning team in a team match, the podium
-		-- in FFA. Same shape PodiumShowcase.build hands the client (rows + rank).
+		-- No world staged, so build the payload by hand in the shape PodiumShowcase.build sends.
 		local winners: { any } = {}
 		for _, e in results do
 			if if isTeam then e.teamId == 1 else #winners < 3 then
@@ -1825,9 +1725,7 @@ local function cmdTestWin(_deps: Deps, player: Player, args: { string })
 		}
 	end
 
-	-- The full-screen VICTORY / DEFEAT slam runs AHEAD of the showcase in a real match, so the test has
-	-- to lead with it too — otherwise the one part of the end screen this command can't check is the
-	-- first thing the player sees.
+	-- The slam runs AHEAD of the showcase in a real match, so the test leads with it too.
 	Network:FireClient("ShowBanner", player, { kind = if results[1].userId == player.UserId then "Victory" else "Defeat" })
 	task.delay(TESTWIN.BannerLead, function()
 		Network:FireClient("WinnerShowcase", player, payload)
@@ -1841,8 +1739,7 @@ local function cmdTestWin(_deps: Deps, player: Player, args: { string })
 		if staged then (", podium staged on " .. tostring(mapName)) elseif flags.cam then ", camera + freeze" else ""))
 end
 
--- /day, /night, /lighting <day|night|auto> — force the lobby's day/night half for the whole server.
--- `mode` is fixed for the aliases; /lighting reads it from the argument so "auto" is reachable.
+-- `mode` is fixed for the /day and /night aliases; /lighting reads it from the argument.
 local function lightingCmd(mode: string?)
 	return function(_deps: Deps, player: Player, args: { string })
 		local requested = mode or string.lower(args[1] or "")
@@ -1855,16 +1752,7 @@ local function lightingCmd(mode: string?)
 	end
 end
 
--- /task — dev manager for daily quests (see QuestService.Dev*). Subcommands:
---   /task [list] [player]                — print the target's rolled set + progress + streak
---   /task complete [what] [player]       — force-complete (pays + toasts). `what` is a slot (1..3), an
---                                          id, "all", or nothing at all = the next unfinished one.
---   /task progress [what] <amount> [player] — set a quest's raw progress (auto-claims at target)
---   /task celebrate [player]             — replay the all-done fly-out (rewinds, then finishes the set)
---   /task reset [player]                 — clear progress, keep the same set (retest)
---   /task roll [player]                  — swap in a fresh random set
---   /task addrace [laps] [win] [player]  — feed one fake race result through the REAL pipeline
---   /task streak <count> [player]        — force the streak count (multiplier)
+-- Dev manager for daily quests; every verb goes through QuestService.Dev*.
 local function cmdTask(_deps: Deps, player: Player, args: { string })
 	local QuestService = Import("QuestService")
 	local sub = string.lower(args[1] or "list")
@@ -1928,10 +1816,8 @@ local function cmdTask(_deps: Deps, player: Player, args: { string })
 			end
 		end)
 	elseif sub == "celebrate" or sub == "finish" then
-		-- Replays the all-done moment through the REAL flip: the strip only celebrates on the transition
-		-- to finished, so the set has to be wound back and re-finished. The beat between is what lets the
-		-- client observe the unfinished state — both writes in one frame replicate as one, and a
-		-- finished -> finished repaint is exactly what the animation is built not to fire on.
+		-- The strip only celebrates on the TRANSITION to finished, so the set is wound back first; the
+		-- wait is what lets the client observe the unfinished state (one frame replicates as one write).
 		forTarget(args[2], function(target)
 			QuestService.DevReset(target, false)
 			task.wait(0.4)
@@ -1977,16 +1863,10 @@ local function cmdTask(_deps: Deps, player: Player, args: { string })
 	end
 end
 
--- /lock [half|all] — strip ownership back so the LOCKED states can actually be looked at. Starters
--- (free karts, 0-price abilities) are always kept: they are owned from the first join, so locking them
--- would show a state no real player is ever in. The dev top-ups are switched off at the same time or
--- this lasts exactly until the next rejoin, when they grant everything straight back.
--- The strip itself, shared by /lock (the caller), /purge (a live target) and the queued offline
--- purge (the StripCatalog profile message). Starters and innates survive; equips and the loadout are
--- pruned to what is left. Returns the karts kept so the caller can report.
+-- Shared by /lock, /purge and the queued offline purge. Starters and innates survive; equips and the
+-- loadout are pruned to what is left. Returns the karts kept.
 local function stripCatalogue(deps: Deps, player: Player, all: boolean): { string }
-	-- keep(id) marks the starters that survive regardless; everything else survives on parity alone,
-	-- so "half" leaves an interleaved mix of owned and locked rather than one owned block.
+	-- keep(id) marks starters; everything else survives on parity, so "half" interleaves owned and locked.
 	local function trim(key: string, keep: ((string) -> boolean)?): { string }
 		local owned = deps.DataService:Get(player, key)
 		local kept: { string } = {}
@@ -2008,8 +1888,7 @@ local function stripCatalogue(deps: Deps, player: Player, all: boolean): { strin
 	end
 
 	local karts = trim("OwnedKarts", function(id)
-		-- A special kart is not "free", so isFreeKart alone would have /lock STRIP an owner of their
-		-- own Tank. Innate ownership survives a lock the same way a personal skin does.
+		-- A special kart is not "free", so isFreeKart alone would strip an owner of their own Tank.
 		return KartShopConfig.isFreeKart(id) or KartShopConfig.isInnateKart(id, player.UserId)
 	end)
 	local abilities = trim("OwnedAbilities", function(id)
@@ -2027,10 +1906,8 @@ local function stripCatalogue(deps: Deps, player: Player, all: boolean): { strin
 		return set
 	end
 
-	-- EQUIP ROWS OUTLIVE OWNERSHIP unless they are cleaned up here, and a row pointing at something the
-	-- player no longer owns is a state nothing downstream can resolve: the garage reads it as "worn",
-	-- shadows the kart over a skin that can't be seen, bought back or taken off, and the panel goes on
-	-- describing the kart as if nothing were wrong. Anything unowned drops back to Default.
+	-- Equip rows outlive ownership: a row naming something unowned is a state nothing downstream can
+	-- resolve (the garage wears a skin that can't be seen, bought back or taken off).
 	local function pruneEquipMap(key: string, ownedSet: { [string]: boolean })
 		local map = deps.DataService:Get(player, key)
 		if type(map) ~= "table" then
@@ -2048,8 +1925,7 @@ local function stripCatalogue(deps: Deps, player: Player, all: boolean): { strin
 	pruneEquipMap("EquippedKartModelSkins", setOf(modelSkins))
 	pruneEquipMap("EquippedAbilitySkins", setOf(abilitySkins))
 
-	-- The loadout is the same problem one level up: a slot holding an ability you no longer own would
-	-- be carried into a race.
+	-- Same problem in the loadout: a slot holding an unowned ability would be carried into a race.
 	local abilitySet = setOf(abilities)
 	local loadout = deps.DataService:Get(player, "EquippedAbilities")
 	if type(loadout) == "table" then
@@ -2065,16 +1941,11 @@ local function stripCatalogue(deps: Deps, player: Player, all: boolean): { strin
 	if type(single) == "string" and not abilitySet[single] then
 		deps.DataService:Set(player, "EquippedAbility", abilities[1] or "")
 	end
-	-- Dropping the unowned ids leaves a SHORT rack, which reads as a HUD full of dead cards. Widen it
-	-- back out of what the player still owns.
+	-- Dropping the unowned ids leaves a SHORT rack, which renders as a HUD full of dead cards.
 	Import("AbilityService").normalizeLoadout(player)
 
-	-- A TOKEN is an unlock in a box (Config/TokenConfig) and a rental is live access to one, so a strip
-	-- that only reads the Owned* lists leaves the player holding the means to grant it all back --
-	-- press USE, and the thing that was just taken away is theirs again.
-	--
-	-- Only on a FULL strip: /lock half is a dev tool for looking at locked states, and half a backpack
-	-- is not one of them.
+	-- Tokens and rentals (Config/TokenConfig) grant the whole strip back on USE, so a full strip has to
+	-- take them too. Not on /lock half, which only exists to look at locked states.
 	if all then
 		local inv = deps.DataService:Get(player, "Inventory")
 		if type(inv) == "table" then
@@ -2097,8 +1968,6 @@ local function stripCatalogue(deps: Deps, player: Player, all: boolean): { strin
 		end
 	end
 
-	-- An equipped kart that just became unowned would leave the player driving something they do not
-	-- have, so the equip falls back to the first kart still on the list.
 	local equipped = deps.DataService:Get(player, "EquippedKart")
 	if type(equipped) == "string" and not table.find(karts, equipped) and karts[1] then
 		deps.DataService:Set(player, "EquippedKart", karts[1])
@@ -2122,12 +1991,8 @@ local function cmdLock(deps: Deps, player: Player, args: { string })
 		tag(player), if all then "all" else "half", table.concat(karts, ", ")))
 end
 
--- /purge <player|userId> — strip a player's catalogue back to starters wherever they are. Online in
--- this server it runs now; anyone else — another server, offline — gets a StripCatalog profile
--- message, applied the moment a session next holds their profile. This is the cleanup for /unlock
--- having run in a live server: the dev top-up wrote permanent grants into every joiner's profile.
--- NOTE: ownership carries no "how was this obtained" mark, so legitimate purchases are stripped with
--- the rest — refund known buyers with /volts.
+-- Ownership carries no "how was this obtained" mark, so legitimate purchases are stripped with the
+-- rest — refund known buyers with /volts. Offline targets get a queued StripCatalog profile message.
 local function cmdPurge(deps: Deps, player: Player, args: { string })
 	local who = args[1]
 	if not who or who == "" then
@@ -2165,9 +2030,7 @@ local function cmdPurge(deps: Deps, player: Player, args: { string })
 	end)
 end
 
--- /unlock — the inverse of /lock: grant the whole catalogue and turn the dev top-ups back on. Written
--- from the CONFIGS rather than by undoing whatever /lock trimmed, so it also picks up anything added
--- since, and it is idempotent — running it twice grants the same set.
+-- Written from the CONFIGS rather than by undoing what /lock trimmed, so it is idempotent.
 local function cmdUnlock(deps: Deps, player: Player, _args: { string })
 	if not deps.DataService:GetProfile(player) then
 		warn(string.format("%s /unlock no profile loaded", tag(player)))
@@ -2201,8 +2064,7 @@ local function cmdUnlock(deps: Deps, player: Player, _args: { string })
 	local kartIds: { string } = {}
 	local modelSkins: { string } = {}
 	for _, desc in KartConfigs.allDescriptors() do
-		-- Special karts are excluded for the same reason AdminOnly ability skins are, just below:
-		-- they are the thing ownership is supposed to gate by hand.
+		-- Special karts are what ownership is supposed to gate by hand.
 		if not (KartShopConfig.isSpecialKart(desc.Id) and not KartShopConfig.isInnateKart(desc.Id, player.UserId)) then
 			table.insert(kartIds, desc.Id)
 		end
@@ -2216,7 +2078,6 @@ local function cmdUnlock(deps: Deps, player: Player, _args: { string })
 	local abilitySkins: { string } = {}
 	for _, id in abilityIds do
 		for _, skin in AbilitySkinConfig.skinsFor(id) do
-			-- AdminOnly skins stay out: they are the one thing ownership is supposed to gate by hand.
 			if not skin.AdminOnly then
 				table.insert(abilitySkins, skin.Id)
 			end
@@ -2238,18 +2099,12 @@ local function cmdUnlock(deps: Deps, player: Player, _args: { string })
 	))
 end
 
--- /purgescan [status|stop] — sweep EVERY profile that ever played for the /unlock leak, and queue
--- the purge for each hit. Runs in the background on THIS server, checkpointing to a DataStore, so a
--- server death loses nothing: run it again anywhere and it resumes past the profiles already judged.
---
--- Enumeration comes off the Playtime leaderboard store, which is written for every present player
--- whatever their value — the one index that lists everyone who ever joined. The fingerprint is
--- owning EVERY player-facing ability: the dev top-up granted the whole roster at once, and no
--- legitimate profile buys 100% of it. Staff profiles are skipped (AdminAuth.isAdminUserId).
+-- Sweeps every profile for the /unlock leak, checkpointing to a DataStore so a server death only
+-- costs the current batch. Enumeration is the Playtime leaderboard store: the one index of everyone
+-- who ever joined.
 local SCAN = { Store = "PurgeScan_v1", Key = "state", running = false, stop = false }
 
--- What the whole paid catalogue costs, at minimum, in Volts — abilities + karts only, deliberately a
--- LOWER bound (paints and skins would only raise it, and a lower bound can only under-accuse).
+-- Abilities + karts only: deliberately a LOWER bound, so it can only under-accuse.
 local catalogueCost: number? = nil
 local function minimumCatalogueVolts(): number
 	if catalogueCost then
@@ -2284,17 +2139,11 @@ local function ownsAllIds(owned: any, ids: { string }): boolean
 	return true
 end
 
--- Deliberately generous per-race Volts, so the ceiling errs toward acquitting.
+-- Deliberately generous, so the spending ceiling errs toward acquitting.
 local GENEROUS_VOLTS_PER_RACE = 250
 
--- Was this profile's catalogue GIVEN rather than bought? Pure over a Data table so it judges offline
--- profiles too. Three answers:
---   "clean"   not holding the complete catalogue (the dev top-up's exact signature: every ability
---             AND every grantable kart AND every paint).
---   "leaked"  the complete catalogue, and a spending ceiling (races played + Robux spent, both read
---             off the profile and priced generously) that could not have paid for it.
---   "suspect" the complete catalogue, but enough plausible earnings that a grinder could in theory
---             have bought it — reported for a human decision, never auto-repaired.
+-- Was this catalogue GIVEN rather than bought? "clean" / "leaked" (owns everything and could not have
+-- afforded it) / "suspect" (owns everything, could have) — a suspect is never auto-repaired.
 function AdminCommands.leakVerdict(data: any, userId: number): string
 	if type(data) ~= "table" then
 		return "clean"
@@ -2357,7 +2206,6 @@ local function cmdPurgeScan(deps: Deps, player: Player, args: { string })
 		for _, row in state.flagged do
 			print("  " .. row)
 		end
-		-- LeakGuard's on-join sightings, kept on the same store under their own key.
 		local okS, suspects = pcall(function()
 			return game:GetService("DataStoreService"):GetDataStore(SCAN.Store):GetAsync("suspects")
 		end)
@@ -2434,16 +2282,14 @@ local function cmdPurgeScan(deps: Deps, player: Player, args: { string })
 				task.wait(5)
 				data = deps.DataService:PeekAsync(userId)
 			end
-			-- Still nil = the read failed (or a board entry with no profile); left un-done so the next
-			-- run retries it rather than acquitting on a missing answer.
+			-- Still nil = a failed read; left un-done so the next run retries rather than acquitting.
 			if data ~= nil then
 				local verdict = if AdminAuth.isAdminUserId(userId)
 					then "clean"
 					else AdminCommands.leakVerdict(data, userId)
 				if verdict == "leaked" then
-					-- Best repair first: overwrite the profile with its newest PRE-LEAK version, which
-					-- keeps whatever they legitimately owned before it. Falls back to the strip when no
-					-- clean version exists in DataStore's 30-day window (their first join WAS the leak).
+					-- Rolled back where possible, so what they legitimately owned before the leak survives;
+					-- the strip is the fallback when DataStore's 30-day window holds no clean version.
 					local okRB, rolled = pcall(function()
 						return deps.DataService:RollbackAsync(userId, preLeakData)
 					end)
@@ -2457,7 +2303,6 @@ local function cmdPurgeScan(deps: Deps, player: Player, args: { string })
 						outcome = if queued
 							then (if okRB then "no clean version; strip queued" else "rollback errored; strip queued")
 							else "QUEUE-FAILED"
-						-- A failed queue stays un-done so the next run flags and queues it again.
 						if queued then
 							state.done[uid] = true
 							state.count += 1
@@ -2468,8 +2313,6 @@ local function cmdPurgeScan(deps: Deps, player: Player, args: { string })
 						tostring(data.Wins), outcome))
 					print(`[purgescan] flagged {userId} — {outcome}`)
 				elseif verdict == "suspect" then
-					-- Full catalogue, but plausibly earned. Never auto-repaired: a human reads the row
-					-- and decides between /rollback, /purge and leaving them alone.
 					table.insert(state.flagged, string.format("%d volts=%s robux=%s races=%s wins=%s — SUSPECT, review by hand",
 						userId, tostring(data.Coins), tostring(data.RobuxSpent), tostring(data.Races),
 						tostring(data.Wins)))
@@ -3537,6 +3380,82 @@ local function discoLine(rec: any): string
 		if rec.by then " (by " .. rec.by .. ")" else "")
 end
 
+-- /boulder [on|off|now|anymap|status]
+--
+-- Boulder Run: one enormous rock rolling the lap behind the field, shedding smaller ones as it goes.
+-- `now` puts it right behind the caller and lets it off the leash.
+local function cmdBoulder(_deps: Deps, player: Player, args: { string })
+	local Run = Import("BoulderRunService")
+	local word = string.lower(args[1] or "")
+	local every = word == "all" or word == "server"
+	if every then
+		word = string.lower(args[2] or "on")
+		Run.setArmed(word ~= "off" and word ~= "stop", player.DisplayName)
+	elseif word == "off" or word == "stop" then
+		print(string.format("%s /boulder: %s", tag(player), Run.setForPlayer(player, false)))
+		return
+	elseif word == "anymap" or word == "any" then
+		Run.setAnyMap(string.lower(args[2] or "on") ~= "off")
+	elseif word == "now" or word == "here" then
+		print(string.format("%s /boulder now: %s", tag(player), Run.here(player)))
+		return
+	elseif word ~= "status" then
+		print(string.format("%s /boulder: %s", tag(player), Run.setForPlayer(player, true)))
+		return
+	end
+	print(string.format("%s /boulder: %s", tag(player), Run.status()))
+end
+
+-- /rift [on|off|now|anymap|status]
+--
+-- The Rift Storm: wells that tear open on the road and drag a kart off its line. Same shape as /ozn --
+-- this server only, hard maps unless `anymap`, and it opens on whatever is already racing.
+local function cmdRift(_deps: Deps, player: Player, args: { string })
+	local Rift = Import("RiftStormService")
+	local word = string.lower(args[1] or "")
+	if word == "off" or word == "stop" then
+		Rift.setArmed(false, player.DisplayName)
+	elseif word == "anymap" or word == "any" then
+		Rift.setAnyMap(string.lower(args[2] or "on") ~= "off")
+	elseif word == "now" or word == "open" then
+		print(string.format("%s /rift now: %s", tag(player), Rift.openNow(player)))
+		return
+	elseif word ~= "status" then
+		Rift.setArmed(true, player.DisplayName)
+	end
+	print(string.format("%s /rift: %s", tag(player), Rift.status()))
+end
+
+-- /ozn [on|off|status]
+--
+-- The OZN invasion: saucers over the track dropping bombs, for races on a hard map. THIS server only
+-- (the switch is a Workspace attribute), and a race already under one keeps it until it ends.
+local function cmdOzn(_deps: Deps, player: Player, args: { string })
+	local Ozn = Import("OznInvasionService")
+	local word = string.lower(args[1] or "")
+	-- YOUR race by default; `all` is the whole server, which is what the admin panel does.
+	local every = word == "all" or word == "server"
+	if every then
+		word = string.lower(args[2] or "on")
+		Ozn.setArmed(word ~= "off" and word ~= "stop", player.DisplayName)
+	elseif word == "off" or word == "stop" then
+		print(string.format("%s /ozn: %s", tag(player), Ozn.setForPlayer(player, false)))
+		return
+	elseif word == "anymap" or word == "any" then
+		Ozn.setAnyMap(string.lower(args[2] or "on") ~= "off")
+	elseif word == "debug" or word == "why" then
+		print(string.format("%s ozn %s", tag(player), Ozn.debug(player)))
+		return
+	elseif word == "now" or word == "drop" or word == "bomb" then
+		print(string.format("%s /ozn now: %s", tag(player), Ozn.dropNow(player)))
+		return
+	elseif word ~= "status" then
+		print(string.format("%s /ozn: %s", tag(player), Ozn.setForPlayer(player, true)))
+		return
+	end
+	print(string.format("%s /ozn: %s", tag(player), Ozn.status()))
+end
+
 -- /disco [minutes] [here]  ·  /disco stop  ·  /disco status
 --
 -- The Disco Party: a ball out of the lobby hole, and for as long as it runs everyone has Dance Party
@@ -3610,6 +3529,12 @@ local HELP: { { title: string, lines: { string } } } = {
 		"/disco [minutes] [here]        DISCO PARTY: ball out of the lobby hole, everyone gets Dance",
 		"                               Party and it stays on the shelf. EVERY server unless you say here",
 		"/disco stop|status             call it off / report it",
+		"/ozn [on|off]                  OZN INVASION on YOUR race   ·   /ozn all [on|off]  every race",
+		"/ozn anymap [on|off]           ...on ANY map, for watching one without voting Desert Hard",
+		"/ozn now                       drop one on your own race this second, interval be damned",
+		"/ozn debug                     walk the drop path and print where it stops",
+		"/rift [on|off|now|anymap]      RIFT STORM: wells open on the road and drag you off line",
+		"/boulder [on|off|now]          BOULDER RUN on YOUR race   ·   /boulder all [on|off]",
 		"/rental [player|all]           TEMPORARY abilities running right now, and how long is left",
 		"/rental <abilityId> <minutes> [player]   start one without a token (1 min = watch it expire)",
 		"/rental clear [abilityId|all] [player]   end it now",
@@ -3637,6 +3562,7 @@ local HELP: { { title: string, lines: { string } } } = {
 		"/tutorial [reset|done]                        run the first-race tutorial (done = mark it, no race)",
 		"/tutorialplace [on|off|status]                join AS a teleported first-timer (rejoin to see it)",
 		"/matchserver [on|off|status] [mode]           boot Studio AS a reserved match server (Stop+Play)",
+		"/matchserver arrival [on|off]                 hold the landing-to-grid window (no re-Play)",
 		"/lobbyguide [reset|status|off]                the post-race arrows: merchant, then the queue pads",
 		"/onboarding                                   where every player in this server sits on the walkthrough",
 		"/spectate [tutorial|<mode>|all|list]          watch a live match; the filter pins V + Switch to one mode",
@@ -3656,6 +3582,7 @@ local HELP: { { title: string, lines: { string } } } = {
 		"/navarrow <wrongway|offroad|stopped|stalled|off>   hold a lost-driver state: banner, panel, road arrows",
 		"/testinvite [party|1v1]   the Accept/Decline popup on your screen (answering it does nothing)",
 		"/volthud [amount|off]   hold the Volts wallet open where you are standing (pays nothing)",
+		"/effect <id> [seconds] [xN] [me]   put a chip on the Effects strip   ·   /effect off   ·   /effect list",
 		"/day  /night  /lighting <day|night|auto>     server-wide lobby lighting",
 		"/mothership   ·   /football [1|2|off|start|gather|team|shuffle|reset|stop|status]",
 		"/wheel [crateId|Kind:id|gold] [xN] [player]   throw prize wheels on their screen (shows, grants nothing)",
@@ -3991,6 +3918,54 @@ handlers = {
 	preloadaudit = cmdPreloadAudit,
 	assetaudit = cmdPreloadAudit,
 	overtime = cmdOvertime,
+	-- /effect <id> [seconds] [xN] [me] — put a chip on the Effects strip (Config/EffectConfig), for
+	-- everyone or just you. `off` clears one or all of them, `list` names what can be granted.
+	effect = function(_deps, player: Player, args: { string })
+		local Effects = Import("EffectService")
+		local EffectConfig = require(ReplicatedStorage.Config.EffectConfig)
+		local id, seconds, amount, meOnly = nil, nil, nil, false
+		for _, a in args do
+			local low = string.lower(a)
+			local mult = tonumber(string.match(low, "^x([%d%.]+)$"))
+			if low == "me" or low == "self" then
+				meOnly = true
+			elseif mult then
+				amount = mult
+			elseif tonumber(a) then
+				seconds = tonumber(a)
+			else
+				id = id or low
+			end
+		end
+		if id == "list" or not id then
+			local names: { string } = {}
+			for _, kind in EffectConfig.Kinds do
+				table.insert(names, kind.id)
+			end
+			print(string.format("%s /effect — %s", tag(player), table.concat(names, ", ")))
+			return
+		end
+		if id == "off" or id == "clear" then
+			for _, kind in EffectConfig.Kinds do
+				Effects.clearServer(kind.id)
+				Effects.clear(player, kind.id)
+			end
+			print(string.format("%s /effect off — strip cleared", tag(player)))
+			return
+		end
+		if not EffectConfig.get(id) then
+			warn(string.format("%s /effect %q is not in EffectConfig.Kinds", tag(player), id))
+			return
+		end
+		if meOnly then
+			Effects.grant(player, id, seconds, amount)
+		else
+			Effects.grantServer(id, seconds, amount)
+		end
+		print(string.format("%s /effect %s for %s%s", tag(player), id,
+			if meOnly then "you" else "everyone",
+			if amount then string.format(" (x%s)", tostring(amount)) else ""))
+	end,
 	testwin = AdminTestWin.run,
 	winscreen = AdminTestWin.run,
 	day = lightingCmd("day"),
@@ -4069,6 +4044,12 @@ handlers = {
 	equipability = cmdEquipAbility,
 	loans = cmdLoans,
 	loan = cmdLoans,
+	ozn = cmdOzn,
+	rift = cmdRift,
+	boulder = cmdBoulder,
+	boulderrun = cmdBoulder,
+	riftstorm = cmdRift,
+	invasion = cmdOzn,
 	disco = cmdDisco,
 	discoparty = cmdDisco,
 	party = cmdDisco,

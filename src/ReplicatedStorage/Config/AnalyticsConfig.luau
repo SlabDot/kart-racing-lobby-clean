@@ -60,6 +60,11 @@ AnalyticsConfig.Funnels = {
 			"Go", -- the lights went green; a drop here means they never left the grid
 			"FirstMove", -- the kart actually moved: the one step that catches "never found the gas"
 			"FirstLap", -- they completed a lap
+			-- MID-RACE, and the widest gap in the ladder before it existed: FirstLap to RaceEnded is
+			-- roughly a minute of lessons, and every quit inside it read as one drop with no shape. A
+			-- gate rather than a milestone -- the sequence walking off its last lesson, answered or
+			-- timed out -- so it splits "quit during the lessons" from "quit after them".
+			"LessonsDone",
 			-- THE RESULTS SCREEN, split into its two halves, because between them is where first-timers
 			-- were actually being lost and `Finished` could not see it: it reports when the match RELEASES
 			-- them, which is the far side of a 16s screen (RoundConfig.PostRaceTime). Somebody who raced

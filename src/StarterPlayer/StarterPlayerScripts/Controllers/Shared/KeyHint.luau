@@ -5,7 +5,7 @@
 	themselves and mimes using them.
 
 	    KeyHint.show("drift", 7)                                      -- one cap
-	    KeyHint.show({ "slow", "throttle" }, 6)                       -- Space + W (the rocket start)
+	    KeyHint.show({ "slow", "throttle" }, 6)                       -- Brake + W (the rocket start)
 	    KeyHint.show({ "drift", { "steerLeft", "steerRight" } }, 7)   -- Shift + A / D (drifting)
 	    KeyHint.hide()
 
@@ -415,7 +415,7 @@ end
 -- be a list — which means "any one of these". Drift is the case that needs it: holding the drift key
 -- arms nothing until you also steer, and steering is A **or** D, never both.
 --
---   { "slow", "throttle" }                      ->  Space + W
+--   { "slow", "throttle" }                      ->  Brake + W
 --   { "drift", { "steerLeft", "steerRight" } }  ->  Shift + A / D
 --
 -- Within a group the joiner is "/" (pick one), between groups "+" (hold both). Getting that wrong is

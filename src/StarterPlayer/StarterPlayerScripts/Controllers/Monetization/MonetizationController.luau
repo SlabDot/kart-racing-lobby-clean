@@ -59,6 +59,12 @@ local function promptOpened()
 	end)
 end
 
+-- For a buy that asks its OWN service for the prompt (the streak buy-back) rather than one of the
+-- entry points below: without it promptSettle reads 0 and the receipt's toast fires under the dialog.
+function MonetizationController.expectPrompt()
+	promptOpened()
+end
+
 -- Seconds a caller should wait before showing something the player needs to SEE. 0 when no prompt is
 -- involved, which is every non-Robux path.
 function MonetizationController.promptSettle(): number
@@ -103,6 +109,13 @@ local function discountPayload(payload: any): any
 	local out = table.clone(payload)
 	out.products = discountCards(payload.products)
 	out.passes = discountCards(payload.passes)
+	if type(payload.streak) == "table" then
+		local streak = table.create(#payload.streak)
+		for i, price in payload.streak do
+			streak[i] = discountPrice(price)
+		end
+		out.streak = streak
+	end
 	if type(payload.catalog) == "table" then
 		local catalog = {}
 		for kind, byId in payload.catalog do
@@ -210,7 +223,7 @@ function MonetizationController:Init()
 				if type(payload.by) == "string" then
 					RewardNotice.gifted(payload.by, payload.rewards)
 				else
-					RewardNotice.granted(payload.rewards)
+					RewardNotice.granted(payload.rewards, { received = payload.earned == true })
 				end
 			end
 		end)
@@ -270,6 +283,17 @@ end
 function MonetizationController.robuxFor(kind: string, id: string): number?
 	local byKind = storefront and storefront.catalog[kind]
 	return if byKind then byKind[id] else nil
+end
+
+-- What the streak buy-back costs in Robux at `rung` (0-based, as the profile counts it), or nil when
+-- that rung has no product on the dashboard yet -- the modal shows only its Volts half on one.
+function MonetizationController.streakRobux(rung: number): number?
+	local ladder = storefront and storefront.streak
+	if type(ladder) ~= "table" or #ladder == 0 then
+		return nil
+	end
+	local price = ladder[math.clamp(rung + 1, 1, #ladder)]
+	return if type(price) == "number" and price > 0 then price else nil
 end
 
 function MonetizationController:PromptGamepass(gamepassName: string)

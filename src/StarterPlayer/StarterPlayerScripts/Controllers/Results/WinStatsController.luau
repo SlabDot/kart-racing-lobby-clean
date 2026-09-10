@@ -19,6 +19,7 @@ local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Shared = ReplicatedStorage.Scripts
+local Log = require(Shared.Log)
 local Network = require(Shared.Network)
 local Enums = require(Shared.Enums)
 local DisplayName = require(Shared.DisplayName)
@@ -54,26 +55,39 @@ local player = Players.LocalPlayer
 -- READ OFF THE RESULT, not off the InTutorial attribute. That attribute is cleared when the coach
 -- stops, which is match TEARDOWN -- the same few seconds this screen is being built in -- so keying the
 -- card on it made the one card in the game that must appear depend on a race with a cleanup thread.
--- "Level 1 with no XP on it" is the same fact the server used to decide the fill (Match.payout), it
--- rides in the entry the bar is already animating, and it is true exactly once per account.
+-- `entry.tutorial` is the mode the race ran in, stamped in Match.payout; the level-1-with-no-XP test
+-- stays as the second answer, for a first race that reaches this screen without the stamp.
 --
--- NOTHING IS GRANTED. The wording says what is true: it is in the shop now, and the beat outside is
--- what buys it. Same ability as the beat, read off the same config, so the two cannot name different
--- things -- and it is skipped outright for anyone who already owns it.
+-- The headline is the art's own and the same sentence the lobby beat opens with ("You unlocked a new
+-- ability. Go buy it!"): the unlock is the ability becoming BUYABLE, and the beat outside is what buys
+-- it. Same ability as that beat, read off the same config, so the two cannot name different things --
+-- and it is skipped outright for anyone who already owns it.
 local function shopTeaser(entry: any): any?
 	if type(entry) ~= "table" then
 		return nil
 	end
-	if (tonumber(entry.levelBefore) or 0) ~= 1 or (tonumber(entry.xpBefore) or -1) ~= 0 then
+	local first = entry.tutorial == true
+		or ((tonumber(entry.levelBefore) or 0) == 1 and (tonumber(entry.xpBefore) or -1) == 0)
+	Log.printf("[LevelUp] teaser? tutorial=%s levelBefore=%s xpBefore=%s -> first=%s",
+		tostring(entry.tutorial), tostring(entry.levelBefore), tostring(entry.xpBefore), tostring(first))
+	if not first then
 		return nil
 	end
 	local id = LobbyGuideConfig.ShopItem
 	local ability = AbilityConfigs.get(id)
-	if not ability or GarageData.owns("Abilities", id) then
+	if not ability then
+		Log.printf("[LevelUp] teaser dropped: %q names no ability", tostring(id))
 		return nil
 	end
+	-- Owning it is the one thing that silences the card -- and every account that can run /testwin owns
+	-- it, which is why the preview looked broken. `preview` is set by that command alone (AdminTestWin).
+	if entry.previewTeaser ~= true and GarageData.owns("Abilities", id) then
+		Log.printf("[LevelUp] teaser dropped: %s is already owned", id)
+		return nil
+	end
+	Log.printf("[LevelUp] teaser ON: %s", id)
 	return {
-		title = "NOW IN THE SHOP",
+		title = "NEW ABILITY UNLOCKED",
 		tiles = { {
 			image = ability.Image or "",
 			amount = 1,
@@ -550,6 +564,8 @@ end
 
 local function onScoreboard(results: any)
 	if type(results) ~= "table" or not panels then
+		warn(string.format("[WinStats] Scoreboard ignored: rows=%s WinPanel bound=%s",
+			typeof(results), tostring(panels ~= nil)))
 		return
 	end
 	suppressOldPanel()
@@ -560,8 +576,11 @@ local function onScoreboard(results: any)
 	local token = revealToken
 	local entry, spectated = viewEntry(results)
 	if not entry then
+		warn(`[WinStats] Scoreboard has no row for this player ({#results} rows); the screen stays down`)
 		return
 	end
+	Log.printf("[WinStats] opening: spectated=%s won=%s xp=%s", tostring(spectated),
+		tostring(entry.won), tostring(entry.xp))
 	local won = entry.won == true
 
 	if stopGleam then

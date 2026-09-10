@@ -314,6 +314,9 @@ local OCCLUDE_ROAD_DOT = 0.85 -- ~32° of slack, to cover suspension tilt in the
 -- step): every stud of it is a stud of ceiling the probe could mistake for floor.
 local GROUND_PROBE_UP = 8
 local GROUND_PROBE_DOWN = 14
+-- A sphere for the same reason the occlusion probe is one: a ray straddling a ramp lip hits the deck
+-- one frame and the floor 10 studs below it the next, and the lift chases both.
+local GROUND_PROBE_RADIUS = 0.6
 local GROUND_CLEARANCE = 1.5
 local GROUND_NORMAL_MIN = 0.5 -- a downward ray grazing a wall face is not a floor hit
 -- Eased, not a raw clamp on camPos.Y: the probe result jumps by studs over a kerb, ramp lip, kart or
@@ -324,6 +327,9 @@ local GROUND_LIFT_FALL_TAU = 0.22
 -- once set, or a frame that happens to miss teleports the probe back down.
 local BURIED_HOLD = 0.2
 local buriedUntil = 0
+local LIFT_FREEZE_MAX = 2
+local liftFrozenSince: number? = nil
+local liftFreezeWarned = false
 local occludeParams = RaycastParams.new()
 occludeParams.FilterType = Enum.RaycastFilterType.Exclude
 occludeParams.RespectCanCollide = true -- decorative non-collidable art must not yank the camera
@@ -335,7 +341,14 @@ local filterAge = math.huge
 local ignoreList: { Instance } = {}
 
 -- `roadNormal` is the kart's own ground normal, so a ramp reads as road at any pitch, a wall never.
-local function isRoadLike(normal: Vector3, roadNormal: Vector3?): boolean
+-- `groundInst` is the part the kart is standing on, and it outranks both normals: climbing a ramp
+-- off-centre, the line back to the lens leaves through the ramp's SIDE face, whose normal is neither
+-- floor-like nor parallel to the deck. Read as a wall, that face reeled the boom in -- and the
+-- pull-in is instant -- so the lens snapped down a stud from the surface it was driving on.
+local function isRoadLike(normal: Vector3, roadNormal: Vector3?, inst: Instance?, groundInst: Instance?): boolean
+	if inst ~= nil and inst == groundInst then
+		return true
+	end
 	if math.abs(normal.Y) >= OCCLUDE_FLOOR_NORMAL then
 		return true
 	end
@@ -476,6 +489,193 @@ local function readPose(): (Vector3, number)
 	return pivot.Position, yaw
 end
 
+-- Every park below is a latch that has stuck at least once: a camera claim whose owner was torn down
+-- before it could unclaim, a MatchCameraHold the server never cleared, a Drowning flag left set by a
+-- respawn that raced the attribute. Each one freezes the lens on a kart that is plainly still driving,
+-- and none of them self-heals. So measure the park against the kart: parked this long while it drove
+-- this far means the reason is dead, whatever it was.
+local STALE_HOLD = 5
+-- ...except our OWN pre-race latches, which are stale the moment the race is running. A foreign camera
+-- claim can legitimately outlive 25 studs of kart travel (the podium cinematic flies a kart), so it
+-- keeps the patient number; MatchCameraHold cannot -- it exists only while the kart is parked on the
+-- grid, so five seconds of it is five seconds of driving away from a camera left on the start line.
+local STALE_HOLD_OURS = 1.5
+local STALE_TRAVEL = 25
+-- A gap this long between two parked frames is the renderer having stopped (alt-tab, a streaming
+-- hitch), not a park we watched happen: both tests below read ACROSS it and would both pass on the
+-- first frame back, evicting a live owner. Re-baseline instead of judging.
+local STALE_GAP = 1
+local parkedSince: number? = nil
+local parkedAt: Vector3? = nil
+local parkedSeenAt: number? = nil
+
+-- EVERY EARLY RETURN BELOW IS SILENT BY CONSTRUCTION, and a racer has no character for any of the
+-- three safety nets to hand the lens back to -- so a stuck view arrived as a bug report with no log at
+-- all. Latched: one line per episode, and one when it clears.
+local stuckReason: string? = nil
+
+local function stuck(reason: string)
+	if stuckReason == reason then
+		return
+	end
+	stuckReason = reason
+	warn(string.format("[KartCamera] not driving the lens: %s", reason))
+end
+
+-- ONE NON-FINITE FRAME POISONS AN ACCUMULATOR FOR THE LIFE OF THE MOUNT: `+=` keeps NaN forever and
+-- every comparison against it is false, so the channel never recovers. Only snap's outright assign
+-- cleared it, which is why a stuck lens needed a respawn.
+local function finite(n: number): boolean
+	return n == n and n ~= math.huge and n ~= -math.huge
+end
+
+local function finiteVec(v: Vector3): boolean
+	return finite(v.X) and finite(v.Y) and finite(v.Z)
+end
+
+local liftNanWarned = false
+local poseNanWarned = false
+
+-- NaN only, never infinity: `occlude` is legitimately math.huge until the first cast. Run ONLY off a
+-- pose that already failed, so the per-frame path pays nothing for it. Names the channel because the
+-- first one to show NaN downstream is usually a victim, not the source.
+local function scrubChannels(): string?
+	local found: string? = nil
+	local sm = Sm :: any
+	for k, v in pairs(Sm) do
+		if typeof(v) == "number" then
+			if v ~= v then
+				found = found or k
+				sm[k] = if k == "occlude" then math.huge else 0
+			end
+		elseif typeof(v) == "Vector3" then
+			local vec = v :: Vector3
+			if not (finite(vec.X) and finite(vec.Y) and finite(vec.Z)) then
+				found = found or k
+				sm[k] = if k == "up" then Vector3.yAxis else Vector3.zero
+			end
+		end
+	end
+	return found
+end
+
+local function unstuck()
+	if stuckReason then
+		warn(string.format("[KartCamera] driving the lens again (was: %s)", stuckReason))
+		stuckReason = nil
+	end
+end
+
+-- THE LENS IS BEING WRITTEN AND STILL IS NOT FOLLOWING. Every park above only catches a step that gave
+-- up; a step that runs to the end with a pinned pose (a boom reeled to nothing, a ground clamp holding
+-- an absolute height, an anchor that stopped answering) produces no log at all and looks identical from
+-- the seat. Measured at the write, so it cannot disagree with what the player sees.
+local FOLLOW_TRAVEL = 25
+local FOLLOW_LENS_MIN = 3
+local FOLLOW_GAP = 1
+local followAnchor: Vector3? = nil
+local followLens: Vector3? = nil
+local followSeenAt: number? = nil
+local followWarned = false
+local STILL_SPEED = 15
+local STILL_HOLD = 1.5
+local STILL_TRAVEL = 5
+local anchorStillAt: Vector3? = nil
+local anchorStillSince: number? = nil
+local anchorStillSeenAt: number? = nil
+local staleWarned = false
+
+local function notFollowing(anchor: Vector3, lens: Vector3, camDist: number, buried: boolean, firstPerson: boolean,
+	speed: number, airborne: boolean)
+	local now = os.clock()
+	-- THE OTHER HALF: the lens tracks its anchor perfectly and the anchor is the WRONG KART. A rebind that
+	-- missed leaves us framing a model nobody is driving, which no test above can see -- the pose is
+	-- correct for the kart we were given. The sim's own speed is the second opinion.
+	if speed > STILL_SPEED then
+		local at = anchorStillAt
+		if at == nil or anchorStillSince == nil or now - (anchorStillSeenAt or now) > FOLLOW_GAP then
+			anchorStillAt, anchorStillSince, anchorStillSeenAt = anchor, now, now
+		else
+			anchorStillSeenAt = now
+			if (anchor - (at :: Vector3)).Magnitude >= STILL_TRAVEL then
+				anchorStillAt, anchorStillSince = anchor, now
+				if staleWarned then
+					warn("[KartCamera] the kart we frame is moving again")
+					staleWarned = false
+				end
+			elseif now - (anchorStillSince :: number) > STILL_HOLD and not staleWarned then
+				staleWarned = true
+				warn(string.format(
+					"[KartCamera] the sim says %.0f studs/s but %s has not moved in %.1fs - framing a stale kart model?",
+					speed, if kartModel then kartModel:GetFullName() else "<no model>", STILL_HOLD))
+			end
+		end
+	else
+		anchorStillAt, anchorStillSince = nil, nil
+	end
+	if followAnchor == nil or followLens == nil or now - (followSeenAt or now) > FOLLOW_GAP then
+		followAnchor, followLens, followSeenAt = anchor, lens, now
+		return
+	end
+	followSeenAt = now
+	if (anchor - (followAnchor :: Vector3)).Magnitude < FOLLOW_TRAVEL then
+		return
+	end
+	local lensMoved = (lens - (followLens :: Vector3)).Magnitude
+	followAnchor, followLens = anchor, lens
+	if lensMoved >= FOLLOW_LENS_MIN then
+		if followWarned then
+			warn("[KartCamera] the lens is following the kart again")
+			followWarned = false
+		end
+		return
+	end
+	if followWarned then
+		return
+	end
+	followWarned = true
+	warn(string.format(
+		"[KartCamera] kart drove %d studs and the lens moved %.1f - pinned at (%.0f, %.0f, %.0f)"
+			.. " | occl=%.1f/%.1f lift=%.2f buried=%s airborne=%s firstPerson=%s",
+		FOLLOW_TRAVEL, lensMoved, lens.X, lens.Y, lens.Z,
+		Sm.occlude, camDist, Sm.groundLift, tostring(buried), tostring(airborne), tostring(firstPerson)))
+end
+
+local function parkedTooLong(reason: string, patience: number?): boolean
+	local m = kartModel
+	local now = os.clock()
+	-- NO KART TO MEASURE AGAINST is itself the fault, not a reason to stop judging: bound with the model
+	-- gone (destroyed, or streamed out to Parent=nil) never self-healed and never spoke.
+	local pos = if m and m.Parent then m:GetPivot().Position else nil
+	if parkedSince == nil or now - (parkedSeenAt or now) > STALE_GAP then
+		parkedSince, parkedAt, parkedSeenAt = now, pos, now
+		return false
+	end
+	parkedSeenAt = now
+	-- The kart came back mid-park; re-baseline so the travel test gets a real pair of positions.
+	if pos and not parkedAt then
+		parkedSince, parkedAt = now, pos
+		return false
+	end
+	local held = now - (parkedSince :: number)
+	if held < (patience or STALE_HOLD) then
+		return false
+	end
+	if pos and parkedAt then
+		local travel = (pos - (parkedAt :: Vector3)).Magnitude
+		if travel < STALE_TRAVEL then
+			return false
+		end
+		parkedSince, parkedAt = now, pos
+		warn(string.format("[KartCamera] parked on %s for %.0fs while the kart drove %.0f studs - releasing it",
+			reason, held, travel))
+		return true
+	end
+	parkedSince, parkedAt = now, pos
+	warn(string.format("[KartCamera] parked on %s for %.0fs with no kart to follow - releasing it", reason, held))
+	return true
+end
+
 local function step(rawDt: number)
 	local dt = math.clamp(rawDt, 0, MAX_STEP_DT)
 	-- Every early return below means we aren't driving the lens this frame. Drop the shake state
@@ -483,32 +683,60 @@ local function step(rawDt: number)
 	if matchHold then
 		CameraShake.reset()
 		CameraPunch.reset()
-		return -- the pre-race match view owns the camera; don't fight it
+		if not parkedTooLong("MatchCameraHold", STALE_HOLD_OURS) then
+			stuck("MatchCameraHold is set")
+			return -- the pre-race match view owns the camera; don't fight it
+		end
+		matchHold = false
 	end
 	-- Park while something else holds the camera (garage, spectate): we render at Camera priority and
 	-- would otherwise overwrite their CFrame every frame. Staying bound means we resume on release.
 	if not CameraKit.isTop(CAM_OWNER) then
 		CameraShake.reset()
 		CameraPunch.reset()
-		return
+		local top = CameraKit.topName()
+		if not (top and parkedTooLong("a " .. top .. " camera claim")) then
+			stuck(string.format("%s holds the camera claim", top or "nobody"))
+			return
+		end
+		CameraKit.evict(top :: string)
+		return -- next frame, with the claim gone
 	end
+	parkedSince = nil
 	local s = stateRef
 	local m = kartModel
 	local stats = statsRef
-	if not s or not m or not m.Parent or not stats then return end
+	if not s or not m or not m.Parent or not stats then
+		stuck(string.format("bound with no kart to follow (state=%s model=%s parented=%s stats=%s)",
+			tostring(s ~= nil), tostring(m ~= nil), tostring(m ~= nil and m.Parent ~= nil), tostring(stats ~= nil)))
+		return
+	end
 	local cam = Workspace.CurrentCamera
-	if not cam then return end
-
+	if not cam then
+		stuck("no CurrentCamera")
+		return
+	end
 	-- Hold the lens still through a water plunge; the respawn's pose jump then snaps it cleanly.
 	if drowning then
 		CameraShake.reset()
 		CameraPunch.reset()
-		return
+		if not parkedTooLong("Drowning") then
+			stuck("the Drowning flag is set")
+			return
+		end
+		drowning = false
 	end
+	unstuck()
 
 	local punchFov, punchDolly = CameraPunch.step(dt)
 
 	local pos, yaw = readPose()
+	-- Upstream NaN (a sim pivot, a bad pose) must not reach the eased channels: once inside, every one
+	-- of them latches and only a remount clears it.
+	if not (finiteVec(pos) and finite(yaw)) then
+		stuck(string.format("the kart pivot is not finite (pos=%s yaw=%s)", tostring(pos), tostring(yaw)))
+		return
+	end
 	-- rawDt, not the clamped dt: the kart really did travel for the whole hitch.
 	local travelled = (math.abs(s.velocity) + math.abs(s.verticalVel or 0))
 		* math.max(rawDt, 0) * TUNE.TELEPORT_SPEED_SLACK
@@ -790,6 +1018,7 @@ local function step(rawDt: number)
 	local roadNormal = if typeof(groundNormal) == "Vector3" and groundNormal.Magnitude > 1e-3
 		then groundNormal.Unit
 		else nil
+	local groundInst = s.lastGroundInstance
 
 	local toCam = camPos - anchor
 	local camDist = toCam.Magnitude
@@ -805,7 +1034,7 @@ local function step(rawDt: number)
 		-- Distance (how far the sphere's centre swept), not (Position - anchor): a spherecast's
 		-- Position is the contact point, a radius off the sweep axis. Radius comes back out of the
 		-- skin so the near-plane clearance is exactly what it was on the ray.
-		local allowed = if hit and not isRoadLike(hit.Normal, roadNormal)
+		local allowed = if hit and not isRoadLike(hit.Normal, roadNormal, hit.Instance, groundInst)
 			then math.max(hit.Distance - (OCCLUDE_SKIN - OCCLUDE_PROBE_RADIUS), OCCLUDE_MIN)
 			else camDist
 		if snap or allowed < Sm.occlude then
@@ -824,13 +1053,14 @@ local function step(rawDt: number)
 	-- up and mistake a bridge deck or tunnel roof a few studs overhead for our road and slam the rig
 	-- onto it. The lift then rides an eased channel, so a probe that misses entirely (void,
 	-- unstreamed terrain, a ramp lip flickering in and out) decays instead of dropping in one frame.
-	if occHit ~= nil and isRoadLike(occHit.Normal, roadNormal) then
+	if occHit ~= nil and isRoadLike(occHit.Normal, roadNormal, occHit.Instance, groundInst) then
 		buriedUntil = now + BURIED_HOLD
 	end
 	local buried = now < buriedUntil
 	local probeUp = if buried then GROUND_PROBE_UP else 0
-	local groundHit = if firstPerson then nil else Workspace:Raycast(
+	local groundHit = if firstPerson then nil else Workspace:Spherecast(
 		camPos + Vector3.yAxis * probeUp,
+		GROUND_PROBE_RADIUS,
 		Vector3.yAxis * -(probeUp + GROUND_PROBE_DOWN),
 		occludeParams)
 	local liftTarget = 0
@@ -840,13 +1070,55 @@ local function step(rawDt: number)
 	local onRoad = roadNormal ~= nil and groundHit ~= nil
 		and groundHit.Normal:Dot(roadNormal :: Vector3) >= OCCLUDE_ROAD_DOT
 	if groundHit and (groundHit.Normal.Y >= GROUND_NORMAL_MIN or onRoad) then
-		liftTarget = math.max(groundHit.Position.Y + GROUND_CLEARANCE - camPos.Y, 0)
+		-- Contact point + the radius the sphere is held off by: on a slope the touch point sits a
+		-- radius DOWN-hill of the sweep axis, and clamping to it leaves the lens in the deck.
+		local surfaceY = groundHit.Position.Y + GROUND_PROBE_RADIUS * groundHit.Normal.Y
+		liftTarget = math.max(surfaceY + GROUND_CLEARANCE - camPos.Y, 0)
 	end
+	if not finite(liftTarget) then
+		if not liftNanWarned then
+			liftNanWarned = true
+			warn(string.format(
+				"[KartCamera] ground probe returned a non-finite lift - clamped to 0 | hit=%s pos=%s normal=%s camY=%s",
+				if groundHit and groundHit.Instance then groundHit.Instance:GetFullName() else "nil",
+				if groundHit then tostring(groundHit.Position) else "nil",
+				if groundHit then tostring(groundHit.Normal) else "nil",
+				tostring(camPos.Y)))
+		end
+		liftTarget = 0
+	end
+	-- Rises any time, but only FALLS with wheels down. The lift is what carried the lens over the
+	-- ramp, and the ground drops out from under it at the lip -- releasing it there sinks the lens
+	-- through the deck it just cleared, in the same beat the kart is launching off it.
 	if snap then
 		Sm.groundLift = liftTarget
+		liftFrozenSince = nil
+	elseif liftTarget > Sm.groundLift then
+		Sm.groundLift += (liftTarget - Sm.groundLift) * alpha(dt, GROUND_LIFT_RISE_TAU)
+		liftFrozenSince = nil
+	elseif not airborne then
+		Sm.groundLift += (liftTarget - Sm.groundLift) * alpha(dt, GROUND_LIFT_FALL_TAU)
+		liftFrozenSince = nil
 	else
-		local liftTau = if liftTarget > Sm.groundLift then GROUND_LIFT_RISE_TAU else GROUND_LIFT_FALL_TAU
-		Sm.groundLift += (liftTarget - Sm.groundLift) * alpha(dt, liftTau)
+		-- THE ONLY UNBOUNDED LATCH IN THIS BLOCK. A kart that never reads grounded again holds the lift
+		-- at its peak until a snap, and a remount was the only thing that produced one -- so the lens
+		-- stayed parked above the road for the rest of the life. A ramp hop is far under the ceiling.
+		liftFrozenSince = liftFrozenSince or now
+		if now - (liftFrozenSince :: number) > LIFT_FREEZE_MAX then
+			if not liftFreezeWarned then
+				liftFreezeWarned = true
+				warn(string.format(
+					"[KartCamera] ground lift frozen at %.1f studs for %.0fs while airborne - releasing it",
+					Sm.groundLift, LIFT_FREEZE_MAX))
+			end
+			Sm.groundLift += (liftTarget - Sm.groundLift) * alpha(dt, GROUND_LIFT_FALL_TAU)
+		end
+	end
+	if liftFrozenSince == nil then
+		liftFreezeWarned = false
+	end
+	if not finite(Sm.groundLift) then
+		Sm.groundLift = liftTarget
 	end
 	camPos += Vector3.yAxis * Sm.groundLift
 
@@ -938,8 +1210,24 @@ local function step(rawDt: number)
 	end
 	-- Shake rides on top of the finished pose (intro included) so it never feeds back into the
 	-- smoothed channels -- they frame the kart, this layer only kicks the lens.
-	cam.CFrame = CameraShake.apply(outCF, dt)
+	-- A NaN CFrame write is silently DISCARDED by the engine, so the lens holds its last pose while
+	-- FieldOfView (a separate float) keeps updating -- the exact "it stopped following but it's alive"
+	-- report. Re-prime instead: the next step snaps, which assigns every eased channel outright.
+	local shaken = CameraShake.apply(outCF, dt)
+	if not (finiteVec(shaken.Position) and finite(outFov)) then
+		local culprit = scrubChannels()
+		if not poseNanWarned then
+			poseNanWarned = true
+			warn(string.format("[KartCamera] refused a non-finite camera pose (pos=%s fov=%s) - reset %s, re-priming",
+				tostring(shaken.Position), tostring(outFov), culprit or "no channel (the anchor itself is bad)"))
+		end
+		primed = false
+		return
+	end
+	poseNanWarned = false
+	cam.CFrame = shaken
 	cam.FieldOfView = outFov
+	notFollowing(pos, outCF.Position, camDist, buried, firstPerson, speed, airborne)
 end
 
 -- On respawn Roblox reverts the camera; re-assert Scriptable, rebuild free-look,
@@ -1020,6 +1308,12 @@ function KartCamera.start(model: Model, state: Types.KartState, stats: KartConfi
 	CameraKit.claim(CAM_OWNER, CameraKit.Scope.Global, CameraKit.Priority.Background)
 end
 
+-- For KartController.audit: a view can be attached and driving while the lens is not bound to
+-- anything, which looks from the seat exactly like the camera having come off the kart.
+function KartCamera.isBound(): boolean
+	return bound
+end
+
 function KartCamera.stop()
 	if bound then
 		RunService:UnbindFromRenderStep(BIND_NAME)
@@ -1056,8 +1350,13 @@ function KartCamera.stop()
 		-- If another system claimed the camera in the meantime (garage, spectate), it owns it now —
 		-- don't yank it back. This used to compare CFrames as a proxy for "someone else took it",
 		-- which missed any owner that hadn't moved the camera yet and left it stranded.
-		if not CameraKit.isOwned() then
+		-- A DRAWN rider has no character to hand the lens to (PlayerRider.stow), so releasing here does
+		-- not restore a view -- it drops the chase cam for a detach the next bind undoes. The real exit
+		-- is covered by MatchCameraScope, which releases on the way out of the zone.
+		if not CameraKit.isOwned() and Players.LocalPlayer.Character then
 			CameraKit.release()
+		elseif not CameraKit.isOwned() then
+			warn("[KartCamera] stopped with nobody owning the camera and no character to hand it to - the lens holds its last pose")
 		end
 		kartModel = nil
 		-- The filter outlives the mount: it pins the kart model and every player's character, and

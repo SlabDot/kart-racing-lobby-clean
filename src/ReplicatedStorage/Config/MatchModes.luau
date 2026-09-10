@@ -21,6 +21,11 @@ export type Mode = {
 	-- perfectly real mode -- it just has to be launched by something other than a player pressing a tile
 	-- (the tutorial launches `beginners`).
 	hidden: boolean?,
+	-- Rounds on one arena, the match to the first side with a majority of them (3 = best of three).
+	-- nil/1 is the ordinary one-race match. See docs/series-mode.md.
+	bestOf: number?,
+	lapGoal: number?, -- laps that END a round; `duration` stays the cap under it
+	tile: string?, -- authored tile name when it isn't the id's own ("1v1" -> 1v1Button)
 }
 
 local MatchModes = {}
@@ -50,7 +55,16 @@ MatchModes.List = {
 	-- MatchmakingConfig.EarlyLaunchHumans decides how many of the twelve have to be human.
 	{ id = "ffa", label = "Free For All", teamSize = 1, teamCount = 12, duration = 240 },
 
-
+	-- SERIES. `duration` is one ROUND: 2:00 to take three laps, and a level round buys another 30s of
+	-- sudden death (RoundConfig.SeriesOvertimeDuration). Unlike the modes above, this clock is a real
+	-- deadline rather than a backstop -- three laps is not a certainty inside it, and a round that runs
+	-- out is scored on laps and progress like any other.
+	-- HIDDEN, i.e. OFF: nothing routes a player into one, and the Play menu will not offer them even
+	-- once a tile is drawn. Drop the `hidden` flag to put the mode back in front of players; it is still
+	-- fully playable meanwhile with /matchmaking series1v1.
+	{ id = "series1v1", label = "1v1 Best of 3", teamSize = 1, teamCount = 2, duration = 120, bestOf = 3, lapGoal = 3, hidden = true },
+	{ id = "series2v2", label = "2v2 Best of 3", teamSize = 2, teamCount = 2, duration = 120, bestOf = 3, lapGoal = 3, hidden = true },
+	{ id = "series3v3", label = "3v3 Best of 3", teamSize = 3, teamCount = 2, duration = 120, bestOf = 3, lapGoal = 3, hidden = true },
 
 	-- RANKED. Their own ids rather than a flag on the rows above, so a ranked queue is a queue of its
 	-- own (the queue key IS channel|modeId) and Match.payout's RankConfig.isRanked stays a lookup. The
@@ -71,6 +85,20 @@ end
 
 function MatchModes.needed(mode: Mode): number
 	return mode.teamSize * mode.teamCount
+end
+
+function MatchModes.rounds(mode: Mode?): number
+	return math.max(1, math.floor((mode and mode.bestOf) or 1))
+end
+
+-- Rounds a side has to take to end the series: 2 of 3, 3 of 5.
+function MatchModes.winsNeeded(mode: Mode?): number
+	return math.floor(MatchModes.rounds(mode) / 2) + 1
+end
+
+-- The authored tile this mode binds to: its own name unless the row points somewhere else.
+function MatchModes.tileName(mode: Mode): string
+	return mode.tile or (mode.id:sub(1, 1):upper() .. mode.id:sub(2) .. "Button")
 end
 
 return MatchModes

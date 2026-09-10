@@ -19,6 +19,7 @@ local PressFx = require(script.Parent:WaitForChild("PressFx"))
 local Joystick = require(script.Parent:WaitForChild("Joystick"))
 local RobloxStick = require(script.Parent:WaitForChild("RobloxStick"))
 local MobileAssist = Import("MobileAssist")
+local MenuManager = Import("MenuManager")
 
 local TouchControls = {}
 
@@ -53,44 +54,14 @@ local buttonsFrame: GuiObject?
 local arrowsFrame: GuiObject?
 
 -- Roblox's built-in walk controls (mobile thumbstick + jump button) come from the PlayerModule and
--- overlay our kart HUD while driving. We disable them whenever the touch HUD is up and re-enable in the
--- lobby; a fresh character re-enables them, so setDefault re-asserts from CharacterAdded.
-local controlsCache: any = nil
-local defaultDisabled = false
-
-local function getControls(): any
-	if controlsCache then
-		return controlsCache
-	end
-	local ps = player:FindFirstChild("PlayerScripts")
-	local pm = ps and ps:FindFirstChild("PlayerModule")
-	if not pm then
-		return nil
-	end
-	local ok, module = pcall(require, pm)
-	if not ok then
-		return nil
-	end
-	local ok2, controls = pcall(function()
-		return module:GetControls()
-	end)
-	controlsCache = ok2 and controls or nil
-	return controlsCache
-end
+-- overlay our kart HUD while driving, so the pad asks for them to be down while it is up. Asked as a
+-- HOLD rather than switched here: MenuManager owns that switch, and a second writer flipping it back
+-- on is what left Player:Move firing every frame against a stowed body -- for the whole race, on
+-- every PC player, where `show` is false and this re-enabled controls nothing here had disabled.
+local HOLD = "touchpad"
 
 local function setDefaultMovement(on: boolean)
-	defaultDisabled = not on
-	local controls = getControls()
-	if not controls then
-		return
-	end
-	pcall(function()
-		if on then
-			controls:Enable()
-		else
-			controls:Disable()
-		end
-	end)
+	MenuManager.setMovementHold(HOLD, not on)
 end
 
 local function clearTouch()
@@ -268,6 +239,18 @@ function TouchControls.mount(ctx: any)
 			function() held.right = false; recomputeSteer() end)
 	end
 
+	-- The rack shares this frame with the pedals, and a Sibling-behaviour subtree sorts by its TOP-LEVEL
+	-- ZIndex: authored at 1 against Brake's 30 it lost the whole overlap, and Brake's TouchHit ate 96% of
+	-- the third card. Asserted here, not in the art, because the art is where the last one came back.
+	local bar = buttonsFrame and buttonsFrame:FindFirstChild("AbilityBar")
+	if bar and bar:IsA("GuiObject") then
+		local top = bar.ZIndex - 1
+		for _, f in { gas, brake, drift } do
+			top = math.max(top, f.ZIndex)
+		end
+		bar.ZIndex = top + 1
+	end
+
 	Joystick.mount(ctx)
 
 	-- The pad slides up from the bottom edge it sits on rather than blinking into existence, and waits for
@@ -332,9 +315,7 @@ function TouchControls.mount(ctx: any)
 		-- drift button was invisible on every phone. Where the mode gives the stick pedals it still
 		-- drives the throttle off its Y axis; the two write different fields and are OR'd, so either
 		-- thumb works.
-		-- Auto-drift is the one case that takes the button away: MobileAssist arms the slide off the
-		-- corner, so the control would do nothing.
-		local driftOnPad = not MobileAssist.driftDisabled() and MobileAssist.driftMode() ~= "auto"
+		local driftOnPad = not MobileAssist.driftDisabled()
 		if gas then gas.Visible = true end
 		if brake then brake.Visible = not pedalsOnStick end
 		if drift then drift.Visible = driftOnPad end
@@ -368,17 +349,6 @@ function TouchControls.mount(ctx: any)
 	player:GetAttributeChangedSignal("SteerMode"):Connect(refresh)
 	player:GetAttributeChangedSignal(SETTING_ATTR):Connect(refresh)
 	MobileAssist.changed(refresh)
-	-- A respawn re-enables the default controls; re-assert if we'd disabled them.
-	player.CharacterAdded:Connect(function()
-		if defaultDisabled then
-			task.defer(function()
-				local controls = getControls()
-				if controls then
-					pcall(function() controls:Disable() end)
-				end
-			end)
-		end
-	end)
 	refresh()
 end
 

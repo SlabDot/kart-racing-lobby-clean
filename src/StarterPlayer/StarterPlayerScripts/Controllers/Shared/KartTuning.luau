@@ -210,13 +210,12 @@ KartTuning.ROWS = {
 	-- being a staff experiment when it stopped being touch-only. Same "MobileAssist" pref, so no
 	-- player's saved level is lost -- the attribute keeps its name and MobileAssist keeps reading it.
 	-- Off takes the control off the pad and puts a gas pedal in its slot. Tame keeps the drift and
-	-- softens it (half the slip angle, forgiving counter-steer); Auto lets the corner arm and release it.
+	-- softens it (half the slip angle, forgiving counter-steer).
 	{ kind = "dropdown", inst = "MobileDrift", pref = "MobileDrift", default = KartTuning.MobileDefaults.drift,
-		title = "Mobile drift", desc = "Tame softens the slide. Auto arms and releases it for you, and drops the Drift button", options = {
+		title = "Mobile drift", desc = "Tame softens the slide. Off drops the Drift button for a gas pedal", options = {
 		{ label = "Off - gas pedal instead", value = "off" },
 		{ label = "Normal", value = "normal" },
 		{ label = "Tame + assist", value = "tame" },
-		{ label = "Auto - no button", value = "auto" },
 	} },
 }
 

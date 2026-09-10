@@ -23,6 +23,8 @@ export type Tier = {
 	lineOffset: number,
 	-- Per-second chance of a small mistake (a late lift or a wide entry, held ~0.6s).
 	mistakeRate: number,
+	-- Window after GO before the brake comes off. Sized against a human reacting to the lights
+	-- (~0.25s): under that the whole field is simply gone before the player has moved.
 	launchDelay: NumberRange,
 	-- Multiplier on every wait between this bot's casts; where the tiers differ most in practice.
 	castScale: number,
@@ -36,33 +38,33 @@ BotConfig.Tiers = {
 		id = "rookie", weight = 2, level = 0.10,
 		pace = 1.0, corner = 0.86, steerGain = 2.1, reaction = 0.24,
 		lineOffset = 6.5, mistakeRate = 0.06,
-		launchDelay = NumberRange.new(0.2, 0.6), castScale = 1.2,
+		launchDelay = NumberRange.new(0.38, 0.9), castScale = 1.2,
 	},
 	{
 		id = "casual", weight = 3, level = 0.38,
 		pace = 1.0, corner = 0.96, steerGain = 2.5, reaction = 0.165,
 		lineOffset = 4.5, mistakeRate = 0.028,
-		launchDelay = NumberRange.new(0.1, 0.34), castScale = 1.05,
+		launchDelay = NumberRange.new(0.3, 0.66), castScale = 1.05,
 	},
 	{
 		id = "solid", weight = 3, level = 0.64,
 		pace = 1.0, corner = 1.02, steerGain = 2.9, reaction = 0.11,
 		lineOffset = 3.5, mistakeRate = 0.016,
-		launchDelay = NumberRange.new(0.05, 0.18), castScale = 0.92,
+		launchDelay = NumberRange.new(0.22, 0.48), castScale = 0.92,
 	},
 	{
 		id = "ace", weight = 3, level = 0.86,
-		pace = 1.0, corner = 1.05, steerGain = 3.2, reaction = 0.075,
-		lineOffset = 2.0, mistakeRate = 0.006,
-		launchDelay = NumberRange.new(0.03, 0.1), castScale = 0.82,
+		pace = 1.0, corner = 1.03, steerGain = 3.2, reaction = 0.085,
+		lineOffset = 2.4, mistakeRate = 0.012,
+		launchDelay = NumberRange.new(0.17, 0.34), castScale = 0.82,
 	},
 	-- The extra comes out of the corner solve, not pace: `corner` stays under the kart's own
 	-- LowSpeedYawRate and BotPilot's FORM_CORNER_CEIL.
 	{
 		id = "elite", weight = 2, level = 1.0,
-		pace = 1.0, corner = 1.08, steerGain = 3.5, reaction = 0.05,
-		lineOffset = 1.2, mistakeRate = 0.002,
-		launchDelay = NumberRange.new(0.02, 0.07), castScale = 0.72,
+		pace = 1.0, corner = 1.05, steerGain = 3.5, reaction = 0.062,
+		lineOffset = 1.6, mistakeRate = 0.006,
+		launchDelay = NumberRange.new(0.14, 0.27), castScale = 0.72,
 	},
 } :: { Tier }
 
@@ -144,6 +146,14 @@ BotConfig.DriftMatchTier = 3
 BotConfig.CastFloor = 1.8
 BotConfig.CastGrace = 3.5
 BotConfig.CastJitter = NumberRange.new(0, 2.5)
+
+-- Bots pay MORE than an ability's own cooldown. A player picks a moment; a bot fires the tick it can,
+-- so the same number reads as spam from the receiving end -- worst in a 1v1, where every cast is aimed
+-- at the only other kart. Per-ability entries multiply on top of the global one.
+BotConfig.CastCooldownScale = 1.5
+BotConfig.CastCooldownPerAbility = {
+	SlimeThrow = 1.9,
+} :: { [string]: number }
 
 -- Rolled ONCE PER BOT and applied to every wait it takes, so it is a personality rather than noise.
 -- CastJitter cannot do this job: it is added after a cast, so the opening volley (GO + CastGrace) is
@@ -342,13 +352,14 @@ BotConfig.Profiles = {
 		fullBehind = 0.014,
 		-- BotPilot.applyForm spends this across corner speed, line and mistakes, not top speed alone --
 		-- a bot that only lost speed on the straight then nailed the apex reads as scripted.
-		minForm = 0.80,
-		maxForm = 1.95,
+		minForm = 0.74,
+		maxForm = 1.80,
 		-- Full swing in ~1.2s. Faster and the band is a surge you can watch.
 		slew = 0.45,
 		allyGap = 0,
-		-- ~20 studs behind, not level: level means the pack drifts either side of you at random.
-		enemyGap = -0.004,
+		-- ~43 studs behind: level means the pack drifts either side of you at random, and a nose
+		-- ahead means the player only ever passes on a bot's mistake.
+		enemyGap = -0.011,
 		-- Each bot's own fixed scatter; at 0.03 it was +/-117 studs and the field never felt near.
 		jitter = 0.012,
 		-- Sized against what a PLAYER runs: a bot never drifts, so a drifting player sits 12-24 studs/s
@@ -434,6 +445,28 @@ BotConfig.Lanes = {
 	AvoidMax = 12.0,
 	-- Studs/s the avoidance term may move; snapping it reads as a twitch.
 	AvoidSlew = 22,
+}
+
+-- SOLID hazards (Boulder), which the lane system above cannot see: it only knows about karts, so on
+-- a hard map every bot solved the same line into the same rock. See BotHazards.
+BotConfig.Hazards = {
+	-- Studs of road ahead the line is checked against, ~1s of travel at racing pace.
+	Lookahead = 130,
+	-- Studs either side of a rock the line must leave, on top of its own radius.
+	Clearance = 7.0,
+	-- Ceiling on one dodge, and on where a dodge may leave the bot relative to the road centre. Max is
+	-- wider than Lanes.Max because a rock parked on the racing line has to be worth leaving the lane
+	-- for -- but never wider than the road.
+	Shift = 16.0,
+	Max = 16.0,
+	-- Studs/s the dodge may move, and how far a bot may be from the road centre for it to count as
+	-- scenery rather than a hazard on the line.
+	Slew = 26,
+	MaxFromRoad = 90,
+	-- After backing off something it wedged on, a bot holds this much line away from it for this long
+	-- -- reversing clears a wall, but the aim that put it there drives it straight back onto a rock.
+	Shy = 9.0,
+	ShySeconds = 2.5,
 }
 
 -- Only ever the BOT's side of a contact: a player's client resolves its own bumps against bot karts

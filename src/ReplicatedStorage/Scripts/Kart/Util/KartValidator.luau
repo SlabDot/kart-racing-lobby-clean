@@ -172,14 +172,18 @@ function KartValidator.validate(model: Model): Result
 	}
 end
 
+-- A template's issues are a property of the AUTHORED model, so every spawn of the same kart re-reports
+-- the same list. Said once per kart+code, or one bad weld buries the log under a few hundred copies.
+local reported: { [string]: true } = {}
+
 function KartValidator.validateAndLog(model: Model, kartId: string): boolean
 	local result = KartValidator.validate(model)
 	for _, issue in result.issues do
-		local prefix = string.format("[KartValidator/%s]", kartId)
-		if issue.severity == "error" then
-			warn(string.format("%s ERROR %s: %s", prefix, issue.code, issue.message))
-		else
-			warn(string.format("%s WARN %s: %s", prefix, issue.code, issue.message))
+		local key = kartId .. "/" .. issue.code
+		if not reported[key] then
+			reported[key] = true
+			warn(string.format("[KartValidator/%s] %s %s: %s", kartId,
+				if issue.severity == "error" then "ERROR" else "WARN", issue.code, issue.message))
 		end
 	end
 	return result.ok

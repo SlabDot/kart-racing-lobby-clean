@@ -58,9 +58,11 @@ local MatchmakingConfig = {
 	-- Studio cannot reserve anything either way, so a Studio ranked match always runs in-lobby.
 	RankedPlaceId = 0,
 
-	-- Where a match server sends players when it is done. 0 = back to MatchPlaceId's own place,
-	-- which is right for the recommended same-place setup. Set it only when the match place is a
-	-- DIFFERENT place from the lobby.
+	-- Where a match server sends players when it is done -- which today is only the exceptions: a
+	-- tutorial, or a host that could not run its match. An ordinary party KEEPS the server it raced on
+	-- as its own lobby (MatchService:HostedMatchPending). 0 = back to MatchPlaceId's own place, which is
+	-- right for the recommended same-place setup. Set it only when the match place is a DIFFERENT place
+	-- from the lobby.
 	LobbyPlaceId = 0,
 
 	-- THE TUTORIAL PLACE, and it is OFF. A second place in this universe running the same build, whose
@@ -168,11 +170,11 @@ local MatchmakingConfig = {
 	-- 0 = the Play-menu queue never launches against bots and simply waits for humans.
 	--
 	-- MENU QUEUE ONLY. The pad stations count their own wait off PadBotFillSeconds below.
-	BotFillSeconds = 20,
+	BotFillSeconds = 60,
 
 	-- PER-MODE overrides of that wait, by mode id -- the menu queue's twin of PadWaitSeconds below.
-	-- A twelve-seat grid cannot gather in the same half minute a 1v1 does, so ffa holds the queue open
-	-- long enough for a lobby to walk over. Read through MenuWaitFor, never directly.
+	-- A twelve-seat grid cannot gather in the time a 1v1 does, so ffa may hold the queue open longer
+	-- than the base above. Read through MenuWaitFor, never directly.
 	ModeBotFillSeconds = {
 		ffa = 60,
 	},
@@ -245,7 +247,7 @@ local MatchmakingConfig = {
 		-- bot fill, whichever comes first (SkillBand.openFor). Opening after the fill would mean it never
 		-- opened at all -- the bots would have taken the players first, and an off-band human is a better
 		-- race than an AI grid. So this binds only where the fill is switched off (humans-only), and every
-		-- other queue opens off its own wait: 20s casual, 45..90s up the ranked ladder (RankConfig.BotFill).
+		-- other queue opens off its own wait: 60s casual, 45..90s up the ranked ladder (RankConfig.BotFill).
 		OpenAfter = 120,
 		-- How long the band stays open before the bots arrive. The whole point of widening is to find an
 		-- off-band human rather than an AI grid, and it needs a beat in which to actually do it.

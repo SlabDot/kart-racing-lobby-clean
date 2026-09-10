@@ -897,11 +897,8 @@ local function grantStarters(player: Player)
 	end
 end
 
--- Testing crutch: while AbilityDevMode is on, top up OwnedAbilities with every
--- player-facing ability so the whole roster is castable without buying. Only adds
--- ids (never strips purchases); flip off workspace.AbilityDevMode to stop granting.
--- ADMINS ONLY: the flag is server-wide (/unlock flips it), and these Sets are permanent — without
--- this check every player who joined that server kept the whole paid roster forever.
+-- ADMINS ONLY: AbilityDevMode is server-wide (/unlock flips it) and these Sets are permanent, so
+-- without the isAdmin check every player on that server keeps the whole paid roster forever.
 local function grantAllForTesting(player: Player)
 	if workspace:GetAttribute("AbilityDevMode") ~= true then return end
 	if not AdminAuth.isAdmin(player) then return end
@@ -926,13 +923,8 @@ function AbilityService.ownsAbility(player: Player, abilityId: string): boolean
 	return type(owned) == "table" and table.find(owned, abilityId) ~= nil
 end
 
--- MAY USE, which is not the same question as owns. The rotating stock shelf LENDS what it carries for
--- the length of its cycle, so an ability on it can be slotted and cast by anyone; nothing is written to
--- the profile, so it stays fully priced and buyable while it is on loan and simply stops working when
--- the shelf turns over (StockShopService.refresh repairs the rack then).
---
--- Every gate that asks "can this player put this ability on a kart" goes through here. Ownership
--- itself -- what a buy path, the catalogue or an analytics grant asks -- stays ownsAbility.
+-- MAY USE, not owns: every gate asking "can this go on a kart" comes here, while a buy path, the
+-- catalogue or an analytics grant must stay on ownsAbility. Nothing here writes the profile.
 function AbilityService.hasAccess(player: Player, abilityId: string): boolean
 	if AbilityService.ownsAbility(player, abilityId) then
 		return true
@@ -949,16 +941,14 @@ function AbilityService.hasAccess(player: Player, abilityId: string): boolean
 	return ok and loaned == true
 end
 
--- Grant an ability outright, for the paths that don't spend Volts (a Robux product, a bundle, an
--- admin grant). True if it was newly granted. Deliberately does NOT touch the loadout: the Volts buy
--- doesn't either, and slotting is the loadout panel's call.
+-- For the paths that don't spend Volts (Robux product, bundle, admin grant). Deliberately does NOT
+-- touch the loadout: slotting is the loadout panel's call.
 function AbilityService.GrantAbility(player: Player, abilityId: string, source: string?): boolean
 	if AbilityConfigs.isDisabled(abilityId) then
 		return false
 	end
-	-- The one `source` that may put an admin-only ability into a profile, the same shape GrantModelSkin
-	-- uses for a duel prize: every other caller (crate roll, product, gamepass, dev top-up) is generic and
-	-- would otherwise hand Abilities/Admin/* out, so the refusal lives here rather than in each of them.
+	-- The only `source` that may put an admin-only ability into a profile; every other caller is
+	-- generic and would otherwise hand Abilities/Admin/* out.
 	if AbilityConfigs.isAdminOnly(abilityId) and source ~= AnalyticsConfig.RewardSource.Admin then
 		return false
 	end
@@ -970,8 +960,8 @@ function AbilityService.GrantAbility(player: Player, abilityId: string, source: 
 		owned = {}
 	end
 	if table.find(owned, abilityId) then
-		-- Unless it is only there on loan (an event grant): the grant is what they are paying to keep,
-		-- so settling the loan IS the grant. Anything else takes the purchase and hands nothing over.
+		-- Unless it is only there on loan: settling the loan IS the grant, or the purchase takes the
+		-- payment and hands nothing over.
 		if not Import("AdminLoan").settle(player, "OwnedAbilities", abilityId) then
 			return false
 		end
@@ -985,8 +975,7 @@ function AbilityService.GrantAbility(player: Player, abilityId: string, source: 
 	return true
 end
 
--- Take one back (the admin gift panel's only caller). normalizeLoadout is what makes it land rather
--- than just unrecording it: the rack keeps a slot filled with something they still own.
+-- normalizeLoadout is what makes this land rather than just unrecording it.
 function AbilityService.RevokeAbility(player: Player, abilityId: string): boolean
 	if not DataService:GetProfile(player) then
 		return false
@@ -1001,9 +990,8 @@ function AbilityService.RevokeAbility(player: Player, abilityId: string): boolea
 	return true
 end
 
--- The Volts purchase, callable rather than inlined in its remote handler: the stock shelf sells the
--- same abilities at the same price and must not carry a second copy of these rules. The reply is the
--- caller's to send -- each entry point answers on its own remote.
+-- Callable rather than inlined in its remote handler: the stock shelf sells the same abilities at the
+-- same price and must not carry a second copy of these rules. Each entry point sends its own reply.
 function AbilityService.BuyWithVolts(player: Player, abilityId: string): (boolean, string)
 	if AbilityConfigs.isDisabled(abilityId) or AbilityConfigs.isAdminOnly(abilityId) then
 		return false, "unavailable"
@@ -1013,12 +1001,10 @@ function AbilityService.BuyWithVolts(player: Player, abilityId: string): (boolea
 	end
 	local owned = DataService:Get(player, "OwnedAbilities")
 	if type(owned) ~= "table" then owned = {} end
-	-- An ability held on ADMIN LOAN is in the owned list without having been bought (a Disco Party
-	-- grant, a forced pick), and the event pins it to the shelf precisely so the people who do NOT own
-	-- it can buy it. Refusing them as already-owned made that shelf unsellable for the whole event.
+	-- An ADMIN LOAN sits in the owned list without having been bought, and refusing it as already-owned
+	-- makes the event shelf unsellable to exactly the people it was pinned there for.
 	local loaned = Import("AdminLoan").holds(player, "OwnedAbilities", abilityId)
-	-- Owning it is no longer a refusal: the second one is bought as a TOKEN -- a spare copy in the
-	-- inventory to gift or trade. Which is why the shelf is worth watching once you own what is on it.
+	-- Owning it is not a refusal: a second copy is bought as a TOKEN to gift or trade.
 	local spare = table.find(owned, abilityId) ~= nil and not loaned
 	local price = AbilityShopConfig.priceOf(abilityId)
 	if price <= 0 then
@@ -1028,10 +1014,8 @@ function AbilityService.BuyWithVolts(player: Player, abilityId: string): (boolea
 	if volts < price then
 		return false, "not-enough-volts"
 	end
-	-- Every Volts door onto an ability goes through here, so the rotation is enforced here rather than
-	-- at one caller: the stock shop keys its buy by shelf slot and can't be off-shelf, but the garage's
-	-- ability tab sells the same catalogue by id and would otherwise ignore the shelf entirely. Lazy,
-	-- like KartShopService's kart-shelf check, for the same sibling-service reason.
+	-- Enforced here rather than at one caller: the garage's ability tab sells the same catalogue by id
+	-- and would otherwise ignore the shelf entirely. Lazy Import to break the sibling-service cycle.
 	if not Import("StockShopService").canBuy(player, abilityId) then
 		return false, "not-on-shelf"
 	end

@@ -41,10 +41,19 @@ local player = Players.LocalPlayer
 
 -- RaceInfoHud doubles as the "unified HUD is authored here" sentinel the retired drivers check.
 local SENTINEL = "RaceInfoHud"
-local DISPLAY_SECTIONS = { "RaceInfoHud", "AbilityBar", "MiniLeaderboard" } -- shown while a kart is held
+local DISPLAY_SECTIONS = { "RaceInfoHud", "SeriesTop", "AbilityBar", "MiniLeaderboard" } -- shown while a kart is held
 -- Match-only sections: hidden in the training area even with a kart held (you drive there to test
 -- abilities, not race, so the lap/timer panel + leaderboard would be meaningless). AbilityBar stays.
-local MATCH_ONLY_SECTIONS = { RaceInfoHud = true, MiniLeaderboard = true }
+local MATCH_ONLY_SECTIONS = { RaceInfoHud = true, MiniLeaderboard = true, Top = true }
+-- One more condition on top of that, for the two sections a SERIES rearranges: the plate is dealt only
+-- in one (and only for the phases it has something to say in), and the mini leaderboard stands down
+-- while it is, because the plate is the board in that mode -- every side, its place and its laps.
+local SECTION_GATE: { [string]: () -> boolean } = {
+	Top = RaceInfo.seriesWanted,
+	MiniLeaderboard = function()
+		return not RaceInfo.seriesActive()
+	end,
+}
 -- ...and only from Loading on — the beat the ability picker leaves and the camera hands over to the kart,
 -- so the HUD assembles around the player while the flag marshal walks out rather than appearing under the
 -- 3-2-1. NOT Selection: the kart already exists there, and the HUD would sit behind the picker.
@@ -61,7 +70,7 @@ local RACE_ACTIVE_PHASES = {
 -- Sections not listed enter last, with the tail of the cascade. TouchControls reads the lead off ctx so
 -- the phone pad joins the same assembly instead of arriving on its own.
 -- The bottom edge (ability bar + touch pad) travels as one, then the panels build in around it.
-local ENTER_ORDER = { AbilityBar = 0, MobileControls = 0, RaceInfoHud = 1, MiniLeaderboard = 2, KeybindHints = 3 }
+local ENTER_ORDER = { AbilityBar = 0, MobileControls = 0, RaceInfoHud = 1, Top = 1, MiniLeaderboard = 2, KeybindHints = 3 }
 local ENTER_LEAD = 0.45
 local ENTER_STEP = 0.22 -- long enough that each section is its own beat, not one blur of motion
 -- LOW-frequency springs: the panels glide into place over roughly a second instead of snapping, which is
@@ -197,11 +206,10 @@ end
 -- pedals and the stick clicks are worth naming too. The legend grows upward to fit (rowMetrics).
 -- `kbd` is the mirror: an action with no pad bind at all, whose chip would otherwise read as unbound.
 local KEYBIND_ROWS = {
+	{ row = "FirstPerson", action = "cameraView", titleFn = viewTitle, kbd = true },
 	{ row = "Drift", action = "drift", title = "Drift" },
-	{ row = "Brake", action = "slow", title = "Brake" },
 	{ row = "Accelerate", action = "throttle", title = "Accelerate", pad = true },
 	{ row = "LookBehind", action = "lookBehind", title = "Look Behind" },
-	{ row = "FirstPerson", action = "cameraView", titleFn = viewTitle, kbd = true },
 }
 
 -- The legend is authored for three rows: each is ROW_H of the frame's height with ROW_PAD between, and
@@ -289,6 +297,18 @@ local function bindConsoleHints(find: (string) -> Instance?)
 			layout.Padding = UDim.new(HINT_ROW_PAD / factor, 0)
 		end
 		return HINT_ROW_H / factor
+	end
+
+	-- A row the legend has dropped (Reverse) still ships in the art, and nothing below ever touches a
+	-- frame no entry names -- so it would sit there wearing the designer's placeholder for the session.
+	local listed: { [string]: true } = {}
+	for _, r in KEYBIND_ROWS do
+		listed[r.row] = true
+	end
+	for _, ch in frame:GetChildren() do
+		if ch:IsA("GuiObject") and not listed[ch.Name] then
+			ch.Visible = false
+		end
 	end
 
 	local function rowShown(r: any, pad: boolean): boolean
@@ -460,8 +480,11 @@ function InGameHud:Init()
 	end
 	awaitSections({ "AbilityBar", "MiniLeaderboard", "MobileControls", "MobileSteer", "MobileJoystick", "KeybindHints" })
 
+	-- Raw name first, the UI registry second. A section is normally found by its own name, but one whose
+	-- name is too generic to search for (the series plate is authored `Top`, and a bare "Top" finds the
+	-- ranked modal's) is addressed by a registry PATH instead -- see UI.DEEP.
 	local function find(name: string): Instance?
-		return playerGui:FindFirstChild(name, true)
+		return playerGui:FindFirstChild(name, true) or UI.get(name)
 	end
 
 	local device = signal()
@@ -554,7 +577,7 @@ function InGameHud:Init()
 
 	-- The retract, still vertical and still snappy: it only runs on the way out of a race, where the
 	-- point is to be gone before the results screen draws, not to be admired.
-	local SECTION_DROP = { RaceInfoHud = -95, MiniLeaderboard = 85, KeybindHints = 85, AbilityBar = 90 }
+	local SECTION_DROP = { RaceInfoHud = -95, Top = -95, MiniLeaderboard = 85, KeybindHints = 85, AbilityBar = 90 }
 	-- No opacity ramp on the ability bar: a tree fade walks the subtree writing transparency, and the
 	-- cards drive their own (the cooldown veil, the ready glow) — it would capture a mid-cooldown value
 	-- as the card's "authored" one and restore it on close. Motion without opacity is what these need.
@@ -625,6 +648,7 @@ function InGameHud:Init()
 	local SECTION_RESET: { [string]: () -> () } = {
 		RaceInfoHud = RaceInfo.reset,
 		MiniLeaderboard = RaceInfo.reset, -- one driver, two sections; repainting twice costs nothing
+		Top = RaceInfo.reset, -- ...three, now: the series plate is painted by the same driver
 		AbilityBar = AbilitySlots.reset,
 	}
 
@@ -689,6 +713,10 @@ function InGameHud:Init()
 			-- ability bar): the driving HUD, plus the mirrored rack while spectating — unless the cards
 			-- have moved onto the touch pad, where the bar would be the same loadout drawn twice.
 			local want = if MATCH_ONLY_SECTIONS[f.Name] then raceOnly else (driving or watching)
+			local gate = SECTION_GATE[f.Name]
+			if gate and not gate() then
+				want = false
+			end
 			setSection(f, want and not (onPad and f.Name == "AbilityBar"))
 		end
 		if keybindFrame then

@@ -38,18 +38,14 @@ Log.print(`[ClientInit] build {BUILD} | place={game.PlaceId} raceServer={workspa
 -- under one ClientInit block in the profiler, so neither Output nor a capture could say which step
 -- cost the time. `phase` names the step in both at once and the tail prints the ranked breakdown.
 --
--- The ms is WALL CLOCK and counts the yields; the profiler label only covers the synchronous span,
--- because a scope left open across a frame boundary is closed by the engine. For a phase that yields
--- (UI.init, ModuleLoader) read the number, and read the profiler for the modules underneath it --
--- ModuleLoader labels each one Load::/Init::/Start::<module>.
+-- Wall clock, not a profiler scope: every phase here yields, and debug.profilebegin/profileend cannot
+-- span a frame boundary -- the engine closes the scope and the profileend then errors.
 local phaseTimes: { { name: string, ms: number } } = {}
 
 local function phase<T>(name: string, fn: () -> T): T
-	debug.profilebegin(`ClientInit/{name}`)
 	local at = os.clock()
 	local ok, result = pcall(fn)
 	local ms = (os.clock() - at) * 1000
-	debug.profileend()
 	table.insert(phaseTimes, { name = name, ms = ms })
 	if not ok then
 		-- Never rethrow: a phase that fails must not take the rest of the boot with it, and the

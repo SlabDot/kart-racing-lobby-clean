@@ -113,11 +113,31 @@ end
 -- white torso, which is worse than the outfit the rig shipped with, and there is no way to find out
 -- from here whether it resolved. Body colour has no such failure mode. Curated outfits go in
 -- BotConfig.Outfits, where the ids are known-good.
+-- The avatar web calls are rate limited and a pool warms many at once, so a refusal is ORDINARY. It
+-- used to be permanent: nothing re-fetched a nil description, and that identity raced faceless for the
+-- life of the server.
+local WEB_ATTEMPTS = 3
+
+local function webCall<T>(label: string, fn: () -> T): T?
+	for attempt = 1, WEB_ATTEMPTS do
+		local ok, result = pcall(fn)
+		if ok and result then
+			return result
+		end
+		if attempt == WEB_ATTEMPTS then
+			warn(string.format("[BotIdentity] %s failed %d times: %s", label, attempt, tostring(result)))
+		else
+			task.wait(0.4 * attempt)
+		end
+	end
+	return nil
+end
+
 local function appearanceOf(userId: number): ({ skinTone: Color3?, shirt: string?, pants: string? }?, HumanoidDescription?)
-	local ok, desc = pcall(function()
+	local desc = webCall("description for " .. userId, function()
 		return Players:GetHumanoidDescriptionFromUserId(userId)
 	end)
-	if not ok or not desc then
+	if not desc then
 		return nil, nil
 	end
 	local skin = desc.HeadColor
@@ -132,13 +152,13 @@ local function buildRig(desc: HumanoidDescription?): Model?
 	if not (desc and BotConfig.UseRealAvatars) then
 		return nil
 	end
-	local ok, built = pcall(function()
+	local built = webCall("rig build", function()
 		return Players:CreateHumanoidModelFromDescription(desc, Enum.HumanoidRigType.R15)
 	end)
-	if ok and built and built:IsA("Model") and built:FindFirstChild("HumanoidRootPart") then
+	if built and built:IsA("Model") and built:FindFirstChild("HumanoidRootPart") then
 		built.Name = "_BotAvatar"
 		return built
-	elseif ok and built then
+	elseif built then
 		(built :: Instance):Destroy() -- built something unusable; don't leak it
 	end
 	return nil
@@ -168,9 +188,14 @@ local function topUpRigs()
 			return
 		end
 		local id = pool[i]
-		if not id.rig and id.desc then
-			id.rig = buildRig(id.desc)
-			warm += if id.rig then 1 else 0
+		if not id.rig then
+			if not id.desc then
+				id.look, id.desc = appearanceOf(id.userId) -- a refusal when it was pooled is not permanent
+			end
+			if id.desc then
+				id.rig = buildRig(id.desc)
+				warm += if id.rig then 1 else 0
+			end
 		end
 	end
 end
@@ -473,6 +498,20 @@ end
 
 function BotIdentity.poolSize(): number
 	return #pool + #staffPool
+end
+
+-- Pooled / how many hold a description / how many hold a BUILT rig. The third is the one that decides
+-- whether a bot wears a real face, and it is capped at sizing.warmAvatars by design.
+function BotIdentity.avatarStats(): (number, number, number)
+	local pooled, described, built = 0, 0, 0
+	for _, list in { pool, staffPool } do
+		for _, id in list do
+			pooled += 1
+			described += if id.desc then 1 else 0
+			built += if id.rig then 1 else 0
+		end
+	end
+	return pooled, described, built
 end
 
 return BotIdentity

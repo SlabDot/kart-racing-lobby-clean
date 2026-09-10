@@ -16,13 +16,16 @@ local GridSelector = require(Controllers:WaitForChild("Menu"):WaitForChild("Grid
 local RentalBadge = {}
 
 local NAME = "RentalBadge"
-local ANCHOR = Vector2.new(1, 0)
-local POS = UDim2.fromScale(1, 0)
+local CORNERS = {
+	Right = { anchor = Vector2.new(1, 0), pos = UDim2.fromScale(1, 0) },
+	Left = { anchor = Vector2.new(0, 0), pos = UDim2.fromScale(0, 0) },
+}
 -- Over the icon it sits on and over a spray viewport, which draws at the host's own layer.
 local ORDER = 12
 
 -- A length in seconds, or the word a grant with no clock wears. nil is "not a grant": no badge.
 export type Clock = number | string
+export type Side = "Left" | "Right"
 
 RentalBadge.PERM = "Perm"
 
@@ -49,7 +52,7 @@ end
 
 -- Dress `host` (an icon slot) with the clock, or take it away with no clock. Idempotent: a reused
 -- tile re-dresses the badge it already has rather than stacking a second one.
-function RentalBadge.apply(host: GuiObject, clock: Clock?)
+function RentalBadge.apply(host: GuiObject, clock: Clock?, side: Side?)
 	local badge = host:FindFirstChild(NAME) :: GuiObject?
 	if not clock then
 		if badge then
@@ -63,8 +66,6 @@ function RentalBadge.apply(host: GuiObject, clock: Clock?)
 			return -- the picker never bound; a missing clock is better than a missing card
 		end
 		made.Name = NAME
-		made.AnchorPoint = ANCHOR
-		made.Position = POS
 		made.ZIndex = ORDER
 		for _, d in made:GetDescendants() do
 			if d:IsA("GuiObject") then
@@ -74,6 +75,9 @@ function RentalBadge.apply(host: GuiObject, clock: Clock?)
 		made.Parent = host
 		badge = made
 	end
+	local corner = CORNERS[side or "Right"]
+	badge.AnchorPoint = corner.anchor
+	badge.Position = corner.pos
 	dress(badge :: GuiObject, clock)
 end
 

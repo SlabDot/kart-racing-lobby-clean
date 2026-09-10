@@ -50,6 +50,11 @@ type Profile = {
 	bounce: number, -- studs/sec of velocity change (wall, floor, another prop) that counts as a hit
 	spinSound: string?, -- looped cue held while the prop is still spinning (tyres)
 	spinSoundId: string?,
+	-- Second layer played on OUR OWN kick only: what the KART hit, over the top of what the prop did.
+	-- A prop that costs the driver speed has to sound like a collision, not like litter.
+	crashSound: string?,
+	crashSoundId: string?,
+	crashVolume: number?,
 }
 
 local PROFILES: { Profile } = {
@@ -61,6 +66,11 @@ local PROFILES: { Profile } = {
 	  sound = "Barrel Hit", soundId = "rbxassetid://127217916118875", volume = 0.2, bounce = 30 },
 	{ tag = "KnockCone", contactMargin = 3, transfer = 1.1, base = 28, maxSpeed = 150, up = 0.03, maxUp = 20, hitBoost = 14, maxSpin = 16,
 	  sound = "Traffic Cone Hit", soundId = "rbxassetid://95895084690102", volume = 0.2, bounce = 34 },
+	-- The one prop that does NOT fly: it takes barely half the kart's speed with it and drops. Weight
+	-- reads off how far a prop travels, and the kick writes velocity outright -- density never enters it.
+	{ tag = "KnockSign", contactMargin = 3, transfer = 0.55, base = 14, maxSpeed = 80, up = 0.03, maxUp = 14, hitBoost = 10, maxSpin = 9,
+	  sound = "Barrel Hit", soundId = "rbxassetid://127217916118875", volume = 0.35, bounce = 26,
+	  crashSound = "Car Bump", crashSoundId = "rbxassetid://137582423207576", crashVolume = 0.55 },
 	{ tag = "KnockWheel", contactMargin = 3, transfer = 1.25, base = 34, maxSpeed = 190, up = 0.06, maxUp = 30, hitBoost = 16, maxSpin = 34,
 	  sound = "Wheel Hit", soundId = "rbxassetid://110398254079899", volume = 0.18, bounce = 28,
 	  spinSound = "Wheel Spin", spinSoundId = "rbxassetid://86342160093649" },
@@ -86,22 +96,23 @@ local VOICE_FALLOFF = 0.45 -- applied per voice already sounding
 
 local lastKartPos: Vector3? = nil
 local hitAt = setmetatable({}, { __mode = "k" }) :: any
+local crashAt = setmetatable({}, { __mode = "k" }) :: any
 local lastVel = setmetatable({}, { __mode = "k" }) :: any
 local voices: { [string]: { number } } = {}
 
-local function playHit(prop: BasePart, p: Profile, boost: number)
+local function playClip(prop: BasePart, gate: any, name: string, id: string, volume: number)
 	local now = os.clock()
-	if now - (hitAt[prop] or 0) < SOUND_GAP then
+	if now - (gate[prop] or 0) < SOUND_GAP then
 		return
 	end
 	local cam = workspace.CurrentCamera
 	if cam and (prop.Position - cam.CFrame.Position).Magnitude > ROLL_MAX then
 		return
 	end
-	local recent = voices[p.sound]
+	local recent = voices[name]
 	if not recent then
 		recent = {}
-		voices[p.sound] = recent
+		voices[name] = recent
 	end
 	for i = #recent, 1, -1 do
 		if now - recent[i] > VOICE_WINDOW then
@@ -113,11 +124,9 @@ local function playHit(prop: BasePart, p: Profile, boost: number)
 	end
 	local stacked = #recent
 	table.insert(recent, now)
-	hitAt[prop] = now
-	local s = SoundKit.get(p.sound) or SoundKit.fromId(p.soundId)
-	s.Volume *= p.volume
-		* math.clamp(boost / SOUND_FULL_BOOST, SOUND_MIN_VOLUME, 1)
-		* VOICE_FALLOFF ^ stacked
+	gate[prop] = now
+	local s = SoundKit.get(name) or SoundKit.fromId(id)
+	s.Volume *= volume * VOICE_FALLOFF ^ stacked
 	s.PlaybackSpeed *= 0.95 + math.random() * 0.12
 	s.RollOffMode = Enum.RollOffMode.Linear
 	s.RollOffMinDistance = ROLL_MIN
@@ -125,6 +134,19 @@ local function playHit(prop: BasePart, p: Profile, boost: number)
 	s.Parent = prop
 	s:Play()
 	Debris:AddItem(s, 5)
+end
+
+local function playHit(prop: BasePart, p: Profile, boost: number)
+	playClip(prop, hitAt, p.sound, p.soundId,
+		p.volume * math.clamp(boost / SOUND_FULL_BOOST, SOUND_MIN_VOLUME, 1))
+end
+
+-- The kart's half of the impact, laid over the prop's own clip. Not volume-scaled by the kick: a
+-- sign is only ever hit at driving speed, and the cue is what tells the driver where the speed went.
+local function playCrash(prop: BasePart, p: Profile)
+	if p.crashSound then
+		playClip(prop, crashAt, p.crashSound, p.crashSoundId :: string, p.crashVolume or 0.5)
+	end
 end
 
 -- A bounce is a sharp change in the prop's velocity that no kick of ours explains: off a wall, the
@@ -226,11 +248,11 @@ end
 
 -- Raise a prop's OUTWARD speed to `desired` and leave the rest of its velocity alone, so a prop
 -- already leaving faster than that is untouched: pushing every frame fought the physics.
-local function shove(prop: BasePart, p: Profile, dir: Vector3, desired: number)
+local function shove(prop: BasePart, p: Profile, dir: Vector3, desired: number): number
 	local current = prop.AssemblyLinearVelocity
 	local outward = current:Dot(dir)
 	if desired <= outward then
-		return
+		return 0
 	end
 	local boost = desired - outward
 	local newVel = current + dir * boost
@@ -243,6 +265,7 @@ local function shove(prop: BasePart, p: Profile, dir: Vector3, desired: number)
 		prop.AssemblyAngularVelocity = Vector3.yAxis:Cross(dir) * spin
 		playHit(prop, p, boost)
 	end
+	return boost
 end
 
 local function kick(prop: BasePart, p: Profile, kartPos: Vector3, kartBox: CFrame, kartHalf: Vector3, kartVel: Vector3, kartLook: Vector3)
@@ -285,7 +308,11 @@ local function kick(prop: BasePart, p: Profile, kartPos: Vector3, kartBox: CFram
 		dir = dir.Unit
 	end
 
-	shove(prop, p, dir, math.clamp(speed * p.transfer + p.base, 0, p.maxSpeed))
+	-- The crash rides the KICK, never the drift field: driving into a sign is a collision, sweeping
+	-- one out of the way mid-slide is not.
+	if shove(prop, p, dir, math.clamp(speed * p.transfer + p.base, 0, p.maxSpeed)) > p.hitBoost then
+		playCrash(prop, p)
+	end
 end
 
 -- Drift field: while the local kart is powersliding, props inside the box around it are thrown out

@@ -33,7 +33,8 @@ export type Deps = any
 --   cam    take the camera + freeze kart views without staging a map (the bare cinematic path)
 --   lvN    fake LEVELLING UP INTO level N (lv2, level15, lv40...): the XP bar runs out, the badges
 --          roll over and that level's card plays. Bare `level` is lv2, the one the tutorial points at
---   half   the FIRST-RACE screen instead: level 1, bar stopped at half, level 2's reward advertised
+--   half   the FIRST-RACE screen instead: level 1, bar stopped at half, level 2's reward advertised,
+--          and the tutorial's NEW ABILITY UNLOCKED card, drawn even if you own the ability it names
 --   off    clear it: sweeps any staged map and sends an Intermission phase to the caller
 -- The level flags are DRAWING ONLY -- this fires the Scoreboard remote at the caller and writes no
 -- profile, so previewing lv100 hands over nothing. Use /level to actually pay a rung.
@@ -263,6 +264,10 @@ local function cmdTestWin(_deps: Deps, player: Player, args: { string })
 		end
 	end
 	if mine and flags.half then
+		-- The same stamp Match.payout puts on a tutorial result, so this previews the card by the door it
+		-- actually comes through rather than by the empty-bar fallback.
+		mine.tutorial = true
+		mine.previewTeaser = true -- draw the card even though the caller owns the ability it names
 		mine.levelBefore, mine.xpBefore = 1, 0
 		mine.levelAfter = 1
 		mine.xpAfter = math.floor(Progression.xpToNext(1) * (Rewards.FirstRaceXPFill or 0.5))

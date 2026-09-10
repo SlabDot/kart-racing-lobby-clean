@@ -43,6 +43,10 @@ local mouseDrag = false -- PC testing: mouse has no persistent per-drag InputObj
 local floating = false
 local grabZone: TextButton? = nil
 local home: { pos: UDim2, anchor: Vector2 }? = nil
+-- Where this drag's centre IS, captured at touch-down. A floating grab moves the frame, and
+-- AbsolutePosition only catches up at the next layout pass -- so reading the base mid-drag measured the
+-- first move against the stick's OLD spot and threw a full-lock spike before it settled.
+local dragCentre: Vector2? = nil
 
 local DEADZONE = 0.06 -- ignore a sliver around centre so a resting thumb doesn't creep
 -- Pedals read the stick's ANGLE, not its raw Y. A thumb swept sideways for a full-lock corner sits at
@@ -110,6 +114,7 @@ local function recenter(instant: boolean?)
 	end
 	dragging = nil
 	mouseDrag = false
+	dragCentre = nil
 	if home and frame then
 		frame.Position = home.pos
 		frame.AnchorPoint = home.anchor
@@ -161,7 +166,7 @@ end
 local function updateFrom(pos: Vector2)
 	if not base then return end
 	-- SharedUI is IgnoreGuiInset, so AbsolutePosition and a touch's screen position share an origin.
-	local centre = base.AbsolutePosition + base.AbsoluteSize * 0.5
+	local centre = dragCentre or (base.AbsolutePosition + base.AbsoluteSize * 0.5)
 	local radiusX = math.max(1, base.AbsoluteSize.X * 0.5)
 	local frac = math.clamp((pos.X - centre.X) / radiusX, -1, 1)
 	if math.abs(frac) < DEADZONE then
@@ -277,10 +282,11 @@ function Joystick.mount(ctx: any)
 		else
 			return
 		end
-		-- No updateFrom here: AbsolutePosition has not caught up with the move we just made, so the
-		-- reading would be against the base's OLD spot. A fresh grab is centred by construction anyway,
-		-- and the next InputChanged reads the settled layout.
-		floatTo(vec2(io.Position))
+		local at = vec2(io.Position)
+		floatTo(at)
+		-- The touch point IS the centre for this drag (floatTo just put the base under it), so the very
+		-- next move reads correctly without waiting for the layout to settle.
+		dragCentre = at
 		grab()
 	end)
 
