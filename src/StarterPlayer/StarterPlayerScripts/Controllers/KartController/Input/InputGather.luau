@@ -51,7 +51,9 @@ InputGather.touch = {
 -- made drifting on a phone cost speed no matter how you did it. Hold the released touch throttle for
 -- this long instead. A deliberate slow-down (brake or handbrake, from either source) cuts it
 -- immediately, and touch.stickPedals (two-axis joystick) opts out: there the thumb stays on the gas.
-local TOUCH_THROTTLE_GRACE = 1.0
+-- Long enough for the thumb to cross the pad, not long enough to be a lift-off the player can feel: a
+-- full second of phantom throttle is the thing that reads as the brake being ignored.
+local TOUCH_THROTTLE_GRACE = 0.25
 local touchThrottleUntil = 0
 
 -- The left stick STEERS AND NOTHING ELSE, which is how every console racer does it -- the triggers are

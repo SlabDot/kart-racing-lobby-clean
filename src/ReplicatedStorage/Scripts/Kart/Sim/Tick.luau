@@ -243,7 +243,9 @@ function Tick.run(
 					state.driftFlipTicks = 0
 				end
 			else
-				state.driftFlipTicks = 0
+				-- DECAYS, never resets: a thumb pushing into a flip rides the threshold rather than
+				-- sitting past it, and zeroing here made one jittery frame cost the whole hold.
+				state.driftFlipTicks = math.max(state.driftFlipTicks - 1, 0)
 			end
 		else
 			state.driftFlipTicks = 0

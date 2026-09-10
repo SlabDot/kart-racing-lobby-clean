@@ -202,12 +202,13 @@ local index: { [string]: Instance } = {}
 local indexed = false
 local ambiguous: { [string]: string } = {}
 
--- Deeper than the index reaches: addressed by path rather than found. These three are the whole set --
--- every other addressed name is a screen or sits directly under one.
+-- Deeper than the index reaches: addressed by path rather than found. This is the whole set -- every
+-- other addressed name is a screen or sits directly under one.
 local DEEP: { [string]: string } = {
 	Banner = "Notice/Root/Banner",
 	BottomHotbar = "LobbyUI/LobbyHUD/Main/BottomHotbar",
 	RaceInfoHud = "MatchTop/Inset/RaceInfoHud",
+	SeriesTop = "MatchTop/Inset/Top",
 }
 
 local function walkPath(root: Instance, path: string): Instance?

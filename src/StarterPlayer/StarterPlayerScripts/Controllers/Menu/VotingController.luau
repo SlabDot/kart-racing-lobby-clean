@@ -52,6 +52,8 @@ type Tile = {
 	hardState: GuiObject?,
 	hardTitle: TextLabel?,
 	wash: GuiObject?,
+	winner: GuiObject?, -- authored WINNER! overlay, ships Visible in Studio and is hidden on adopt
+	winnerTitle: TextLabel?,
 }
 
 local mainFrame: GuiObject? = nil -- MapVoting.Main; animated out at the end of the winner hold
@@ -152,6 +154,18 @@ local function setTileHard(t: Tile, hard: boolean)
 	if t.hardState then t.hardState.Visible = hard end
 	if t.wash then t.wash.Visible = hard end
 	if t.title then t.title.Visible = not hard end
+end
+
+-- The authored overlay says "Winner!" on its own, so the tile's name keeps the tally suffix it had
+-- all ballot instead of gaining a second one.
+local function setTileWinner(t: Tile, on: boolean)
+	if not t.winner then
+		return
+	end
+	t.winner.Visible = on
+	if on and t.winnerTitle then
+		UIAnim.punch(t.winnerTitle, 1.3)
+	end
 end
 
 local function paintTileLight(t: Tile, immediate: boolean?)
@@ -357,6 +371,7 @@ local function onOpenVote(payload: any)
 			t.badge.Text = ""
 			t.badge.Visible = false -- superseded by the count in the title
 			t.shownVoters = nil -- a fresh ballot: every voter is an arrival again
+			setTileWinner(t, false)
 			UIAnim.fadeTree(t.frame, 0, 0) -- undo the losers' dim from the previous resolve
 			t.hovered = false
 			paintTileLight(t, true)
@@ -507,9 +522,12 @@ local function onVoteResolved(winner: string)
 			-- Rim flash + staying lit while the losers dim, deliberately no scale: the cards never
 			-- resize, not on hover and not here.
 			UIAnim.flash(t.frame, VOTE_STROKE)
-			setTileTitle(t, "  WINNER!")
-			if t.title then
-				UIAnim.punch(t.title.Parent :: GuiObject, 1.35)
+			setTileWinner(t, true)
+			if not t.winner then
+				setTileTitle(t, "  WINNER!")
+				if t.title then
+					UIAnim.punch(t.title.Parent :: GuiObject, 1.35)
+				end
 			end
 			paintTileLight(t)
 		elseif t.frame.Visible then
@@ -667,7 +685,10 @@ local function adoptTile(frame: GuiObject)
 		hardState = hardState,
 		hardTitle = (hardState and hardState:FindFirstChild("Title")) :: TextLabel?,
 		wash = frame:FindFirstChild("WashState") :: GuiObject?,
+		winner = frame:FindFirstChild("Winner") :: GuiObject?,
 	}
+	tile.winnerTitle = (tile.winner and tile.winner:FindFirstChild("Title")) :: TextLabel?
+	if tile.winner then tile.winner.Visible = false end
 	frame.Visible = false
 	overlayButton(frame, function()
 		if isOpen and tile.candidateId and tile.candidateId ~= currentVote then

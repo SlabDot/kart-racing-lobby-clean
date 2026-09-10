@@ -701,6 +701,15 @@ end
 local function cmdMatchmaking(_deps: Deps, player: Player, args: { string })
 	local MatchDebug = Import("MatchDebug")
 
+	-- A MODE ID first, so `/matchmaking series1v1` runs that mode rather than the plain 1v1 its shape
+	-- resolves to. It is the only way to walk a mode that has no authored tile yet.
+	local mode = args[1] and MatchModes.byId(args[1])
+	if mode then
+		MatchDebug.matchmakeFormat(player, table.create(mode.teamCount, mode.teamSize), mode.id)
+		print(string.format("%s /matchmaking %s (%s)", tag(player), mode.id, mode.label))
+		return
+	end
+
 	local sizes = args[1] and MatchDebug.parseFormat(args[1])
 	if sizes then
 		MatchDebug.matchmakeFormat(player, sizes)

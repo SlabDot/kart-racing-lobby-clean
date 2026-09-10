@@ -455,11 +455,9 @@ local function onStatus(payload: any)
 	end
 end
 
--- "1v1" -> 1v1Button, "ffa" -> FfaButton. Naming the tiles after the config means adding a mode is a
--- MatchModes row plus a tile, with nothing in here to update.
-local function tileNameFor(modeId: string): string
-	return modeId:sub(1, 1):upper() .. modeId:sub(2) .. "Button"
-end
+-- "1v1" -> 1v1Button, "ffa" -> FfaButton, or whatever the row's `tile` names. Naming the tiles after
+-- the config means adding a mode is a MatchModes row plus a tile, with nothing in here to update.
+local tileNameFor = MatchModes.tileName
 
 -- The WHOLE card moves — art, glow and label as one object. It couldn't while the tile was itself
 -- the UIListLayout child: a UIScale changes AbsoluteSize, so the row re-measured and shoved its
@@ -693,9 +691,13 @@ local function bindModeTiles(grid: Instance)
 		if RankConfig.isRanked(mode.id) then
 			continue
 		end
-		local btn = grid:FindFirstChild(tileNameFor(mode.id), true)
+		local btn = grid:FindFirstChild(tileNameFor(mode), true)
 		if btn and btn:IsA("GuiButton") then
 			wrapTile(btn) -- before binding: everything below measures the card in its final home
+			-- THE CONFIG NAMES THE MODE, not the art: the tile was drawn with its name baked in, so a
+			-- renamed row (or a row riding a tile drawn for another mode) read as the old one everywhere
+			-- but the search banner. The art still owns the font, the size and the shadow.
+			ShadowText.set(btn:FindFirstChild("GamemodeText[Shadow]", true), mode.label)
 			UIAnim.bindButton(btn, tileOpts(btn))
 			bindHoverCue(btn)
 			btn.Activated:Connect(function()

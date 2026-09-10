@@ -136,6 +136,12 @@ Rewards.Modes = {
 	["2v2v2"] = { win = 10, second = 7, lose = 3, overtime = 5 },
 	["5v5"] = { win = 10, lose = 3, overtime = 5 },
 
+	-- A series pays ONCE, for the whole best-of-three, so it pays about double its one-race twin --
+	-- three rounds of racing for a single 1v1's five Volts is the worst rate in the game.
+	["series1v1"] = { win = 11, lose = 4, overtime = 3 },
+	["series2v2"] = { win = 14, lose = 6, overtime = 4 },
+	["series3v3"] = { win = 18, lose = 8, overtime = 5 },
+
 	-- Ranked pays the same Volts as its unranked twin: the trophies are the reward, and paying more
 	-- here would make ranked the grind rather than the ladder.
 	["ranked1v1"] = { win = 5, lose = 2, overtime = 3 },

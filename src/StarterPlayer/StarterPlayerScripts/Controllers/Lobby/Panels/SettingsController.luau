@@ -1302,8 +1302,12 @@ function SettingsController.Open()
 	if not root then
 		return
 	end
+	-- Only the tab you land on: renderTab repaints a group as it shows it, so repainting all seven here
+	-- was ~70 rows of springs feeding art nobody can see.
 	for _, e in liveRows do
-		repaintRow(e)
+		if e.tab == activeTab then
+			repaintRow(e, true)
+		end
 	end
 	setRaised(true)
 	UIAnim.riseIn(root)

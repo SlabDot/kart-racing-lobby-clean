@@ -23,6 +23,8 @@ export type Tier = {
 	lineOffset: number,
 	-- Per-second chance of a small mistake (a late lift or a wide entry, held ~0.6s).
 	mistakeRate: number,
+	-- Window after GO before the brake comes off. Sized against a human reacting to the lights
+	-- (~0.25s): under that the whole field is simply gone before the player has moved.
 	launchDelay: NumberRange,
 	-- Multiplier on every wait between this bot's casts; where the tiers differ most in practice.
 	castScale: number,
@@ -36,33 +38,33 @@ BotConfig.Tiers = {
 		id = "rookie", weight = 2, level = 0.10,
 		pace = 1.0, corner = 0.86, steerGain = 2.1, reaction = 0.24,
 		lineOffset = 6.5, mistakeRate = 0.06,
-		launchDelay = NumberRange.new(0.2, 0.6), castScale = 1.2,
+		launchDelay = NumberRange.new(0.38, 0.9), castScale = 1.2,
 	},
 	{
 		id = "casual", weight = 3, level = 0.38,
 		pace = 1.0, corner = 0.96, steerGain = 2.5, reaction = 0.165,
 		lineOffset = 4.5, mistakeRate = 0.028,
-		launchDelay = NumberRange.new(0.1, 0.34), castScale = 1.05,
+		launchDelay = NumberRange.new(0.3, 0.66), castScale = 1.05,
 	},
 	{
 		id = "solid", weight = 3, level = 0.64,
 		pace = 1.0, corner = 1.02, steerGain = 2.9, reaction = 0.11,
 		lineOffset = 3.5, mistakeRate = 0.016,
-		launchDelay = NumberRange.new(0.05, 0.18), castScale = 0.92,
+		launchDelay = NumberRange.new(0.22, 0.48), castScale = 0.92,
 	},
 	{
 		id = "ace", weight = 3, level = 0.86,
-		pace = 1.0, corner = 1.05, steerGain = 3.2, reaction = 0.075,
-		lineOffset = 2.0, mistakeRate = 0.006,
-		launchDelay = NumberRange.new(0.03, 0.1), castScale = 0.82,
+		pace = 1.0, corner = 1.03, steerGain = 3.2, reaction = 0.085,
+		lineOffset = 2.4, mistakeRate = 0.012,
+		launchDelay = NumberRange.new(0.17, 0.34), castScale = 0.82,
 	},
 	-- The extra comes out of the corner solve, not pace: `corner` stays under the kart's own
 	-- LowSpeedYawRate and BotPilot's FORM_CORNER_CEIL.
 	{
 		id = "elite", weight = 2, level = 1.0,
-		pace = 1.0, corner = 1.08, steerGain = 3.5, reaction = 0.05,
-		lineOffset = 1.2, mistakeRate = 0.002,
-		launchDelay = NumberRange.new(0.02, 0.07), castScale = 0.72,
+		pace = 1.0, corner = 1.05, steerGain = 3.5, reaction = 0.062,
+		lineOffset = 1.6, mistakeRate = 0.006,
+		launchDelay = NumberRange.new(0.14, 0.27), castScale = 0.72,
 	},
 } :: { Tier }
 
@@ -350,13 +352,14 @@ BotConfig.Profiles = {
 		fullBehind = 0.014,
 		-- BotPilot.applyForm spends this across corner speed, line and mistakes, not top speed alone --
 		-- a bot that only lost speed on the straight then nailed the apex reads as scripted.
-		minForm = 0.80,
-		maxForm = 1.95,
+		minForm = 0.74,
+		maxForm = 1.80,
 		-- Full swing in ~1.2s. Faster and the band is a surge you can watch.
 		slew = 0.45,
 		allyGap = 0,
-		-- ~20 studs behind, not level: level means the pack drifts either side of you at random.
-		enemyGap = -0.004,
+		-- ~43 studs behind: level means the pack drifts either side of you at random, and a nose
+		-- ahead means the player only ever passes on a bot's mistake.
+		enemyGap = -0.011,
 		-- Each bot's own fixed scatter; at 0.03 it was +/-117 studs and the field never felt near.
 		jitter = 0.012,
 		-- Sized against what a PLAYER runs: a bot never drifts, so a drifting player sits 12-24 studs/s

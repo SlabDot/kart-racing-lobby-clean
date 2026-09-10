@@ -3,6 +3,8 @@
 	One instanced race on its OWN map instance ("arena slot"), driven by MatchManager: Voting →
 	Selection → Loading → Countdown → Racing → PostRace, then payout and teardown. Every round/lap/vote
 	event is FireClient'd to THIS match's members only, so the shared HUDs work per-layer unchanged.
+	A series mode (MatchModes.bestOf) repeats Selection → Countdown → Racing → result on the same
+	arena until a side has the rounds; only the last one pays out and tears down.
 ]]
 
 local Players = game:GetService("Players")
@@ -54,6 +56,7 @@ local MatchLog = Import("MatchLog")
 local ChatAnnounce = Import("ChatAnnounce")
 local HubRemotes = Import("HubRemotes")
 local VoteSession = Import("VoteSession")
+local Series = Import("Series")
 local DuoMode = Import("DuoMode")
 local BanVote = Import("BanVote")
 local Analytics = Import("Analytics")
@@ -352,8 +355,27 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 	local dev = { skip = false, rush = false, endRace = false, abort = false, winnerId = nil :: number? }
 	self.dev = dev
 
+	-- BEST OF N (docs/series-mode.md). nil for an ordinary one-race match.
+	local mode = if modeId then MatchModes.byId(modeId) else nil
+	local series = if MatchModes.rounds(mode) > 1 then Series.new(modeId) else nil
+	local function roundNo(): number
+		return if series then series.round else 1
+	end
+	-- PostRace is the win screen only once the series is done: leaving a ROUND result is still walking
+	-- out of a live match.
+	local function onWinScreen(): boolean
+		return self.phase == Enums.Phase.PostRace and (series == nil or series.over())
+	end
+	-- The mode's clock stays the cap under this (see raceDuration in run).
+	local lapGoal: number? = mode and mode.lapGoal
+	if series and not lapGoal then
+		lapGoal = RoundConfig.SeriesLapGoal
+	end
+
 	-- Each racer's start-pad floor, for the on-death respawn (so a fall/death isn't a DNF).
 	local spawnFloors: { [number]: CFrame } = {}
+	-- ...and each bot's, so a later round re-parks the same AI field instead of spawning a second one.
+	local botFloors: { [number]: CFrame } = {}
 	local spawnTeamTag: { [number]: string } = {}
 	local lastSpawnKart: { [number]: string } = {} -- so a mid-Selection swap re-spawns
 	local lastSpawnModelSkin: { [number]: string } = {} -- the model skin they raced in; the 1v1 stake
@@ -548,7 +570,9 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 		self.phase = name
 		lastPhase = { name = name, duration = duration, data = data, at = os.clock() }
 		MatchLog.event(id, "phase: %s%s", name, if duration then (" (" .. tostring(duration) .. "s)") else "")
-		local funnelStep = FUNNEL_STEP_BY_PHASE[name]
+		-- ROUND ONE ONLY: a funnel step is a gate passed once (docs/analytics), and a series passing the
+		-- same five three times reports a funnel nobody can drop out of.
+		local funnelStep = if roundNo() == 1 then FUNNEL_STEP_BY_PHASE[name] else nil
 		if funnelStep then
 			for _, p in members() do
 				Analytics.funnel(p, "Match", funnelStep, { mapName = self.mapName })
@@ -564,8 +588,9 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 				Analytics.custom(p, MATCH_FIELD_EVENT, fieldHumans, { modeId or "?", fieldTag, "start" })
 			end
 		end
-		-- After ResultsSeen: the offer only reaches a player once the win screen is up.
-		if name == Enums.Phase.PostRace then
+		-- After ResultsSeen: the offer only reaches a player once the win screen is up, and a round
+		-- result mid-series is not that screen.
+		if name == Enums.Phase.PostRace and not (series and not series.over()) then
 			RematchService.offer(id)
 		end
 		-- Spectators receive no mid-match RoundPhase, so their HUD reads phase + clock off the scene
@@ -594,11 +619,26 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 				scene:SetAttribute("CountdownEndsAt", nil)
 			end
 			scene:SetAttribute("Overtime", nil) -- sudden death is raised inside Racing; any edge ends it
+			-- Spectators hear no phase packet: the count reaches them the way the clock does.
+			if series then
+				scene:SetAttribute("SeriesRound", series.round)
+				scene:SetAttribute("SeriesRounds", series.rounds)
+			end
 		end
 		-- ReplicatedFirst's loading screen runs before ReplicatedStorage has replicated, so an
 		-- attribute is the only channel it can hear the phase on.
 		for _, p in members() do
 			p:SetAttribute("MatchPhase", name)
+		end
+		-- Rides EVERY phase rather than its own remote, so a resync replays it with its phase -- and the
+		-- goal with it: the series plate is raised at Selection and has to letter its rule line there,
+		-- a countdown before the phase that used to be the first to carry one.
+		if series or lapGoal then
+			data = data or {}
+			data.lapGoal = lapGoal
+			if series then
+				data.series = series.payload()
+			end
 		end
 		local payload = { phase = name, duration = duration, data = data }
 		if includeWatchers then
@@ -921,6 +961,12 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 		local model = KartService:SpawnFor(p, kartId, floor)
 		if model then
 			model:SetAttribute("TeamId", teamTag)
+			-- THE SIDE AS A NUMBER, which TeamId cannot carry: an all-singleton roster is presented as an
+			-- FFA (a 1v1 included), so every kart in one is tagged "FFA" and the side is lost. Anything
+			-- that has to tell one side from another on the client reads this instead.
+			model:SetAttribute("SideId", teamOf[p.UserId])
+			-- What LapDisplay renders "1/2" from; a kart rebuilt mid-race carries it too (respawnRacer).
+			model:SetAttribute("LapGoal", lapGoal)
 			KartService:SetLockedForRound(model, true)
 			-- Lazy require: AbilityService pulls in Round.LapService.
 			Import("AbilityService").stampLoadout(p, model)
@@ -1138,6 +1184,11 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 				RoadPath.read(mapHandle.gameLogic()), modeId)
 			-- The bots exist now, so their owner ids can join the sides reserved above.
 			for i, bd in BotDriver.roster(id) do
+				local pad = pads[#assigned + i]
+				if pad then
+					-- The same pose spawnOnPads used, drop included: parkAt plants a bot exactly here.
+					botFloors[bd.ownerId] = floorCFrameFor(pad) + Vector3.new(0, 3, 0)
+				end
 				local ti = botTeamIndex[i]
 				if ti and ti > 0 then
 					teamOf[bd.ownerId] = ti
@@ -1147,6 +1198,19 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 				botUsers[bd.ownerId] = bd.user
 				botAvatars[bd.ownerId] = bd.avatarId
 				MatchLog.trace(id, "bot %s (%s) on team %s as %d", bd.name, bd.tier, tostring(ti), bd.ownerId)
+			end
+		end
+		-- THE SIDES, ONTO EVERY KART ON THE GRID. Walked rather than looked up: MatchScene's owner index
+		-- is fed by ChildAdded, which is deferred, so a kart built a moment ago is not in it yet -- the
+		-- AI's karts never got their side, and a 1v1 dealt one icon. The attribute is set at creation,
+		-- so the folder always knows.
+		local karts = MatchScene.kartsFolder(id)
+		for _, kart in (if karts then karts:GetChildren() else {}) do
+			local ownerId = if kart:IsA("Model") then tonumber(kart:GetAttribute("OwnerUserId")) else nil
+			local side = if ownerId then teamOf[ownerId] else nil
+			if side then
+				kart:SetAttribute("SideId", side)
+				kart:SetAttribute("LapGoal", lapGoal)
 			end
 		end
 		gridSpawned = true
@@ -1194,6 +1258,8 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 		KartService:StampRecovery(player)
 		if model then
 			model:SetAttribute("TeamId", teamTagFor(player.UserId))
+			model:SetAttribute("SideId", teamOf[player.UserId])
+			model:SetAttribute("LapGoal", lapGoal)
 			Import("AbilityService").stampLoadout(player, model) -- fresh model: re-publish the spectator mirror
 		end
 	end
@@ -1235,7 +1301,7 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 	-- the roster as well: that same teardown must not yank them out of the lobby a second time.
 	-- PostRace only — a mid-race exit is a forfeit, which is a different feature.
 	local function releasePlayer(p: Player): boolean
-		if self.phase ~= Enums.Phase.PostRace then
+		if not onWinScreen() then
 			return false
 		end
 		local index = table.find(players, p)
@@ -1738,6 +1804,87 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 		MatchLog.trace(id, "map gate cleared in %.1fs", os.clock() - started)
 	end
 
+	local function teamIds(): { number }
+		local ids: { number } = {}
+		for ti in teamRoster do
+			table.insert(ids, ti)
+		end
+		table.sort(ids)
+		return ids
+	end
+
+	-- BETWEEN ROUNDS: the grid rebuilt in place, which is why a later round costs a countdown rather
+	-- than a loading screen. false = there is no contest left to run another round of.
+	local function prepareRound(): boolean
+		AbilitySweep.purge(id) -- nothing the last round left behind carries into the next one
+		ShowcasePrep.resetAllKarts(MatchScene.kartsFolder(id))
+		ShowcasePrep.sweepClones()
+		forEachPlayer(members(), "regrid", function(p)
+			if duo and duo.isShooter(p.UserId) then
+				return
+			end
+			local floor = spawnFloors[p.UserId]
+			if floor then
+				spawnKartFor(p, floor, spawnTeamTag[p.UserId] or teamTagFor(p.UserId))
+			end
+		end)
+		if duo then
+			duo.mountAll()
+		end
+		for ownerId, cf in botFloors do
+			BotDriver.parkAt(ownerId, cf)
+		end
+		-- Every seat badge is the ROUND's, and a bot's kart is never rebuilt -- the next grid would wear
+		-- the last round's laps until the fresh tracker's first broadcast.
+		local karts = MatchScene.kartsFolder(id)
+		for _, kart in (if karts then karts:GetChildren() else {}) do
+			if kart:IsA("Model") then
+				for _, attr in { "LapScore", "Lap", "Place" } do
+					kart:SetAttribute(attr, nil)
+				end
+			end
+		end
+		return not callOffIfAbandoned("RoundBreak")
+	end
+
+	-- The round's own result: the point landing on the series plate, the score in chat, back to the
+	-- picker. No VICTORY banner -- that word belongs to the match, and a round that borrowed it read as
+	-- the whole thing being over three times. No podium and no payout either, for the same reason.
+	local function showRoundResult(roundResults: { any }, roundJust: number, roundTeam: number?)
+		-- roundTeam is nil when a round settled nothing, which the plate says in its own words.
+		if not series then
+			return
+		end
+		local topName: string? = nil
+		for _, entry in roundResults do
+			entry.won = roundTeam ~= nil and teamOf[entry.userId] == roundTeam
+			if entry.won and not topName then
+				topName = racerName(entry)
+			end
+		end
+		local score = series.scoreLine(teamIds())
+		if topName then
+			say(`Round {roundJust} to {topName}. Series {score}.`, true)
+		else
+			say(`Round {roundJust} settled nothing. Series {score}.`, true)
+		end
+		if roundTeam and series.winsFor(roundTeam) == series.needed - 1 and topName then
+			say(`{topName} takes the match with one more.`, true)
+		end
+		-- NOT A PHASE. PostRace here told every client the race was over, so the whole in-game HUD
+		-- retracted -- ability bar, boards and the series plate with them -- and the point landed on an
+		-- empty screen followed by several seconds of nothing. The round break is the RACING phase with
+		-- the karts parked: the score rides its own remote, so the plate updates in place and plays the
+		-- +1 over the track the round was just won on.
+		lockMyKarts(true) -- nobody drives during the beat; prepareRound puts them back on the grid
+		-- WHOSE round it was, not just the new score: a client knows which side it is on, but nothing on
+		-- the wire says which side just took the round -- a level one is not "the leader won".
+		local packet = series.payload()
+		packet.roundWinner = roundTeam
+		sendViewers("SeriesScore", packet)
+		holdPhase(RoundConfig.SeriesRoundEndTime, true)
+	end
+
 	function self.run()
 		local conns: { RBXScriptConnection } = {}
 		local lap: any = nil
@@ -1902,7 +2049,7 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			-- win screen is not a live match -- a player who walks out of PostRace has already raced --
 			-- and neither is an admin-forced race, which keeps streaks by the same argument (/ffa).
 			table.insert(conns, Players.PlayerRemoving:Connect(function(p)
-				if teamOf[p.UserId] == nil or self.phase == Enums.Phase.PostRace then
+				if teamOf[p.UserId] == nil or onWinScreen() then
 					return
 				end
 				say(`{p.DisplayName} left the match.`)
@@ -1988,6 +2135,17 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			BotDriver.setMapFallY(id, mapHandle.getFallRescueY())
 			KartService:SetRoadNodesForLayer(id, mapHandle.gameLogic())
 			KartService:SetKillVolumesForLayer(id, mapHandle.gameLogic())
+			-- A POINT-TO-POINT MAP IS DRIVEN ONCE (RoadNodes `Loop` = false, as LongHallway is), so a goal
+			-- of more than one lap is a promise the track cannot keep: the run banks at the far end and
+			-- the round ends there whatever the goal says. Clamped BEFORE any phase letters the rule line,
+			-- or the plate reads "first to 2 laps" over a race that was always going to end on the first.
+			if lapGoal and lapGoal > 1 then
+				local path = RoadPath.read(mapHandle.gameLogic())
+				if path and not path.loop then
+					lapGoal = 1
+					MatchLog.event(id, "%s is point-to-point -- this round's lap goal is 1", tostring(self.mapName))
+				end
+			end
 
 			-- Camera pose + grid centre framing this arena's start grid, sent to members so the match
 			-- view swings onto the real spawn (the grid centre is also the client's stream anchor).
@@ -2033,440 +2191,543 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 				#mapHandle.getSpawnParts(), tostring(gridCamera ~= nil), tostring(gridPos),
 				gridFocus and gridFocus:GetFullName() or "nil")
 
-			-- SELECTION: clients open the ability loadout pick; equips persist live via the existing
-			-- AbilityEquipRequest remote, so spawnGrid just reads EquippedKart. ReplicationFocus streams
-			-- the far arena to the still-in-lobby clients for the camera. End early once every human
-			-- member has locked in (SelectionReady) so nobody sits on "waiting for players".
-			if RoundConfig.SelectionTime and RoundConfig.SelectionTime > 0 then
-				setStreamFocus(gridFocus)
-				-- Duo runs its role pick at the HEAD of Selection (the grid can't be built before we know
-				-- who drives), so the phase clock covers both steps and the ability picker opens after.
-				-- Ranked spends the head of Selection on the ban vote for the same reason duo spends it on
-				-- the seat pick: the picker below must open on a roster that is already decided.
-				local banTime = if ban then RankConfig.Ban.Time else 0
-				local selectionTime = RoundConfig.SelectionTime + (if duo then DuoConfig.RoleTime else 0) + banTime
-				phase(Enums.Phase.Selection, selectionTime,
-					{ mapName = winner, cameraCFrame = gridCamera, gridPos = gridPos, duo = duo ~= nil, ban = ban ~= nil })
-				-- After the packet: the client claims its camera off this phase, and the body goes once
-				-- something else is driving the view. A match with no Selection window never gets here and
-				-- keeps its bodies until spawnKart stows them, which is where this used to live.
-				if ban then
-					applyBans(ban.run(banTime, RoundConfig.SelectionTime))
-				end
-				if duo then
-					duo.pickRoles(DuoConfig.RoleTime, RoundConfig.SelectionTime)
-				end
-				-- IMMEDIATELY BEFORE THE GRID, not before the ban/role vote. The body is a player's streaming
-				-- anchor until their kart becomes one, so taking it away any earlier leaves them with neither
-				-- for the whole of that vote -- 12s of holding on nothing but Match's grid focus. Both votes
-				-- run after the phase packet either way, which is the claim stowing had to wait for.
-				stowMembers()
-				-- Populate the grid NOW so players watch their karts (locked, collision-off) while they pick.
-				spawnGrid()
-				if duo then
-					duo.mountAll()
-				end
-				-- Drivers are on the grid, so let streaming follow the character (not the far grid anchor).
-				releaseStreamFocusSoon(gridFocus)
+			-- Carried ACROSS the rounds below, so the match is paid out on the last round's standings.
+			local results: { any } = {}
+			local forcedTeam: number? = nil
+			local marshalNodes: any = nil
+			local racing = false
 
-				local ready: { [number]: boolean } = {}
-				local readyConn = Network.OnServerEvent("SelectionReady"):Connect(function(p)
-					if teamOf[p.UserId] ~= nil and not ready[p.UserId] then
-						ready[p.UserId] = true
-						-- Custom, not a step: selection times out on its own, so plenty of players race
-						-- without ever locking in and would be credited with it by the grid steps.
-						Analytics.custom(p, "MatchLoadoutLocked")
+			-- THE ROUND. One pass for an ordinary match, one per round of a series: everything a match
+			-- does ONCE is gated on roundNo() == 1 inside it (docs/series-mode.md).
+			while true do
+
+				-- SELECTION: clients open the ability loadout pick; equips persist live via the existing
+				-- AbilityEquipRequest remote, so spawnGrid just reads EquippedKart. ReplicationFocus streams
+				-- the far arena to the still-in-lobby clients for the camera. End early once every human
+				-- member has locked in (SelectionReady) so nobody sits on "waiting for players".
+				-- A later round of a series only opens the picker when the mode asks for a re-pick, and gets
+				-- its own shorter clock when it does -- it is a re-pick, not a first choice.
+				local pickTime = if roundNo() == 1
+					then RoundConfig.SelectionTime
+					else (RoundConfig.SeriesReselectTime or RoundConfig.SelectionTime)
+				local wantSelection = pickTime > 0 and (roundNo() == 1 or RoundConfig.SeriesReselect)
+				if wantSelection then
+					-- A later round opens the same picker over a field that is already stowed, gridded and
+					-- streamed in -- so everything below that builds one runs on the first round only.
+					local firstRound = roundNo() == 1
+					if firstRound then
+						setStreamFocus(gridFocus)
 					end
-				end)
-				local deadline = os.clock() + RoundConfig.SelectionTime
-				while os.clock() < deadline do
-					resyncSelectionKarts() -- reflect live kart swaps on the grid
-					local live = members()
-					local allReady = #live > 0
-					for _, p in live do
-						-- A gunner is never shown the ability picker, so it can never report ready.
-						if duo and duo.isShooter(p.UserId) then
-							continue
+					-- Duo runs its role pick at the HEAD of Selection (the grid can't be built before we know
+					-- who drives), so the phase clock covers both steps and the ability picker opens after.
+					-- Ranked spends the head of Selection on the ban vote for the same reason duo spends it on
+					-- the seat pick: the picker below must open on a roster that is already decided.
+					local banTime = if ban and firstRound then RankConfig.Ban.Time else 0
+					local selectionTime = pickTime
+						+ (if duo and firstRound then DuoConfig.RoleTime else 0)
+						+ banTime
+					-- Both flags mean "a vote runs at the head of THIS Selection" -- what the client holds the
+					-- picker back for, and a later round must not wait on a packet nobody will send.
+					phase(Enums.Phase.Selection, selectionTime, {
+						mapName = winner,
+						cameraCFrame = gridCamera,
+						gridPos = gridPos,
+						duo = duo ~= nil and firstRound,
+						ban = ban ~= nil and firstRound,
+					})
+					-- After the packet: the client claims its camera off this phase, and the body goes once
+					-- something else is driving the view. A match with no Selection window never gets here and
+					-- keeps its bodies until spawnKart stows them, which is where this used to live.
+					if ban and firstRound then
+						applyBans(ban.run(banTime, RoundConfig.SelectionTime))
+					end
+					if duo and firstRound then
+						duo.pickRoles(DuoConfig.RoleTime, RoundConfig.SelectionTime)
+					end
+					if firstRound then
+						-- IMMEDIATELY BEFORE THE GRID, not before the ban/role vote. The body is a player's streaming
+						-- anchor until their kart becomes one, so taking it away any earlier leaves them with neither
+						-- for the whole of that vote -- 12s of holding on nothing but Match's grid focus. Both votes
+						-- run after the phase packet either way, which is the claim stowing had to wait for.
+						stowMembers()
+						-- Populate the grid NOW so players watch their karts (locked, collision-off) while they pick.
+						spawnGrid()
+						if duo then
+							duo.mountAll()
 						end
-						if not ready[p.UserId] then
-							allReady = false
+						-- Drivers are on the grid, so let streaming follow the character (not the far grid anchor).
+						releaseStreamFocusSoon(gridFocus)
+					elseif not prepareRound() then
+						-- AFTER the phase packet, never before it: that packet is what swings the camera off the
+						-- kart and onto the grid, so the karts are put back while the view is already looking at
+						-- where they are going. Moved first, the player watched their own kart teleport.
+						return -- called off between rounds; teardown puts whoever is left back in the lobby
+					end
+
+					local ready: { [number]: boolean } = {}
+					local readyConn = Network.OnServerEvent("SelectionReady"):Connect(function(p)
+						if teamOf[p.UserId] ~= nil and not ready[p.UserId] then
+							ready[p.UserId] = true
+							-- Custom, not a step: selection times out on its own, so plenty of players race
+							-- without ever locking in and would be credited with it by the grid steps.
+							Analytics.custom(p, "MatchLoadoutLocked")
+						end
+					end)
+					local deadline = os.clock() + pickTime
+					while os.clock() < deadline do
+						resyncSelectionKarts() -- reflect live kart swaps on the grid
+						local live = members()
+						local allReady = #live > 0
+						for _, p in live do
+							-- A gunner is never shown the ability picker, so it can never report ready.
+							if duo and duo.isShooter(p.UserId) then
+								continue
+							end
+							if not ready[p.UserId] then
+								allReady = false
+								break
+							end
+						end
+						if allReady or dev.rush or dev.abort or callOffIfAbandoned("Selection") then
+							break
+						end
+						if dev.skip then
+							dev.skip = false
+							break
+						end
+						task.wait(0.2)
+					end
+					readyConn:Disconnect()
+					if callOffIfAbandoned("Selection") then
+						return -- the grid is up, but teardown despawns it; better than a countdown to nobody
+					end
+					resyncSelectionKarts() -- catch a last-instant swap before the grid locks in
+				elseif roundNo() > 1 and not prepareRound() then
+					return -- no picker to hide the reset behind, but the field still has to be re-gridded
+				end
+
+				-- THE TRACK IS LOADED ONCE: a later round is already sitting in the arena it would load.
+				if roundNo() == 1 then
+					phase(Enums.Phase.Loading, RoundConfig.LoadingTime, { mapName = winner, cameraCFrame = gridCamera, gridPos = gridPos })
+					-- Spawn here only on the dev fast-path (SelectionTime <= 0); otherwise the grid is already up.
+					if not gridSpawned then
+						-- The fast path skipped Selection, so the arena has never been pinned and the client has
+						-- had no chance to receive it before the mount. Pin it across the spawn, then hand back.
+						setStreamFocus(gridFocus)
+						spawnGrid()
+						releaseStreamFocusSoon(gridFocus)
+					end
+					awaitMapLoaded()
+					if dev.abort or callOffIfAbandoned("Loading") then
+						return
+					end
+
+					-- Flag marshal walks out and raises the flag; the 3-2-1 only starts once it's UP (real
+					-- start-line feel). Still "Loading" on the client while he raises, so no numbers tick early.
+					-- nil when the map ships no FlagMarshal folder — then it's just the plain countdown.
+					local nodes, marshalCleanup = mapHandle.acquireFlagMarshal(id)
+					marshalNodes = nodes
+					if nodes and marshalCleanup then
+						-- The copy is PersistentPerPlayer, so it reaches nobody until it is pinned. Hand it to
+						-- MatchStreaming rather than pinning members here: spectators are on this layer too.
+						local MatchStreaming = Import("MatchStreaming")
+						local rig = nodes.rig
+						MatchStreaming.registerLayerModel(id, rig)
+						releaseMarshal = function()
+							MatchStreaming.unregisterLayerModel(id, rig)
+							marshalCleanup()
+						end
+					end
+					-- Same deal for the knock-props: on a shared arena this match gets its own copy of the
+					-- authored set, so a barrel it knocks over is still standing for the race beside it.
+					local propContainer, propCleanup = mapHandle.acquireProps(id)
+					if propContainer and propCleanup then
+						local MatchStreaming = Import("MatchStreaming")
+						MatchStreaming.registerLayerModel(id, propContainer)
+						releaseProps = function()
+							MatchStreaming.unregisterLayerModel(id, propContainer)
+							propCleanup()
+						end
+					end
+				end
+
+				-- THE FIRST START ONLY. He is a 4.5s ceremony -- walk out, stand, raise -- which is the right
+				-- price for the start of a match and far too much between two rounds of one, where the field
+				-- is already sitting on the grid waiting to go again.
+				local marshal = if roundNo() == 1 then FlagMarshal.begin(marshalNodes) else nil
+				if marshal and not dev.rush then
+					marshal.awaitFlagUp(8)
+				end
+
+				phase(Enums.Phase.Countdown, RoundConfig.CountdownTime, { mapName = winner })
+				local waved = false
+				for i = RoundConfig.CountdownTime, 1, -1 do
+					send("Countdown", i)
+					-- The flag's swing has to START inside the "1" beat, or the drop reads a beat after GO.
+					local lead = if i == 1 and marshal then math.clamp(FlagMarshal.GO_LEAD, 0, 0.9) else 0
+					if not holdPhase(1 - lead) then
+						break
+					end
+					if lead > 0 then
+						marshal.go()
+						waved = true
+						if not holdPhase(lead) then
 							break
 						end
 					end
-					if allReady or dev.rush or dev.abort or callOffIfAbandoned("Selection") then
-						break
-					end
-					if dev.skip then
-						dev.skip = false
-						break
-					end
-					task.wait(0.2)
 				end
-				readyConn:Disconnect()
-				if callOffIfAbandoned("Selection") then
-					return -- the grid is up, but teardown despawns it; better than a countdown to nobody
-				end
-				resyncSelectionKarts() -- catch a last-instant swap before the grid locks in
-			end
-
-			phase(Enums.Phase.Loading, RoundConfig.LoadingTime, { mapName = winner, cameraCFrame = gridCamera, gridPos = gridPos })
-			-- Spawn here only on the dev fast-path (SelectionTime <= 0); otherwise the grid is already up.
-			if not gridSpawned then
-				-- The fast path skipped Selection, so the arena has never been pinned and the client has
-				-- had no chance to receive it before the mount. Pin it across the spawn, then hand back.
-				setStreamFocus(gridFocus)
-				spawnGrid()
-				releaseStreamFocusSoon(gridFocus)
-			end
-			awaitMapLoaded()
-			if dev.abort or callOffIfAbandoned("Loading") then
-				return
-			end
-
-			-- Flag marshal walks out and raises the flag; the 3-2-1 only starts once it's UP (real
-			-- start-line feel). Still "Loading" on the client while he raises, so no numbers tick early.
-			-- nil when the map ships no FlagMarshal folder — then it's just the plain countdown.
-			local marshalNodes, marshalCleanup = mapHandle.acquireFlagMarshal(id)
-			if marshalNodes and marshalCleanup then
-				-- The copy is PersistentPerPlayer, so it reaches nobody until it is pinned. Hand it to
-				-- MatchStreaming rather than pinning members here: spectators are on this layer too.
-				local MatchStreaming = Import("MatchStreaming")
-				local rig = marshalNodes.rig
-				MatchStreaming.registerLayerModel(id, rig)
-				releaseMarshal = function()
-					MatchStreaming.unregisterLayerModel(id, rig)
-					marshalCleanup()
-				end
-			end
-			-- Same deal for the knock-props: on a shared arena this match gets its own copy of the
-			-- authored set, so a barrel it knocks over is still standing for the race beside it.
-			local propContainer, propCleanup = mapHandle.acquireProps(id)
-			if propContainer and propCleanup then
-				local MatchStreaming = Import("MatchStreaming")
-				MatchStreaming.registerLayerModel(id, propContainer)
-				releaseProps = function()
-					MatchStreaming.unregisterLayerModel(id, propContainer)
-					propCleanup()
-				end
-			end
-
-			local marshal = FlagMarshal.begin(marshalNodes)
-			if marshal and not dev.rush then
-				marshal.awaitFlagUp(8)
-			end
-
-			phase(Enums.Phase.Countdown, RoundConfig.CountdownTime, { mapName = winner })
-			local waved = false
-			for i = RoundConfig.CountdownTime, 1, -1 do
-				send("Countdown", i)
-				-- The flag's swing has to START inside the "1" beat, or the drop reads a beat after GO.
-				local lead = if i == 1 and marshal then math.clamp(FlagMarshal.GO_LEAD, 0, 0.9) else 0
-				if not holdPhase(1 - lead) then
-					break
-				end
-				if lead > 0 then
-					marshal.go()
-					waved = true
-					if not holdPhase(lead) then
-						break
-					end
-				end
-			end
-			-- Last gate before the karts are released. Past this line the race has happened as far as
-			-- the players are concerned, so an abandonment from here on ENDS the race (with results and
-			-- payout) instead of calling it off.
-			if callOffIfAbandoned("Countdown") then
-				return
-			end
-			-- LAST-CHANCE SPAWN, before the unlock so the retry is released with everyone else. A grid
-			-- spawn can fail (a template that hasn't replicated, a client that never streamed in) and
-			-- until now that player raced the whole match with no kart — present on the leaderboard,
-			-- never moving. Their pad is still reserved (spawnFloors keeps it for exactly this), so it
-			-- costs one attempt: a racer who starts a beat late is recoverable, one with no kart is not.
-			for _, p in members() do
-				if not MatchScene.findByOwner(p.UserId) and not (duo and duo.isShooter(p.UserId)) then
-					local floor = spawnFloors[p.UserId]
-					if floor then
-						MatchLog.event(id, "no kart for %s at GO — retrying the grid spawn", p.Name)
-						spawnKartFor(p, floor, spawnTeamTag[p.UserId] or teamTagFor(p.UserId))
-					end
-				end
-			end
-
-			send("Countdown", 0) -- "GO!" on the beat right after "1"
-			if marshal and not waved then
-				marshal.go() -- countdown was cut short (dev skip / abort path) — wave now
-			end
-			lockMyKarts(false)
-			-- Seed the start-line ability cooldown the instant the lights go (lazy require: AbilityService
-			-- pulls in Round.LapService, so a top-level require would risk a load cycle).
-			local AbilityService = Import("AbilityService")
-			for _, m in members() do
-				-- Repair the rack before the flag, not after someone finds a slot that won't fire: a
-				-- short/holed/duplicated loadout (a revoked ability, a legacy profile, an admin trim)
-				-- reads in-race as "my ability does nothing". normalizeLoadout fills from what they own,
-				-- falling back to the starters, so everyone starts with three castable slots.
-				AbilityService.normalizeLoadout(m)
-				AbilityService.primeRaceStart(m)
-				AbilityService.recordRaceLoadout(m)
-			end
-			BotDriver.release(id) -- AI racers off the line at GO, same instant as players
-
-			-- Time-limited race: run for a fixed duration (map override, else the global default), then rank
-			-- by laps + progress. The duration rides the phase payload so the HUD counts the same clock down.
-			local mapCfg = MapConfig.Get(winner)
-			-- MODE first: the clock is a property of the match being played (a 5v5 needs longer than a
-			-- 1v1), and only a map with its own explicit override outranks the global default under it.
-			local mode = if modeId then MatchModes.byId(modeId) else nil
-			local raceDuration = (mode and mode.duration) or (mapCfg and mapCfg.RaceDuration) or RoundConfig.RaceDuration
-			-- The MAP stretches the mode's clock (MapConfig.DurationScale): a hard variant is a longer
-			-- race than its normal twin, and the mode has no way to know which one it is running.
-			raceDuration *= (mapCfg and mapCfg.DurationScale) or 1
-			-- ...except an UNTIMED map, which outranks the mode: a sprint ends at the far end
-			-- (sprintWinnerId below), and a lap-track clock just ends it with nobody having finished.
-			if mapCfg and mapCfg.Untimed then
-				raceDuration = mapCfg.RaceDuration or RoundConfig.UntimedRaceCap or raceDuration
-			end
-			phase(Enums.Phase.Racing, raceDuration, { mapName = winner })
-			-- Gunners are deliberately not tracked: they cross no checkpoint, and their pair's result is
-			-- mirrored onto them at the buzzer (DuoMode.mirrorResults).
-			local racers = if duo then duo.driverMembers(members()) else members()
-			-- Bots are tracked alongside the humans: same laps, same standings, same results rows. It is
-			-- what makes an AI side a real opponent rather than a moving decoration.
-			local botRacers: { { ownerId: number, name: string } } = {}
-			for _, bd in BotDriver.roster(id) do
-				table.insert(botRacers, { ownerId = bd.ownerId, name = bd.name })
-			end
-			lap = LapTracker.new(winner, mapHandle.gameLogic(), mapHandle.getLapDetection(), racers, send, botRacers)
-			sprintMap = lap.isSprint()
-			-- Pace the AI field off the same standings the scoreboard shows (BotGovernor): bots ease
-			-- off when they pull away and press when they drop back, so the race stays a race. The
-			-- mode's profile decides how tight that leash is — beginners is the tightest.
-			if fillBots > 0 then
-				lap.onStandings(function(standings)
-					BotDriver.pace(id, standings)
-				end)
-			end
-			if duo then
-				duo.startWatch()
-			end
-
-			-- Bank each lap at the multiplier that is live WHEN IT LANDS. onLap carries the running total,
-			-- not a delta, and the node-loop counter can jump more than one lap at a time.
-			local creditedLap: { [number]: number } = {}
-			lap.onLap(function(userId: number, lapNo: number)
-				local prev = creditedLap[userId] or 0
-				if lapNo <= prev then
+				-- Last gate before the karts are released. Past this line the race has happened as far as
+				-- the players are concerned, so an abandonment from here on ENDS the race (with results and
+				-- payout) instead of calling it off.
+				if callOffIfAbandoned("Countdown") then
 					return
 				end
-				creditedLap[userId] = lapNo
-				local mult = teamMultiplier(teamOf[userId])
-				lapCredit[userId] = (lapCredit[userId] or 0) + (lapNo - prev) * mult
-				-- PUBLISHED, because the board was reading the wrong number. A side wins on CREDIT, and
-				-- a board that summed raw laps told an outnumbered racer they were losing a race they
-				-- were winning: solo against a pair, four laps of yours beat their three each, and the
-				-- row still read 4 against 6. Rounded here so every surface spells one number (a 2v3
-				-- credits 1.5 a lap) and the row total stays the sum of the seat badges.
-				local scoreKart = MatchScene.findByOwner(userId)
-				if scoreKart then
-					scoreKart:SetAttribute("LapScore", math.floor((lapCredit[userId] or 0) + 0.5))
-				end
-				if mult > 1 then
-					MatchLog.event(id, "lap %d for %d counted x%.2f (outnumbered)", lapNo, userId, mult)
-				end
-				local racer = Players:GetPlayerByUserId(userId)
-				if racer then
-					-- A custom event and NOT a funnel step: this is a time race, so a player who never
-					-- moves still reaches the results screen -- as a step every one of them would have
-					-- been credited with a lap by the steps that follow.
-					if prev == 0 then
-						Analytics.custom(racer, "MatchFirstLap")
+				-- LAST-CHANCE SPAWN, before the unlock so the retry is released with everyone else. A grid
+				-- spawn can fail (a template that hasn't replicated, a client that never streamed in) and
+				-- until now that player raced the whole match with no kart — present on the leaderboard,
+				-- never moving. Their pad is still reserved (spawnFloors keeps it for exactly this), so it
+				-- costs one attempt: a racer who starts a beat late is recoverable, one with no kart is not.
+				for _, p in members() do
+					if not MatchScene.findByOwner(p.UserId) and not (duo and duo.isShooter(p.UserId)) then
+						local floor = spawnFloors[p.UserId]
+						if floor then
+							MatchLog.event(id, "no kart for %s at GO — retrying the grid spawn", p.Name)
+							spawnKartFor(p, floor, spawnTeamTag[p.UserId] or teamTagFor(p.UserId))
+						end
 					end
 				end
-			end)
-			-- POINT-TO-POINT: an open road chain is driven ONCE, so the first racer to bank the run takes
-			-- the race there and then rather than driving out a clock with no track left. Their SIDE takes
-			-- it in a team mode (promoteId feeds payout below). raceDuration stays the cap for a field
-			-- that never reaches the line.
-			local sprintWinnerId: number? = nil
-			lap.onLap(function(userId: number)
-				-- Asked INSIDE the listener: the tracker only reads the map road chain (and so only knows
-				-- whether it loops) in lap.start, which runs after this is registered.
-				if lap.isSprint() then
-					sprintWinnerId = sprintWinnerId or userId
-				end
-			end)
-			for _, racer in racers do
-				RaceVolts.beginRace(racer.UserId, modeId)
-			end
-			lap.start()
 
-			-- Recover mid-race deaths into a kart on the track (see respawnRacer).
-			local racing = true
-			for _, p in members() do
-				-- Not the gunners: a fresh character is re-seated by DuoMode's watch, not handed a kart.
-				if duo and duo.isShooter(p.UserId) then
-					continue
+				send("Countdown", 0) -- "GO!" on the beat right after "1"
+				if marshal and not waved then
+					marshal.go() -- countdown was cut short (dev skip / abort path) — wave now
 				end
-				table.insert(conns, p.CharacterAdded:Connect(function(char)
-					if racing then
-						task.spawn(respawnRacer, p, char)
-					end
-				end))
-			end
+				lockAbilities(false) -- the previous round's result screen locked them; this round is live
+				lockMyKarts(false)
+				-- Seed the start-line ability cooldown the instant the lights go (lazy require: AbilityService
+				-- pulls in Round.LapService, so a top-level require would risk a load cycle).
+				local AbilityService = Import("AbilityService")
+				for _, m in members() do
+					-- Repair the rack before the flag, not after someone finds a slot that won't fire: a
+					-- short/holed/duplicated loadout (a revoked ability, a legacy profile, an admin trim)
+					-- reads in-race as "my ability does nothing". normalizeLoadout fills from what they own,
+					-- falling back to the starters, so everyone starts with three castable slots.
+					AbilityService.normalizeLoadout(m)
+					AbilityService.primeRaceStart(m)
+					AbilityService.recordRaceLoadout(m)
+				end
+				BotDriver.release(id) -- AI racers off the line at GO, same instant as players
 
-			local devEnded = false
-			local raceStart = os.clock()
-			local deadline = raceStart + raceDuration
-			-- The finale: the last stretch of the clock lays Volts down the road ahead of the field, so
-			-- the closing lap is worth driving from anywhere in the order. It runs on through sudden
-			-- death and is swept when the racing stops.
-			local finaleAt = deadline - VoltDropConfig.Finale.Seconds
-			local finale: any = nil
-			-- The race's events, as a RUNNING ORDER rather than a pile: raid, quiet, rocks, quiet, raid,
-			-- then the finish is theirs. The director refuses itself on anything but a hard map, so this
-			-- is a call that normally does nothing (RaceEventConfig.Plan).
-			Import("RaceEventDirector").start(mapHandle.root, id, self.mapName, raceDuration)
-			while os.clock() < deadline do
-				task.wait(0.25)
-				if not finale and os.clock() >= finaleAt then
-					finale = Import("VoltDropService").startFinale(mapHandle.root, id)
+				-- Time-limited race: run for a fixed duration (map override, else the global default), then rank
+				-- by laps + progress. The duration rides the phase payload so the HUD counts the same clock down.
+				-- With a lap goal set (a series round) this is the CAP rather than the length: the round ends
+				-- at the goal, and the clock is only what settles a field that never reaches it.
+				local mapCfg = MapConfig.Get(winner)
+				-- MODE first: the clock is a property of the match being played (a 5v5 needs longer than a
+				-- 1v1), and only a map with its own explicit override outranks the global default under it.
+				local raceDuration = (mode and mode.duration) or (mapCfg and mapCfg.RaceDuration) or RoundConfig.RaceDuration
+				-- The MAP stretches the mode's clock (MapConfig.DurationScale): a hard variant is a longer
+				-- race than its normal twin, and the mode has no way to know which one it is running.
+				raceDuration *= (mapCfg and mapCfg.DurationScale) or 1
+				-- ...except an UNTIMED map, which outranks the mode: a sprint ends at the far end
+				-- (sprintWinnerId below), and a lap-track clock just ends it with nobody having finished.
+				if mapCfg and mapCfg.Untimed then
+					raceDuration = mapCfg.RaceDuration or RoundConfig.UntimedRaceCap or raceDuration
 				end
-				-- Was `#members() == 0` — it only ended a race nobody was in, and let the far more
-				-- common case run its full length: the last opponent quits (or was never on the grid)
-				-- and the survivor drives a solo lap for two minutes. Falling out here lands on the
-				-- normal results path, so they still get the win and the payout for what they raced.
-				if abandonedForReal() then
-					-- The breakdown is the diagnosis -- karts vs members vs bots says WHICH side
-					-- vanished, which is the question the old one-number line could not answer.
-					earlyPayoutCap = math.max(1, math.floor((os.clock() - raceStart) * EARLY_VOLTS_PER_SECOND))
-					MatchLog.event(id, "RACE ENDED EARLY after %.1fs thin — %d kart(s) on track, %d member(s), %d bot(s) alive; payout capped at %d",
-						thinFor(), racersOnTrack(), #members(), #BotDriver.roster(id), earlyPayoutCap)
-					-- A WALKOVER, not a result: every rival side has gone quiet, so the survivors take
-					-- the match whatever the lap board says.
-					walkoverTeam = lastSideStanding()
-					if walkoverTeam then
-						say("Every other side left the race. The win goes to whoever stayed.")
-					end
-					break
+				phase(Enums.Phase.Racing, raceDuration, { mapName = winner })
+				-- Gunners are deliberately not tracked: they cross no checkpoint, and their pair's result is
+				-- mirrored onto them at the buzzer (DuoMode.mirrorResults).
+				local racers = if duo then duo.driverMembers(members()) else members()
+				-- Bots are tracked alongside the humans: same laps, same standings, same results rows. It is
+				-- what makes an AI side a real opponent rather than a moving decoration.
+				local botRacers: { { ownerId: number, name: string } } = {}
+				for _, bd in BotDriver.roster(id) do
+					table.insert(botRacers, { ownerId = bd.ownerId, name = bd.name })
 				end
-				if sprintWinnerId then
-					MatchLog.event(id, "SPRINT: %d crossed the line after %.1fs - race over",
-						sprintWinnerId, os.clock() - raceStart)
-					break
+				lap = LapTracker.new(winner, mapHandle.gameLogic(), mapHandle.getLapDetection(), racers, send, botRacers)
+				sprintMap = lap.isSprint()
+				-- Pace the AI field off the same standings the scoreboard shows (BotGovernor): bots ease
+				-- off when they pull away and press when they drop back, so the race stays a race. The
+				-- mode's profile decides how tight that leash is — beginners is the tightest.
+				if fillBots > 0 then
+					lap.onStandings(function(standings)
+						BotDriver.pace(id, standings)
+					end)
 				end
-				if dev.endRace or dev.rush or dev.skip or dev.abort then
-					devEnded = true
-					break
+				if duo then
+					duo.startWatch()
 				end
-			end
-			-- Consumed here: everything past this point is the result presentation, which /endrace is
-			-- asking to SEE, not to skip as well. A forced end also skips sudden death.
-			dev.skip = false
-			dev.endRace = false
-			dev.rush = false
 
-			-- SUDDEN DEATH: the buzzer on a level score isn't a result, it's a tie broken by a progress
-			-- scalar nobody can see. Race on instead — the first contender to complete another lap takes
-			-- it (their SIDE takes it, in a team mode); if nobody does inside the window, the normal
-			-- ranking stands. What "level" means is per-mode — see overtimeContenders.
-			local overtimeWinnerId: number? = nil
-			local contenders = if devEnded or sprintWinnerId
-				then nil
-				else overtimeContenders(lap.results(), isFFA, teamOf, lapCredit)
-			if contenders and #members() > 0 then
-				local isContender: { [number]: boolean } = {}
-				for _, userId in contenders do
-					isContender[userId] = true
-				end
-				lap.onLap(function(userId: number)
-					if overtimeWinnerId == nil and isContender[userId] then
-						overtimeWinnerId = userId
+				-- Bank each lap at the multiplier that is live WHEN IT LANDS. onLap carries the running total,
+				-- not a delta, and the node-loop counter can jump more than one lap at a time.
+				local creditedLap: { [number]: number } = {}
+				lap.onLap(function(userId: number, lapNo: number)
+					local prev = creditedLap[userId] or 0
+					if lapNo <= prev then
+						return
 					end
-				end)
-				-- Paid to the tied leaders, not the field: reaching sudden death IS the achievement, and it
-				-- lands while the wallet cue can still be seen (the result screen is a phase away).
-				for _, userId in contenders do
+					creditedLap[userId] = lapNo
+					local mult = teamMultiplier(teamOf[userId])
+					lapCredit[userId] = (lapCredit[userId] or 0) + (lapNo - prev) * mult
+					-- PUBLISHED, because the board was reading the wrong number. A side wins on CREDIT, and
+					-- a board that summed raw laps told an outnumbered racer they were losing a race they
+					-- were winning: solo against a pair, four laps of yours beat their three each, and the
+					-- row still read 4 against 6. Rounded here so every surface spells one number (a 2v3
+					-- credits 1.5 a lap) and the row total stays the sum of the seat badges.
+					local scoreKart = MatchScene.findByOwner(userId)
+					if scoreKart then
+						scoreKart:SetAttribute("LapScore", math.floor((lapCredit[userId] or 0) + 0.5))
+					end
+					if mult > 1 then
+						MatchLog.event(id, "lap %d for %d counted x%.2f (outnumbered)", lapNo, userId, mult)
+					end
 					local racer = Players:GetPlayerByUserId(userId)
 					if racer then
-						RaceVolts.overtime(racer)
+						-- A custom event and NOT a funnel step: this is a time race, so a player who never
+						-- moves still reaches the results screen -- as a step every one of them would have
+						-- been credited with a lap by the steps that follow.
+						if prev == 0 then
+							Analytics.custom(racer, "MatchFirstLap")
+						end
+					end
+				end)
+				-- POINT-TO-POINT: an open road chain is driven ONCE, so the first racer to bank the run takes
+				-- the race there and then rather than driving out a clock with no track left. Their SIDE takes
+				-- it in a team mode (promoteId feeds payout below). raceDuration stays the cap for a field
+				-- that never reaches the line.
+				local sprintWinnerId: number? = nil
+				lap.onLap(function(userId: number)
+					-- Asked INSIDE the listener: the tracker only reads the map road chain (and so only knows
+					-- whether it loops) in lap.start, which runs after this is registered.
+					if lap.isSprint() then
+						sprintWinnerId = sprintWinnerId or userId
+					end
+				end)
+				-- FIRST TO THE GOAL takes the round on the lap that banks it -- the sprint's own rule.
+				local goalWinnerId: number? = nil
+				if lapGoal then
+					lap.onLap(function(userId: number, lapNo: number)
+						if goalWinnerId == nil and lapNo >= lapGoal then
+							goalWinnerId = userId
+						end
+					end)
+				end
+				-- ONCE PER MATCH: the track allowance is per race, and re-seeding it pays a series three times.
+				if roundNo() == 1 then
+					for _, racer in racers do
+						RaceVolts.beginRace(racer.UserId, modeId)
 					end
 				end
-				MatchLog.event(id, "OVERTIME: %s tied (%d contender(s)) — sudden death for %ds",
-					if isFFA then "racers" else "sides", #contenders, RoundConfig.OvertimeDuration)
-				sendViewers("RaceOvertime", { duration = RoundConfig.OvertimeDuration, contenders = contenders })
-				if finale then
-					finale.overtime()
-				end
-				local otScene = sceneFolder()
-				if otScene then
-					otScene:SetAttribute("Overtime", true)
-					otScene:SetAttribute("RaceEndsAt", workspace:GetServerTimeNow() + RoundConfig.OvertimeDuration)
-				end
-				-- A mode that concedes sudden death (the tutorial) is fed how far through the window the
-				-- race is, and eases off across the run to the line rather than at the banner — see
-				-- BotDriver.concede. Every other mode's profile carries no band and this does nothing.
-				-- Only when a HUMAN is in the tie: an all-bot sudden death has nobody to concede to, and a
-				-- field easing off to decide it between themselves is just a slow lap to watch.
-				local humanContender = false
-				for _, userId in contenders do
-					if userId > 0 then
-						humanContender = true
-						break
+				lap.start()
+
+				-- Recover mid-race deaths into a kart on the track (see respawnRacer). Bound ONCE and gated on
+				-- `racing`: a per-round connection would hand one death three karts by the third round.
+				racing = true
+				if roundNo() == 1 then
+					for _, p in members() do
+						-- Not the gunners: a fresh character is re-seated by DuoMode's watch, not handed a kart.
+						if duo and duo.isShooter(p.UserId) then
+							continue
+						end
+						table.insert(conns, p.CharacterAdded:Connect(function(char)
+							if racing then
+								task.spawn(respawnRacer, p, char)
+							end
+						end))
 					end
 				end
-				local otStart = os.clock()
-				local otDeadline = otStart + RoundConfig.OvertimeDuration
-				while os.clock() < otDeadline and overtimeWinnerId == nil do
-					if humanContender then
-						BotDriver.concede(id, (os.clock() - otStart) / RoundConfig.OvertimeDuration)
+
+				local devEnded = false
+				local raceStart = os.clock()
+				local deadline = raceStart + raceDuration
+				-- The finale: the last stretch of the clock lays Volts down the road ahead of the field, so
+				-- the closing lap is worth driving from anywhere in the order. It runs on through sudden
+				-- death and is swept when the racing stops.
+				local finaleAt = deadline - VoltDropConfig.Finale.Seconds
+				local finale: any = nil
+				-- The race's events, as a RUNNING ORDER rather than a pile: raid, quiet, rocks, quiet, raid,
+				-- then the finish is theirs. The director refuses itself on anything but a hard map, so this
+				-- is a call that normally does nothing (RaceEventConfig.Plan).
+				Import("RaceEventDirector").start(mapHandle.root, id, self.mapName, raceDuration)
+				while os.clock() < deadline do
+					task.wait(0.25)
+					if not finale and os.clock() >= finaleAt then
+						finale = Import("VoltDropService").startFinale(mapHandle.root, id)
 					end
-					task.wait(0.1)
+					-- Was `#members() == 0` — it only ended a race nobody was in, and let the far more
+					-- common case run its full length: the last opponent quits (or was never on the grid)
+					-- and the survivor drives a solo lap for two minutes. Falling out here lands on the
+					-- normal results path, so they still get the win and the payout for what they raced.
 					if abandonedForReal() then
-						walkoverTeam = walkoverTeam or lastSideStanding()
-						break -- sudden death with one racer left is decided already
+						-- The breakdown is the diagnosis -- karts vs members vs bots says WHICH side
+						-- vanished, which is the question the old one-number line could not answer.
+						earlyPayoutCap = math.max(1, math.floor((os.clock() - raceStart) * EARLY_VOLTS_PER_SECOND))
+						MatchLog.event(id, "RACE ENDED EARLY after %.1fs thin — %d kart(s) on track, %d member(s), %d bot(s) alive; payout capped at %d",
+							thinFor(), racersOnTrack(), #members(), #BotDriver.roster(id), earlyPayoutCap)
+						-- A WALKOVER, not a result: every rival side has gone quiet, so the survivors take
+						-- the match whatever the lap board says.
+						walkoverTeam = lastSideStanding()
+						if walkoverTeam then
+							say("Every other side left the race. The win goes to whoever stayed.")
+						end
+						break
 					end
-				end
-				BotDriver.concede(id, nil)
-				MatchLog.event(id, "overtime over: winner %s", tostring(overtimeWinnerId))
-			end
-
-			racing = false
-			BotDriver.stopCasting(id) -- race over: bots stop firing abilities (they still pose for the podium)
-			lockAbilities(true) -- no cast may land between here and the podium
-			lap.stop()
-			if finale then
-				finale.stop()
-			end
-			Import("OznInvasionService").stop(id)
-
-			if dev.abort then
-				return -- /endmatch: straight to teardown, no payout and no win screen
-			end
-
-			local results = lap.results()
-			if duo then
-				duo.mirrorResults(results) -- a pair is paid as a pair
-			end
-			-- The finishing lap is the win -- a sprint run or a sudden-death lap -- even if the racer it
-			-- beat is fractionally further along by the time the tracker stops. /endrace promotes alike.
-			local promoteId = sprintWinnerId or overtimeWinnerId or dev.winnerId
-			dev.winnerId = nil
-			if promoteId then
-				for i, entry in results do
-					if entry.userId == promoteId then
-						table.remove(results, i)
-						table.insert(results, 1, entry)
+					if sprintWinnerId then
+						MatchLog.event(id, "SPRINT: %d crossed the line after %.1fs - race over",
+							sprintWinnerId, os.clock() - raceStart)
+						break
+					end
+					if goalWinnerId then
+						MatchLog.event(id, "LAP GOAL: %d reached %d lap(s) after %.1fs - round over",
+							goalWinnerId, lapGoal or 0, os.clock() - raceStart)
+						break
+					end
+					if dev.endRace or dev.rush or dev.skip or dev.abort then
+						devEnded = true
 						break
 					end
 				end
-				for i, entry in results do
-					entry.position = i
+				-- Consumed here: everything past this point is the result presentation, which /endrace is
+				-- asking to SEE, not to skip as well. A forced end also skips sudden death.
+				dev.skip = false
+				dev.endRace = false
+				dev.rush = false
+
+				-- SUDDEN DEATH: the buzzer on a level score isn't a result, it's a tie broken by a progress
+				-- scalar nobody can see. Race on instead — the first contender to complete another lap takes
+				-- it (their SIDE takes it, in a team mode); if nobody does inside the window, the normal
+				-- ranking stands. What "level" means is per-mode — see overtimeContenders.
+				local overtimeWinnerId: number? = nil
+				-- A round with a goal is decided the moment someone reaches it, so there is nothing to break.
+				local contenders = if devEnded or sprintWinnerId or goalWinnerId
+					then nil
+					else overtimeContenders(lap.results(), isFFA, teamOf, lapCredit)
+				-- A series breaks its ties on a shorter clock: the rounds either side of a level one are
+				-- what actually settle the match.
+				local overtimeDuration = if series then RoundConfig.SeriesOvertimeDuration else RoundConfig.OvertimeDuration
+				if contenders and #members() > 0 then
+					local isContender: { [number]: boolean } = {}
+					for _, userId in contenders do
+						isContender[userId] = true
+					end
+					lap.onLap(function(userId: number)
+						if overtimeWinnerId == nil and isContender[userId] then
+							overtimeWinnerId = userId
+						end
+					end)
+					-- Paid to the tied leaders, not the field: reaching sudden death IS the achievement, and it
+					-- lands while the wallet cue can still be seen (the result screen is a phase away).
+					for _, userId in contenders do
+						local racer = Players:GetPlayerByUserId(userId)
+						if racer then
+							RaceVolts.overtime(racer)
+						end
+					end
+					MatchLog.event(id, "OVERTIME: %s tied (%d contender(s)) — sudden death for %ds",
+						if isFFA then "racers" else "sides", #contenders, overtimeDuration)
+					sendViewers("RaceOvertime", { duration = overtimeDuration, contenders = contenders })
+					if finale then
+						finale.overtime()
+					end
+					local otScene = sceneFolder()
+					if otScene then
+						otScene:SetAttribute("Overtime", true)
+						otScene:SetAttribute("RaceEndsAt", workspace:GetServerTimeNow() + overtimeDuration)
+					end
+					-- A mode that concedes sudden death (the tutorial) is fed how far through the window the
+					-- race is, and eases off across the run to the line rather than at the banner — see
+					-- BotDriver.concede. Every other mode's profile carries no band and this does nothing.
+					-- Only when a HUMAN is in the tie: an all-bot sudden death has nobody to concede to, and a
+					-- field easing off to decide it between themselves is just a slow lap to watch.
+					local humanContender = false
+					for _, userId in contenders do
+						if userId > 0 then
+							humanContender = true
+							break
+						end
+					end
+					local otStart = os.clock()
+					local otDeadline = otStart + overtimeDuration
+					while os.clock() < otDeadline and overtimeWinnerId == nil do
+						if humanContender then
+							BotDriver.concede(id, (os.clock() - otStart) / overtimeDuration)
+						end
+						task.wait(0.1)
+						if abandonedForReal() then
+							walkoverTeam = walkoverTeam or lastSideStanding()
+							break -- sudden death with one racer left is decided already
+						end
+					end
+					BotDriver.concede(id, nil)
+					MatchLog.event(id, "overtime over: winner %s", tostring(overtimeWinnerId))
 				end
+
+				racing = false
+				BotDriver.stopCasting(id) -- race over: bots stop firing abilities (they still pose for the podium)
+				lockAbilities(true) -- no cast may land between here and the podium
+				lap.stop()
+				if finale then
+					finale.stop()
+				end
+				-- The director refuses a second start while its show is live: a round that leaves one running
+				-- gives the next one no events at all.
+				Import("RaceEventDirector").stop(id)
+				Import("OznInvasionService").stop(id)
+
+				if dev.abort then
+					return -- /endmatch: straight to teardown, no payout and no win screen
+				end
+
+				results = lap.results()
+				if duo then
+					duo.mirrorResults(results) -- a pair is paid as a pair
+				end
+				-- The finishing lap is the win -- a sprint run, a lap goal reached or a sudden-death lap --
+				-- even if the racer it beat is fractionally further along by the time the tracker stops.
+				-- /endrace promotes alike.
+				local promoteId = sprintWinnerId or goalWinnerId or overtimeWinnerId or dev.winnerId
+				dev.winnerId = nil
+				if promoteId then
+					for i, entry in results do
+						if entry.userId == promoteId then
+							table.remove(results, i)
+							table.insert(results, 1, entry)
+							break
+						end
+					end
+					for i, entry in results do
+						entry.position = i
+					end
+				end
+				-- walkoverTeam first: a sudden-death lap driven by someone who then quit must not hand the
+				-- match to a side that is no longer here.
+				forcedTeam = walkoverTeam or (if promoteId then teamOf[promoteId] else nil)
+
+				-- THE ROUND IS SCORED HERE, the match below it. A one-race mode falls straight through; a
+				-- series banks the round, shows it, resets the grid and comes back for the next one.
+				if series then
+					local roundTeam = forcedTeam
+						or (if isFFA then (results[1] and teamOf[results[1].userId]) else scoredWinnerTeam(results))
+					local roundJust = series.round
+					series.credit(roundTeam, walkoverTeam ~= nil)
+					-- COUNTED FIRST: "is it over" is about the round that would come NEXT -- asked on the one
+					-- just played, a drawn third round starts a fourth.
+					series.round += 1
+					-- A walkover has nobody left to race the rest of the series against, so it ends here and
+					-- pays out as the match result it has become.
+					if series.over() or walkoverTeam then
+						forcedTeam = series.winner() or series.leader() or forcedTeam
+						MatchLog.event(id, "SERIES over after %d round(s): team %s takes it (%s)",
+							roundJust, tostring(forcedTeam), series.scoreLine(teamIds()))
+						break -- the match result below is this round's result screen; it gets no round banner
+					end
+					showRoundResult(results, roundJust, roundTeam)
+					lapCredit = {}
+					continue
+				end
+				break
 			end
-			-- walkoverTeam first: a sudden-death lap driven by someone who then quit must not hand the
-			-- match to a side that is no longer here.
-			payout(results, walkoverTeam or (if promoteId then teamOf[promoteId] else nil))
+
+			payout(results, forcedTeam)
 			announceResult(results)
 			settleDuel(results)
 			phase(Enums.Phase.PostRace, RoundConfig.PostRaceTime, { mapName = self.mapName }, true)

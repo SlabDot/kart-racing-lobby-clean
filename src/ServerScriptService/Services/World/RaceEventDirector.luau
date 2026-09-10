@@ -39,7 +39,14 @@ type Show = {
 	live: boolean,
 	open: { [string]: boolean }, -- which services have a session right now
 	heat: { [string]: number }, -- ...and what each was last told
+	retryAt: { [string]: number }, -- ...and when a service that REFUSED may be asked again
 }
+
+-- A refusal is nearly always permanent for the whole race -- the map is not a hard one, it ships no
+-- road nodes, the arena is somewhere else -- and every one of them prints a line saying so. Asked
+-- again every TickSeconds, that is two lines a second for the length of the race. Backed off rather
+-- than latched, so a dev lifting the gate mid-race (/boulder anymap) still gets their event.
+local REFUSAL_BACKOFF = 15
 
 local shows: { [string]: Show } = {}
 local conn: RBXScriptConnection? = nil
@@ -76,14 +83,20 @@ local function heatFor(event: string, t: number, length: number): number
 	return best
 end
 
-local function openService(show: Show, event: string): boolean
+local function openService(show: Show, event: string, now: number): boolean
 	if show.open[event] then
 		return true
 	end
-	local name = SERVICE[event]
-	if not name or not Import(name).start(show.root, show.layer, show.map, 0) then
+	local waitUntil = show.retryAt[event]
+	if waitUntil and now < waitUntil then
 		return false
 	end
+	local name = SERVICE[event]
+	if not name or not Import(name).start(show.root, show.layer, show.map, 0) then
+		show.retryAt[event] = now + REFUSAL_BACKOFF
+		return false
+	end
+	show.retryAt[event] = nil
 	show.open[event] = true
 	return true
 end
@@ -104,7 +117,7 @@ local function stepShow(show: Show, now: number)
 		-- there is no gentle version of being run over -- at zero it is simply gone.
 		local wantOpen = heat > 0 or (event == "ozn" and Config.KeepSkyAlive)
 		if wantOpen then
-			if openService(show, event) and show.heat[event] ~= heat then
+			if openService(show, event, now) and show.heat[event] ~= heat then
 				show.heat[event] = heat
 				Import(name).setIntensity(show.layer, heat)
 			end
@@ -149,6 +162,7 @@ function RaceEventDirector.start(mapRoot: Instance?, layer: string, mapName: str
 		live = true,
 		open = {},
 		heat = {},
+		retryAt = {},
 	}
 	shows[layer] = show
 	if not conn then

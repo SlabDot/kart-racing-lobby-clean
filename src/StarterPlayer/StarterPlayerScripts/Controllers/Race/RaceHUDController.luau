@@ -252,7 +252,9 @@ local function onRoundPhase(payload: any)
 	currentPhase = payload.phase
 
 	if currentPhase == Enums.Phase.Countdown then
-		lapGoal = nil -- no lap goal in a time race; the duration arrives with the Racing phase
+		-- A plain time race sends none and the counter reads "LAP X"; a series round sends the goal it
+		-- ends at, and the same counter reads "1/2 Laps".
+		lapGoal = tonumber(payload.data and payload.data.lapGoal)
 		lapsLabel.Text = LapDisplay.counter(0, lapGoal)
 		lastCountdownSecond = raceDuration
 		renderCountdown(raceDuration)

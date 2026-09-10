@@ -246,10 +246,20 @@ local function fadeList(root: GuiObject): { FadeEntry }
 			end
 		end
 	end
-	add(root)
-	for _, d in root:GetDescendants() do
-		add(d)
+	-- Hidden subtrees are skipped, not just their top node: a panel's off-screen half is often most of it
+	-- (Settings carries six hidden tab groups, the row templates and a folder of retired art), and every
+	-- entry here is a property write per frame for the whole fade.
+	local function walk(node: Instance)
+		for _, d in node:GetChildren() do
+			if d:IsA("GuiObject") and not d.Visible then
+				continue
+			end
+			add(d)
+			walk(d)
+		end
 	end
+	add(root)
+	walk(root)
 	return list
 end
 

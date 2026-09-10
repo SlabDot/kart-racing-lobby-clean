@@ -50,6 +50,7 @@ local AbilityClient = Import("AbilityClient")
 local Karts = Import("Scripts/Abilities/Util/Karts")
 local Effects = Import("Scripts/Abilities/Util/Effects")
 local KartCamera = Import("KartCamera")
+local Loop = Import("Loop")
 local CameraShake = Import("CameraShake")
 local CameraPunch = Import("CameraPunch")
 local ChassisTilt = Import("ChassisTilt")
@@ -902,6 +903,19 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 		end
 		lastHeartbeatClock = os.clock()
 	end)
+
+	-- A BOUND lens is this view's own invariant: KartCamera.stop() is only ever called from the trove
+	-- below, so unbound while we are still simming means a teardown ran without the re-attach that
+	-- should have followed -- and nothing puts it back on its own, so the camera sits where it last
+	-- wrote while the kart drives off. KartController.audit already names this; healing it here bounds
+	-- it to a second instead of the rest of the race.
+	local cameraWatch = Loop.every(1, function()
+		if kartModel.Parent and not KartCamera.isBound() then
+			warn("[OwnKartView] chase camera came unbound while driving - rebinding")
+			KartCamera.start(kartModel, state, stats)
+		end
+	end)
+	viewTrove:Add(function() cameraWatch.stop() end)
 
 	-- Yaw-only PivotTo. ChassisTilt sets Body.PivotOffset = tilt:Inverse() AFTER this
 	-- write (Camera-1), so net Body.CFrame = yaw_only * tilt while Model:GetPivot() stays

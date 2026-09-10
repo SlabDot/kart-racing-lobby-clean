@@ -23,6 +23,7 @@ local HudScale = Import("HudScale")
 local LapDisplay = Import("LapDisplay")
 local DisplayName = Import("Scripts/DisplayName")
 local TeamBoard = require(script.Parent.TeamBoard)
+local SeriesTop = require(script.Parent.SeriesTop)
 local Loop = Import("Loop")
 local PlayerState = Import("PlayerState")
 
@@ -82,6 +83,9 @@ local overtime = false
 local lastOrder: { any } = {}
 
 local myLap = 0 -- kept so the panel can repaint itself without waiting for the next LapUpdated
+-- The goal this race ends at (a series round), so the counter reads "1/2 Laps". nil in a plain
+-- time race, where there is no goal to count towards.
+local lapGoal: number? = nil
 local lastShownSecond: number? = nil
 local urgentArmed = false -- so ENTERING the warning window gets its own beat, not just another tick
 local lastRankOf: { [number]: number } = {} -- userId -> rank at the previous broadcast
@@ -175,7 +179,8 @@ local adminWarnShown: boolean? = nil
 -- Writing Visible from either alone is how one of them turns it back on over the other.
 local function applyLapVisible()
 	if lapLabel then
-		lapLabel.Visible = not overtimeShown and not preRace
+		-- ...and never under the series plate, which says the same thing for both sides at once.
+		lapLabel.Visible = not overtimeShown and not preRace and not SeriesTop.active()
 	end
 end
 
@@ -235,6 +240,9 @@ local function heatColor(heat: number): Color3
 end
 
 local function paintClock(seconds: number)
+	if timerLabel then
+		timerLabel.Visible = not SeriesTop.active() -- the plate carries the round clock instead
+	end
 	setText(timerLabel, fmtClock(seconds))
 	local warnAt = RoundConfig.WarningEffectStartingTime
 	local urgent = seconds <= warnAt
@@ -643,7 +651,8 @@ local function spectateRepaint()
 		return
 	end
 	highlightId = MatchLayer.spectatedOwner(player) or player.UserId
-	setText(lapLabel, LapDisplay.counter(tonumber(kart and kart:GetAttribute("Lap")) or 0))
+	setText(lapLabel, LapDisplay.counter(tonumber(kart and kart:GetAttribute("Lap")) or 0,
+		tonumber(kart and kart:GetAttribute("LapGoal"))))
 
 	local order = spectateOrder(matchId)
 	local parts: { string } = { tostring(highlightId) } -- cycling targets inside one match moves the You row
@@ -684,10 +693,22 @@ local function dealIn()
 	end
 end
 
+-- Both asked by the HUD when it decides its sections: `wanted` deals the series plate (an ordinary race
+-- has no points to show), `active` stands the mini leaderboard down for the whole of a series, plate on
+-- screen or not -- a board that came back between rounds would be a second, disagreeing one.
+function RaceInfo.seriesWanted(): boolean
+	return SeriesTop.wanted()
+end
+
+function RaceInfo.seriesActive(): boolean
+	return SeriesTop.active()
+end
+
 function RaceInfo.reset()
 	showOvertime(overtime)
+	SeriesTop.repaint() -- the plate is one of the sections this resets, points and faces included
 	showAdminWarning(false)
-	setText(lapLabel, LapDisplay.counter(myLap))
+	setText(lapLabel, LapDisplay.counter(myLap, lapGoal))
 	if lapLabel then
 		lapLabel.TextColor3 = WHITE
 		swing(lapLabel, 0, CLOCK_PRESET) -- an interrupted beat can leave a label parked off-square
@@ -714,6 +735,9 @@ local function onRoundPhase(payload: any)
 	if type(payload) ~= "table" then return end
 	local wasCountdown = phase == Enums.Phase.Countdown
 	phase = payload.phase
+	lapGoal = tonumber(payload.data and payload.data.lapGoal)
+	-- Before anything below reads SeriesTop.active(): this packet is what raises and lowers the plate.
+	SeriesTop.onPhase(payload)
 	-- Any phase edge clears the reaction memory, so a fresh race can't flash an "overtake" off ranks
 	-- carried over from the last one.
 	lastRankOf = {}
@@ -752,7 +776,7 @@ end
 local function onLapUpdated(payload: any)
 	if type(payload) ~= "table" or payload.userId ~= player.UserId then return end
 	myLap = payload.lap
-	local text = LapDisplay.counter(payload.lap)
+	local text = LapDisplay.counter(payload.lap, lapGoal)
 	local changed = lapLabel ~= nil and lapLabel.Text ~= text
 	setText(lapLabel, text)
 	if changed and lapLabel then
@@ -806,6 +830,7 @@ end
 
 function RaceInfo.mount(context: any)
 	ctx = context
+	SeriesTop.mount(ctx.find)
 
 	local tierLap = ctx.find("RaceInfoHud")
 	if tierLap then
@@ -902,11 +927,13 @@ function RaceInfo.start()
 		Network.onClient("LapUpdated", onLapUpdated)
 		Network.onClient("RacePositions", onRacePositions)
 		Network.onClient("RaceOvertime", onOvertime)
+		Network.onClient("SeriesScore", SeriesTop.onScore)
 	end)
 	-- Parked outside a race: this repaints a HUD that is not on screen, and it used to do so at 10Hz
 	-- for the whole session, lobby and training included.
 	Loop.every(1 / 10, function()
 		renderClock()
+		SeriesTop.tick()
 		spectateRepaint()
 		-- Speed is the one readout no broadcast carries, so it ticks here rather than on a repaint.
 		for _, slot in podium do

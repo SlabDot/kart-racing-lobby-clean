@@ -39,8 +39,15 @@ local HOLD_ATTR = "MatchCameraHold"
 
 local player = Players.LocalPlayer
 -- Tells the kart chase camera (KartCamera) to stand down while this view owns the camera, so a kart
--- spawned early (now on the grid from Selection) doesn't fight the cinematic. Cleared at GO/handoff.
+-- spawned early (now on the grid from Selection) doesn't fight the cinematic. A LEASE, not a latch:
+-- onFrame drops it the frame we stop driving the view, because the exit paths that used to own the
+-- clearing all bail on `active` and any one of them missing it parked the chase cam mid-race.
+local holding = false
 local function setHold(on: boolean)
+	if holding == on then
+		return
+	end
+	holding = on
 	player:SetAttribute(HOLD_ATTR, on or nil)
 end
 
@@ -365,7 +372,10 @@ end
 
 local function onFrame(dt: number)
 	if not active or not CameraKit.isTop(CAM_OWNER) then
-		return -- parked, or our claim was retired on a return to the lobby while still active
+		-- Not drawing the view means the chase camera is not ours to hold off, whichever of the two it
+		-- is: parked under another owner, or a claim retired on a return to the lobby while still active.
+		setHold(false)
+		return
 	end
 	local c = camera()
 	if not c then

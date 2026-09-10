@@ -294,6 +294,8 @@ local concedeStepByLayer: { [string]: number } = {}
 local pressedByLayer: { [string]: BotConfig.Profile } = {}
 local pressureByLayer: { [string]: BotGovernor.Pressure } = {}
 local pressureStepByLayer: { [string]: number } = {}
+local pressureLoggedAt: { [string]: number } = {}
+local PRESSURE_LOG_PERIOD = 5
 local lastPaceAt: { [string]: number } = {}
 local ownerCounter = 0
 -- Rolling cost of the whole bot loop, so "are the bots what's lagging?" is a measurement rather than
@@ -1621,7 +1623,14 @@ function BotDriver.pace(layer: string, standings: { BotGovernor.Standing })
 			else
 				pressedByLayer[layer] = nil
 			end
-			Log.printf("[BotDriver] %s pressure %.2f (human %.2f laps up on the best bot)", layer, step, gap)
+			-- On the change AND on a clock: the step is quantised to 0.05, so a human steadily pulling
+			-- away walks it down a notch at a time and prints a line for each -- several a second, all
+			-- saying the same thing. This is a readout, not an event log.
+			local now = os.clock()
+			if now - (pressureLoggedAt[layer] or 0) >= PRESSURE_LOG_PERIOD then
+				pressureLoggedAt[layer] = now
+				Log.printf("[BotDriver] %s pressure %.2f (human %.2f laps up on the best bot)", layer, step, gap)
+			end
 		end
 	end
 

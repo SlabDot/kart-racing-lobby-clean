@@ -256,7 +256,7 @@ end
 -- Start a REAL match in the given format: you take one slot on team 1; bots fill the rest and are
 -- assigned to teams so the scoreboard shows the right split (exactly 2 teams → team board; anything
 -- else → the solo/FFA board).
-function MatchDebug.matchmakeFormat(who: Player, sizes: { number }): string?
+function MatchDebug.matchmakeFormat(who: Player, sizes: { number }, wantMode: string?): string?
 	MatchDebug.clearSim()
 	local MatchManager = Import("MatchManager")
 
@@ -270,11 +270,15 @@ function MatchDebug.matchmakeFormat(who: Player, sizes: { number }): string?
 
 	-- modeId names the shape when it maps to a real Play-menu mode, so the match runs that mode's race
 	-- clock and payouts rather than the global default. A format with no mode row just goes without.
-	local modeId: string? = nil
-	for _, m in MatchModes.List do
-		if #sizes == m.teamCount and sizes[1] == m.teamSize then
-			modeId = m.id
-			break
+	-- A NAMED mode outranks the shape: several rows share one (a series 1v1 is still 1v1), and a caller
+	-- that named one is asking for that mode's rules rather than for whatever matches first.
+	local modeId: string? = wantMode
+	if not modeId then
+		for _, m in MatchModes.List do
+			if #sizes == m.teamCount and sizes[1] == m.teamSize then
+				modeId = m.id
+				break
+			end
 		end
 	end
 

@@ -239,6 +239,18 @@ function TouchControls.mount(ctx: any)
 			function() held.right = false; recomputeSteer() end)
 	end
 
+	-- The rack shares this frame with the pedals, and a Sibling-behaviour subtree sorts by its TOP-LEVEL
+	-- ZIndex: authored at 1 against Brake's 30 it lost the whole overlap, and Brake's TouchHit ate 96% of
+	-- the third card. Asserted here, not in the art, because the art is where the last one came back.
+	local bar = buttonsFrame and buttonsFrame:FindFirstChild("AbilityBar")
+	if bar and bar:IsA("GuiObject") then
+		local top = bar.ZIndex - 1
+		for _, f in { gas, brake, drift } do
+			top = math.max(top, f.ZIndex)
+		end
+		bar.ZIndex = top + 1
+	end
+
 	Joystick.mount(ctx)
 
 	-- The pad slides up from the bottom edge it sits on rather than blinking into existence, and waits for
@@ -303,9 +315,7 @@ function TouchControls.mount(ctx: any)
 		-- drift button was invisible on every phone. Where the mode gives the stick pedals it still
 		-- drives the throttle off its Y axis; the two write different fields and are OR'd, so either
 		-- thumb works.
-		-- Auto-drift is the one case that takes the button away: MobileAssist arms the slide off the
-		-- corner, so the control would do nothing.
-		local driftOnPad = not MobileAssist.driftDisabled() and MobileAssist.driftMode() ~= "auto"
+		local driftOnPad = not MobileAssist.driftDisabled()
 		if gas then gas.Visible = true end
 		if brake then brake.Visible = not pedalsOnStick end
 		if drift then drift.Visible = driftOnPad end
