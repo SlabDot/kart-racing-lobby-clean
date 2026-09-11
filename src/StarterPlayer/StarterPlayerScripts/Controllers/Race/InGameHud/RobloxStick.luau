@@ -20,17 +20,11 @@ local RunService = game:GetService("RunService")
 
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local InputGather = Import("InputGather")
+local Joystick = require(script.Parent:WaitForChild("Joystick"))
 
 local RobloxStick = {}
 
 local player = Players.LocalPlayer
-
--- Same shape as Joystick's pedal cone: past the centre band and above a downward cone is throttle, so
--- a thumb swept sideways for a corner keeps the gas.
-local PEDAL_ENGAGE = 0.22
-local THROTTLE_CONE = 0.35
-local THROTTLE_CONE_HELD = 0.55
-local BRAKE_ON = -0.45
 
 local controlsCache: any = nil
 local conn: RBXScriptConnection? = nil
@@ -79,19 +73,11 @@ local function step()
 	end
 	local x = math.clamp(mv.X, -1, 1)
 	local y = math.clamp(-mv.Z, -1, 1) -- walk-forward is -Z; the kart wants +up
-	local mag = math.min(math.sqrt(x * x + y * y), 1)
-	t.steer = x
+	t.steer = Joystick.steerCurve(x)
 	if not twoAxis then
 		return
 	end
-	if mag < PEDAL_ENGAGE then
-		t.throttle, t.brake = false, false
-	elseif y <= BRAKE_ON then
-		t.throttle, t.brake = false, true
-	else
-		local cone = if t.throttle then THROTTLE_CONE_HELD else THROTTLE_CONE
-		t.throttle, t.brake = y >= -mag * cone, false
-	end
+	t.throttle, t.brake, t.throttleAmount = Joystick.pedals(x, y, t.throttle)
 end
 
 function RobloxStick.setActive(on: boolean, pedals: boolean?)

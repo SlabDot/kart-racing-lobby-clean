@@ -82,16 +82,23 @@ end
 
 -- KEYED: lockers overlap (a football match during a Force event), and a slot is locked if ANY of them
 -- claims it. A single holder had whichever registered last silently replace the other.
-local slotLockHooks: { [string]: (Player) -> number? } = {}
-function AbilityService.setSlotLockHook(key: string, fn: ((Player) -> number?)?)
+-- A hook answers with ONE slot, or a list of them: the tutorial withholds every slot it has not
+-- reached yet, which is two of three in the first round.
+type SlotLock = (Player) -> (number | { number })?
+local slotLockHooks: { [string]: SlotLock } = {}
+function AbilityService.setSlotLockHook(key: string, fn: SlotLock?)
 	slotLockHooks[key] = fn
 end
 
 local function slotLocked(player: Player, slot: number): boolean
 	for _, fn in slotLockHooks do
 		local ok, locked = pcall(fn, player)
-		if ok and locked == slot then
-			return true
+		if ok then
+			if locked == slot then
+				return true
+			elseif type(locked) == "table" and table.find(locked, slot) then
+				return true
+			end
 		end
 	end
 	return false

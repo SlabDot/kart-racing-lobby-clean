@@ -29,25 +29,30 @@ export type Cue = {
 	once: boolean?,
 }
 
+-- Every player-facing string lives there, so the copy can be rewritten without reading this file.
+local TutorialCopy = require(script.Parent.TutorialCopy)
+
 local TutorialConfig = {}
+
+TutorialConfig.Text = TutorialCopy
 
 TutorialConfig.Enabled = true
 TutorialConfig.AutoStart = true
 TutorialConfig.ModeId = "beginners"
 TutorialConfig.BotTeamIds = { "T1", "T2", "T2" }
 
-TutorialConfig.AllowedAbilities = { "TNTDrop", "NitroBoost", "Shield" }
+TutorialConfig.AllowedAbilities = { "NitroBoost", "Shield", "TNTDrop" }
 
 -- Which card GridSelector.highlight points at per slot. Same order as Lessons, so the lessons walk
 -- the bar left to right.
-TutorialConfig.RecommendedAbilities = { "NitroBoost", "TNTDrop", "Shield" }
+TutorialConfig.RecommendedAbilities = { "NitroBoost", "Shield", "TNTDrop" }
 
 -- Must be a MapConfig id that loads; an unknown one falls back to the normal ballot.
-TutorialConfig.MapName = "Desert"
+TutorialConfig.MapName = "Forest"
 
 -- ONE entry is what skips the vote: Match runs no Voting phase for a single-candidate ballot. Unknown
 -- ids are dropped, and an empty ballot falls back to the random one (which WOULD show a vote).
-TutorialConfig.MapBallot = { "Desert" }
+TutorialConfig.MapBallot = { "Forest" }
 
 -- DataTemplate's free starter. Bots are pinned separately by BotConfig.KartId, which pins every bot in
 -- the game to one kart — keep it off this one or the whole grid drives the player's car.
@@ -75,27 +80,29 @@ TutorialConfig.ShowSlotKeyCue = true
 
 -- THE ORDER IS THE SCHEDULE: runLessons sequences on FirstLessonDelay / LessonGap / the player
 -- answering. There is no per-lesson trigger.
+-- ONE BEAT PER ROUND (`round`), because the tutorial is a best-of-three: round one is the player
+-- learning to drive with nothing shooting at them, and each round after that adds one thing.
 -- `slowMo` caps the player (Effects.speedCap, both ends) — the cap applies airborne too, so a hop
 -- taken inside it lands short.
 TutorialConfig.Lessons = {
-	{ ability = "NitroBoost", text = "Use your NITRO ability!" },
+	-- The one ability that hits nobody, so it belongs in the round that is only about driving.
+	{ ability = "NitroBoost", text = TutorialCopy.Lessons.NitroBoost, round = 1 },
 
-	{ ability = "TNTDrop", text = "Throw your BOMB!", afterLap = 1,
-		-- Station both T2 bots just past the crate's ~87-stud arc (allyGap 0.015 is ~58 studs, so
-		-- 0.023 is ~90). boost/boostSeconds perform the overtake; the station alone takes far longer
-		-- than one lesson to satisfy.
-		gatherAhead = { team = "T2", gapLaps = 0.023, boost = 55, boostSeconds = 5 },
-		slowMo = { factor = 0.45, seconds = 4 } },
-
-	-- Gap 9: the beat before this ends in slow motion, and two staged threats back to back read as one
-	-- scripted stretch. Costs the worst-case budget 5s; see LessonTimeout.
-	{ ability = "Shield", text = "Use your SHIELD ability!", gap = 9,
+	{ ability = "Shield", text = TutorialCopy.Lessons.Shield, round = 2,
 		stageFrom = "T2", stageAbility = "Rocket",
 		stageRange = 170, stageMinRange = 60, stageCone = 0.85, stageNeedsSight = true,
 		stageAheadOptional = true, stageLeadBoost = 45, stageRepeat = 7,
 		slowMo = { factor = 0.3, seconds = 5 } },
+
+	-- T2 stationed just past the bomb's ~87-stud arc (0.023 laps ~ 90 studs); the boost does the overtake.
+	{ ability = "TNTDrop", text = TutorialCopy.Lessons.TNTDrop, round = 3, afterLap = 1,
+		gatherAhead = { team = "T2", gapLaps = 0.023, boost = 55, boostSeconds = 5 },
+		slowMo = { factor = 0.45, seconds = 4 } },
 } :: { {
 	ability: string, text: string?,
+	-- Which round of the series this beat belongs to; nil = the first. A lesson never opens before
+	-- its round, and the round boundary is what separates it from the one before.
+	round: number?,
 	-- Overrides LessonGap. Counted against the race-clock budget by TutorialService.validateConfig.
 	gap: number?,
 	-- Hold the lesson until this many laps, bounded by LapWaitCeiling.
@@ -141,15 +148,52 @@ TutorialConfig.StageConeRelax = 0.65
 TutorialConfig.WithheldBotAbilities = { "Magnetizer", "SlimeThrow" }
 
 -- Never released. BEWARE's slab rises 14 studs off the CASTER's own rear, so a partner ~58 studs up the
--- road puts a wall in the player's face at 130 studs/s with no cue. The lesson's forceActivate path
--- still lands.
+-- road puts a wall in the player's face at 130 studs/s with no cue and nothing to answer it with.
 TutorialConfig.BotBannedAbilities = { "BEWARE" }
-TutorialConfig.WithholdUntilLesson = 3
+TutorialConfig.WithholdUntilLesson = 2 -- the Shield lesson, i.e. once AnswerAbility has been taught
+
+-- THE SERIES IS SCRIPTED: win, lose, win. The LOSS is the point of it -- it is the round the shield
+-- beat lands in, and losing one is how a first-timer learns a race can be taken back rather than that
+-- they are simply good at this. They still take the match 2-1, so nothing here contradicts "a first
+-- race cannot be lost" (docs/tutorial-design) -- it moves that promise from the round to the match.
+-- true = the player's side takes that round; a round with no entry is raced honestly.
+TutorialConfig.RoundResults = { true, false, true }
+
+-- Sudden death is held back for the last round, so a tie-break is a NEW thing met on the round that
+-- decides the match rather than noise during the one that teaches steering. Rounds below this run
+-- their clock out and the standings stand.
+TutorialConfig.OvertimeFromRound = 3
+
+-- DRIFT IS WITHHELD until this round, so a first-timer spends round one steering rather than fighting
+-- a slide they did not ask for. Server-set on the kart and mirrored into the sim (Kart/Sim/Tick); the
+-- client never decides it. 1 = never withheld.
+TutorialConfig.DriftFromRound = 3
+TutorialConfig.DRIFT_LOCK_ATTR = "DriftLocked"
+
+-- ...ON EVERY DEVICE. Drift arrives in the same round whatever you are holding, so the tutorial teaches
+-- one thing at one moment and a player who swaps device mid-race sees no change. Set true to withhold
+-- it on TOUCH only, on the reasoning that a key is a key while the drift button is a thumb target
+-- competing with the pedals; the rule below is the one place that decides either way.
+TutorialConfig.DriftWithheldOnTouchOnly = false
+
+-- ONE OWNER OF THE RULE: the sim, the keybind legend and the touch pad all ask it. `stamped` is the
+-- kart's DRIFT_LOCK_ATTR, `isTouch` the reader's own device.
+function TutorialConfig.driftWithheld(stamped: boolean, isTouch: boolean): boolean
+	return stamped and (isTouch or not TutorialConfig.DriftWithheldOnTouchOnly)
+end
+
+-- ROUND ONE IS SILENT. The withhold above is per-ability and still lets a bot fire something; this
+-- stops the whole field casting (BotDriver.muteAbilities) until the round named here. A first-timer
+-- who has not found the accelerator learns nothing from being hit, and reads it as the game cheating.
+TutorialConfig.BotsSilentUntilRound = 2
 -- One name, so the withhold gate and the Reactions below can never disagree.
 TutorialConfig.AnswerAbility = "Shield"
 
 -- Tutorial-only cooldowns, applied in AbilityService.cooldownFor and nowhere else.
 TutorialConfig.AbilityCooldowns = { Shield = 6 }
+
+-- Stamped as the player's kart `Toughness` (Runtime.applyEffect): hostile hits last and bite this much less. 0 = full strength.
+TutorialConfig.HitToughness = 0.5
 
 -- Only the effects the tutorial's own bots actually throw: a hint that fires for everything teaches
 -- nothing. NAME THE KIND THE ABILITY APPLIES (SlimeThrow stamps "slip", not "slow") and only pair an
@@ -186,12 +230,12 @@ TutorialConfig.FirstLessonDelay = 4
 TutorialConfig.Cues = {
 	-- The duration is a SAFETY CAP; the GO cue below is what actually retires this one.
 	{ id = "launch", trigger = "grid", once = true, duration = 30,
-		actions = { "throttle" }, text = "to drive forward" },
+		actions = { "throttle" }, text = TutorialCopy.Cues.launch },
 	{ id = "launchGo", trigger = "go", once = true, duration = 2, actions = { "throttle" },
-		text = "to drive forward" },
+		text = TutorialCopy.Cues.launchGo },
 	-- Shown whatever else is happening: nothing else matters until they are moving again.
 	{ id = "stopped", trigger = "stopped", once = false, duration = 6, action = "throttle",
-		text = "to drive forward" },
+		text = TutorialCopy.Cues.stopped },
 } :: { Cue }
 
 -- Two stages off one condition: hint first, rescue only if that fails. The rescue is
@@ -203,10 +247,10 @@ TutorialConfig.StuckHintSeconds = 4
 -- The rescue additionally requires being near-STILL, so nobody is moved while reversing out of trouble.
 TutorialConfig.StuckRescueSeconds = 9
 
--- Empty string disables it. Shown in the gap after ObjectiveAfterLesson, which is the bomb's `afterLap`
--- wait — the longest silence in the race.
-TutorialConfig.ObjectiveText = "The team with the most laps wins!"
-TutorialConfig.ObjectiveSeconds = 6
+-- Empty string disables it. Shown in the gap after ObjectiveAfterLesson — round one, once the nitro
+-- beat is answered and the rest of that round is just driving.
+TutorialConfig.ObjectiveText = TutorialCopy.Objective
+TutorialConfig.ObjectiveSeconds = TutorialCopy.ObjectiveSeconds
 TutorialConfig.ObjectiveAfterLesson = 1
 
 -- Only starts once the ability lessons are done, and stops the moment the player drifts after seeing

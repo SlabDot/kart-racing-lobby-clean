@@ -251,6 +251,8 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 	-- A lap is worth (biggest rival side / your side), scaled as the lap LANDS rather than at the
 	-- buzzer, and never below 1.
 	local lapCredit: { [number]: number } = {}
+	-- Never reset between rounds: the payout's lap gate is for the match, not its last round.
+	local matchLaps: { [number]: number } = {}
 	-- Point-to-point map: a run only banks at the far end, so a field that never gets there earns no
 	-- lap credit at all. Read by scoredWinnerTeam.
 	local sprintMap = false
@@ -366,11 +368,9 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 	local function onWinScreen(): boolean
 		return self.phase == Enums.Phase.PostRace and (series == nil or series.over())
 	end
-	-- The mode's clock stays the cap under this (see raceDuration in run).
+	-- Laps that END a race early, when the mode asks for one. No mode does today: a series round is its
+	-- full clock and goes to whoever leads at the buzzer, and every other mode has always been timed.
 	local lapGoal: number? = mode and mode.lapGoal
-	if series and not lapGoal then
-		lapGoal = RoundConfig.SeriesLapGoal
-	end
 
 	-- Each racer's start-pad floor, for the on-death respawn (so a fall/death isn't a DNF).
 	local spawnFloors: { [number]: CFrame } = {}
@@ -559,6 +559,28 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 		return if f and f:IsA("Folder") then f :: Folder else nil
 	end
 
+	-- THE SERIES, ONTO THE SCENE. A watcher receives no mid-match phase packet -- those drive
+	-- participant-only UI -- so the count reaches them the way the race clock does, off the folder that
+	-- replicates to everyone the match is streamed to. Every side is stamped, zeroes included: a plate
+	-- reading a missing attribute cannot tell "no points yet" from "not published".
+	local function publishSeriesScene()
+		if not series then
+			return
+		end
+		local scene = sceneFolder()
+		if not scene then
+			return
+		end
+		scene:SetAttribute("SeriesRound", series.round)
+		scene:SetAttribute("SeriesRounds", series.rounds)
+		scene:SetAttribute("SeriesNeeded", series.needed)
+		scene:SetAttribute("SeriesOver", series.over())
+		scene:SetAttribute("SeriesLapGoal", lapGoal)
+		for sideId in teamRoster do
+			scene:SetAttribute("SeriesWins" .. tostring(sideId), series.winsFor(sideId))
+		end
+	end
+
 	-- Answers the replay a client asks for on BootGate.onRelease, having bowed out of the phase it
 	-- missed. The REMAINING time is replayed, never the original duration.
 	local lastPhase: { name: string, duration: number?, data: any?, at: number }? = nil
@@ -619,11 +641,7 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 				scene:SetAttribute("CountdownEndsAt", nil)
 			end
 			scene:SetAttribute("Overtime", nil) -- sudden death is raised inside Racing; any edge ends it
-			-- Spectators hear no phase packet: the count reaches them the way the clock does.
-			if series then
-				scene:SetAttribute("SeriesRound", series.round)
-				scene:SetAttribute("SeriesRounds", series.rounds)
-			end
+			publishSeriesScene()
 		end
 		-- ReplicatedFirst's loading screen runs before ReplicatedStorage has replicated, so an
 		-- attribute is the only channel it can hear the phase on.
@@ -1444,13 +1462,57 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 		return 1 + (floor - 1) * botShare
 	end
 
+	-- THE TUTORIAL'S ROUNDS ARE SCRIPTED (TutorialConfig.RoundResults): win, lose, win. Returns the side
+	-- that round is to be handed to, or nil to race it honestly. The side is found the way payout finds
+	-- it -- off a results row with a real player behind it -- so an all-bot round scripts nothing.
+	local function tutorialRoundTeam(results: { any }): number?
+		if modeId ~= TutorialConfig.ModeId then
+			return nil
+		end
+		local want = (TutorialConfig.RoundResults or {})[roundNo()]
+		if want == nil then
+			return nil
+		end
+		local mine: number? = nil
+		for _, entry in results do
+			if teamOf[entry.userId] and Players:GetPlayerByUserId(entry.userId) then
+				mine = teamOf[entry.userId]
+				break
+			end
+		end
+		if not mine then
+			return nil
+		end
+		if want then
+			return mine
+		end
+		-- A scripted LOSS still needs a winner, and it must not be their own side.
+		for ti in teamRoster do
+			if ti ~= mine then
+				return ti
+			end
+		end
+		return nil
+	end
+
+	-- Sudden death is a lesson of its own, so the tutorial keeps it for the round that decides the match.
+	local function overtimeAllowed(): boolean
+		if modeId ~= TutorialConfig.ModeId then
+			return true
+		end
+		return roundNo() >= (TutorialConfig.OvertimeFromRound or 1)
+	end
+
 	local function payout(results: { any }, forcedTeam: number?)
 		local winnerTeam = forcedTeam
 		if winnerTeam == nil then
 			winnerTeam = if isFFA then (results[1] and teamOf[results[1].userId]) else scoredWinnerTeam(results)
 		end
-		-- A FIRST RACE CANNOT BE LOST: its order is staged, so scoring it reports on the staging
-		-- (docs/tutorial-design). The whole SIDE takes it, or the ally bot's podium frame disagrees.
+		-- A FIRST RACE CANNOT BE LOST -- the MATCH, that is. Its rounds are scripted win/lose/win
+		-- (TutorialConfig.RoundResults) and the middle one is meant to be dropped; this is what makes the
+		-- series still theirs at the end. Its order is staged either way, so scoring it honestly would
+		-- report on the staging (docs/tutorial-design). The whole SIDE takes it, or the ally bot's
+		-- podium frame disagrees.
 		if modeId == TutorialConfig.ModeId then
 			for _, entry in results do
 				if teamOf[entry.userId] and Players:GetPlayerByUserId(entry.userId) then
@@ -1547,7 +1609,7 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			-- ended — a bot parked on the grid takes a share of a team win by doing nothing, and that is
 			-- the entire reason to write one. Volts already earned DURING the race are untouched: each of
 			-- those required the thing it paid for.
-			local raced = (entry.lap or 0) >= minLaps
+			local raced = math.max(entry.lap or 0, matchLaps[entry.userId] or 0) >= minLaps
 			entry.noPayoutReason = if raced then nil else "no lap completed"
 
 			local place = if placeOf then placeOf[teamOf[entry.userId] or -1] else nil
@@ -1644,6 +1706,12 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 					entry.newLevel = nl
 					Import("LevelRewardService").pay(p, nl)
 					Analytics.levelUp(p, AnalyticsConfig.LevelScope.Account, nl)
+					for reached = level + 1, nl do
+						local step = `Level{reached}`
+						if table.find(AnalyticsConfig.Funnels.Onboarding.steps, step) then
+							Analytics.onboarding(p, step)
+						end
+					end
 					-- Parity with RoundService: an in-lobby arena race used to level you up and pay
 					-- nothing for it, so the same level was worth 100 Volts or 0 depending on which
 					-- server you happened to race on.
@@ -1835,11 +1903,12 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			BotDriver.parkAt(ownerId, cf)
 		end
 		-- Every seat badge is the ROUND's, and a bot's kart is never rebuilt -- the next grid would wear
-		-- the last round's laps until the fresh tracker's first broadcast.
+		-- the last round's laps until the fresh tracker's first broadcast. The catch-up band is the same
+		-- deal with teeth: it is SLEWED, so whoever was last stays boosted for seconds of the next round.
 		local karts = MatchScene.kartsFolder(id)
 		for _, kart in (if karts then karts:GetChildren() else {}) do
 			if kart:IsA("Model") then
-				for _, attr in { "LapScore", "Lap", "Place" } do
+				for _, attr in { "LapScore", "Lap", "Place", "CatchupBonus", "CatchupAccel" } do
 					kart:SetAttribute(attr, nil)
 				end
 			end
@@ -1847,9 +1916,10 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 		return not callOffIfAbandoned("RoundBreak")
 	end
 
-	-- The round's own result: the point landing on the series plate, the score in chat, back to the
-	-- picker. No VICTORY banner -- that word belongs to the match, and a round that borrowed it read as
-	-- the whole thing being over three times. No podium and no payout either, for the same reason.
+	-- The round's own result: the point landing on the series plate, the score in chat, its own banner,
+	-- back to the picker. RoundWon/RoundLost, never VICTORY -- that word belongs to the match, and a
+	-- round that borrowed it read as the whole thing being over three times. No podium and no payout
+	-- either, for the same reason.
 	local function showRoundResult(roundResults: { any }, roundJust: number, roundTeam: number?)
 		-- roundTeam is nil when a round settled nothing, which the plate says in its own words.
 		if not series then
@@ -1877,11 +1947,24 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 		-- the karts parked: the score rides its own remote, so the plate updates in place and plays the
 		-- +1 over the track the round was just won on.
 		lockMyKarts(true) -- nobody drives during the beat; prepareRound puts them back on the grid
+		-- THE ROUND'S OWN BANNER, per player, because the two sides are told different things. Only on a
+		-- round that was actually settled: a level one has no verdict to draw, and "lost" would be a lie.
+		-- RoundWon/RoundLost are the lesser pair of Victory/Defeat (BannerConfig) -- the match still gets
+		-- the big word at the end, and these must not read as it arriving early.
+		if roundTeam then
+			for _, p in members() do
+				local mine = teamOf[p.UserId]
+				if mine then
+					Network:FireClient("ShowBanner", p, { kind = if mine == roundTeam then "RoundWon" else "RoundLost" })
+				end
+			end
+		end
 		-- WHOSE round it was, not just the new score: a client knows which side it is on, but nothing on
 		-- the wire says which side just took the round -- a level one is not "the leader won".
 		local packet = series.payload()
 		packet.roundWinner = roundTeam
 		sendViewers("SeriesScore", packet)
+		publishSeriesScene() -- ...and for a watcher who tunes in after the packet has gone
 		holdPhase(RoundConfig.SeriesRoundEndTime, true)
 	end
 
@@ -2466,6 +2549,7 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 						return
 					end
 					creditedLap[userId] = lapNo
+					matchLaps[userId] = (matchLaps[userId] or 0) + (lapNo - prev)
 					local mult = teamMultiplier(teamOf[userId])
 					lapCredit[userId] = (lapCredit[userId] or 0) + (lapNo - prev) * mult
 					-- PUBLISHED, because the board was reading the wrong number. A side wins on CREDIT, and
@@ -2598,7 +2682,7 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 				-- ranking stands. What "level" means is per-mode — see overtimeContenders.
 				local overtimeWinnerId: number? = nil
 				-- A round with a goal is decided the moment someone reaches it, so there is nothing to break.
-				local contenders = if devEnded or sprintWinnerId or goalWinnerId
+				local contenders = if devEnded or sprintWinnerId or goalWinnerId or not overtimeAllowed()
 					then nil
 					else overtimeContenders(lap.results(), isFFA, teamOf, lapCredit)
 				-- A series breaks its ties on a shorter clock: the rounds either side of a level one are
@@ -2705,7 +2789,10 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 				-- THE ROUND IS SCORED HERE, the match below it. A one-race mode falls straight through; a
 				-- series banks the round, shows it, resets the grid and comes back for the next one.
 				if series then
+					-- forcedTeam first: somebody who quit must not be handed a scripted win. The script then
+					-- outranks the real standings, which is the whole point of it.
 					local roundTeam = forcedTeam
+						or tutorialRoundTeam(results)
 						or (if isFFA then (results[1] and teamOf[results[1].userId]) else scoredWinnerTeam(results))
 					local roundJust = series.round
 					series.credit(roundTeam, walkoverTeam ~= nil)

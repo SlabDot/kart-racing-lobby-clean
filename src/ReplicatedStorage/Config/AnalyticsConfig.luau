@@ -24,6 +24,11 @@ AnalyticsConfig.Funnels = {
 			"FirstQueuePad",
 			"FirstMatchJoin",
 			"FirstRaceFinish",
+			-- Account levels up to the ranked unlock (RankConfig.Unlock.MinLevel); a skipped level backfills truthfully.
+			"Level2",
+			"Level3",
+			"Level4",
+			"Level5",
 		},
 	},
 
@@ -56,10 +61,19 @@ AnalyticsConfig.Funnels = {
 			-- one call later. Three steps, one gate. Same trap as LobbyGuide's `Merchant` below.
 			"Arrived", -- they are in the race (a drop here is a launch that never produced one)
 			"Started", -- their kart exists and the coach attached
-			"Countdown", -- they are parked on the grid with the lights running
-			"Go", -- the lights went green; a drop here means they never left the grid
+			"Countdown", -- their kart is parked on the grid (still behind the ability picker)
+			"MapLoaded", -- the Loading phase reached them: the picker is behind them
+			"Lights", -- the 3-2-1 started
+			"Round1", -- round one's lights went green (was `Go`); a drop here means they never left the grid
 			"FirstMove", -- the kart actually moved: the one step that catches "never found the gas"
 			"FirstLap", -- they completed a lap
+			-- Gates only because beginners plays every round (MatchModes.playAllRounds).
+			"Round1Over", -- the round-one break reached them
+			"Round2", -- round two's green light
+			"Lesson2Cued", -- the shield card was put in front of them
+			"Round2Over",
+			"Round3",
+			"Lesson3Cued", -- the bomb card was put in front of them
 			-- MID-RACE, and the widest gap in the ladder before it existed: FirstLap to RaceEnded is
 			-- roughly a minute of lessons, and every quit inside it read as one drop with no shape. A
 			-- gate rather than a milestone -- the sequence walking off its last lesson, answered or

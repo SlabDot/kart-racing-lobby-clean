@@ -40,12 +40,13 @@ end
 
 -- The marker is authored ~6 studs above the spawn deck, so the drop is measured, never assumed.
 local FLOOR_PROBE = 200
--- Fallback for a body with no Humanoid yet: HipHeight 2 + half a 2-stud root, plus clearance.
-local STAND_HEIGHT = 3.5
--- Landing clearance over the feet. A small drop, deliberately: placed flush, a tall avatar or a body
--- still resolving an overlap with someone else ends up with its feet inside the deck, and a Humanoid
--- that starts the frame intersecting the floor is the one that gets wedged there.
-local STAND_CLEARANCE = 1.5
+-- Landing clearance over the feet, and it is deliberately GENEROUS. Placed flush, a tall avatar or a
+-- body still resolving an overlap with someone else ends up with its feet inside the deck, and a
+-- Humanoid that starts the frame intersecting the floor is the one that gets wedged there. The cost of
+-- too much is a short drop nobody reads as a fault; the cost of too little is standing in the floor.
+local STAND_CLEARANCE = 8
+-- Fallback for a body with no Humanoid yet: HipHeight 2 + half a 2-stud root.
+local REST_HEIGHT = 3
 
 -- Fraction of the spawn pad players are scattered over. Everyone landing on ONE point means every
 -- arrival spawns inside whoever is already standing there, and two bodies resolving that overlap is
@@ -96,13 +97,21 @@ end
 
 -- Where the feet have to clear, for THIS body: a scaled avatar's hips sit higher than the default
 -- rig's, and the constant is only right for the default one.
-local function standHeight(character: Model?): number
+local function restHeight(character: Model?): number
 	local humanoid = if character then character:FindFirstChildOfClass("Humanoid") else nil
 	local root = if character then character:FindFirstChild("HumanoidRootPart") else nil
 	if humanoid and root and root:IsA("BasePart") then
-		return humanoid.HipHeight + root.Size.Y * 0.5 + STAND_CLEARANCE
+		-- R6 HipHeight is 0: its legs are a root-height below the root, not described by HipHeight.
+		if humanoid.RigType == Enum.HumanoidRigType.R6 then
+			return root.Size.Y * 1.5
+		end
+		return humanoid.HipHeight + root.Size.Y * 0.5
 	end
-	return STAND_HEIGHT
+	return REST_HEIGHT
+end
+
+local function standHeight(character: Model?): number
+	return restHeight(character) + STAND_CLEARANCE
 end
 
 -- The marker's facing, a scattered spot on it, at the height the real floor under it turned out to be.
@@ -168,19 +177,35 @@ local SETTLE_STEP = 0.25
 -- Inside this radius the landing worked and any drift is the player WALKING; a failed pivot leaves them
 -- ~1900 studs out (training) or ~100k (an arena).
 local REASSERT_RADIUS = 250
--- The other failure: right XZ, no floor, falling -- which reads as "inside the radius" above. Small,
--- because the first check runs a quarter second after the pivot.
-local FALL_THROUGH_DROP = 5
+-- How far below its standing rest a body may be before the landing counts as failed. Rest is the
+-- landing minus the clearance it was dropped from, so this measures SINK INTO the deck, never the fall.
+local SINK_SLACK = 1
+-- Past this from the pad they walked off it themselves and own where they are.
+local WALKED_STUDS = 30
+-- Extra lift on a CORRECTION, over the clearance a first landing gets: the body being corrected is one
+-- already stuck in the deck, so putting it back at the same height risks re-wedging it in place.
+local RESCUE_LIFT = 4
 -- Match arenas start 50k studs out (MatchManager SLOT_ROWS_Z) and nothing lobby-side is past ~2k, so
 -- past this reads as "in an arena" with nothing legitimate to confuse it with.
 local STRANDED_STUDS = 20000
 
--- Two failures needing different tests: the pivot never took, or it took onto a floor that had not
--- replicated yet.
-local function landingHeld(character: Model, landing: CFrame): boolean
+-- FOUR outcomes, not two. The old test measured against the landing, which is a clearance ABOVE the
+-- floor, so a body parked inside the deck was always "held" and the watchdog could never see the one
+-- failure it exists for.
+local function landingState(character: Model, landing: CFrame): string
 	local at = character:GetPivot().Position
-	return (at - landing.Position).Magnitude <= REASSERT_RADIUS
-		and at.Y > landing.Position.Y - FALL_THROUGH_DROP
+	if (at - landing.Position).Magnitude > REASSERT_RADIUS then
+		return "stranded"
+	end
+	local from = landing.Position
+	if (Vector3.new(at.X, 0, at.Z) - Vector3.new(from.X, 0, from.Z)).Magnitude > WALKED_STUDS then
+		return "walked"
+	end
+	local rest = from.Y - STAND_CLEARANCE
+	if at.Y < rest - SINK_SLACK then
+		return "sunk"
+	end
+	return if at.Y <= rest + SINK_SLACK then "standing" else "falling"
 end
 
 -- False = don't come back: the character went away ("gone"), or somebody else owns them ("claimed").
@@ -231,6 +256,8 @@ end
 -- present once it RETURNS, so the documented order is request -> wait -> PivotTo. landInto holds the body
 -- anchored across the wait so nobody hangs in mid-air for it.
 local PREFETCH_TIMEOUT = 5
+-- How long the body stays anchored AFTER the pivot, for the region to finish arriving on the client.
+local HOLD_AFTER_PLACE = 0.5
 
 local function streamAroundLanding(player: Player, landing: CFrame)
 	pcall(function()
@@ -251,23 +278,81 @@ end
 -- which is precisely its stranded signature.
 local inFlight: { [Player]: true } = {}
 
+-- Everything the server can still see about a landing that went into the deck. Printed ONCE per
+-- settle, because the numbers are the whole diagnosis: which of the floor, the rig or the pivot lied.
+local function reportSink(player: Player, character: Model, landing: CFrame)
+	local at = character:GetPivot().Position
+	local humanoid = character:FindFirstChildOfClass("Humanoid")
+	local rootInst = character:FindFirstChild("HumanoidRootPart")
+	local root = if rootInst and rootInst:IsA("BasePart") then rootInst :: BasePart else nil
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	params.FilterDescendantsInstances = { character }
+	local below = workspace:Raycast(at + Vector3.new(0, 2, 0), Vector3.new(0, -FLOOR_PROBE, 0), params)
+	-- A body standing in the deck is either not being HELD UP (no collidable part, or a group that
+	-- passes through the floor) or not TRYING to (the state machine is off / PlatformStand / Seated).
+	-- Nothing above separates those, and they have opposite fixes.
+	local collide, groups = 0, {}
+	for _, d in character:GetDescendants() do
+		if d:IsA("BasePart") then
+			if d.CanCollide then
+				collide += 1
+			end
+			groups[d.CollisionGroup] = (groups[d.CollisionGroup] or 0) + 1
+		end
+	end
+	local groupList = {}
+	for name, count in groups do
+		table.insert(groupList, string.format("%s x%d", name, count))
+	end
+	-- MEASURED, because every other number here trusts HipHeight, and a scaled avatar's HipHeight does
+	-- not describe its rig. Positive = the body really is in the deck; ~0 = it is standing and the test lied.
+	local originCF, size = character:GetBoundingBox()
+	local footDepth = (if below then below.Position.Y else at.Y) - (originCF.Position.Y - size.Y * 0.5)
+	warn(string.format(
+		"[LobbySpawnService] SUNK: %s at Y=%.2f, should rest at %.2f (%.2f studs in). rig hip=%.2f root=%.2f"
+			.. " floor under them=%s (%s) floorMaterial=%s anchored=%s state=%s platformStand=%s"
+			.. " stateMachine=%s vel=%.2f collidableParts=%d groups=[%s] bodyBelowFloor=%.2f rigHeight=%.2f rig=%s",
+		player.Name, at.Y, landing.Position.Y - STAND_CLEARANCE, (landing.Position.Y - STAND_CLEARANCE) - at.Y,
+		if humanoid then humanoid.HipHeight else -1, if root then root.Size.Y else -1,
+		if below then string.format("%.2f", below.Position.Y) else "NONE",
+		if below then below.Instance:GetFullName() else "-",
+		if humanoid then tostring(humanoid.FloorMaterial) else "?",
+		tostring(root and root.Anchored),
+		if humanoid then tostring(humanoid:GetState()) else "?",
+		if humanoid then tostring(humanoid.PlatformStand) else "?",
+		if humanoid then tostring(humanoid.EvaluateStateMachine) else "?",
+		if root then root.AssemblyLinearVelocity.Y else 0,
+		collide, table.concat(groupList, ", "), footDepth, size.Y,
+		if humanoid then tostring(humanoid.RigType) else "?"))
+end
+
 -- Two silent failures: a spectator's per-frame HRP pin (RemoteKartView) outliving our pivot, and a pivot
 -- onto a floor that has not replicated. The second only shows up on a slow link. Past the window the void
 -- watchdog below is the backstop.
 local function settle(player: Player, character: Model, root: BasePart?, landing: CFrame)
 	local elapsed = 0
+	local reported = false
 	while elapsed < SETTLE_WINDOW do
 		task.wait(SETTLE_STEP)
 		elapsed += SETTLE_STEP
 		if player.Character ~= character or not character.Parent then
 			return
 		end
-		-- The FIRST held check ends the watchdog, so it never fights a player who lands fine and then
-		-- walks somewhere lower.
-		if landingHeld(character, landing) then
+		local state = landingState(character, landing)
+		-- Standing ends the watchdog, so it never fights a player who lands fine and then walks somewhere
+		-- lower; still falling the clearance is not yet an answer either way.
+		if state == "standing" or state == "walked" then
 			return
 		end
-		local ok, why = place(player, character, root, landing)
+		if state == "falling" then
+			continue
+		end
+		if state == "sunk" and not reported then
+			reported = true
+			reportSink(player, character, landing)
+		end
+		local ok, why = place(player, character, root, landing + Vector3.new(0, RESCUE_LIFT, 0))
 		if not ok then
 			-- Claimed AFTER landing is ordinary (a rematch); claimed while still stranded means nobody
 			-- ever brings them home.
@@ -281,7 +366,7 @@ local function settle(player: Player, character: Model, root: BasePart?, landing
 end
 
 -- Hold the body, wait for the destination to be on the client, put them down, let go, confirm it took.
--- The release must come BEFORE the settle (anchored, landingHeld answers yes over nothing) and is
+-- The release must come BEFORE the settle (anchored, the state check answers "standing" over nothing) and is
 -- repeated unconditionally after, so a landing that throws never leaves somebody anchored in mid-air.
 local function landInto(player: Player, character: Model, root: BasePart?, settleFirst: number?)
 	if inFlight[player] then
@@ -304,6 +389,11 @@ local function landInto(player: Player, character: Model, root: BasePart?, settl
 				task.wait(settleFirst)
 			end
 			local placed = place(player, character, root, landing)
+			-- STAY ANCHORED A BEAT. Physics cannot resolve a body against a region the client has not got
+			-- yet, so releasing on the same frame as the pivot is what leaves them standing in the deck.
+			if placed then
+				task.wait(HOLD_AFTER_PLACE)
+			end
 			if root and root.Parent then
 				root.Anchored = false
 			end
@@ -322,6 +412,33 @@ local function landInto(player: Player, character: Model, root: BasePart?, settl
 			root.Anchored = false
 		end
 		inFlight[player] = nil
+	end)
+end
+
+-- HELD THE FRAME IT ARRIVES, before anything can push it around.
+--
+-- Roblox loads the body ON the authored marker, and the marker sits in the deck -- so from the moment
+-- CharacterAdded fires it is a live, colliding rig intersecting the floor. The pivot that puts it down
+-- properly is a task.defer and a WaitForChild away, and those few frames are all physics needs to
+-- resolve the overlap by shoving the body sideways out of the deck: the join that ends up in the floor,
+-- sliding. Anchored on arrival it simply waits, in the air, for somewhere to be put.
+local HOLD_FAILSAFE = 8
+
+local function holdOnArrival(player: Player, character: Model)
+	local rootInst = character:FindFirstChild("HumanoidRootPart")
+	local root = if rootInst and rootInst:IsA("BasePart") then rootInst :: BasePart else nil
+	if not root then
+		return -- the rig is still assembling; landInto anchors it as soon as it has one
+	end
+	root.AssemblyLinearVelocity = Vector3.zero
+	root.Anchored = true
+	-- NOTHING may leave a joining player anchored. Every path that gives up before the pivot -- no lobby
+	-- spawn found, a body that vanished, a match that claimed them -- lands here instead of in mid-air.
+	-- A landing still in flight owns the release itself, which is why this stands down for one.
+	task.delay(HOLD_FAILSAFE, function()
+		if root.Parent and root.Anchored and not inFlight[player] then
+			root.Anchored = false
+		end
 	end)
 end
 
@@ -349,6 +466,8 @@ local function bind(player: Player)
 		player.RespawnLocation = lobbySpawn
 	end
 	PlayerConns.track(player, player.CharacterAdded:Connect(function(character)
+		-- Synchronously, before the defer below: the whole point is to beat the first physics step.
+		holdOnArrival(player, character)
 		keepAlive(player, character)
 		landOnSpawn(player, character)
 	end))
@@ -445,14 +564,22 @@ function LobbySpawnService.prefetchHome(player: Player)
 	task.spawn(streamAroundLanding, player, CFrame.new(at))
 end
 
+-- How far this rig-s root must sit above a floor to STAND on it. Shared because a hardcoded offset is
+-- only ever right for a default avatar: a taller one is placed that far into the ground. Carries NO
+-- landing clearance -- a caller that wants a drop adds its own.
+function LobbySpawnService.restHeight(character: Model?): number
+	return restHeight(character)
+end
+
 -- "No lobby spawn at all" (a reserved match server) is unanswerable, not a failure.
 function LobbySpawnService.isHome(player: Player): boolean
 	local character = player.Character
-	local landing = lobbyLandingCFrame()
+	local landing = if character then lobbyLandingCFrame(character) else nil
 	if not character or not character.Parent or not landing then
 		return true
 	end
-	return landingHeld(character, landing)
+	-- Only being 250 studs out answers this one: sunk, falling or wandered are all still home.
+	return landingState(character, landing) ~= "stranded"
 end
 
 -- The sweep that makes every route home best-effort: nothing upstream has to succeed. It catches both
@@ -659,7 +786,9 @@ local function watchForStrandedPlayers()
 					rescuing[player] = nil
 					return
 				end
-				landing = landing or lobbyLandingCFrame()
+				-- PER PLAYER, never the tick-cached one: the characterless fallback assumes a default rig, and
+				-- a taller avatar pivoted with it lands inside the deck.
+				landing = lobbyLandingCFrame(character)
 				if not landing then
 					return
 				end

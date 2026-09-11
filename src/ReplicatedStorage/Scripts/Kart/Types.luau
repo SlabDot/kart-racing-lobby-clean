@@ -14,6 +14,7 @@ export type Input = {
 	tick: number,
 	steer: number,
 	throttle: boolean,
+	throttleAmount: number?, -- 0..1 share of top speed an analog stick asks for; nil = full
 	brake: boolean,
 	drift: boolean,
 	-- Space = brake with PRIORITY over throttle: held, eases to 0 and holds (no
@@ -88,6 +89,9 @@ export type KartState = {
 	-- drives over the very instances a ranked one does; this is what keeps it from being paid for them.
 	-- Mirrored from the server-set BoostPads kart attribute (BoostPadConfig.KART_ATTR).
 	boostPads: boolean?,
+	-- Drift withheld from this kart (the tutorial's first rounds). Mirrored from a server-set
+	-- attribute like boostPads above, never decided by the client.
+	driftLocked: boolean?,
 	-- Set the tick a pad is claimed, cleared by whoever reads it (the own-kart audio).
 	padBoostFlag: boolean?,
 	wallHitFlag: boolean,

@@ -45,6 +45,9 @@ local Analytics = Import("Analytics")
 -- the round trip even started. The tick is a distance test per player and a string compare; see
 -- displayKey, which replaced a per-tick JSONEncode of the whole snapshot.
 local POLL_INTERVAL = 0.05
+-- Settle-onto-the-pad clearance over the rig's own standing height, so a body is never placed flush
+-- inside the slab it is meant to stand on.
+local PAD_LIFT = 3
 local PAD_RADIUS = 7 -- XZ studs from pad center to count as "standing on it"
 local PAD_EXIT_SLACK = 1.5 -- extra studs before an already-queued player loses the pad (anti-flicker)
 local PAD_Y_BAND = 8 -- vertical tolerance (HRP sits above the pad top)
@@ -581,9 +584,7 @@ local function launch(station: QueueLayout.Station)
 		teamSize = teamSize,
 		bots = if #botTeamIds > 0 then #botTeamIds else nil,
 		botTeamIds = if #botTeamIds > 0 then botTeamIds else nil,
-		-- A pad race never travels, bot-filled or not: the pads are the thing you walk up to in this
-		-- server with the people stood next to you, and teleporting them out empties the room they came
-		-- for.
+		-- Stays in this server unless the bot fill reaches MatchmakingConfig.TravelAtBots.
 		runHere = true,
 	}, function(ok, reason)
 		if not ok then
@@ -873,7 +874,9 @@ function LobbyQueueService:Start()
 			return
 		end
 		optOut[p] = nil -- pressing Join is the opposite of the Leave they may still be holding
-		character:PivotTo(stand + Vector3.new(0, 3, 0))
+		-- Measured off THEIR rig, never a constant: 3 is only correct for a default-height avatar, and a
+		-- taller one was being stood that far into the pad.
+		character:PivotTo(stand + Vector3.new(0, Import("LobbySpawnService").restHeight(character) + PAD_LIFT, 0))
 	end)
 
 	local acc = 0

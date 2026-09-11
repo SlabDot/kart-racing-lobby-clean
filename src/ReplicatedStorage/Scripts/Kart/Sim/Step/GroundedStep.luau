@@ -163,10 +163,14 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 		then DriftTune.num(stats, "DriftTopSpeedBonus") + DriftTune.num(stats, "DriftTopSpeedBonusPerTier") * state.driftTier
 		else 0
 	local topSpeed = (stats.BaseTopSpeed + boostBonus + driftBonus + state.sustainBonus + state.catchupBonus) * coinFactor * speedMult
+	local PEDAL_EASE = 0.4 -- share of RollingFriction used to settle down onto a lowered stick
+	local pedal = if boosting then 1 else math.clamp(input.throttleAmount or 1, 0, 1)
+	local pedalTop = topSpeed * pedal
 	local v = state.velocity
 	local surfFric = surface.frictionMult or 1
 	local speedFrac = if topSpeed > 1e-3 then math.clamp(math.abs(v) / topSpeed, 0, 1) else 0
-	local accelCurve = ACCEL_LAUNCH_MULT + (ACCEL_TOP_MULT - ACCEL_LAUNCH_MULT) * speedFrac
+	local launchMult = stats.AccelLaunchMult or ACCEL_LAUNCH_MULT
+	local accelCurve = launchMult + ((stats.AccelTopMult or ACCEL_TOP_MULT) - launchMult) * speedFrac
 	-- A drift release (boostCapOnly) takes only a blend of the boost curve, and only on the gas; nitro/panels/rev launch take all of it.
 	local boostCurveShare = if not boosting
 		then 0
@@ -179,7 +183,7 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 		-- Eased in on the SAME envelope as the cap, else the multiplier steps 0.3 -> 1.8 in one frame; boostRamp is 1 for every non-drift boost.
 		accelCurve += (launch + (top - launch) * speedFrac - accelCurve) * (state.boostRamp or 1) * boostCurveShare
 	end
-	local accel = stats.BaseAccel * accelMult * accelCurve * (1 + state.catchupAccel)
+	local accel = stats.BaseAccel * accelMult * accelCurve * (1 + state.catchupAccel) * (0.5 + 0.5 * pedal)
 	if state.drift then
 		accel = accel * DriftTune.num(stats, "DriftAccelMult")
 	end
@@ -223,10 +227,13 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 		elseif v > 1e-3 and cosSlip < 0 then
 			-- Motion is backward of yaw (post-bounce): decelerate rather than add speed in the bounce direction.
 			v = math.max(0, v - accel * dt)
-		elseif v < topSpeed then
-			v = math.min(topSpeed, v + accel * dt)
+		elseif v < pedalTop then
+			v = math.min(pedalTop, v + accel * dt)
 		elseif v > topSpeed then
 			v = math.max(topSpeed, v - stats.OverspeedDecay * dt)
+		elseif v > pedalTop then
+			-- Easing the stick down drifts to the new speed; OverspeedDecay or full RollingFriction reads as a brake.
+			v = math.max(pedalTop, v - stats.RollingFriction * PEDAL_EASE * surfFric * dt)
 		end
 	elseif braking and not input.throttle then
 		if v > 0 then

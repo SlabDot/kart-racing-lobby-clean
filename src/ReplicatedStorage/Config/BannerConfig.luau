@@ -9,11 +9,14 @@
 
 export type Banner = {
 	word: string,
-	line: string,
+	-- OPTIONAL: a banner with no line is the word alone, and the rule's whole beat (openLine, its dash
+	-- sound, the collapse) stands down with it. Both fields go together -- an aspect with no art sizes
+	-- nothing, art with no aspect letterboxes.
+	line: string?,
 	-- The line art's true pixel aspect (width / height). The controller sizes the Line box to THIS,
 	-- so every banner's rule spans the same width: the four uploads range from 8.4 to 46.9, and a
 	-- fixed box just letterboxed the squarer ones down to a third of the frame.
-	lineAspect: number,
+	lineAspect: number?,
 	-- Which motion the controller plays it with: "slam" (default), "alert" or "pop".
 	motion: string?,
 	hold: number?, -- seconds the banner sits at full before it leaves (default HOLD in the controller)
@@ -68,6 +71,25 @@ return {
 	Defeat = { word = "rbxassetid://130679243591431", line = "rbxassetid://139100068502394", lineAspect = 1019 / 113,
 		sound = "Defeat Sting", soundVolume = 0.9, hold = 1.7, lineSound = "Banner Dash",
 		vignette = { color = Color3.fromRGB(235, 55, 55), strength = 0.8, hold = 1.2 } },
+	-- THE ROUND'S verdict, not the match's (docs/series-mode). Deliberately LESSER than the two above:
+	-- smaller, shorter, and a wash that ebbs almost at once, because three of these play across a
+	-- best-of-three and the match's own banner has to still outrank them at the end. They share the
+	-- word family's rule art -- only the word itself differs.
+	--
+	-- The whole reveal has to fit RoundConfig.SeriesRoundEndTime, which is the beat the karts sit
+	-- parked for: hold plus the controller's ~1.11s of stroke, drop and exit. At 1.0 that is ~2.1s
+	-- inside a 3s break. Lengthen the break before lengthening these.
+	-- NO LINE on either: the word alone. The rule is the match verdict's flourish, and it is most of
+	-- what makes those two land as final.
+	-- The win/lose stings at FULL WEIGHT, the same as the match pair plays them: a round is won or lost
+	-- outright, and a sting pitched up and turned down reads as a near miss. The restraint is all visual
+	-- (smaller word, shorter hold, no rule), which is what keeps VICTORY the bigger moment.
+	RoundWon = { word = "rbxassetid://118850133432667",
+		sound = "Victory Sting", soundVolume = 0.9, hold = 1, scale = 0.78,
+		vignette = { color = Color3.fromRGB(255, 205, 70), strength = 0.6, hold = 0.5 } },
+	RoundLost = { word = "rbxassetid://138794687596027",
+		sound = "Defeat Sting", soundVolume = 0.9, hold = 1, scale = 0.78,
+		vignette = { color = Color3.fromRGB(235, 55, 55), strength = 0.55, hold = 0.5 } },
 	-- Fires mid-race on every lap the local player completes, so it is small and quick — it sits over
 	-- the road, unlike the other three. Loud, though: it competes with engine audio at speed, where the
 	-- result banners play over a silent showcase. This is the ONLY lap cue now: it took ownership from

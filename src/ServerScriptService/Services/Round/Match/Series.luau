@@ -16,6 +16,7 @@ function Series.new(modeId: string?)
 	local mode = if modeId then MatchModes.byId(modeId) else nil
 	local rounds = MatchModes.rounds(mode)
 	local needed = MatchModes.winsNeeded(mode)
+	local playAll = mode ~= nil and mode.playAllRounds == true
 
 	local self = {
 		rounds = rounds,
@@ -48,9 +49,9 @@ function Series.new(modeId: string?)
 		return nil
 	end
 
-	-- Rounds left is what ends it, not the round number: a 2-0 stops at two.
+	-- Rounds left is what ends it, not the round number: a 2-0 stops at two, unless the mode plays them all.
 	function self.over(): boolean
-		return self.winner() ~= nil or self.round > rounds
+		return (not playAll and self.winner() ~= nil) or self.round > rounds
 	end
 
 	-- The side with the most rounds when the series ran out of them (a 1-0-1 of no-results), or nil

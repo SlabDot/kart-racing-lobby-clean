@@ -826,6 +826,10 @@ local function bindBoard(): boolean
 		return false
 	end
 	gui.Adornee = part
+	-- A SurfaceGui's clicks are a RAYCAST at its adornee, so a part with CanQuery off renders the board
+	-- perfectly and swallows every press. Pinned for the same reason ZOffset is: it is one checkbox in
+	-- Studio, it is off by default on a part built to be invisible, and nothing warns you.
+	part.CanQuery = true
 	-- ZOffset is in STUDS, not ZIndex, and the art shipped with 1000 of it. That renders the board's
 	-- plane a thousand studs toward the camera, so its pixels win the depth test against everything in
 	-- front of it -- players' overhead nameplates and their chat bubbles included, which is what the

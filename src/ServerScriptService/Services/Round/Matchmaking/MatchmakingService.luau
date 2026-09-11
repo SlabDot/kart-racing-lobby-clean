@@ -471,17 +471,7 @@ local function startMatch(party: { number }, teams: { { number } }, mode: MatchM
 		teams = teams,
 		modeId = mode.id,
 		teamSize = teamSize or mode.teamSize,
-		-- A LOCAL PAIRING NEVER LEAVES. Everyone in this match is already standing in this server, so
-		-- reserving one and teleporting them out buys a loading screen and nothing else -- bots in the
-		-- grid included, which used to be a reason to go and is not: a new server per AI race is how a
-		-- player ends up watching loading screens between every one of their first matches.
-		--
-		-- ONLY TWO THINGS SPAWN A SERVER, and neither is decided here: a match formed ACROSS servers
-		-- (GlobalQueue hands MatchLaunch a claim with an access code, which travels whatever this says)
-		-- and ranked, whichever channel it somehow arrived on.
-		--
-		-- MatchLaunch still falls back to an arena here when no match place is armed or in Studio, which
-		-- is the only way ranked is testable without one -- see the warning below.
+		-- Ranked always travels; so does a big bot fill (MatchmakingConfig.TravelAtBots, in MatchLaunch).
 		runHere = not RankConfig.isRanked(mode.id),
 		bots = if bots > 0 then bots else nil,
 		botTeamIds = botTeamIds,

@@ -3,7 +3,7 @@
 --@author: Catalinz9
 --@copyright: (c) 2026 Catalinz9. All Rights Reserved. Unauthorized use prohibited. See LICENSE in repo root.
 --[[@description:
-	The drift key hops the skateboard, and once more in mid-air. A quirk of the skin, not an ability:
+	Space hops the skateboard, and once more in mid-air. A quirk of the skin, not an ability:
 	no slot, no cooldown, no remote -- it writes the same sim fields Jump's Apply does, on the local
 	kart this client already simulates.
 ]]
@@ -17,7 +17,6 @@ local Kart = Shared:WaitForChild("Kart")
 local Types = require(Kart:WaitForChild("Types"))
 local ModuleUtils = require(Shared:WaitForChild("Utilities"):WaitForChild("ModuleUtils"))
 local Karts = require(Shared:WaitForChild("Abilities"):WaitForChild("Util"):WaitForChild("Karts"))
-local Keybinds = require(script:FindFirstAncestor("Controllers"):WaitForChild("Shared"):WaitForChild("Keybinds"))
 local InputGather = require(script.Parent.Input.InputGather)
 
 local SkateHop = {}
@@ -39,6 +38,9 @@ local AIR_HOPS = 1
 -- Same coyote window Jump uses, so a kerb or crest that drops onGround for a tick doesn't eat the
 -- ground hop and silently spend an air one.
 local COYOTE = 0.15
+-- The literal key, NOT Keybinds.matches("drift"): Space is one of the drift binds (KeybindConfig), so
+-- matching the action hopped on Shift too and stole the drift key from a kart that still drifts.
+local HOP_KEY = Enum.KeyCode.Space
 -- One press must not fire twice while the key is still settling.
 local REHOP_LOCKOUT = 0.12
 -- Small, because the lift only has to register airborne; the impulse does the work.
@@ -104,7 +106,7 @@ function SkateHop.attach(kartModel: Model, state: Types.KartState): Handle
 		if gameProcessed then
 			return
 		end
-		if Keybinds.matches("drift", input) then
+		if input.KeyCode == HOP_KEY then
 			hop()
 		end
 	end))

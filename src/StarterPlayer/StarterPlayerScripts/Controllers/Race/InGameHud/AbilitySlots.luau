@@ -127,6 +127,10 @@ local padSlots: { Slot } = {}
 local slots: { Slot } = barSlots
 local padLayout = false
 local activeCount = 0
+-- Forward: reset() re-reads the live slot state before the row is dealt, and syncOwn owns that read.
+local syncOwn: () -> ()
+-- Which slots were lesson-held on the last sync, so applyActive is re-run only when that set MOVES.
+local heldKey = ""
 -- Set by mount() from the HUD ctx so the keybind hints honour the same touch detection (+ MobileHudForce).
 local isTouchFn: (() -> boolean)? = nil
 
@@ -694,11 +698,19 @@ local function visibleCount(): number
 	return last
 end
 
+-- A TUTORIAL DEALS THE BAR OUT ONE CARD AT A TIME. An ability whose lesson has not come round yet is
+-- not on the bar at all rather than veiled: a first-timer counting three cards and able to press one
+-- reads the other two as broken. `held` is the tutorial's own lock (CdNHeld), so this needs no second
+-- source of truth -- and never applies while mirroring, where the rack on show is someone else's.
+local function lessonHidden(slot: any): boolean
+	return slot.held == true and mirrorUserId == nil and player:GetAttribute("InTutorial") == true
+end
+
 local function applyActive()
 	local revealed: { GuiObject } = {}
 	local count = visibleCount()
 	for i, slot in slots do
-		local show = i <= count
+		local show = i <= count and not lessonHidden(slot)
 		if show and not slot.frame.Visible then
 			table.insert(revealed, slot.body)
 		end
@@ -734,6 +746,13 @@ function AbilitySlots.reset()
 		setKeybindLive(slot, true)
 	end
 	highlightSlot = nil -- a lesson never survives the race it was taught in
+	-- ...AND THE LIVE STATE STRAIGHT BACK, before anything is drawn. Clearing alone is what made the
+	-- tutorial's bar deal ALL THREE cards in at every round start and then collapse to one a tick later,
+	-- once syncOwn read the holds off the kart: `held` is not stale local state to be wiped, it is a
+	-- server fact this row mirrors. The clear above still does its job for a race left mid-cooldown --
+	-- anything genuinely over is simply not on the kart any more.
+	syncOwn()
+	applyActive()
 	applyHighlight()
 	renderAll() -- glow, icon, name and tier all follow the equipped loadout from here
 end
@@ -823,7 +842,7 @@ local function kartLayer(): string?
 	return if typeof(layer) == "string" and layer ~= "" then layer else nil
 end
 
-local function syncOwn()
+function syncOwn()
 	local layer = kartLayer()
 	if layer ~= lastLayer then
 		lastLayer, sawKart, warnedNoKart, missingSince = layer, false, false, nil
@@ -856,6 +875,17 @@ local function syncOwn()
 		local freezeAt = kart:GetAttribute(SLOT_FROZEN_ATTR[i])
 		local freeze = if type(freezeAt) == "number" then freezeAt - serverNow else 0
 		slot.frozenUntil = if freeze > 0 then now + freeze else 0
+	end
+	-- The row is dealt from the unlocked count, which does not move when a tutorial hold lifts -- so
+	-- without this the card the lesson just handed over would not appear until something else repainted.
+	local key = table.concat({
+		if slots[1] and slots[1].held then "1" else "0",
+		if slots[2] and slots[2].held then "1" else "0",
+		if slots[3] and slots[3].held then "1" else "0",
+	})
+	if key ~= heldKey then
+		heldKey = key
+		applyActive()
 	end
 end
 

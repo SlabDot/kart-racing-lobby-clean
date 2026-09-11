@@ -222,7 +222,7 @@ local function relaunch(session: Session, players: { Player }, teams: { { number
 		teamSize = teamSize,
 		bots = if bots and bots > 0 then bots else nil,
 		botTeamIds = if bots and bots > 0 then botTeamIds else nil,
-		runHere = true, -- these matches ran as lobby arenas; a rematch stays where the players are
+		runHere = true, -- stays where the players are unless the bot fill reaches TravelAtBots
 	}, function(ok, reason)
 		if not ok then
 			warn(string.format("[RematchService] rematch of %s failed for %d player(s): %s",

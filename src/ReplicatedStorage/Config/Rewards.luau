@@ -7,7 +7,7 @@ local Rewards = {
 	-- Volts (the Coins data field, branded Volts in game).
 	-- FALLBACKS. Every matchmaking mode has its own numbers in Rewards.Modes below and these are only
 	-- reached by a match with no mode id -- keep them in the same shape as a mode row.
-	WinnerCoins = 5,
+	WinnerCoins = 20,
 	LoserCoins = 2,
 	-- Extra Volts for actually completing the lap goal (stacks with win/lose payout).
 	FinishBonus = 0,
@@ -22,7 +22,7 @@ local Rewards = {
 	-- two level drips rather than from finishing anywhere in particular. TrackVoltsPerRace and
 	-- LevelUpVolts were halved in the same pass; this is the backstop that keeps the next tuning
 	-- honest, and the number VIP cannot buy past.
-	MaxVoltsPerRace = 30,
+	MaxVoltsPerRace = 50,
 
 	-- ANTI-FARM GATE. Under this many completed laps a player is paid NOTHING for the match -- not the
 	-- win, not the loss, not the finish bonus -- however it ended. A bot parked on the grid wins its
@@ -83,11 +83,8 @@ local Rewards = {
 	-- live at face value, and the race's Volt ceiling still caps the total.
 	HardMapPayoutMultiplier = 1.5,
 
-	-- A FIELD OF BOTS PAYS LESS, scaled by how much of it was AI: a full human grid pays 1x, an
-	-- all-bot field pays this. Farming Volts against AI is the cheapest exploit in a racer and it needs
-	-- no anti-cheat to answer -- the payout answers it, and a player who just wants a quiet race with
-	-- bots still gets one, and still gets paid, without anyone being flagged or grabbed for it.
-	BotFieldPayoutFloor = 0.35,
+	-- Payout multiplier for an all-bot field, blended by bot share. 1 = bots never cut the payout.
+	BotFieldPayoutFloor = 1,
 
 	-- Per-kart leveling: the kart you raced with earns XP each match (+bonus on a win) and drops
 	-- Volts per kart level gained. Reward is Volts-only for now (more reward types later).
@@ -119,34 +116,27 @@ function Rewards.kartLevelVolts(level: number): number
 end
 
 -- PER-MODE PAYOUTS. Keyed by MatchModes id; that file owns the same modes' timers, so a new mode needs
--- a row in both. `second` is only read where a mode has THREE OR MORE teams — in a 2-team mode second
+-- a row in both. A match is a BEST-OF-THREE now and still pays once, so every row below buys two or
+-- three rounds of racing rather than one -- the rates have not been rescaled for that. `second` is only read where a mode has THREE OR MORE teams — in a 2-team mode second
 -- place IS the loser, so the row's `lose` is what pays.
 --   win / second / lose  are the end-of-race payout, and are gated on MinLapsForPayout above.
 --   overtime  is paid live during the race (Round/Race/RaceVolts), as are track pickups --
 --   those pay their own face value (VoltDropConfig.Finale), the same in every mode.
 Rewards.Modes = {
-	["1v1"] = { win = 5, lose = 2, overtime = 3 },
-	["1v1v1"] = { win = 6, second = 4, lose = 2, overtime = 4 },
-	["2v2"] = { win = 7, lose = 3, overtime = 4 },
-	-- Tutorial 2v2. Pays a shade under a real 2v2 and its LOSE rate is generous on purpose: a first
-	-- race that ends in nothing is a first race that teaches nobody to come back.
-	["beginners"] = { win = 6, lose = 4, overtime = 4 },
-	["3v3"] = { win = 9, lose = 4, overtime = 5 },
-	["4v4"] = { win = 10, lose = 4, overtime = 6 },
-	["2v2v2"] = { win = 10, second = 7, lose = 3, overtime = 5 },
-	["5v5"] = { win = 10, lose = 3, overtime = 5 },
+	["1v1"] = { win = 20, lose = 2, overtime = 3 },
+	["1v1v1"] = { win = 22, second = 8, lose = 2, overtime = 4 },
+	["2v2"] = { win = 24, lose = 3, overtime = 4 },
+	-- Tutorial: a generous LOSE rate on purpose -- a first race that pays nothing teaches nobody to return.
+	["beginners"] = { win = 20, lose = 4, overtime = 4 },
+	["3v3"] = { win = 26, lose = 4, overtime = 5 },
+	["4v4"] = { win = 28, lose = 4, overtime = 6 },
+	["2v2v2"] = { win = 28, second = 10, lose = 3, overtime = 5 },
+	["5v5"] = { win = 30, lose = 3, overtime = 5 },
 
-	-- A series pays ONCE, for the whole best-of-three, so it pays about double its one-race twin --
-	-- three rounds of racing for a single 1v1's five Volts is the worst rate in the game.
-	["series1v1"] = { win = 11, lose = 4, overtime = 3 },
-	["series2v2"] = { win = 14, lose = 6, overtime = 4 },
-	["series3v3"] = { win = 18, lose = 8, overtime = 5 },
-
-	-- Ranked pays the same Volts as its unranked twin: the trophies are the reward, and paying more
-	-- here would make ranked the grind rather than the ladder.
-	["ranked1v1"] = { win = 5, lose = 2, overtime = 3 },
-	["ranked2v2"] = { win = 7, lose = 3, overtime = 4 },
-	["ranked3v3"] = { win = 9, lose = 4, overtime = 5 },
+	-- Ranked pays the same Volts as its unranked twin: the trophies are the reward.
+	["ranked1v1"] = { win = 20, lose = 2, overtime = 3 },
+	["ranked2v2"] = { win = 24, lose = 3, overtime = 4 },
+	["ranked3v3"] = { win = 26, lose = 4, overtime = 5 },
 } :: { [string]: { [string]: number } }
 
 -- The numbers for `modeId`, falling back to the flat ones above for a match with no mode (a dev match,

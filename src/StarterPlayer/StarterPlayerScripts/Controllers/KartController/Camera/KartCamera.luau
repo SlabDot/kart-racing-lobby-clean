@@ -519,7 +519,7 @@ local function stuck(reason: string)
 		return
 	end
 	stuckReason = reason
-	warn(string.format("[KartCamera] not driving the lens: %s", reason))
+	Log.print(string.format("[KartCamera] not driving the lens: %s", reason))
 end
 
 -- ONE NON-FINITE FRAME POISONS AN ACCUMULATOR FOR THE LIFE OF THE MOUNT: `+=` keeps NaN forever and
@@ -561,7 +561,7 @@ end
 
 local function unstuck()
 	if stuckReason then
-		warn(string.format("[KartCamera] driving the lens again (was: %s)", stuckReason))
+		Log.print(string.format("[KartCamera] driving the lens again (was: %s)", stuckReason))
 		stuckReason = nil
 	end
 end
@@ -600,12 +600,12 @@ local function notFollowing(anchor: Vector3, lens: Vector3, camDist: number, bur
 			if (anchor - (at :: Vector3)).Magnitude >= STILL_TRAVEL then
 				anchorStillAt, anchorStillSince = anchor, now
 				if staleWarned then
-					warn("[KartCamera] the kart we frame is moving again")
+					Log.print("[KartCamera] the kart we frame is moving again")
 					staleWarned = false
 				end
 			elseif now - (anchorStillSince :: number) > STILL_HOLD and not staleWarned then
 				staleWarned = true
-				warn(string.format(
+				Log.print(string.format(
 					"[KartCamera] the sim says %.0f studs/s but %s has not moved in %.1fs - framing a stale kart model?",
 					speed, if kartModel then kartModel:GetFullName() else "<no model>", STILL_HOLD))
 			end
@@ -625,7 +625,7 @@ local function notFollowing(anchor: Vector3, lens: Vector3, camDist: number, bur
 	followAnchor, followLens = anchor, lens
 	if lensMoved >= FOLLOW_LENS_MIN then
 		if followWarned then
-			warn("[KartCamera] the lens is following the kart again")
+			Log.print("[KartCamera] the lens is following the kart again")
 			followWarned = false
 		end
 		return
@@ -634,7 +634,7 @@ local function notFollowing(anchor: Vector3, lens: Vector3, camDist: number, bur
 		return
 	end
 	followWarned = true
-	warn(string.format(
+	Log.print(string.format(
 		"[KartCamera] kart drove %d studs and the lens moved %.1f - pinned at (%.0f, %.0f, %.0f)"
 			.. " | occl=%.1f/%.1f lift=%.2f buried=%s airborne=%s firstPerson=%s",
 		FOLLOW_TRAVEL, lensMoved, lens.X, lens.Y, lens.Z,
@@ -667,12 +667,12 @@ local function parkedTooLong(reason: string, patience: number?): boolean
 			return false
 		end
 		parkedSince, parkedAt = now, pos
-		warn(string.format("[KartCamera] parked on %s for %.0fs while the kart drove %.0f studs - releasing it",
+		Log.print(string.format("[KartCamera] parked on %s for %.0fs while the kart drove %.0f studs - releasing it",
 			reason, held, travel))
 		return true
 	end
 	parkedSince, parkedAt = now, pos
-	warn(string.format("[KartCamera] parked on %s for %.0fs with no kart to follow - releasing it", reason, held))
+	Log.print(string.format("[KartCamera] parked on %s for %.0fs with no kart to follow - releasing it", reason, held))
 	return true
 end
 
@@ -1107,7 +1107,7 @@ local function step(rawDt: number)
 		if now - (liftFrozenSince :: number) > LIFT_FREEZE_MAX then
 			if not liftFreezeWarned then
 				liftFreezeWarned = true
-				warn(string.format(
+				Log.print(string.format(
 					"[KartCamera] ground lift frozen at %.1f studs for %.0fs while airborne - releasing it",
 					Sm.groundLift, LIFT_FREEZE_MAX))
 			end

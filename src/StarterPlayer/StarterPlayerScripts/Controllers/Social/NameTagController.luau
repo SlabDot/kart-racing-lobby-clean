@@ -461,6 +461,7 @@ local function track(player: Player)
 		player:GetAttributeChangedSignal("Role"):Connect(function() repaint(player) end),
 		player:GetAttributeChangedSignal("DeviceType"):Connect(function() repaint(player) end),
 		player:GetAttributeChangedSignal("Level"):Connect(function() repaint(player) end),
+		player:GetAttributeChangedSignal("WinStreak"):Connect(function() repaint(player) end),
 		player:GetAttributeChangedSignal("BoardStat"):Connect(function() repaint(player) end),
 		player:GetAttributeChangedSignal("BoardPlace"):Connect(function() repaint(player) end),
 		player:GetAttributeChangedSignal(MODE_ATTR):Connect(function() repaint(player) end),

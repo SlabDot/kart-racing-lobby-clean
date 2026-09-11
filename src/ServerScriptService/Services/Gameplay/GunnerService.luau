@@ -81,7 +81,11 @@ local function setPhantom(character: Model, on: boolean)
 			continue
 		end
 		if on then
-			d:SetAttribute(COLLIDE_ATTR, d.CanCollide)
+			-- Snapshot ONCE. A second mount without a dismount in between would save the phantom's own
+			-- false as the restore target, and the body never becomes solid again.
+			if d:GetAttribute(COLLIDE_ATTR) == nil then
+				d:SetAttribute(COLLIDE_ATTR, d.CanCollide)
+			end
 			d.CanCollide = false
 			d.CanQuery = false
 			d.Massless = true

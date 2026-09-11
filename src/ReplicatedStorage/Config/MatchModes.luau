@@ -24,19 +24,23 @@ export type Mode = {
 	-- Rounds on one arena, the match to the first side with a majority of them (3 = best of three).
 	-- nil/1 is the ordinary one-race match. See docs/series-mode.md.
 	bestOf: number?,
+	playAllRounds: boolean?, -- a series never ends early on a clinch (the tutorial's lessons span every round)
 	lapGoal: number?, -- laps that END a round; `duration` stays the cap under it
 	tile: string?, -- authored tile name when it isn't the id's own ("1v1" -> 1v1Button)
 }
 
 local MatchModes = {}
 
--- `duration` is the race clock for this mode -- bigger matches get longer, so a 5v5 is not decided
--- before half the grid has found the racing line. Rewards for the same modes live in Config/Rewards
--- (Rewards.Modes, keyed by these ids); a new mode needs a row in BOTH, plus an authored tile.
+-- `duration` is one ROUND's clock -- bigger matches get longer, so a 5v5 is not decided before half
+-- the grid has found the racing line. Rewards for the same modes live in Config/Rewards (Rewards.Modes,
+-- keyed by these ids); a new mode needs a row in BOTH, plus an authored tile.
+--
+-- EVERY MODE IS A BEST-OF-THREE (docs/series-mode.md) except Free For All, whose plate holds three
+-- sides and cannot draw twelve.
 MatchModes.List = {
-	{ id = "1v1", label = "1v1", teamSize = 1, teamCount = 2, duration = 120 },
-	{ id = "1v1v1", label = "1v1v1", teamSize = 1, teamCount = 3, duration = 150 },
-	{ id = "2v2", label = "2v2", teamSize = 2, teamCount = 2, duration = 150 },
+	{ id = "1v1", label = "1v1", teamSize = 1, teamCount = 2, duration = 120, bestOf = 3 },
+	{ id = "1v1v1", label = "1v1v1", teamSize = 1, teamCount = 3, duration = 150, bestOf = 3 },
+	{ id = "2v2", label = "2v2", teamSize = 2, teamCount = 2, duration = 150, bestOf = 3 },
 	-- The tutorial. A 2v2 whose AI is held tightest to the player (Config/BotConfig.Profiles.beginners):
 	-- a teammate runs just ahead as a line to follow, opponents sit just behind as answerable pressure.
 	-- SHORTER than the 2v2 it copies: a first race has three ability lessons to land and then wants to
@@ -45,33 +49,27 @@ MatchModes.List = {
 	-- (TutorialService.validateConfig sums it and warns) and now needs ~60s of it, plus the bomb's lap
 	-- gate (TutorialConfig.afterLap + LapWaitCeiling). What is left over is the race being a race --
 	-- shorten this before shortening a beat, and never below what validateConfig will take.
-	{ id = "beginners", label = "Beginners", teamSize = 2, teamCount = 2, duration = 105, hidden = true },
-	{ id = "3v3", label = "3v3", teamSize = 3, teamCount = 2, duration = 180 },
-	{ id = "4v4", label = "4v4", teamSize = 4, teamCount = 2, duration = 210 },
-	{ id = "2v2v2", label = "2v2v2", teamSize = 2, teamCount = 3, duration = 210 },
-	{ id = "5v5", label = "5v5", teamSize = 5, teamCount = 2, duration = 240 },
+	-- TEACHES IN ROUND ONE ONLY, and the budget above is per-round for that reason. The coach carries
+	-- its own cursor, so a later round re-fires nothing: it is the series the lesson was for.
+	{ id = "beginners", label = "Beginners", teamSize = 2, teamCount = 2, duration = 105, bestOf = 3, playAllRounds = true, hidden = true },
+	{ id = "3v3", label = "3v3", teamSize = 3, teamCount = 2, duration = 180, bestOf = 3 },
+	{ id = "4v4", label = "4v4", teamSize = 4, teamCount = 2, duration = 210, bestOf = 3 },
+	{ id = "2v2v2", label = "2v2v2", teamSize = 2, teamCount = 3, duration = 210, bestOf = 3 },
+	{ id = "5v5", label = "5v5", teamSize = 5, teamCount = 2, duration = 240, bestOf = 3 },
 	-- TWELVE SIDES of one. It was four, which is why a Free For All that a dozen people could join
 	-- launched the moment the fourth pressed Play and left the rest queueing for the next one.
 	-- MatchmakingConfig.EarlyLaunchHumans decides how many of the twelve have to be human.
+	-- THE PLATE HOLDS THREE SIDES, so a twelve-sided Free For All is the one shape a series cannot draw:
+	-- the row deals icons for sides 1-3 and the two score labels count sides 1-2. It is left a single
+	-- race until the art has somewhere to put twelve.
 	{ id = "ffa", label = "Free For All", teamSize = 1, teamCount = 12, duration = 240 },
-
-	-- SERIES. `duration` is one ROUND: 2:00 to take three laps, and a level round buys another 30s of
-	-- sudden death (RoundConfig.SeriesOvertimeDuration). Unlike the modes above, this clock is a real
-	-- deadline rather than a backstop -- three laps is not a certainty inside it, and a round that runs
-	-- out is scored on laps and progress like any other.
-	-- HIDDEN, i.e. OFF: nothing routes a player into one, and the Play menu will not offer them even
-	-- once a tile is drawn. Drop the `hidden` flag to put the mode back in front of players; it is still
-	-- fully playable meanwhile with /matchmaking series1v1.
-	{ id = "series1v1", label = "1v1 Best of 3", teamSize = 1, teamCount = 2, duration = 120, bestOf = 3, lapGoal = 3, hidden = true },
-	{ id = "series2v2", label = "2v2 Best of 3", teamSize = 2, teamCount = 2, duration = 120, bestOf = 3, lapGoal = 3, hidden = true },
-	{ id = "series3v3", label = "3v3 Best of 3", teamSize = 3, teamCount = 2, duration = 120, bestOf = 3, lapGoal = 3, hidden = true },
 
 	-- RANKED. Their own ids rather than a flag on the rows above, so a ranked queue is a queue of its
 	-- own (the queue key IS channel|modeId) and Match.payout's RankConfig.isRanked stays a lookup. The
 	-- ranked queue modal owns these tiles, not the Play menu -- see RankConfig.Queue.
-	{ id = "ranked1v1", label = "Ranked 1v1", teamSize = 1, teamCount = 2, duration = 120 },
-	{ id = "ranked2v2", label = "Ranked 2v2", teamSize = 2, teamCount = 2, duration = 150 },
-	{ id = "ranked3v3", label = "Ranked 3v3", teamSize = 3, teamCount = 2, duration = 180 },
+	{ id = "ranked1v1", label = "Ranked 1v1", teamSize = 1, teamCount = 2, duration = 120, bestOf = 3 },
+	{ id = "ranked2v2", label = "Ranked 2v2", teamSize = 2, teamCount = 2, duration = 150, bestOf = 3 },
+	{ id = "ranked3v3", label = "Ranked 3v3", teamSize = 3, teamCount = 2, duration = 180, bestOf = 3 },
 } :: { Mode }
 
 function MatchModes.byId(id: string): Mode?

@@ -371,6 +371,15 @@ function GridSelector.slotCount(): number
 	return #tabs
 end
 
+-- Show only the first `n` tabs; nil restores every authored one. For a picker that hands its slots
+-- over a few at a time (the tutorial's one-per-round), where a tab that is drawn but refuses to open
+-- reads as broken. The bar is a UIListLayout, so what is left re-centres -- no geometry is written.
+function GridSelector.setTabLimit(n: number?)
+	for i, t in tabs do
+		t.item.Visible = n == nil or i <= n
+	end
+end
+
 -- Tabs and tiles are both the in-race bar's card, so both are dressed by the shared AbilityCard painter
 -- and a tier reads identically in the picker and the HUD. Tier comes from AbilityIcon, so an equipped
 -- skin outranks the ability's own.

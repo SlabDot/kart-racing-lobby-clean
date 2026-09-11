@@ -30,6 +30,7 @@ local Transitions = Import("Transitions")
 local Network = require(ReplicatedStorage.Scripts.Network)
 local Enums = require(ReplicatedStorage.Scripts.Enums)
 local MatchLayer = require(ReplicatedStorage.Scripts.MatchLayer)
+local TutorialConfig = require(ReplicatedStorage.Config.TutorialConfig)
 
 local RaceInfo = require(script:WaitForChild("RaceInfo"))
 local AbilitySlots = require(script:WaitForChild("AbilitySlots"))
@@ -86,7 +87,7 @@ local ENTER_FADE = 0.38 -- stretched to cover the travel; the default 0.18 is so
 local ENTER_CUE_VOLUME = 0.16
 -- Sections whose CONTENTS cascade once the panel itself has landed (lap/timer, the three legend rows):
 -- a panel that arrives fully drawn reads as a screenshot sliding in, one that fills reads as built.
-local ENTER_CASCADE = { RaceInfoHud = true, KeybindHints = true }
+local ENTER_CASCADE = { RaceInfoHud = true, KeybindHints = true, Top = true }
 local CASCADE_LEAD = 0.14
 local CASCADE_GAP = 0.07
 local CASCADE_SCALE = 0.84
@@ -205,9 +206,19 @@ end
 -- and the action keys are; a pad player has every control under a thumb they can't look at, so the
 -- pedals and the stick clicks are worth naming too. The legend grows upward to fit (rowMetrics).
 -- `kbd` is the mirror: an action with no pad bind at all, whose chip would otherwise read as unbound.
+-- Is drift theirs to use right now? The tutorial withholds it for its first rounds
+-- (TutorialConfig.DriftFromRound) and stamps the kart, and a legend naming a key that does nothing is
+-- worse than no legend at all. Read on demand, never per frame: refresh() is edge-driven below.
+local function driftWithheld(): boolean
+	local own = MatchScene.findByOwner(player.UserId)
+	return own ~= nil
+		and TutorialConfig.driftWithheld(
+			own:GetAttribute(TutorialConfig.DRIFT_LOCK_ATTR) == true, InputMode.isTouch())
+end
+
 local KEYBIND_ROWS = {
 	{ row = "FirstPerson", action = "cameraView", titleFn = viewTitle, kbd = true },
-	{ row = "Drift", action = "drift", title = "Drift" },
+	{ row = "Drift", action = "drift", title = "Drift", gate = function() return not driftWithheld() end },
 	{ row = "Accelerate", action = "throttle", title = "Accelerate", pad = true },
 	{ row = "LookBehind", action = "lookBehind", title = "Look Behind" },
 }
@@ -247,7 +258,7 @@ local function hintKeyLabel(action: string, device: string): string
 	return Keybinds.keyLabel(action, device)
 end
 
-local function bindConsoleHints(find: (string) -> Instance?)
+local function bindConsoleHints(find: (string) -> Instance?, kart: any?)
 	local frame = find("KeybindHints")
 	if not frame then
 		return
@@ -312,6 +323,9 @@ local function bindConsoleHints(find: (string) -> Instance?)
 	end
 
 	local function rowShown(r: any, pad: boolean): boolean
+		if r.gate and not r.gate() then
+			return false
+		end
 		return (r.pad ~= true or pad) and (r.kbd ~= true or not pad)
 	end
 
@@ -344,6 +358,26 @@ local function bindConsoleHints(find: (string) -> Instance?)
 		end
 	end
 	refresh()
+
+	-- The legend re-fits around however many rows are showing, so a gate that moves has to re-run it.
+	-- Edge-driven off the kart's own stamp: the row count only changes when a round hands drift over,
+	-- and the kart is rebuilt between rounds so the watch follows it.
+	if kart then
+		local driftConn: RBXScriptConnection? = nil
+		local function watchDrift()
+			if driftConn then
+				driftConn:Disconnect()
+				driftConn = nil
+			end
+			local own = MatchScene.findByOwner(player.UserId)
+			if own then
+				driftConn = own:GetAttributeChangedSignal(TutorialConfig.DRIFT_LOCK_ATTR):Connect(refresh)
+			end
+			refresh()
+		end
+		kart.subscribe(watchDrift)
+		watchDrift()
+	end
 
 	-- Light a row while its key is ACTUALLY held. The legend was a static list you had to read and match
 	-- up yourself; reacting to the real bind teaches it instead, and doubles as a check that the hint
@@ -577,7 +611,9 @@ function InGameHud:Init()
 
 	-- The retract, still vertical and still snappy: it only runs on the way out of a race, where the
 	-- point is to be gone before the results screen draws, not to be admired.
-	local SECTION_DROP = { RaceInfoHud = -95, Top = -95, MiniLeaderboard = 85, KeybindHints = 85, AbilityBar = 90 }
+	-- The plate travels FURTHER than the lap block it replaces: it is the widest thing on the top edge,
+	-- and a short retract on something that size reads as a flicker rather than as leaving.
+	local SECTION_DROP = { RaceInfoHud = -95, Top = -140, MiniLeaderboard = 85, KeybindHints = 85, AbilityBar = 90 }
 	-- No opacity ramp on the ability bar: a tree fade walks the subtree writing transparency, and the
 	-- cards drive their own (the cooldown veil, the ready glow) — it would capture a mid-cooldown value
 	-- as the card's "authored" one and restore it on close. Motion without opacity is what these need.
@@ -786,7 +822,7 @@ function InGameHud:Init()
 		end,
 	})
 
-	bindConsoleHints(find)
+	bindConsoleHints(find, kart)
 	RaceInfo.mount(ctx)
 	AbilitySlots.mount(ctx)
 	TouchControls.mount(ctx)

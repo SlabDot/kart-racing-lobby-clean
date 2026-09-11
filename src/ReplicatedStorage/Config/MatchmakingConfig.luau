@@ -203,30 +203,19 @@ local MatchmakingConfig = {
 		ranked3v3 = 4,
 	},
 
-	-- HOW MANY bots a fill may add, per human in the match. This is a CEILING, never a target: it can
-	-- only shrink a grid the mode already defines. At 1 a grid is never more than half AI, which is
-	-- what makes the SMALL FORMATS reachable: two players who queued 3v3 and found nobody else race a
-	-- real 2v2 (two humans, two bots) instead of a 3v3 that is four fifths robots. Four of them get
-	-- the authored 3v3, because four humans can carry two bots.
+	-- Bots a fill may add per human; lower shrinks the grid (BotFill.shape), 0 never launches with bots.
+	-- math.huge = the mode's full grid, so a solo 3v3 is you + five bots.
+	MaxBotsPerHuman = math.huge,
+
+	-- A match with this many bots or more gets its own reserved server, whichever queue formed it
+	-- (MatchLaunch.start). Bots are simulated server-side, so a full AI grid is real CPU in the lobby.
 	--
-	-- It was 10, which is high enough that it never bound at all -- every mode formed at its authored
-	-- size however few people turned up, so a lone queuer's 5v5 was nine bots and a lap around an
-	-- empty-feeling grid. It sat there because at 1 a SOLO queuer drops to a 1v1 against one bot, and
-	-- two karts is exactly the count `Match.abandoned` calls a dead race: every respawn destroys a kart
-	-- model for a beat (a death, a fall, /unstuck, a Selection kart swap) and the race used to call
-	-- itself off on whichever poll landed in the dip. `abandonedForReal` now holds a 6s grace over that,
-	-- so a thin grid survives the blink and the cap can do its job.
-	--
-	-- Shrinking keeps the mode's number of SIDES wherever the seat count allows it and only then drops
-	-- one (BotFill.shape). The mode id, its rewards and its race clock are unchanged: the player
-	-- queued for that mode and it is still that mode, with a smaller grid.
-	--
-	-- Fractional is fine (0.5 = one bot per two humans). math.huge = every empty seat filled, whatever
-	-- the human count. 0 = never launch with bots at all, same as BotFillSeconds = 0.
-	--
-	-- The TUTORIAL is exempt: its one-human-three-bots grid is a scripted lesson, built by
-	-- TutorialConfig.BotTeamIds and launched without going through a queue.
-	MaxBotsPerHuman = 1,
+	-- 4, NOT 2, and the number is a stopwatch rather than a CPU budget. Travelling costs a reserve, a
+	-- teleport and a cold server boot on top of the fill wait the player has already served -- so at 2
+	-- a solo 2v2 (three bots) waited its 60s and then another minute to arrive, while a solo 1v1 (one
+	-- bot) launched on the spot. Four keeps 1v1 and 2v2 at home and still sends the grids where the AI
+	-- actually costs something: a solo 3v3 is five bots, an FFA eleven.
+	TravelAtBots = 4,
 
 	-- SKILL BANDING: who a queue is willing to seat together. Ranked bands on the ladder TIER
 	-- (RankConfig.Tiers, 1..14); everything else on account level in LevelsPerStep-sized steps. A party
@@ -460,6 +449,11 @@ function MatchmakingConfig.EarlyLaunchFor(modeId: string, seats: number): number
 		return 0
 	end
 	return math.min(n, seats)
+end
+
+function MatchmakingConfig.botsTravel(bots: number?): boolean
+	local at = MatchmakingConfig.TravelAtBots
+	return at ~= nil and at > 0 and (bots or 0) >= at
 end
 
 -- The pad station's bot-fill wait for one mode, in seconds. 0 means the pads launch human-only.

@@ -189,6 +189,9 @@ export type PerKart = {
 	-- DriftReleaseAccelBlend of it; nitro, panels and the rev launch take all of it.
 	BoostAccelLaunchMult: number,
 	BoostAccelTopMult: number,
+	-- Per-player override of the normal throttle curve (MobileAssist, touch); nil = the shared constants.
+	AccelLaunchMult: number?,
+	AccelTopMult: number?,
 
 	CoinTopSpeedBonusPerCoin: number,
 	MaxCoins: number,

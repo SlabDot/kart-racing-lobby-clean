@@ -17,9 +17,12 @@ local LobbyGuideConfig = require(ReplicatedStorage.Config.LobbyGuideConfig)
 local RateLimit = require(Shared.RateLimit)
 local Log = require(ReplicatedStorage.Scripts.Log)
 local MatchModes = require(ReplicatedStorage.Config.MatchModes)
+local AnalyticsConfig = require(ReplicatedStorage.Config.AnalyticsConfig)
 local AbilityConfigs = require(ReplicatedStorage.Scripts.Abilities)
+local AbilitySlotConfig = require(ReplicatedStorage.Scripts.Abilities.Util.AbilitySlotConfig)
 local Import = require(script:FindFirstAncestor("Services").Import)
 local DataService = Import("DataService")
+local DataTemplate = require(game:GetService("ServerScriptService").Services.Core.DataService.DataTemplate)
 local Analytics = Import("Analytics")
 local MatchLaunch = Import("MatchLaunch")
 local MatchService = Import("MatchService")
@@ -61,9 +64,17 @@ type Coach = {
 	raceStarted: boolean,
 	abilityWasReady: boolean,
 	raceStartedAt: number?,
+	-- The series round this coach last saw, and that round's green light. Every per-round gate measures
+	-- from the second one: raceStartedAt is round ONE's, and stays it for the whole tutorial.
+	round: number?,
+	roundStartedAt: number?,
+	sawParkedRound: boolean?,
 	lesson: number,
 	taught: number,
 	saidObjective: boolean?,
+	driftLocked: boolean?,
+	-- The round whose unlock line has been said, so a re-entered Selection cannot repeat it.
+	unlockSaid: number?,
 	nextLessonAt: number?,
 	lessonOpenedAt: number?,
 	staged: boolean,
@@ -120,10 +131,12 @@ local STEP_ORDER: { [string]: number } = {
 	Moved = 8,
 	Lesson = 9,
 	Lap = 10,
-	-- Above Lap: the bomb beat gates on afterLap = 1, so a lap lands part-way through the sequence.
-	LessonsDone = 11,
-	PostRace = 12,
-	Finished = 13,
+	Round2 = 11,
+	Round3 = 12,
+	-- Above Round3: the bomb beat is round three's and gates on afterLap = 1.
+	LessonsDone = 13,
+	PostRace = 14,
+	Finished = 15,
 }
 local STEP_MEANING: { [string]: string } = {
 	Joined = "never reached the ability picker",
@@ -136,6 +149,8 @@ local STEP_MEANING: { [string]: string } = {
 	Moved = "drove, then quit before the first lesson",
 	Lesson = "quit part-way through the lessons",
 	Lap = "quit after a lap, before the finish",
+	Round2 = "quit during round two (the shield round)",
+	Round3 = "quit during round three (the bomb round)",
 	LessonsDone = "was taught everything, then quit before the finish",
 	PostRace = "left from the results screen",
 }
@@ -152,6 +167,19 @@ local PHASE_STEP: { [string]: string } = {
 	[Enums.Phase.Countdown] = "Countdown",
 	[Enums.Phase.PostRace] = "PostRace",
 }
+
+local PHASE_FUNNEL: { [string]: string } = {
+	[Enums.Phase.Loading] = "MapLoaded",
+	[Enums.Phase.Countdown] = "Lights",
+	[Enums.Phase.PostRace] = "RaceEnded",
+}
+
+-- A name built from a number with no step behind it (SeriesRound ticks past the last round) is skipped, never thrown.
+local function numberedStep(player: Player, step: string)
+	if table.find(AnalyticsConfig.Funnels.Tutorial.steps, step) then
+		Analytics.funnel(player, "Tutorial", step)
+	end
+end
 
 local function auditOf(player: Player): Audit
 	local a = audits[player]
@@ -477,6 +505,7 @@ local function openLesson(coach: Coach, kart: Instance, lesson: any)
 		slot = slotOf(kart, lesson.ability), text = lesson.text, duration = 5 })
 	coach.cued = true
 	coach.cuedAt = os.clock()
+	numberedStep(coach.player, `Lesson{coach.lesson}Cued`)
 	-- A staged lesson that never found a spot is cued anyway, but must not slow time around empty road.
 	if coach.staged or not lesson.stageAbility then
 		beginSlowMo(coach, kart, lesson)
@@ -810,10 +839,28 @@ end
 -- re-stamps a replicated attribute, and a cast ability's own long recharge would mask a lapsed hold.
 local function holdUntaught(coach: Coach)
 	local Ability = Import("AbilityService")
+	-- EVERY LESSON ALREADY PAST, not just the open one. The beats are spread over the rounds of a
+	-- series, so holding all but the current ability re-veiled what the player was taught last round
+	-- and left them with an empty bar until the next beat cued. A stalled lesson moves the cursor too,
+	-- which is deliberate: it must not lock its ability away for the rest of the tutorial.
+	local free: { [string]: boolean } = {}
+	for index, past in TutorialConfig.Lessons do
+		if index < coach.lesson then
+			free[past.ability] = true
+		end
+	end
 	local lesson = TutorialConfig.Lessons[coach.lesson]
-	local released = if coach.cued and lesson then lesson.ability else nil
+	if coach.cued and lesson then
+		free[lesson.ability] = true
+	end
 	for _, id in TutorialConfig.AllowedAbilities do
-		if id ~= released and Ability.holdLeft(coach.player, id) < TutorialConfig.LessonHold * 0.5 then
+		if free[id] then
+			-- RELEASED, not just left alone: the hold from the round that taught it is still running, and
+			-- dropping out of the re-stamp above only means it expires 30s into the next round.
+			if Ability.holdLeft(coach.player, id) > 0 then
+				Ability.holdAbility(coach.player, id, 0)
+			end
+		elseif Ability.holdLeft(coach.player, id) < TutorialConfig.LessonHold * 0.5 then
 			Ability.holdAbility(coach.player, id, TutorialConfig.LessonHold)
 		end
 	end
@@ -840,7 +887,19 @@ local function runLessons(coach: Coach, kart: Instance)
 	holdUntaught(coach)
 
 	if not coach.lessonOpenedAt then
-		if coach.lesson == 1 and os.clock() - (coach.raceStartedAt or os.clock()) < TutorialConfig.FirstLessonDelay then
+		-- ONE BEAT PER ROUND: a lesson waits for its own round, and the round boundary is its gap.
+		if (lesson.round or 1) > (coach.round or 1) then
+			return
+		end
+		-- THIS round's green light, and for a later round there is no substitute for it. SeriesRound
+		-- ticks over at the START of the break, while the player is still rolling to a stop from the
+		-- round they just finished -- so falling back to the race's own start (long past) opened the
+		-- beat there: a rocket staged at someone who was not racing, before the next grid existed.
+		-- Round one has no earlier light to wait for and is the only one allowed the fallback.
+		local from = if (coach.round or 1) > 1
+			then coach.roundStartedAt
+			else (coach.roundStartedAt or coach.raceStartedAt)
+		if not from or os.clock() - from < TutorialConfig.FirstLessonDelay then
 			return
 		end
 		if coach.nextLessonAt and os.clock() < coach.nextLessonAt then
@@ -849,7 +908,7 @@ local function runLessons(coach: Coach, kart: Instance)
 		-- afterLap only ever DELAYS: the sequence still runs in order, and LapWaitCeiling gives up on a
 		-- player who never completes one.
 		if lesson.afterLap and coach.lastLap < lesson.afterLap
-			and os.clock() - (coach.raceStartedAt or os.clock()) < TutorialConfig.LapWaitCeiling
+			and os.clock() - from < TutorialConfig.LapWaitCeiling
 		then
 			return
 		end
@@ -957,11 +1016,55 @@ end
 -- one buried in a rock both need the same two things, and speed is a fact the server already has off
 -- the pose stream, where "off the road" would be a new query that can disagree with the sim.
 
+-- The same answer off the PLAYER, for the window where there is no kart yet: Selection runs before the
+-- grid is built, and the ability picker is decided there.
+function TutorialService.roundFor(player: Player): number
+	local layer = player:GetAttribute(MatchLayer.KART_ATTR)
+	if not MatchLayer.isMatch(layer) then
+		return 1
+	end
+	-- FIND-only, like watchPhase: MatchScene.scene() is create-or-get on the server, and a reader has no
+	-- business building a scene folder for a match that has not made one yet.
+	local root = workspace:FindFirstChild(MatchScene.MATCHES_ROOT)
+	local scene = root and root:FindFirstChild(MatchScene.sceneId(layer))
+	local n = scene and tonumber(scene:GetAttribute("SeriesRound"))
+	return if type(n) == "number" and n >= 1 then math.floor(n) else 1
+end
+
+-- ONE NEW ABILITY PER ROUND. The picker draws only the slots this round has reached; this is the half
+-- that makes it true, because the client only ever sends intent. Round 1 hands them slot 1 and withholds
+-- the rest, round 2 opens slot 2, and so on.
+function TutorialService.lockedSlots(player: Player): { number }?
+	if player:GetAttribute("InTutorial") ~= true then
+		return nil
+	end
+	local open = math.clamp(TutorialService.roundFor(player), 1, AbilitySlotConfig.DEFAULT_SLOTS)
+	local locked: { number } = {}
+	for slot = open + 1, AbilitySlotConfig.DEFAULT_SLOTS do
+		table.insert(locked, slot)
+	end
+	return if #locked > 0 then locked else nil
+end
+
+-- Which round of the series the kart's match is on. Match publishes it onto the scene folder for the
+-- plate; a mode with no series never writes one, which reads as round 1.
+local function roundOf(kart: Instance): number
+	local layer = kart:GetAttribute("MatchId")
+	local scene = if typeof(layer) == "string" and #layer > 0 then MatchScene.scene(layer) else nil
+	local n = scene and tonumber(scene:GetAttribute("SeriesRound"))
+	return if type(n) == "number" and n >= 1 then math.floor(n) else 1
+end
+
 local function applyWithheld(coach: Coach, kart: Instance)
 	local layer = kart:GetAttribute("MatchId")
 	if type(layer) ~= "string" then
 		return
 	end
+	-- GATE 1, and it outranks everything below: a round that must have no incoming at all silences the
+	-- field outright rather than naming abilities. Re-asserted every poll because the round moves.
+	local silent = (coach.round or 1) < (TutorialConfig.BotsSilentUntilRound or 0)
+	Import("BotDriver").muteAbilities(layer, silent)
+
 	-- GATE 2: is the answer actually in their hand right now? Read off the same slot cooldown the bar
 	-- draws, so "the card is lit" and "a bot may attack me" are the same fact rather than two clocks
 	-- that can disagree. A missing slot counts as NOT ready — better a quiet race than one that hits a
@@ -971,11 +1074,10 @@ local function applyWithheld(coach: Coach, kart: Instance)
 	local answerReady = slot ~= nil and not coolingIn(kart, slot)
 	local hold = coach.lesson < (TutorialConfig.WithholdUntilLesson or 0) or not answerReady
 
-	-- THE BANNED SET IS NEVER RELEASED. A wall is the one thing on this grid that BLOCKS rather than
-	-- hits, and the whole jump lesson is a measured distance to one — so a partner dropping its own
-	-- BEWARE off its rear bumper, 40 studs up the road, is not a hazard the tutorial can coach around.
-	-- It also arrives through none of the staging: no range band, no approach watcher, no slow-mo.
-	-- The lesson's own cast goes through forceActivate, which this gate does not touch.
+	-- THE BANNED SET IS NEVER RELEASED. A wall BLOCKS rather than hits, so a partner dropping its own
+	-- BEWARE off its rear bumper, 40 studs up the road, is a hazard with no answer and no cue -- and it
+	-- arrives through none of the staging: no range band, no approach watcher, no slow-mo.
+	-- A lesson's own cast goes through forceActivate, which this gate does not touch.
 	local set: { string } = {}
 	for _, id in TutorialConfig.BotBannedAbilities or {} do
 		table.insert(set, id)
@@ -1217,16 +1319,33 @@ local function watchPhase(coach: Coach)
 		return
 	end
 	coach.phaseSeen = name
+	-- WHAT THIS ROUND HANDS OVER, once the round is actually RUNNING. Not the picker: that sits at the
+	-- tail of the round before, so a line drawn there reads as something the last round ended with.
+	-- Delayed off the lights so it does not land under the GO beat.
+	if name == Enums.Phase.Racing then
+		local round = TutorialService.roundFor(coach.player)
+		local line = TutorialConfig.Text.RoundUnlock[round]
+		if line and coach.unlockSaid ~= round then
+			coach.unlockSaid = round
+			local player = coach.player
+			task.delay(TutorialConfig.Text.RoundUnlockDelay or 0, function()
+				-- They may have wiped out, left, or had the round end under them in the meantime.
+				if coach.stop or player.Parent ~= Players or coach.phaseSeen ~= Enums.Phase.Racing then
+					return
+				end
+				Network:FireClient("TutorialCue", player, { kind = "text", text = line,
+					duration = TutorialConfig.Text.RoundUnlockSeconds })
+			end)
+		end
+	end
 	local step = PHASE_STEP[name]
 	if step then
 		mark(coach.player, step)
 	end
-	-- The FUNNEL half, and only this phase has one: `Finished` reports when the match releases them,
-	-- which is the far side of the results screen -- so without a step here a player who raced the whole
-	-- way and quit on the podium read as a drop back at FirstLap. The phase edge is the honest "they
-	-- reached the end of the race" gate, and the client reports the screen itself (Tutorial/ResultsShown).
-	if name == Enums.Phase.PostRace then
-		Analytics.funnel(coach.player, "Tutorial", "RaceEnded")
+	-- Later rounds' Countdown re-sends `Lights`; Analytics dedupes it per session.
+	local funnelStep = PHASE_FUNNEL[name]
+	if funnelStep then
+		Analytics.funnel(coach.player, "Tutorial", funnelStep)
 	end
 end
 
@@ -1269,6 +1388,55 @@ local function poll(coach: Coach)
 		mark(player, "Kart", string.format("(%s)", tostring(kart:GetAttribute("KartId"))))
 	end
 
+	-- EVERY ROUND IS A FRESH RACE to everything below, minus the cues and the funnel: those are the
+	-- tutorial's, fired once. A round rolls the lap counter back and re-parks the grid, so anything
+	-- keyed to either has to be rolled back with it.
+	local round = roundOf(kart)
+	-- Written on the KART and re-asserted EVERY poll, not just on a round change: every round is a new
+	-- model and so is every wipeout, and an unstamped kart reads as "drift is yours" to the sim
+	-- (Kart/Sim/Tick), the legend and the touch pad until this lands.
+	local driftLocked = round < (TutorialConfig.DriftFromRound or 1)
+	if (kart:GetAttribute(TutorialConfig.DRIFT_LOCK_ATTR) == true) ~= driftLocked then
+		kart:SetAttribute(TutorialConfig.DRIFT_LOCK_ATTR, if driftLocked then true else nil)
+	end
+	local toughness = TutorialConfig.HitToughness
+	if type(toughness) == "number" and toughness > 0 and kart:GetAttribute("Toughness") ~= toughness then
+		kart:SetAttribute("Toughness", toughness)
+	end
+	coach.driftLocked = driftLocked
+	if coach.round ~= round then
+		if round > 1 then
+			numberedStep(player, `Round{round - 1}Over`)
+		end
+		coach.round = round
+		coach.lastLap = 0
+		coach.roundStartedAt = nil
+		coach.sawParkedRound = false
+		-- A beat still open when the round ended cannot be answered on the next grid: drop its staging
+		-- and let it re-open on its own round's clock.
+		if coach.lessonOpenedAt then
+			endSlowMo(coach)
+			disarmClientWatch(coach)
+			coach.watch = (coach.watch or 0) + 1
+			coach.lessonOpenedAt, coach.nextLessonAt = nil, nil
+			coach.staged, coach.stagedAt, coach.stageMark, coach.stageLog = false, nil, nil, nil
+			coach.cued, coach.cuedAt = false, nil
+		end
+	end
+	-- The round's own green light, on the same parked -> moving edge the first one uses. No cue: round two
+	-- is not the player's first lights-out.
+	if coach.raceStarted and not coach.roundStartedAt then
+		local parkedNow = kart:GetAttribute("Parked") == true
+		coach.sawParkedRound = coach.sawParkedRound or parkedNow
+		if not parkedNow and coach.sawParkedRound then
+			coach.roundStartedAt = os.clock()
+			if round > 1 then
+				numberedStep(player, `Round{round}`)
+				mark(player, `Round{round}`, "lights out")
+			end
+		end
+	end
+
 	if not coach.raceStarted then
 		local parked = kart:GetAttribute("Parked") == true
 		-- `grid` on the PARKED edge, not on merely seeing a kart. The kart exists from Loading, a phase
@@ -1299,7 +1467,7 @@ local function poll(coach: Coach)
 			-- already in place from the countdown.
 			holdUntaught(coach)
 			fire(coach, "go")
-			Analytics.funnel(player, "Tutorial", "Go")
+			Analytics.funnel(player, "Tutorial", "Round1")
 			mark(player, "Go", "lights out")
 		end
 		return -- nothing below means anything while the grid is still held
@@ -1755,6 +1923,21 @@ local function validateConfig()
 		allowed[id] = true
 	end
 
+	-- A first-timer's rack is repaired from what they OWN and nothing else -- StockShopConfig.lendsIn
+	-- refuses loans in a tutorial on purpose -- so an allowed ability outside the starter profile can
+	-- never reach their bar, and the lesson teaching it can only ever stall.
+	local starter: { [string]: boolean } = {}
+	for _, id in DataTemplate.OwnedAbilities or {} do
+		starter[id] = true
+	end
+	for _, id in TutorialConfig.AllowedAbilities do
+		if not starter[id] then
+			warn(string.format("[TutorialService] AllowedAbilities lists %q, which a new account does not"
+				.. " own (DataTemplate.OwnedAbilities) — a tutorial rack is never filled from loans, so it"
+				.. " can never be equipped and any lesson teaching it will stall", tostring(id)))
+		end
+	end
+
 	-- A staged ability the bots are NOT banned from is one they can also drop on the player by
 	-- themselves, arriving through none of the range/approach work the lesson does.
 	local banned: { [string]: boolean } = {}
@@ -1869,18 +2052,29 @@ local function validateConfig()
 	-- that wait plus the answer window plus the gap, per lesson. Left out, this read 81s for a
 	-- sequence that can genuinely take 117 -- and the lesson that never opens leaves its two held
 	-- abilities locked for the rest of the race.
-	local budget = TutorialConfig.FirstLessonDelay
+	-- PER ROUND, because `duration` is the ROUND's clock: the beats are spread over the series, so the
+	-- sum that has to fit is the worst single round's, not the sequence's.
+	local perRound: { [number]: number } = {}
 	for _, lesson in TutorialConfig.Lessons do
-		budget += (TutorialConfig.LessonTimeout or TutorialConfig.LessonHold) + (lesson.gap or TutorialConfig.LessonGap)
+		local r = lesson.round or 1
+		local cost = (TutorialConfig.LessonTimeout or TutorialConfig.LessonHold)
+			+ (lesson.gap or TutorialConfig.LessonGap)
 		if lesson.stageAbility then
-			budget += TutorialConfig.StageTimeout
+			cost += TutorialConfig.StageTimeout
 		end
+		perRound[r] = (perRound[r] or TutorialConfig.FirstLessonDelay) + cost
 	end
 	local mode = MatchModes.byId(TutorialConfig.ModeId)
 	local duration = mode and mode.duration
-	if type(duration) == "number" and budget > duration then
-		warn(string.format("[TutorialService] the lesson sequence needs up to %.0fs but %s runs %ds —"
-			.. " the last lesson can never open", budget, tostring(TutorialConfig.ModeId), duration))
+	local rounds = MatchModes.rounds(mode)
+	for r, budget in perRound do
+		if r > rounds then
+			warn(string.format("[TutorialService] a lesson is scheduled for round %d but %s is a best-of-%d"
+				.. " — it can never open", r, tostring(TutorialConfig.ModeId), rounds))
+		elseif type(duration) == "number" and budget > duration then
+			warn(string.format("[TutorialService] round %d's lessons need up to %.0fs but a %s round runs"
+				.. " %ds — the last one can never open", r, budget, tostring(TutorialConfig.ModeId), duration))
+		end
 	end
 end
 
@@ -1889,6 +2083,7 @@ function TutorialService:Start()
 		return
 	end
 	validateConfig()
+	Import("AbilityService").setSlotLockHook("tutorial", TutorialService.lockedSlots)
 	-- THE ABILITY PICK, as the player's own act. A second listener on Match's own remote (the picker
 	-- locking in), so the log can tell "left without ever choosing" from "chose, then left": Selection
 	-- times out on its own, and plenty of players race having never pressed it.

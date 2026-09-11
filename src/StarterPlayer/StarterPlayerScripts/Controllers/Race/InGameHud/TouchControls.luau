@@ -19,11 +19,24 @@ local PressFx = require(script.Parent:WaitForChild("PressFx"))
 local Joystick = require(script.Parent:WaitForChild("Joystick"))
 local RobloxStick = require(script.Parent:WaitForChild("RobloxStick"))
 local MobileAssist = Import("MobileAssist")
+local MatchScene = Import("Scripts/MatchScene")
+local TutorialConfig = Import("Config/TutorialConfig")
 local MenuManager = Import("MenuManager")
 
 local TouchControls = {}
 
 local player = Players.LocalPlayer
+
+-- The tutorial withholds drift for its first rounds, and on TOUCH that is the whole point: the button
+-- is a thumb target competing with the pedals. A button that is drawn and does nothing is worse than
+-- one that is not there yet, and the pad places its controls absolutely, so dropping this one empties
+-- its corner and leaves Gas and Brake exactly where the thumb already found them.
+local function driftWithheld(): boolean
+	local own = MatchScene.findByOwner(player.UserId)
+	return own ~= nil
+		and TutorialConfig.driftWithheld(
+			own:GetAttribute(TutorialConfig.DRIFT_LOCK_ATTR) == true, InputMode.isTouch())
+end
 
 -- Steer input style, from Settings > Controls (Setting_SteerMode). The bare `SteerMode` attribute stays
 -- readable as a dev override so a mode can be tried from the command bar without the panel.
@@ -315,7 +328,7 @@ function TouchControls.mount(ctx: any)
 		-- drift button was invisible on every phone. Where the mode gives the stick pedals it still
 		-- drives the throttle off its Y axis; the two write different fields and are OR'd, so either
 		-- thumb works.
-		local driftOnPad = not MobileAssist.driftDisabled()
+		local driftOnPad = not MobileAssist.driftDisabled() and not driftWithheld()
 		if gas then gas.Visible = true end
 		if brake then brake.Visible = not pedalsOnStick end
 		if drift then drift.Visible = driftOnPad end
@@ -346,6 +359,24 @@ function TouchControls.mount(ctx: any)
 	-- onHud fires on every input to isHudActive (kart presence, device, zone, race phase), so this one
 	-- subscription covers what onKart + onDevice used to, plus the training/PostRace transitions.
 	ctx.onHud(refresh)
+	-- onHud covers kart presence, device, zone and phase, but not the stamp that hands drift over
+	-- mid-tutorial -- and the kart is rebuilt each round, so the watch has to follow it.
+	do
+		local conn: RBXScriptConnection? = nil
+		local function watchDrift()
+			if conn then
+				conn:Disconnect()
+				conn = nil
+			end
+			local own = MatchScene.findByOwner(player.UserId)
+			if own then
+				conn = own:GetAttributeChangedSignal(TutorialConfig.DRIFT_LOCK_ATTR):Connect(refresh)
+			end
+			refresh()
+		end
+		ctx.onHud(watchDrift)
+		watchDrift()
+	end
 	player:GetAttributeChangedSignal("SteerMode"):Connect(refresh)
 	player:GetAttributeChangedSignal(SETTING_ATTR):Connect(refresh)
 	MobileAssist.changed(refresh)

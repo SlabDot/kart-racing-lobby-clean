@@ -429,11 +429,14 @@ local function blastKart(kart: Model, detonationPos: Vector3, C: { [string]: any
 	-- clean over still caught you on the way past.
 	local pos = Karts.getPos(kart) or body.Position
 	if (pos.Y - detonationPos.Y) > C.BlastRiseStuds then return end
+	-- Direct Effects calls skip Runtime.applyEffect, so the victim's Toughness is applied here.
+	local toughness = kart:GetAttribute("Toughness")
+	local keep = if typeof(toughness) == "number" and toughness > 0 then 1 - math.clamp(toughness, 0, 0.9) else 1
 	if (C.HitCapFactor or 1) < 1 then
-		Effects.speedCap(kart, C.HitCapFactor, C.HitCapSeconds or 1.5)
+		Effects.speedCap(kart, 1 - (1 - C.HitCapFactor) * keep, (C.HitCapSeconds or 1.5) * keep)
 	end
 	if (C.HitSlowFactor or 1) < 1 then
-		Effects.slow(kart, C.HitSlowFactor, C.HitSlowSeconds)
+		Effects.slow(kart, 1 - (1 - C.HitSlowFactor) * keep, C.HitSlowSeconds * keep)
 	end
 	if C.HitShoveOutStudsSec > 0 or C.HitHopUpStudsSec > 0 then
 		local away = (Karts.getPos(kart) or body.Position) - detonationPos
@@ -441,13 +444,13 @@ local function blastKart(kart: Model, detonationPos: Vector3, C: { [string]: any
 		if flat.Magnitude < 1e-3 then
 			flat = -(Karts.getCFrame(kart) or body.CFrame).RightVector
 		end
-		Effects.fling(kart, flat, C.HitShoveOutStudsSec, C.HitHopUpStudsSec)
+		Effects.fling(kart, flat, C.HitShoveOutStudsSec * keep, C.HitHopUpStudsSec * keep)
 	end
 	if C.HitTumbleRateDeg > 0 and C.HitTumbleSeconds > 0 then
-		Effects.tumble(kart, math.rad(C.HitTumbleRateDeg), C.HitTumbleSeconds)
+		Effects.tumble(kart, math.rad(C.HitTumbleRateDeg), C.HitTumbleSeconds * keep)
 	end
 	if C.HitStunSeconds > 0 then
-		Effects.stun(kart, C.HitStunSeconds)
+		Effects.stun(kart, C.HitStunSeconds * keep)
 	end
 end
 

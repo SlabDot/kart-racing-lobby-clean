@@ -2,7 +2,7 @@
 -- Copyright (c) 2026 Catalinz9. All Rights Reserved. Part of the proprietary kart system -- unauthorized use prohibited. See LICENSE.
 --@title: NavArrowController
 --[[@description:
-	The way home for a lost driver: ONE arrow floating over their own kart, turned down-track. Clones
+	The way home for a lost driver: ONE arrow lying on the road in front of their kart, turned down-track. Clones
 	Assets.Templates.NavigationArrow. Racing phase only, local to the driver, purely advisory.
 
 	LOST, NOT LOSING. Four conditions raise it (see REASONS below) and every one of them is "you are
@@ -128,14 +128,12 @@ local STALL_TIME = 5
 local AFK_SPEED = 8
 local AFK_TIME = 4
 
--- THE ARROW. ONE, floating above the driver's own kart and turned to the road direction. It rides the
--- kart rather than the road because the answer it owes is "which way from HERE", and a driver who
--- needs it is by definition not where the road wanted them: a lane laid down-track starts BEHIND a
--- kart that has turned round, which is the one place its own driver cannot see.
-local HOVER_HEIGHT = 9
--- A slow hover, so it reads as a marker carried by the kart rather than as scenery it is driving under.
-local BOB_STUDS = 0.5
-local BOB_PERIOD = 1.8
+-- THE ARROW. ONE, on the road ahead of the CAMERA, not down-track: a kart that turned round would put
+-- a down-track arrow behind it, under the lens.
+local AHEAD_STUDS = 22
+local GROUND_LIFT = 0.5 -- clear of the road surface so it never z-fights
+local GROUND_PROBE = 40
+local GROUND_DROP_FALLBACK = 2
 -- Smoothing rate for the turn (per second; higher = snappier). The road tangent steps at every chain
 -- node, and an unsmoothed PivotTo turns each step into a visible snap.
 local POINTER_SMOOTH = 8
@@ -171,8 +169,7 @@ local BRIGHT_FACTOR = 0.2 -- of the template's authored transparency, i.e. the o
 -- THE OUTLINE. The template is neon red at 0.3 transparency, which separates cleanly from asphalt and
 -- disappears into a red rock map or a sunlit surface — a guide that only works on some tracks. A
 -- Highlight rim gives it an edge against whatever it happens to be lying on.
--- AlwaysOnTop, unlike the road lane this replaces: held above the kart the arrow is a marker, and one
--- the scenery can cut in half vanishes at exactly the wall the driver is stuck against.
+-- AlwaysOnTop: a kerb or wall cutting the arrow in half would hide it exactly where the driver is stuck.
 local OUTLINE_COLOR = Color3.fromRGB(255, 255, 255)
 local OUTLINE_REST = 0.45
 
@@ -237,9 +234,12 @@ local wrongHeldFor = 0
 
 -- Read live, not cached: InTutorial is stamped by TutorialService on the SERVER, so it can arrive after
 -- this controller has started (SelectionController hits the same race).
+local function beginner(): boolean
+	return player ~= nil and player:GetAttribute("InTutorial") == true
+end
+
 local function wrongLimit()
-	local inTutorial = player and player:GetAttribute("InTutorial") == true
-	return if inTutorial then WRONG_PROFILE.tutorial else WRONG_PROFILE.race
+	return if beginner() then WRONG_PROFILE.tutorial else WRONG_PROFILE.race
 end
 
 -- What the last sample() saw, so tick() can trace it. Log is silent unless LogVerbose (which defaults
@@ -369,6 +369,32 @@ local pointerCF: CFrame? = nil
 -- answer cannot change inside a sample interval.
 local cachedKart: Model? = nil
 
+-- Kart pivot Y minus the road Y where the arrow lies. Probed per tick, never per frame.
+local groundDrop = GROUND_DROP_FALLBACK
+local groundParams = RaycastParams.new()
+groundParams.FilterType = Enum.RaycastFilterType.Exclude
+groundParams.RespectCanCollide = true -- invisible checkpoint gates and trigger volumes are not road
+
+local function cameraAhead(): Vector3?
+	local cam = Workspace.CurrentCamera
+	if not cam then
+		return nil
+	end
+	local look = cam.CFrame.LookVector
+	local flat = Vector3.new(look.X, 0, look.Z)
+	return if flat.Magnitude > 1e-3 then flat.Unit else nil
+end
+
+local function probeGround(kart: Model, fwd: Vector3)
+	local pivot = kart:GetPivot().Position
+	groundParams.FilterDescendantsInstances = { kart }
+	local from = pivot + fwd * AHEAD_STUDS + Vector3.new(0, 6, 0)
+	local hit = Workspace:Raycast(from, Vector3.new(0, -GROUND_PROBE, 0), groundParams)
+	if hit then
+		groundDrop = pivot.Y - hit.Position.Y
+	end
+end
+
 -- The GameLogic of the map the local player is actually in: their arena, else the legacy single map.
 local function myGameLogic(): Instance?
 	local arena = MatchLayer.arenaFor(MatchLayer.viewLayer(player))
@@ -497,8 +523,8 @@ local function updatePointer(dt: number?)
 		arrow.Parent = nil
 		return
 	end
-	local bob = math.sin(os.clock() * math.pi * 2 / BOB_PERIOD) * BOB_STUDS
-	local at = kart:GetPivot().Position + Vector3.yAxis * (HOVER_HEIGHT + bob)
+	local fwd = cameraAhead() or dir
+	local at = kart:GetPivot().Position + fwd * AHEAD_STUDS - Vector3.yAxis * (groundDrop - GROUND_LIFT)
 	-- Kept level (up is world Y) whatever the kart is doing: it answers where to go, and rolling it
 	-- through a drift or a launch turns a direction into an attitude readout.
 	local target = arrowCFrame(at, dir, Vector3.yAxis)
@@ -541,8 +567,12 @@ local function layArrow(p: RoadPath.Path, fromS: number, kart: Model?)
 		container = folder
 	end
 	refreshPointerDir(p, fromS, kart)
-	if not pointerDir then
+	local dir = pointerDir
+	if not dir then
 		return
+	end
+	if kart then
+		probeGround(kart, cameraAhead() or dir)
 	end
 	local fresh = pointer == nil
 	local arrow: Model = pointer or newArrow(tpl)
@@ -679,9 +709,9 @@ local function sample(dt: number)
 		end
 	end
 
-	-- Both say OFF THE ROAD, because to the driver they are the same complaint: one is measured from
-	-- the racing line, the other from what is under the wheels.
-	if offLineFor >= OFF_LINE_TIME or offSurfaceFor >= OFF_SURFACE_TIME then
+	-- One complaint, two measurements: distance from the racing line, and what is under the wheels.
+	-- Beginners only — an experienced driver knows they are on the grass without being told.
+	if beginner() and (offLineFor >= OFF_LINE_TIME or offSurfaceFor >= OFF_SURFACE_TIME) then
 		return "offLine"
 	elseif stillFor >= AFK_TIME then
 		return "stopped"

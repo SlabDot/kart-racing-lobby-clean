@@ -413,6 +413,9 @@ function MatchLaunch.start(req: Request, done: ((ok: boolean, reason: string?) -
 		finish(done, false, "no-players")
 		return
 	end
+	if req.runHere and MatchmakingConfig.botsTravel(req.bots) then
+		req.runHere = nil
+	end
 
 	for _, p in req.players do
 		Analytics.funnel(p, "Match", "TeleportIssued", { teamSize = req.teamSize })

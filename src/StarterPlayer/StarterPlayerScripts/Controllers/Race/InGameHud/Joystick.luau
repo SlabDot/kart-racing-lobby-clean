@@ -19,6 +19,8 @@ local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local InputGather = Import("InputGather")
 local UIAnim = Import("UIAnim")
 local spr = Import("spr")
+local DebugFlags = Import("Scripts/Kart/Util/DebugFlags")
+local Log = Import("Scripts/Log")
 
 local Joystick = {}
 
@@ -49,16 +51,14 @@ local home: { pos: UDim2, anchor: Vector2 }? = nil
 local dragCentre: Vector2? = nil
 
 local DEADZONE = 0.06 -- ignore a sliver around centre so a resting thumb doesn't creep
--- Pedals read the stick's ANGLE, not its raw Y. A thumb swept sideways for a full-lock corner sits at
--- fracY ~= 0, so a bare `fracY >= threshold` cut the gas exactly when the player committed to a turn --
--- which is exactly when they are drifting, so a phone drift coasted the whole slide and dropped out of
--- it under the speed gate with no boost. Anything past the centre band and above a downward cone is
--- throttle now; you have to pull the thumb properly DOWN to coast or reverse.
+-- Gas is the stick's UP component only (Roblox's VehicleSeat mapping): full sideways steers and coasts.
+-- A held Drift supplies the gas instead (InputGather), or a sideways slide drops under the drift speed gate.
 local PEDAL_ENGAGE = 0.22 -- deflection needed to leave the coasting centre
-local THROTTLE_CONE = 0.35 -- gas survives this much downward tilt per unit of deflection...
-local THROTTLE_CONE_HELD = 0.55 -- ...and this much once it is already on, so a thumb riding the edge
-                                -- of the cone doesn't stutter the engine
+local GAS_ON = 0.2
+local GAS_OFF = 0.1 -- lower than GAS_ON so a thumb riding the edge doesn't stutter the engine
 local BRAKE_ON = -0.45 -- past coasting: you have to mean it to go backwards
+-- >1 softens the centre so a thumb's wobble is a correction, not a swerve; full lock is still full.
+local STEER_EXPO = 1.7
 local CENTRE = UDim2.fromScale(0.5, 0.5)
 local RETURN_SPRING = { 0.55, 9 } -- lively enough to read as sprung, damped enough not to wobble
 local GRAB_SCALE = 1.12
@@ -151,41 +151,67 @@ local function vec2(p: Vector3): Vector2
 	return Vector2.new(p.X, p.Y)
 end
 
-local function pedals(x: number, y: number, wasThrottle: boolean): (boolean, boolean)
+-- (throttle, brake, throttleAmount). Shared with RobloxStick so both sticks drive identically.
+function Joystick.pedals(x: number, y: number, wasThrottle: boolean): (boolean, boolean, number)
 	local mag = math.min(math.sqrt(x * x + y * y), 1)
 	if mag < PEDAL_ENGAGE then
-		return false, false
+		return false, false, 0
 	end
 	if y <= BRAKE_ON then
-		return false, true
+		return false, true, 0
 	end
-	local cone = if wasThrottle then THROTTLE_CONE_HELD else THROTTLE_CONE
-	return y >= -mag * cone, false
+	if y < (if wasThrottle then GAS_OFF else GAS_ON) then
+		return false, false, 0
+	end
+	return true, false, math.min(y, 1)
 end
+
+function Joystick.steerCurve(x: number): number
+	return math.sign(x) * math.abs(x) ^ STEER_EXPO
+end
+
+local lastStickLog = 0
 
 local function updateFrom(pos: Vector2)
 	if not base then return end
 	-- SharedUI is IgnoreGuiInset, so AbsolutePosition and a touch's screen position share an origin.
 	local centre = dragCentre or (base.AbsolutePosition + base.AbsoluteSize * 0.5)
-	local radiusX = math.max(1, base.AbsoluteSize.X * 0.5)
-	local frac = math.clamp((pos.X - centre.X) / radiusX, -1, 1)
-	if math.abs(frac) < DEADZONE then
-		frac = 0
+	local radius = math.max(1, base.AbsoluteSize.X * 0.5)
+	local offset = pos - centre
+	if not twoAxis then
+		offset = Vector2.new(offset.X, 0)
+	end
+	local len = offset.Magnitude
+	if len > radius then
+		-- A thumb past the rim drags a floating base along, else pulling back reads full until it is inside again.
+		if floating and dragCentre then
+			dragCentre = centre + offset * (1 - radius / len)
+			floatTo(dragCentre :: Vector2)
+		end
+		offset *= radius / len
+	end
+	local frac = offset.X / radius
+	local fracY = -offset.Y / radius -- screen Y grows downward
+
+	if twoAxis then
+		local t = InputGather.touch
+		t.throttle, t.brake, t.throttleAmount = Joystick.pedals(frac, fracY, t.throttle)
 	end
 
-	local fracY = 0
-	if twoAxis then
-		local radiusY = math.max(1, base.AbsoluteSize.Y * 0.5)
-		fracY = math.clamp((centre.Y - pos.Y) / radiusY, -1, 1) -- screen Y grows downward
+	if DebugFlags.read("STICK_LOG") and os.clock() - lastStickLog >= 0.25 then
+		lastStickLog = os.clock()
 		local t = InputGather.touch
-		t.throttle, t.brake = pedals(frac, fracY, t.throttle)
+		Log.printf("[Stick] thumb=%.0fpx radius=%.0fpx x=%.2f y=%.2f floating=%s followed=%s twoAxis=%s | gas=%s amount=%.2f brake=%s",
+			len, radius, frac, fracY, tostring(floating), tostring(floating and dragCentre ~= nil and len > radius),
+			tostring(twoAxis), tostring(t.throttle), t.throttleAmount, tostring(t.brake))
 	end
 
 	if knob then
 		knob.Position = UDim2.new(0.5 + frac * 0.5, 0, 0.5 - fracY * 0.5, 0)
 	end
-	paintSteer(frac)
-	InputGather.touch.steer = frac
+	local steer = if math.abs(frac) < DEADZONE then 0 else frac
+	paintSteer(steer)
+	InputGather.touch.steer = Joystick.steerCurve(steer)
 end
 
 function Joystick.mount(ctx: any)

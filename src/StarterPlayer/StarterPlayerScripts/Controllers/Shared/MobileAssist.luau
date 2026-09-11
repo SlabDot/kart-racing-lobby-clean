@@ -113,6 +113,12 @@ local TAME: { [string]: number } = {
 	DriftFlipHoldTime = 0.08,
 }
 
+-- Touch pulls away a little softer and climbs the top of the range much slower (defaults 2.4 / 0.5).
+local TOUCH_ACCEL: { [string]: number } = {
+	AccelLaunchMult = 2.1,
+	AccelTopMult = 0.3,
+}
+
 -- The live table handed back by tuneStats. Held so a settings change repaints it in place: the caller
 -- captured this table once at kart attach and passes it to a dozen consumers, so swapping the
 -- reference later is not an option -- but it is OURS (a copy), so writing into it is safe where
@@ -130,6 +136,11 @@ local function repaintStats()
 	local mode = MobileAssist.driftMode()
 	if mode == "tame" then
 		for k, v in TAME do
+			t.out[k] = v
+		end
+	end
+	if InputMode.isTouchDevice() then
+		for k, v in TOUCH_ACCEL do
 			t.out[k] = v
 		end
 	end

@@ -31,8 +31,8 @@ UI.Huds = {
 	-- Container: each context is kept for ONE child something else whitelists (open panel, versus strip, pill)
 	LobbyUI = { keep = { modal = true, matchmaking = true, showcase = true, match = true, training = true,
 		stockShop = true, profile = true } },
-	-- Lobby-only: the daily-task strip clears out the moment training starts.
-	TasksFrame = "lobby",
+	-- Lobby-only, but tasksDone is the strip's OWN flourish: "lobby" blanked it the instant it raised that context.
+	TasksFrame = { keep = { tasksDone = true } },
 	-- Parked: an empty `show` matches no context, so it stays down until the authored exit pill lands.
 	TrainingButton = { show = {} },
 	SpectateUI = { show = { spectate = true } },

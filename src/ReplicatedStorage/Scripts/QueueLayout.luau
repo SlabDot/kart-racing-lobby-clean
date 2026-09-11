@@ -126,6 +126,10 @@ end
 -- first token's value (modes are symmetric); teamCount is how many tokens (= pad count).
 function QueueLayout.modeOf(folderName: string): (string, number, number)
 	local mode = folderName:match("^Queue%s+(.-)%s+%d+$") or folderName:match("^Queue%s+(.+)$") or folderName
+	-- TRIMMED, because the token is a MatchModes id: `Queue 2v2 ` (one trailing space, invisible in the
+	-- explorer) resolved to "2v2 ", which byId does not know -- so that pad launched a match with no
+	-- mode at all, taking the global race clock and the fallback payout instead of the 2v2's own.
+	mode = mode:match("^%s*(.-)%s*$") or mode
 	local teamCount = 0
 	local teamSize = 0
 	for num in string.gmatch(mode, "%d+") do

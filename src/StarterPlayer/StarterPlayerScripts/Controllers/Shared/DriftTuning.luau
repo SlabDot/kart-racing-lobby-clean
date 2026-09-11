@@ -121,12 +121,8 @@ local function refitTabs(tabStrip: Instance)
 	end
 end
 
--- Builds Content.Drift and its tab button by cloning the Karts tab, which already ships the dropdown
--- row art this bench needs. Called before bindRows/buildTabs, which then treat both as authored.
-function DriftTuning.materialize(content: Instance, tabStrip: Instance?)
-	if not DriftTuning.visible() or content:FindFirstChild("Drift") then
-		return
-	end
+-- The bench's ROWS, cloned off the Karts tab, which already ships the dropdown art this needs.
+local function buildGroup(content: Instance)
 	local source = content:FindFirstChild("Karts")
 	if not (source and source:IsA("Frame")) then
 		warn("[DriftTuning] Content.Karts missing; the Drift tab has no art to clone")
@@ -170,6 +166,22 @@ function DriftTuning.materialize(content: Instance, tabStrip: Instance?)
 		end
 	end
 	group.Parent = content
+end
+
+-- Builds Content.Drift and its tab button. Called before bindRows/buildTabs, which then treat both as
+-- authored.
+--
+-- THE TWO HALVES GET THEIR OWN GUARDS. They used to share one ("is the group there yet?"), and
+-- SettingsLayout.build makes a group for every TABS entry including this one -- so the group was always
+-- already there by the time this ran, the early return fired, and the tab button below was never
+-- reached. The bench existed with nothing to open it by, which is the warning buildTabs prints.
+function DriftTuning.materialize(content: Instance, tabStrip: Instance?)
+	if not DriftTuning.visible() then
+		return
+	end
+	if not content:FindFirstChild("Drift") then
+		buildGroup(content)
+	end
 
 	if tabStrip and not tabStrip:FindFirstChild("Tab_Drift") then
 		local btn = tabStrip:FindFirstChild("Tab_Karts")

@@ -229,10 +229,13 @@ local function blastKart(kart: Model, detonationPos: Vector3, power: number)
 	local away = (Karts.getPos(kart) or body.Position) - detonationPos
 	local flat = Vector3.new(away.X, 0, away.Z)
 	if flat.Magnitude < 1e-3 then flat = -(Karts.getCFrame(kart) or body.CFrame).RightVector end
-	Effects.fling(kart, flat, CONFIG.BlastFlingOutStudsSec * power, CONFIG.BlastFlingUpStudsSec * power)
+	-- Direct Effects calls skip Runtime.applyEffect, so the victim's Toughness is applied here.
+	local toughness = kart:GetAttribute("Toughness")
+	local keep = if typeof(toughness) == "number" and toughness > 0 then 1 - math.clamp(toughness, 0, 0.9) else 1
+	Effects.fling(kart, flat, CONFIG.BlastFlingOutStudsSec * power * keep, CONFIG.BlastFlingUpStudsSec * power * keep)
 	-- A bomblet nudges; it does not land. The cap eases back toward 1 with its power rather than
 	-- stacking a full parent-strength ceiling three more times across the road.
-	Effects.speedCap(kart, 1 - (1 - CONFIG.BlastCapFactor) * power, CONFIG.BlastCapSeconds * power)
+	Effects.speedCap(kart, 1 - (1 - CONFIG.BlastCapFactor) * power * keep, CONFIG.BlastCapSeconds * power * keep)
 end
 
 -- Kart forward is body-local -X (-RightVector); LookVector is its SIDE. Flattened, so a throw off a

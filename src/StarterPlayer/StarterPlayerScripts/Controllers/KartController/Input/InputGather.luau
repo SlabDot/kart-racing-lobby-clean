@@ -36,6 +36,7 @@ InputGather.touch = {
 	active = false,
 	steer = 0, -- -1 / 0 / +1
 	throttle = false,
+	throttleAmount = 0, -- the stick's analog share of `throttle`
 	-- The Gas BUTTON, kept apart from `throttle` (which the stick writes every frame it moves). One
 	-- field for both meant whichever wrote last won, so a pad carrying a gas pedal AND a two-axis stick
 	-- had the stick wipe the button between presses.
@@ -298,8 +299,14 @@ function InputGather.snapshot(): Types.Input
 
 	-- Merge the touch source on top of the keyboard; no-op unless touch.active.
 	local t = InputGather.touch
+	local throttleAmount: number? = nil
 	if t.active then
-		local touchThrottle = t.throttle or t.throttleBtn
+		-- A held drift is full gas on the stick: sideways no longer throttles, and a coasting slide gets no boost.
+		local stickDrift = t.stickPedals and t.drift and not t.brake
+		local touchThrottle = t.throttle or t.throttleBtn or stickDrift
+		if t.stickPedals and t.throttle and not (throttle or t.throttleBtn or t.drift) then
+			throttleAmount = t.throttleAmount
+		end
 		steer = math.clamp(steer + t.steer, -1, 1)
 		throttle = throttle or touchThrottle
 		brake = brake or t.brake
@@ -323,6 +330,7 @@ function InputGather.snapshot(): Types.Input
 		tick = 0,
 		steer = steer,
 		throttle = throttle,
+		throttleAmount = throttleAmount,
 		brake = brake,
 		drift = drift,
 		slow = slow,

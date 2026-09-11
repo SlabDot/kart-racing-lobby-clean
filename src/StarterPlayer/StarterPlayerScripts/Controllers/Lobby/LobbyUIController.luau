@@ -192,7 +192,8 @@ local CELEBRATE = {
 	WIND_UP = 0.18,
 	WIND_SCALE = 0.9,
 	WIND = { 0.7, 9 },
-	HOLD = 3.2, -- roughly the fanfare's length, so the moment ends when the sound does
+	HOLD = 2.2, -- the flourish (WIND_UP + OUT + the ripple ticks) plus a beat to read it, NOT the fanfare:
+	-- tuned to the sound, the strip sat at centre under a full blur with the motion long finished.
 	VOLUME = 0.75,
 	OUT = { 0.55, 3.4 }, -- long travel, so a lower frequency than POP and a little overshoot on arrival
 	-- The ticks re-punch one after another once the strip is most of the way to centre: three things
@@ -251,9 +252,11 @@ local function enterMoment()
 		s.BackgroundTransparency = 1
 		s.Visible = true
 	end
-	UI.setContext(CONTEXT, true, "LobbyUIController")
+	-- Blur BEFORE the context: setContext runs its subscribers inline, and one of them is the audit that
+	-- ends an uncelebratable moment -- an exitMoment landing on refs=0 left the show below stranded.
 	Blur.show(CELEBRATE.BLUR, CELEBRATE.FADE)
-	if s then
+	UI.setContext(CONTEXT, true, "LobbyUIController")
+	if s and momentUp then
 		UIAnim.tween(s, TweenInfo.new(CELEBRATE.FADE), { BackgroundTransparency = SCRIM_ALPHA })
 	end
 end

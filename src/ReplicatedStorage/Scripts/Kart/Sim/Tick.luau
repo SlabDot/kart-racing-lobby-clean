@@ -69,6 +69,7 @@ function Tick.initialState(rootCFrame: CFrame, coins: number?): Types.KartState
 		surfaceName = nil,
 		lastBoostSurface = nil,
 		boostPads = false,
+		driftLocked = false,
 		padBoostFlag = false,
 		wallHitFlag = false,
 		wallBounceCooldown = 0,
@@ -195,8 +196,11 @@ function Tick.run(
 
 	-- Mario-Kart drift state machine. Edge detection vs last tick; prevDriftInput is
 	-- updated at the end of this block so consumers see this tick's decision first.
-	local risingEdge = input.drift and not state.prevDriftInput
-	local fallingEdge = not input.drift and state.prevDriftInput
+	-- A LOCKED kart reads as never pressing it, which is the one place to hold the whole machine:
+	-- nothing arms, nothing charges, and no release boost can be owed on the tick it unlocks.
+	local driftHeld = input.drift and not state.driftLocked
+	local risingEdge = driftHeld and not state.prevDriftInput
+	local fallingEdge = not driftHeld and state.prevDriftInput
 
 	-- Rising edge: arm. Steer isn't required now — driftDir locks here if steer is
 	-- non-zero, else late-locks below on the first steer while drift is held, so the
@@ -222,7 +226,7 @@ function Tick.run(
 	-- re-committing) only when driftFlip is on; with it off the direction is fixed for
 	-- the whole slide. Late-lock always runs; only the flip is toggle-gated.
 	-- Gated on drift still held (past the rising edge) and no stun.
-	if input.drift
+	if driftHeld
 		and state.prevDriftInput
 		and math.abs(input.steer) > 0.1
 		and state.bounceStunTicksRemaining == 0
@@ -259,7 +263,7 @@ function Tick.run(
 	-- prevents flickering near DriftMinSpeed.
 	local stunned = state.bounceStunTicksRemaining ~= 0
 	local powerslideActive = false
-	if input.drift
+	if driftHeld
 		and state.driftDir ~= 0
 		and surface.onGround
 		and not stunned
@@ -381,7 +385,7 @@ function Tick.run(
 		state.driftExitTicks = math.max(1, math.round(DriftTune.num(stats, "DriftExitAlignTime") / stats.FixedDt))
 	end
 
-	state.prevDriftInput = input.drift
+	state.prevDriftInput = driftHeld
 	-- The chain window measures the GAP BETWEEN corners, so it is frozen while a slide is armed: a
 	-- long hairpin is the chain, not a break in it. Decaying through the drift meant a corner that
 	-- took longer than the window to charge could never be a link, which punishes exactly the corners

@@ -21,6 +21,8 @@ local Wallcast = require(Kart:WaitForChild("Sim"):WaitForChild("Wall"):WaitForCh
 local KartConfigs = require(Kart:WaitForChild("Config"):WaitForChild("KartConfigs"))
 local KartSkinConfig = require(ReplicatedStorage:WaitForChild("Config"):WaitForChild("KartSkinConfig"))
 local BoostPadConfig = require(ReplicatedStorage:WaitForChild("Config"):WaitForChild("BoostPadConfig"))
+local TutorialConfig = require(ReplicatedStorage:WaitForChild("Config"):WaitForChild("TutorialConfig"))
+local InputMode = require(script:FindFirstAncestor("Controllers").Shared.InputMode)
 local Types = require(Kart:WaitForChild("Types"))
 local MathUtil = require(Kart:WaitForChild("Util"):WaitForChild("MathUtil"))
 local SuspensionPhysics = require(Kart:WaitForChild("Sim"):WaitForChild("SuspensionPhysics"))
@@ -243,6 +245,7 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 	-- Seeded at the spawn pose, not at the origin: the origin is the lobby floor, so an unstreamed
 	-- grid would have answered "there was ground where you came from" and refused to hold.
 	local lastGroundedPos = state.position
+	local lastGroundedSurface: Instance? = nil
 	local latestInput: Types.Input? = nil
 	local clientTick = 0
 	-- Monotonic outbound pose sequence; spectators discard out-of-order broadcasts
@@ -512,6 +515,18 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 		viewTrove:Connect(kartModel:GetAttributeChangedSignal(BoostPadConfig.KART_ATTR), readPads)
 		readPads()
 	end
+	-- Drift withheld by the tutorial's early rounds. Server-set for the same reason the pads are: the
+	-- client must not be the one deciding what it is allowed to do.
+	do
+		local function readDriftLock()
+			state.driftLocked = TutorialConfig.driftWithheld(
+				kartModel:GetAttribute(TutorialConfig.DRIFT_LOCK_ATTR) == true, InputMode.isTouch())
+		end
+		viewTrove:Connect(kartModel:GetAttributeChangedSignal(TutorialConfig.DRIFT_LOCK_ATTR), readDriftLock)
+		-- A live device swap counts: picking up a controller mid-tutorial hands drift back.
+		viewTrove:Add(InputMode.changed(readDriftLock))
+		readDriftLock()
+	end
 	mirrorNumberAttr("CatchupAccel", function(n)
 		state.catchupAccel = n
 	end)
@@ -699,6 +714,8 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 		Log.print("[StuckDiag] ===== end =====")
 	end
 
+	local lastPedalLog, lastLogSpeed = os.clock(), 0
+
 	local function fixedStep()
 		clientTick = clientTick + 1
 		local input = InputGather.snapshot()
@@ -715,11 +732,28 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 		contactProvider.captureContacts(state)
 		Tick.run(state, input, world, stats)
 
+		if DebugFlags.read("STICK_LOG") and os.clock() - lastPedalLog >= 0.25 then
+			local now = os.clock()
+			local t = InputGather.touch
+			Log.printf("[Pedal] speed=%.1f (%+.1f/s) cap~%.0f ground=%s | sim gas=%s amount=%s brake=%s slow=%s drift=%s steer=%.2f"
+				.. " | touch active=%s stickPedals=%s stickGas=%s gasBtn=%s driftBtn=%s"
+				.. " | boost=%.2f capOnly=%s sustain=%.1f catchup=%.1f accelTop=%s",
+				state.velocity, (state.velocity - lastLogSpeed) / (now - lastPedalLog),
+				stats.BaseTopSpeed * (input.throttleAmount or 1), tostring(state.onGround),
+				tostring(input.throttle), tostring(input.throttleAmount), tostring(input.brake), tostring(input.slow),
+				tostring(input.drift), input.steer,
+				tostring(t.active), tostring(t.stickPedals), tostring(t.throttle), tostring(t.throttleBtn), tostring(t.drift),
+				state.boostTimer, tostring(state.boostCapOnly), state.sustainBonus, state.catchupBonus,
+				tostring(stats.AccelTopMult))
+			lastPedalLog, lastLogSpeed = now, state.velocity
+		end
+
 		-- Abilities-driven per-tick mutations (pull, speed floor, no-collide expiry).
 		Effects.apply(state, kartModel, stats)
 		if state.onGround then
 			lastGroundedAt = os.clock()
 			lastGroundedPos = state.position
+			lastGroundedSurface = state.lastGroundInstance
 		end
 
 		-- Measured AFTER Effects, so an ability that moves the chassis is in the number the pose stream
@@ -869,6 +903,8 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 			return false
 		end
 		if paused then
+			Log.print(string.format("[OwnKartView] world hold START at (%.0f, %.0f, %.0f) | engine GameplayPaused",
+				state.position.X, state.position.Y, state.position.Z))
 			holdingSince = os.clock()
 			return true
 		end
@@ -879,12 +915,15 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 		if groundUnder(state.position) then
 			return false
 		end
-		-- THE ROAD WE JUST LEFT DECIDES IT. Jumping a chasm also has nothing underneath, and holding
-		-- there would park the kart in mid-air; a region that streamed out takes the takeoff with it,
-		-- and that is a few studs behind us, well inside the minimum radius.
-		if groundUnder(lastGroundedPos) then
+		-- A streamed-out floor leaves Workspace; a lip we drove off does not (its last grounded point is already past the edge).
+		local surfaceResident = lastGroundedSurface ~= nil and lastGroundedSurface:IsDescendantOf(workspace)
+		if surfaceResident or groundUnder(lastGroundedPos) then
 			return false
 		end
+		Log.print(string.format("[OwnKartView] world hold START at (%.0f, %.0f, %.0f) | left (%.0f, %.0f, %.0f) %.2fs ago on %s (resident=%s) | paused=%s",
+			state.position.X, state.position.Y, state.position.Z,
+			lastGroundedPos.X, lastGroundedPos.Y, lastGroundedPos.Z, os.clock() - lastGroundedAt,
+			if lastGroundedSurface then lastGroundedSurface.Name else "nil", tostring(surfaceResident), tostring(paused)))
 		holdingSince = os.clock()
 		return true
 	end

@@ -17,6 +17,8 @@ local MatchLayer = require(ReplicatedStorage.Scripts.MatchLayer)
 local MatchScene = require(ReplicatedStorage.Scripts.MatchScene)
 local Predicted = require(ReplicatedStorage.Scripts.Kart.Util.Predicted)
 local Tweener = require(ReplicatedStorage.Scripts.Tweener)
+local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
+local SeriesTop = Import("SeriesTop")
 
 local Controllers = script:FindFirstAncestor("Controllers")
 local UI = require(Controllers:WaitForChild("Shared"):WaitForChild("UI"))
@@ -100,10 +102,21 @@ end
 -- off in Studio the numbers were
 -- still being made Visible inside an invisible parent, which is a countdown you can hear and cannot
 -- see. Owning it here means the art can rest either way.
+-- A SERIES LETTERS THE COUNT INTO ITS OWN PLATE (SeriesTop, the authored `Countdown` label at the top),
+-- so drawing the full-screen numbers as well is the same count twice on one screen. Only the DRAWING
+-- stands down: the sequence still runs, which is what plays the voice clip and the horn and what
+-- releases the pointer and uiLocked -- and a leaked uiLocked parks the kart for the whole race.
+-- `active()` is the plate's own "this is a series AND I have art", so a place without the plate keeps
+-- the overlay.
+local function plateCarriesCount(): boolean
+	local ok, active = pcall(SeriesTop.active)
+	return ok and active == true
+end
+
 local function setRoot(on: boolean)
 	local r = root
 	if r then
-		r.Visible = on
+		r.Visible = on and not plateCarriesCount()
 	end
 end
 

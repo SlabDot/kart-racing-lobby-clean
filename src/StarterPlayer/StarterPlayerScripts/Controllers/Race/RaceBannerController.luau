@@ -8,6 +8,7 @@
 		pop   — +1 LAP, springs up small and floats away over the road
 	Triggers:
 		VICTORY / DEFEAT — ShowBanner, sent per racer as PostRace opens, ahead of the win panel
+		ROUND WON / ROUND LOST — the same remote on a series round break, the lesser pair of the above
 		OVERTIME         — RaceOvertime, when the buzzer finds the leaders tied on laps
 		+1 LAP           — LapUpdated, on the local player's own lap (not during sudden death)
 	/banner <kind> plays any of them on demand. ]]
@@ -233,7 +234,7 @@ end
 
 local function collapseLine(c: Ctx, info: TweenInfo)
 	local ln, clip = c.line, lineClip
-	if not (ln and clip) then
+	if not (ln and clip and c.art.line) then
 		return
 	end
 	UIAnim.tween(clip, info, { Size = UDim2.new(UDim.new(0, 0), c.lineSize.Y) })
@@ -251,7 +252,8 @@ end
 -- full pixel size and never scales, so what you see is more of the same stroke, uncovered left to right.
 local function openLine(c: Ctx, at: number, info: TweenInfo)
 	local clip = lineClip
-	if not (c.line and clip) then
+	-- ...or the banner is a word on its own (BannerConfig.line omitted), which is a beat it does not have.
+	if not (c.line and clip and c.art.line) then
 		return
 	end
 	local anchor = lineAnchor :: Vector2
@@ -482,7 +484,12 @@ local function play(kind: string)
 
 	w.Image = art.word
 	if l then
-		l.Image = art.line
+		-- A word-only banner leaves the authored rule switched OFF rather than assigning a nil Image,
+		-- and the line beats above stand down on the same test.
+		l.Visible = art.line ~= nil
+		if art.line then
+			l.Image = art.line
+		end
 	end
 	-- OURS TO SET. Nothing else owns this frame's visibility, so the authored rest state decided
 	-- whether banners worked at all — exactly the fault the countdown overlay had.

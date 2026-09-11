@@ -272,6 +272,9 @@ local castLiveByLayer: { [string]: boolean } = {}
 -- neither. It gates the bots' OWN cast loop only: a forceActivate (the shield lesson's staged magnet,
 -- an admin cast) is a different path and deliberately still lands.
 local withheldByLayer: { [string]: { [string]: boolean } } = {}
+-- The whole-field version of the above, for a round that must have no incoming at all (the tutorial's
+-- first). Separate from castLiveByLayer so it never fights the GO gate that arms each round.
+local mutedByLayer: { [string]: boolean } = {}
 -- Pacing profile per layer, from the match's mode (Config/BotConfig.Profiles). The beginners mode
 -- runs the tight leash; everything else gets the loose one.
 local profileByLayer: { [string]: BotConfig.Profile } = {}
@@ -1428,7 +1431,8 @@ local function ensureRunning()
 			end
 		end
 		for _, b in bots do
-			if not b.locked and not isGhost(b) and castLiveByLayer[b.layer] and #b.abilities > 0 and now >= b.nextCast then
+			if not b.locked and not isGhost(b) and castLiveByLayer[b.layer] and not mutedByLayer[b.layer]
+				and #b.abilities > 0 and now >= b.nextCast then
 				-- Not mid-corner. A boost spent in a bend is mostly scrubbed off by the turn, and a
 				-- cast animation while cornering is where a bot looks least like it is driving. Waiting
 				-- for the road to straighten costs a second and reads as deliberate.
@@ -1905,11 +1909,17 @@ function BotDriver.withholdAbilities(layer: string, ids: { string }?)
 	withheldByLayer[layer] = set
 end
 
+-- Silence every bot on a layer, whatever its rack. nil/false clears it.
+function BotDriver.muteAbilities(layer: string, muted: boolean?)
+	mutedByLayer[layer] = if muted then true else nil
+end
+
 -- Race over: bots stop casting abilities at once (they keep driving/posing so the podium can pose the
 -- winners) — call this when the race ends, before the PostRace showcase.
 function BotDriver.stopCasting(layer: string)
 	castLiveByLayer[layer] = nil
 	withheldByLayer[layer] = nil
+	mutedByLayer[layer] = nil
 end
 
 -- PODIUM. Stop driving and HOLD this pose. stepBot rewrites rootPart.CFrame from `state` every step,
@@ -2143,6 +2153,7 @@ function BotDriver.clearLayer(layer: string)
 	mapFallYByLayer[layer] = nil
 	castLiveByLayer[layer] = nil
 	withheldByLayer[layer] = nil
+	mutedByLayer[layer] = nil
 	profileByLayer[layer] = nil
 	skillByLayer[layer] = nil
 	bansByLayer[layer] = nil
@@ -2195,6 +2206,7 @@ function BotDriver.clearAll()
 	table.clear(mapFallYByLayer)
 	table.clear(castLiveByLayer)
 	table.clear(withheldByLayer)
+	table.clear(mutedByLayer)
 	table.clear(profileByLayer)
 	table.clear(skillByLayer)
 	table.clear(bansByLayer)

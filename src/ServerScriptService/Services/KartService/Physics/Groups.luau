@@ -89,9 +89,8 @@ function KartCollisionGroups.setup()
 	setPair(G.PlayerCharacter, G.Kart, false)
 	setPair(G.PlayerCharacter, G.Track, true)
 	setPair(G.PlayerCharacter, "Default", true)
-	-- Players walk THROUGH each other. The per-part CanCollide = false in
-	-- applyCharacterCollisionGroup can't do this on its own: the Humanoid re-enables CanCollide on
-	-- the limbs it owns, so a crowded lobby spawn pad flings everyone standing on it.
+	-- Players walk THROUGH each other, and ONLY this pair can do it: the Humanoid owns CanCollide and
+	-- re-enables it on the limbs it drives, so a crowded lobby spawn pad flings everyone standing on it.
 	setPair(G.PlayerCharacter, G.PlayerCharacter, false)
 
 	setPair(G.Kart, G.Kart, true)
@@ -183,12 +182,15 @@ local function riderGroup(character: Model): string
 	return if character:GetAttribute(MOUNTED_ATTR) then G.KartVisual else G.PlayerCharacter
 end
 
+-- THE GROUP ONLY. Never CanCollide: the pairs above already do both jobs the flag was there for
+-- (player-through-player, and a mounted rider passing through everything), and the Humanoid owns that
+-- flag -- so writing it false left the body with NO world collision until the state machine happened
+-- to put it back. That window is a character falling through the floor and walking through walls.
 function KartCollisionGroups.applyCharacterCollisionGroup(character: Model)
 	local group = riderGroup(character)
 	for _, descendant in character:GetDescendants() do
 		if descendant:IsA("BasePart") then
 			descendant.CollisionGroup = group
-			descendant.CanCollide = false
 		end
 	end
 end
@@ -207,7 +209,6 @@ function KartCollisionGroups.bindCharacterCollision(player: Player, character: M
 	characterConnections[player] = character.DescendantAdded:Connect(function(descendant)
 		if descendant:IsA("BasePart") then
 			descendant.CollisionGroup = riderGroup(character)
-			descendant.CanCollide = false
 		end
 	end)
 end

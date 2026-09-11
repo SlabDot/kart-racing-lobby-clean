@@ -5,6 +5,9 @@
 	never shows it, and keeps the RaceInfoHud readouts this replaces. Painted by RaceInfo off the same
 	RoundPhase packets; a pure helper, no lifecycle.
 
+	A SPECTATOR is served the same plate from the scene folder instead: mid-match phase packets are
+	participant-only, so a watcher would otherwise have no series at all to draw.
+
 	The row is ONE ICON PER RACER, dealt from the authored prefabs Team1/Team2/Team3 -- the prefab is
 	the SIDE'S COLOUR, so three racers on side 1 are three Team1 icons. Colour is the side and not the
 	viewer: team 1 is blue, team 2 red, team 3 yellow, on every screen in the match. The two score
@@ -164,6 +167,22 @@ local function paintClock()
 	end
 end
 
+-- The rule as it actually stands, which is not always the one the art was drawn saying: a round with
+-- a lap goal is a race to it, and a round without one is a race against the clock.
+--
+-- IT COMES DOWN AT GO. The line is briefing, and a briefing nobody can act on any more is just the
+-- plate's widest label sitting over a race.
+local function paintRule()
+	if ruleLabel then
+		ruleLabel.Visible = phase ~= Enums.Phase.Racing and phase ~= Enums.Phase.PostRace
+	end
+	if lapGoal then
+		setText(ruleLabel, `First to {lapGoal} {LapDisplay.word(lapGoal)} gets 1 point!`)
+	else
+		setText(ruleLabel, "Most laps when time is up gets 1 point!")
+	end
+end
+
 local function paintPoints()
 	local blue, red = winsFor(BLUE_SIDE), winsFor(RED_SIDE)
 	setText(blueLabel, tostring(blue))
@@ -238,7 +257,10 @@ local function paintSeats()
 		local place = tonumber(kart:GetAttribute("Place"))
 		icon.node.LayoutOrder = place or 99 -- the row reads in the standings' order
 		setText(icon.place, if place then "#" .. tostring(place) else "")
-		setText(icon.laps, tostring(LapDisplay.count(kart:GetAttribute("Lap"))))
+		-- "1 Lap" / "2 Laps", never a bare number: the icon carries a place badge right beside it, and two
+		-- unlabelled numbers on one card read as a score.
+		local laps = LapDisplay.count(kart:GetAttribute("Lap"))
+		setText(icon.laps, `{laps} {LapDisplay.word(laps)}`)
 		if icon.avatar then
 			-- avatarIdFor, not the owner id: an AI racer owns a negative one and wears the face of the
 			-- account its persona was built from (docs/bots).
@@ -306,6 +328,52 @@ function SeriesTop.wanted(): boolean
 	return SeriesTop.active() and ON_SCREEN_PHASES[phase] == true
 end
 
+-- Every icon this plate dealt, handed back. Called when the match stops being a series -- otherwise a
+-- racer who never returns leaves their clone parented under the row for the session.
+local function clearIcons()
+	for ownerId, icon in icons do
+		icon.node:Destroy()
+		icons[ownerId] = nil
+	end
+end
+
+-- A WATCHER'S SERIES, rebuilt from the scene. They receive no RoundPhase, so `series` and `phase` are
+-- both nil for them and every gate below would answer no. The attributes are stamped by Match.phase
+-- and by the round break, which is the same pair of moments a participant's packets are sent at.
+local MAX_SIDES = 3
+
+local function syncFromScene()
+	if MatchLayer.spectatedOwner(player) == nil then
+		return -- our own packets are better: they arrive on the beat rather than on the next poll
+	end
+	local scene = MatchScene.scene(MatchLayer.viewLayer(player))
+	local rounds = if scene then tonumber(scene:GetAttribute("SeriesRounds")) else nil
+	if not (scene and rounds and rounds > 1) then
+		if series then
+			series = nil
+			clearIcons()
+		end
+		return
+	end
+	local wins: { { teamId: number, wins: number } } = {}
+	for sideId = 1, MAX_SIDES do
+		local n = tonumber(scene:GetAttribute("SeriesWins" .. tostring(sideId)))
+		if n then
+			table.insert(wins, { teamId = sideId, wins = n })
+		end
+	end
+	phase = scene:GetAttribute("Phase")
+	lapGoal = tonumber(scene:GetAttribute("SeriesLapGoal")) or lapGoal
+	series = {
+		round = tonumber(scene:GetAttribute("SeriesRound")) or 1,
+		rounds = rounds,
+		needed = tonumber(scene:GetAttribute("SeriesNeeded")) or 2,
+		wins = wins,
+		over = scene:GetAttribute("SeriesOver") == true,
+	}
+	paintRule()
+end
+
 function SeriesTop.onPhase(payload: any)
 	local data = if type(payload) == "table" then payload.data else nil
 	phase = if type(payload) == "table" then payload.phase else nil
@@ -323,11 +391,10 @@ function SeriesTop.onPhase(payload: any)
 	if not series then
 		lapGoal = nil
 		shown[1], shown[2] = -1, -1
+		clearIcons() -- the match is over, or was never a series: nothing of ours stays parented
 		return
 	end
-	if lapGoal then
-		setText(ruleLabel, `First to {lapGoal} {LapDisplay.word(lapGoal)} gets 1 point!`)
-	end
+	paintRule()
 	SeriesTop.repaint()
 end
 
@@ -359,6 +426,7 @@ function SeriesTop.repaint()
 	if not series then
 		return
 	end
+	paintRule()
 	paintPoints()
 	paintSeats()
 end
@@ -370,6 +438,7 @@ local SEAT_PERIOD = 0.25
 local lastSeatWalk = 0
 
 function SeriesTop.tick()
+	syncFromScene()
 	if not series then
 		return
 	end
