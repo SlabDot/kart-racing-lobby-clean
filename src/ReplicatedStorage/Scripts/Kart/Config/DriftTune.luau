@@ -38,8 +38,8 @@ local function rads(...: number): { number }
 end
 
 local FIELDS: { Field } = {
-	{ key = "DriftYawMultiplier", attr = "Kart_DriftYawMul", label = "Yaw", values = { 1.2, 1.5, 1.85, 2.2, 2.6, 3.0 } },
-	{ key = "DriftMaxSlipAngle", attr = "Kart_DriftSlipMax", label = "Slip", values = rads(45, 60, 74, 85, 95), deg = true },
+	{ key = "DriftYawMultiplier", attr = "Kart_DriftYawMul", label = "Yaw", values = { 0.8, 1.0, 1.2, 1.5, 1.85, 2.2, 2.6, 3.0 } },
+	{ key = "DriftMaxSlipAngle", attr = "Kart_DriftSlipMax", label = "Slip", values = rads(25, 30, 35, 45, 60, 74, 85, 95), deg = true },
 	{ key = "DriftMinSpeed", attr = "Kart_DriftMinSpeed", label = "Entry", values = { 2, 4, 8, 15, 25 } },
 	{ key = "DriftReleaseTau", attr = "Kart_DriftReleaseTau", label = "Grip", values = { 0.03, 0.05, 0.07, 0.12, 0.2 } },
 	{ key = "DriftExitTau", attr = "Kart_DriftExitTau", label = "Exit tau", values = { 0.06, 0.12, 0.2, 0.3 } },
@@ -47,7 +47,7 @@ local FIELDS: { Field } = {
 	-- than growing a second one the slider would not write.
 	{ key = "DriftExitAlignBias", attr = "Kart_DriftExitBias", label = "Exit bias", values = { 0, 0.25, 0.5, 0.75, 1 } },
 	{ key = "DriftExitAlignTime", attr = "Kart_DriftExitTime", label = "Exit time", values = { 0.1, 0.2, 0.35, 0.5 } },
-	{ key = "DriftSteerInwardMul", attr = "Kart_DriftInward", label = "Inward", values = { 1.0, 1.25, 1.5, 1.8, 2.2 } },
+	{ key = "DriftSteerInwardMul", attr = "Kart_DriftInward", label = "Inward", values = { 0.6, 0.8, 1.0, 1.25, 1.5, 1.8, 2.2 } },
 	{ key = "DriftSteerNeutralMul", attr = "Kart_DriftNeutral", label = "Neutral", values = { 0.4, 0.55, 0.65, 0.8, 1.0 } },
 	{ key = "DriftSteerOutwardMul", attr = "Kart_DriftOutward", label = "Outward", values = { 0, 0.15, 0.3, 0.5 } },
 	{ key = "DriftAccelMult", attr = "Kart_DriftAccel", label = "Accel", values = { 1.0, 1.15, 1.25, 1.5, 1.8 } },
@@ -76,6 +76,7 @@ local FIELDS: { Field } = {
 	{ key = "DriftBoostMaxHold", attr = "Kart_DriftHoldMax", label = "Max hold", values = { 2, 3.5, 5, 8, 999 } },
 	{ key = "DriftFlipSteerThreshold", attr = "Kart_DriftFlipSteer", label = "Flip steer", values = { 0.2, 0.4, 0.55, 0.8, 1 } },
 	{ key = "DriftFlipHoldTime", attr = "Kart_DriftFlipHold", label = "Flip hold", values = { 0, 0.05, 0.1, 0.2, 0.4 } },
+	{ key = "DriftFlipEaseTime", attr = "Kart_DriftFlipEase", label = "Flip ease", values = { 0, 0.06, 0.12, 0.2, 0.3 } },
 	{ key = "", attr = "Kart_DriftFlip", label = "Mid-drift flip", values = { 0, 1 }, bool = true },
 	-- Reverse pivot: the same slide, driven backwards, so it tunes here rather than in a block of
 	-- its own an admin would have to know to look for.

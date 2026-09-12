@@ -49,6 +49,7 @@ function Tick.initialState(rootCFrame: CFrame, coins: number?): Types.KartState
 		onGround = false,
 		drift = false,
 		driftDir = 0,
+		driftYawDir = 0,
 		driftCharge = 0,
 		driftTier = 0,
 		prevDriftInput = false,
@@ -158,10 +159,8 @@ function Tick.run(
 	-- unified path). Default ON like Kart_SimSusp so a lost place attribute can't
 	-- silently change contact feel.
 	state.wallV2 = LiveAttr.bool("Kart_WallV2", true)
-	-- Mid-drift direction flip. true (default) = a locked drift flips to the opposite
-	-- key so you can S-curve without re-committing; false = Mario-Kart style, a drift
-	-- can't change direction mid-slide — release drift and re-drift to go the other way.
-	local driftFlip = LiveAttr.bool("Kart_DriftFlip", true)
+	-- Off = Mario Kart: a drift's side is locked until release; steering the other way straightens it.
+	local driftFlip = LiveAttr.bool("Kart_DriftFlip", false)
 
 	-- Hitbox scale (GiantMode/MiniMode) so the ground-contact test rests the kart at
 	-- the right height; without it a scaled kart can't re-ground after going airborne.
@@ -383,6 +382,16 @@ function Tick.run(
 		state.driftCharge = 0
 		state.driftTier = 0
 		state.driftExitTicks = math.max(1, math.round(DriftTune.num(stats, "DriftExitAlignTime") / stats.FixedDt))
+	end
+
+	-- Placed after the end-of-drift block so driftDir is final for the tick: a drift that ENDED snaps
+	-- to zero (the exit owns its own realign), and only a live flip eases.
+	local flipEase = DriftTune.num(stats, "DriftFlipEaseTime")
+	if state.driftDir == 0 or flipEase <= 0 then
+		state.driftYawDir = state.driftDir
+	else
+		state.driftYawDir = state.driftYawDir
+			+ (state.driftDir - state.driftYawDir) * (1 - math.exp(-dt / flipEase))
 	end
 
 	state.prevDriftInput = driftHeld

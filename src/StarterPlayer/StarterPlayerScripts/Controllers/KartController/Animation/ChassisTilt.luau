@@ -101,6 +101,24 @@ local SURFACE_TILT_SCALE = 1.0
 local DRIFT_LEAN_DEG = 9
 local DRIFT_LEAN_RAD = math.rad(DRIFT_LEAN_DEG)
 
+-- VISUAL-ONLY drift yaw (SuperTuxKart's m_visual_rotation): angles the MODEL into the slide through
+-- PivotOffset, so the body reads sideways while the sim's own rotation stays tighter. Only pays off
+-- with a REDUCED DriftMaxSlipAngle -- stacked on a full one it just adds sideways. Negative flips it.
+local DRIFT_YAW_DEG = 12
+local DRIFT_YAW_TAU = 0.18
+-- Where the slide rotates AROUND, as a fraction of half-length forward (1 = front axle, 0 = centre).
+-- The front tyres keep grip through a drift, so a real car swings its tail about the nose; rotating
+-- about the centre sweeps both ends and reads as a spin.
+local DRIFT_YAW_PIVOT = 1.0
+-- Share of the SIM's slip re-pivoted the same way. The sim turns the kart about its centre, so this
+-- contributes offset only (never rotation). 0 = off; higher plants the nose harder but walks the body
+-- further from its collision box.
+local DRIFT_SLIP_PIVOT = 0.6
+-- A flip inverts driftDir in ONE tick, so every channel below would traverse its full range twice over
+-- -- and the slip offset is studs, not degrees, which reads as the body sliding across the road. Drop
+-- the whole swing on the flip and let it re-establish on the new side.
+local DRIFT_FLIP_SETTLE = 0.22
+
 -- Acceleration weight-shift: nose up on throttle (squat), down on brake (dive).
 -- Driven by current-speed minus a LAGGED average (speedDelta), not a raw /dt
 -- derivative, which vibrates on 60Hz-stepped velocity. Flip ACCEL_PITCH_GAIN's
@@ -409,6 +427,10 @@ function ChassisTilt.attach(kartModel: Model, state: Types.KartState, getBasePos
 
 	local currentTiltX = 0
 	local currentTiltZ = 0
+	local driftYaw = 0
+	local driftSlip = 0
+	local prevDriftDir = state.driftDir
+	local flipDamp = 1
 	local prevOnGround = state.onGround
 	local landClock = -math.huge
 	local prevYaw = state.yaw
@@ -507,6 +529,29 @@ function ChassisTilt.attach(kartModel: Model, state: Types.KartState, getBasePos
 
 		local revTarget = if state.revActive then 1 else 0
 		revBlend = revBlend + (revTarget - revBlend) * alphaFn(dt, REV_BLEND_TAU)
+
+		-- Eased ahead of the flip/spin/wall-ride returns below, so it keeps unwinding through them
+		-- rather than freezing at whatever angle the slide was holding.
+		local driftYawTarget = 0
+		if state.drift and state.driftDir ~= 0 then
+			local tierF = 0.55 + 0.15 * math.clamp(state.driftTier or 0, 0, 3)
+			driftYawTarget = state.driftDir * math.rad(feel("Kart_TiltDriftYawDeg", DRIFT_YAW_DEG)) * tierF
+		end
+		driftYaw = driftYaw + (driftYawTarget - driftYaw) * alphaFn(dt, feel("Kart_TiltDriftYawTau", DRIFT_YAW_TAU))
+
+		local slipTarget = if state.drift and state.driftDir ~= 0
+			then MathUtil.shortestArcDelta(state.yaw, state.velDirAngle)
+			else 0
+		driftSlip = driftSlip + (slipTarget - driftSlip) * alphaFn(dt, feel("Kart_TiltDriftYawTau", DRIFT_YAW_TAU))
+
+		-- Side CHANGE only: arming from neutral (0 -> +-1) is the start of a slide, not a flip.
+		if state.driftDir ~= prevDriftDir then
+			if state.driftDir ~= 0 and prevDriftDir ~= 0 then
+				flipDamp = 0
+			end
+			prevDriftDir = state.driftDir
+		end
+		flipDamp = flipDamp + (1 - flipDamp) * alphaFn(dt, feel("Kart_TiltDriftFlipSettle", DRIFT_FLIP_SETTLE))
 
 		-- Jump trick flip: full somersault driven by time (not smoothed) while the
 		-- window is live and airborne, landing upright. Overrides surface tilt.
@@ -709,6 +754,15 @@ function ChassisTilt.attach(kartModel: Model, state: Types.KartState, getBasePos
 		end
 
 		local rot = CFrame.Angles(currentTiltX, 0, currentTiltZ)
+		-- Swing the tail about the nose. The trailing inverse cancels the slip ROTATION (the sim already
+		-- turned the body by it) and keeps only the offset that rotation about the front implies, so the
+		-- nose ends up tracking the line while the back steps out.
+		local slipShare = driftSlip * feel("Kart_TiltDriftSlipPivot", DRIFT_SLIP_PIVOT) * flipDamp
+		local swing = driftYaw * flipDamp + slipShare
+		if math.abs(swing) > 1e-4 then
+			local p = Vector3.new(-(body.Size.X / 2) * feel("Kart_TiltDriftYawPivot", DRIFT_YAW_PIVOT), 0, 0)
+			rot = rot * CFrame.new(p) * CFrame.Angles(0, swing, 0) * CFrame.new(-p) * CFrame.Angles(0, -slipShare, 0)
+		end
 		if revBlend > 1e-3 then
 			-- Wind-up: sway arc starts tiny and grows wide as the burnout charges;
 			-- speed ramps more gently. Phase is integrated so the ramp doesn't jump.

@@ -10,7 +10,11 @@
 	KartConfigs.resolveForModel.
 ]]
 
+local LiveAttr = require(script.Parent.Parent.Util.LiveAttr)
+
 export type World = {
+	TravelScale: number,
+	TravelCameraComp: number,
 	Gravity: number,
 	JumpGravityScale: number,
 	FallGravityScale: number,
@@ -88,6 +92,13 @@ export type Net = {
 }
 
 local World: World = {
+	-- Ground covered per second, as a fraction of the authored speeds. The FEEL consumers (speedo,
+	-- blur, camera lens, wheel spin) divide by it, so lowering this slows the kart across the map
+	-- without slowing what the player sees. Gravity is NOT scaled: jumps keep their arc but land
+	-- shorter, so re-check every ramp gap after moving it.
+	TravelScale = 0.5,
+	-- Share of TravelScale the chase lens pulls in by (0 = off, 1 = the ground rushes past as before).
+	TravelCameraComp = 0.5,
 	-- Studs/s². Roblox default is 196.2; 80 read as moon-floaty. Raise toward
 	-- ~196 for heavier falls, lower for longer ramp jumps. At 140 the kart floated off
 	-- the lip of steep downhill ramps (momentum carried it past the crest before it
@@ -360,7 +371,22 @@ local Net: Net = {
 	FixedDt = 1 / 60,
 }
 
+-- ONE source for the resolver and every feel consumer: two of them disagreeing is a kart whose
+-- speedometer and whose lens report different speeds. Kart_TravelScale overrides it live.
+local function travelScale(): number
+	-- Through LiveAttr, not a raw GetAttribute: the camera and the speedo call this every frame.
+	local v = LiveAttr.num("Kart_TravelScale", World.TravelScale)
+	return if v > 0 then v else World.TravelScale
+end
+
+local function travelCameraMul(): number
+	local comp = math.clamp(LiveAttr.num("Kart_TravelCameraComp", World.TravelCameraComp), 0, 1)
+	return travelScale() ^ comp
+end
+
 return table.freeze({
 	World = table.freeze(World),
 	Net = table.freeze(Net),
+	travelScale = travelScale,
+	travelCameraMul = travelCameraMul,
 })

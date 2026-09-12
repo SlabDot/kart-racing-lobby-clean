@@ -17,6 +17,7 @@ local Workspace = game:GetService("Workspace")
 local Shared = ReplicatedStorage:WaitForChild("Scripts")
 local Kart = Shared:WaitForChild("Kart")
 local KartConfigs = require(Kart:WaitForChild("Config"):WaitForChild("KartConfigs"))
+local Tuning = require(Kart:WaitForChild("Config"):WaitForChild("Tuning"))
 local Types = require(Kart:WaitForChild("Types"))
 local MathUtil = require(Kart:WaitForChild("Util"):WaitForChild("MathUtil"))
 local DebugFlags = require(Kart:WaitForChild("Util"):WaitForChild("DebugFlags"))
@@ -95,6 +96,9 @@ local TUNE = table.freeze({
 	DRIFT_LATERAL = 3.0,
 	-- Speed band the drift swing/bank mirrors across as travel flips forward-to-back.
 	SLIP_DIR_BAND = 8,
+	-- Share of the slip angle the chase yaw refuses to follow: 0 glues the lens to the nose (so a
+	-- slide swings the whole world instead), 1 pins it to the travel line.
+	DRIFT_TRAVEL_LOCK = 0.65,
 	STEER_LATERAL = 0.6,
 	STEER_LOOK_AHEAD_BIAS = 3.0,
 
@@ -591,7 +595,7 @@ local function notFollowing(anchor: Vector3, lens: Vector3, camDist: number, bur
 	-- THE OTHER HALF: the lens tracks its anchor perfectly and the anchor is the WRONG KART. A rebind that
 	-- missed leaves us framing a model nobody is driving, which no test above can see -- the pose is
 	-- correct for the kart we were given. The sim's own speed is the second opinion.
-	if speed > STILL_SPEED then
+	if speed > STILL_SPEED * Tuning.travelScale() then
 		local at = anchorStillAt
 		if at == nil or anchorStillSince == nil or now - (anchorStillSeenAt or now) > FOLLOW_GAP then
 			anchorStillAt, anchorStillSince, anchorStillSeenAt = anchor, now, now
@@ -746,13 +750,15 @@ local function step(rawDt: number)
 	lastAnchor = pos
 
 	local speed = math.abs(s.velocity)
+	local travel = Tuning.travelScale()
+	local camMul = Tuning.travelCameraMul()
 	local relNorm = math.clamp(speed / (stats.BaseTopSpeed * TUNE.SPEED_FEEL_CEILING), 0, 1)
-	local absNorm = math.clamp(speed / TUNE.ABS_SPEED_REF, 0, 1)
+	local absNorm = math.clamp(speed / (TUNE.ABS_SPEED_REF * travel), 0, 1)
 	local speedNorm = (relNorm * (1 - TUNE.ABS_SPEED_WEIGHT) + absNorm * TUNE.ABS_SPEED_WEIGHT)
 		^ TUNE.SPEED_NORM_EXP
 
 	Sm.speedLag += (speed - Sm.speedLag) * alpha(dt, TUNE.ACCEL_LAG_TAU)
-	local punchTarget = math.clamp((speed - Sm.speedLag) / TUNE.ACCEL_REF, 0, 1)
+	local punchTarget = math.clamp((speed - Sm.speedLag) / (TUNE.ACCEL_REF * travel), 0, 1)
 
 	-- boostActive, not boostTimer: the lens must not stay wide while the driver brakes or reverses
 	-- through the tail of a boost.
@@ -768,7 +774,7 @@ local function step(rawDt: number)
 	local orbiting = freeLook ~= nil and freeLook.blend() > 0
 	-- A reverse DRIFT is exempt: flipping the rig while the kart also spins reads as two rotations.
 	local revDrift = drifting and s.velocity < 0
-	local rearGate = if autoRearLatched then TUNE.REVERSE_LOOK_RELEASE else TUNE.REVERSE_LOOK_THRESHOLD
+	local rearGate = travel * (if autoRearLatched then TUNE.REVERSE_LOOK_RELEASE else TUNE.REVERSE_LOOK_THRESHOLD)
 	-- The dwell integrates both ways, so one frame either side of the gate never costs the view.
 	if s.velocity < rearGate and not orbiting and not revDrift then
 		autoRearDwell = math.min(autoRearDwell + dt, TUNE.REVERSE_LOOK_DWELL)
@@ -816,6 +822,12 @@ local function step(rawDt: number)
 		heightTarget + (TUNE.TOP_HEIGHT - TUNE.IDLE_HEIGHT) * speedNorm,
 		stats.CameraHalfHeight + TUNE.MIN_HEIGHT_OVER_KART
 	)
+	-- Ground rush is speed over lens height, so a lower travel scale pulls the chase lens in to keep it.
+	distTarget = stats.KartHalfLength + (distTarget - stats.KartHalfLength) * camMul
+	heightTarget = math.max(
+		stats.CameraHalfHeight + (heightTarget - stats.CameraHalfHeight) * camMul,
+		stats.CameraHalfHeight + TUNE.MIN_HEIGHT_OVER_KART
+	)
 
 	-- Per-skin rig offsets, added LAST so they are not scaled down on a small model.
 	distTarget += stats.CameraDistBonus
@@ -833,7 +845,13 @@ local function step(rawDt: number)
 	local slip = MathUtil.shortestArcDelta(s.yaw, s.velDirAngle)
 	-- velDirAngle is an axis, not a heading, so the swing and bank mirror when travelling backwards.
 	-- Eased across a band rather than flipped on the sign, or a standstill snaps both channels.
-	local travelSign = math.clamp(s.velocity / TUNE.SLIP_DIR_BAND, -1, 1)
+	local travelSign = math.clamp(s.velocity / (TUNE.SLIP_DIR_BAND * travel), -1, 1)
+	-- FRAME THE TRAVEL LINE, NOT THE NOSE: velDirAngle is yaw - slip, so backing the slip out of the
+	-- chase target lets the kart rotate ON SCREEN (the rear steps out) instead of dragging the whole
+	-- world round with it. Clamped and forward-only: a wall slide snaps velDirAngle, and a reverse
+	-- pivot already has revSpin slackening the lock.
+	local yawTarget = yaw - math.clamp(slip, -stats.DriftMaxSlipAngle, stats.DriftMaxSlipAngle)
+		* TUNE.DRIFT_TRAVEL_LOCK * math.max(travelSign, 0)
 	local lateralTarget
 	if drifting then
 		lateralTarget = -math.clamp(slip / stats.DriftMaxSlipAngle, -1, 1) * TUNE.DRIFT_LATERAL * travelSign
@@ -866,7 +884,7 @@ local function step(rawDt: number)
 	prevSpectacle = spectacle
 
 	if snap then
-		Sm.yaw = yaw
+		Sm.yaw = yawTarget
 		Sm.yawFast = yaw
 		Sm.dist = distTarget
 		Sm.height = heightTarget
@@ -901,8 +919,10 @@ local function step(rawDt: number)
 			Sm.yaw += TUNE.SPECTACLE_ORBIT_RATE * dt -- lazy showcase orbit, not the spin
 		else
 			local yawTau = TUNE.YAW_TAU + (TUNE.REV_SPIN_YAW_TAU - TUNE.YAW_TAU) * Sm.revSpin
-			Sm.yaw += MathUtil.shortestArcDelta(yaw, Sm.yaw) * alpha(dt, yawTau / cameraSpeed)
+			Sm.yaw += MathUtil.shortestArcDelta(yawTarget, Sm.yaw) * alpha(dt, yawTau / cameraSpeed)
 		end
+		-- The nose, not the travel line: in the cockpit the lens IS the bodywork, so a slide has to
+		-- swing the view with it.
 		Sm.yawFast += MathUtil.shortestArcDelta(yaw, Sm.yawFast) * alpha(dt, FIRST_YAW_TAU / cameraSpeed)
 		Sm.dist += (distTarget - Sm.dist) * alpha(dt, TUNE.DIST_TAU)
 		Sm.height += (heightTarget - Sm.height) * alpha(dt, TUNE.HEIGHT_TAU)
@@ -981,15 +1001,17 @@ local function step(rawDt: number)
 			- Vector3.yAxis * (FIRST_LOOK_DOWN + stats.CameraLookDown + speedNorm * FIRST_SPEED_LOOK_DOWN)
 			+ Vector3.yAxis * (Sm.pitch * lookAhead)
 	else
+		-- Every rig offset shrinks with the lens, so pulling it in keeps the same viewing angles.
+		local chaseLook = stats.KartHalfLength + (lookAhead - stats.KartHalfLength) * camMul
 		camPos = anchor
-			- fwd * (Sm.dist + Sm.accelPunch * TUNE.ACCEL_DIST_BONUS + punchDolly)
+			- fwd * (Sm.dist + Sm.accelPunch * TUNE.ACCEL_DIST_BONUS * camMul + punchDolly)
 			+ Vector3.yAxis * (Sm.height - Sm.landDip)
-			+ right * Sm.lateral
+			+ right * (Sm.lateral * camMul)
 		lookAt = anchor
-			+ fwd * lookAhead
-			+ right * (Sm.steer * TUNE.STEER_LOOK_AHEAD_BIAS * speedNorm)
-			- Vector3.yAxis * (TUNE.LOOK_DOWN_OFFSET + stats.CameraLookDown + speedNorm * TUNE.SPEED_LOOK_DOWN)
-			+ Vector3.yAxis * (Sm.pitch * lookAhead)
+			+ fwd * chaseLook
+			+ right * (Sm.steer * TUNE.STEER_LOOK_AHEAD_BIAS * speedNorm * camMul)
+			- Vector3.yAxis * ((TUNE.LOOK_DOWN_OFFSET + stats.CameraLookDown + speedNorm * TUNE.SPEED_LOOK_DOWN) * camMul)
+			+ Vector3.yAxis * (Sm.pitch * chaseLook)
 	end
 
 	local focus = orbitFocus(anchor)
@@ -1356,7 +1378,7 @@ function KartCamera.stop()
 		if not CameraKit.isOwned() and Players.LocalPlayer.Character then
 			CameraKit.release()
 		elseif not CameraKit.isOwned() then
-			warn("[KartCamera] stopped with nobody owning the camera and no character to hand it to - the lens holds its last pose")
+			Log.print("[KartCamera] stopped with nobody owning the camera and no character to hand it to - the lens holds its last pose")
 		end
 		kartModel = nil
 		-- The filter outlives the mount: it pins the kart model and every player's character, and

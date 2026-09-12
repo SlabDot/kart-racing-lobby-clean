@@ -373,7 +373,9 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 		end
 		-- Mirrors the inversion Steering applies outside drift.
 		local reverseSign = if state.velocity < -0.01 then -1 else 1
-		yawRate = state.driftDir * mag * blend * reverseSign
+		-- driftYawDir, not driftDir: the eased side, so a flip crosses through zero instead of
+		-- inverting the rate in one tick. The blend above still reads the crisp driftDir (intent).
+		yawRate = state.driftYawDir * mag * blend * reverseSign
 	end
 	-- Head-on contact collapses velocity, zeroing Steering's speed gate and leaving no yaw authority; force LowSpeedYawRate so the player can pivot off the wall.
 	local wallOverrideFired = false

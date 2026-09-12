@@ -88,7 +88,8 @@ TutorialConfig.Lessons = {
 	-- The one ability that hits nobody, so it belongs in the round that is only about driving.
 	{ ability = "NitroBoost", text = TutorialCopy.Lessons.NitroBoost, round = 1 },
 
-	{ ability = "Shield", text = TutorialCopy.Lessons.Shield, round = 2,
+	-- A lap before the first rocket: round two opened by firing at a player still finding the line.
+	{ ability = "Shield", text = TutorialCopy.Lessons.Shield, round = 2, afterLap = 1,
 		stageFrom = "T2", stageAbility = "Rocket",
 		stageRange = 170, stageMinRange = 60, stageCone = 0.85, stageNeedsSight = true,
 		stageAheadOptional = true, stageLeadBoost = 45, stageRepeat = 7,

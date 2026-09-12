@@ -40,6 +40,11 @@ export type KartState = {
 	-- alignment; driftTier (0..4) reflects the crossed charge threshold. A clean
 	-- release with driftTier > 0 fires a boost via the max-rule.
 	driftDir: number,
+	-- driftDir EASED toward its new side, and the only thing the yaw rate reads. A flip inverts
+	-- driftDir in one tick, so the raw sign swung the yaw rate across its whole range in a single
+	-- frame; crossing through zero instead runs the kart briefly straight, the way letting go of one
+	-- slide and catching the other does. Snapped to 0 when the drift ends, so exits are unchanged.
+	driftYawDir: number,
 	driftCharge: number,
 	driftTier: number,
 	-- Last tick's input.drift, captured to detect rising/falling edge.

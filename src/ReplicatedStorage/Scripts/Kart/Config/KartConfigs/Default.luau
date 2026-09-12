@@ -53,16 +53,10 @@ return {
 
 	-- Low entry gate so drifting is reachable almost off the line.
 	DriftMinSpeed = 4,
-	-- Drift yaw amp. With the steer blends below, NEUTRAL drift tracks roughly a
-	-- normal arc, INWARD tightens to ~1.4x (hairpins), OUTWARD widens/straightens.
-	-- Higher = rotates harder into the slide, so it reaches the slip cap faster.
-	DriftYawMultiplier = 1.85,
-	-- Hard cap on the slide angle (facing vs travel). This is the "how sideways" lever
-	-- and the whole reason a drift reads as a drift -- do NOT tune the icy feel out of
-	-- here, that lives in DriftReleaseTau (how fast motion re-follows facing).
-	-- 60, not 74: at 74 the kart is most of the way to perpendicular and a slide spans far more
-	-- track than these roads have to give, so the drift itself was what put you in the wall.
-	DriftMaxSlipAngle = math.rad(60),
+	-- Drift turn rate vs normal steering, before the steer blends below (Mix and Jam's remap sits at 1).
+	DriftYawMultiplier = 1.0,
+	-- Facing-vs-travel cap: how sideways the kart sits. The icy feel lives in DriftReleaseTau, not here.
+	DriftMaxSlipAngle = math.rad(45),
 	-- velDirAngle easing back to yaw. Controls drift-release feel AND post-wall-slide
 	-- recovery (how fast motion direction returns to facing). Also the NORMAL steering
 	-- lag, so it doubles as the grip knob: lower = the kart goes where it points.
@@ -82,6 +76,9 @@ return {
 	-- be a deliberate push, held.
 	DriftFlipSteerThreshold = 0.55,
 	DriftFlipHoldTime = 0.1,
+	-- Seconds for the yaw rate to cross from one side of a flip to the other. 0 = the old one-tick
+	-- inversion, which threw the kart across the corner.
+	DriftFlipEaseTime = 0.12,
 	-- Drifting is the FAST line: +6 at tier 1 rising to +12 at tier 4, on top of a sustain bonus the
 	-- slide does not bleed off. Zeroing this made a slide strictly slower than holding the throttle,
 	-- which reads as "the game got slower and braindead" on any map without many corners -- there was
@@ -98,17 +95,11 @@ return {
 	-- Just needs to clear stick-ground (vY < 5); short airtime so the player can
 	-- commit to the slide quickly.
 	DriftHopSpeed = 14,
-	-- Steering INTO the drift (tighten / flip to the other side). Multiplies the
-	-- speed-scaled yawRateMagAt, so the flip is quicker at low speed, wider at high.
+	-- Steer blends on the drift turn rate: inward tightens, neutral tracks, outward straightens.
 	DriftSteerInwardMul = 1.5,
-	-- Neutral steer ≈ normal-steering arc so a hands-off drift TRACKS a curve instead
-	-- of cutting inside it. Steer inward to tighten, outward to widen.
-	DriftSteerNeutralMul = 0.65,
-	-- Outward steer straightens the line but never reverses yaw (negative would flip
-	-- yaw direction on the wrong key press). At 0.3 (x1.85 yaw = 0.56x normal) a slide aimed at a
-	-- wall still turned INTO it with the escape key held; 0.5 lands near 1x, so steering out of a
-	-- drift actually saves it. It is the panic lever, and on a tight road it has to work.
-	DriftSteerOutwardMul = 0.5,
+	DriftSteerNeutralMul = 0.8,
+	-- 0 = steering out of a drift runs it dead straight (the escape). Never negative: that reverses yaw.
+	DriftSteerOutwardMul = 0,
 	-- Drift turbo timings at full inward drift; a threshold divided by the charge rate IS its time
 	-- in seconds -- at 150/s that is tier1 0.87s, tier2 1.33s, tier3 2.8s, tier4 4.67s. Charge is steer-weighted,
 	-- so outward steer takes longer. The gaps WIDEN on purpose: the first is a reflex, the second a

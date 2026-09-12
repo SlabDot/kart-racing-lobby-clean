@@ -87,6 +87,7 @@ function KartFly.register()
 			state.onGround = false
 			state.drift = false
 			state.driftDir = 0
+			state.driftYawDir = 0
 			state.driftCharge = 0
 			state.driftTier = 0
 			state.boostTimer = 0

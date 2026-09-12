@@ -36,6 +36,7 @@ local MatchLayer = require(game:GetService("ReplicatedStorage").Scripts.MatchLay
 local Effects = require(game:GetService("ReplicatedStorage").Scripts.Abilities.Util.Effects)
 local Karts = require(game:GetService("ReplicatedStorage").Scripts.Abilities.Util.Karts)
 local Log = require(game:GetService("ReplicatedStorage").Scripts.Log)
+local TutorialConfig = require(game:GetService("ReplicatedStorage").Config.TutorialConfig)
 
 local InteractiblePropService = {}
 
@@ -287,6 +288,17 @@ local function kartsOnLayer(layer: string): { Model }
 		end
 	end
 	return out
+end
+
+-- The first race teaches three abilities and none of them is a barrel, so a tutorial layer's
+-- explosives stay ordinary rolling props. Asked per tick, not at registration: the scene's Mode is
+-- published by the phase, which an exclusive arena's props are already registered before.
+local function explosivesHeld(layer: string): boolean
+	if not MatchLayer.isMatch(layer) then
+		return false
+	end
+	local scene = MatchScene.scene(layer)
+	return scene ~= nil and scene:GetAttribute("Mode") == TutorialConfig.ModeId
 end
 
 -- Drop a prop out of every scan list. Called when its arena is torn down at the end of a round --
@@ -718,6 +730,7 @@ function InteractiblePropService:Start()
 		if sinceBoom >= DETONATE_INTERVAL and explosiveCount + dragCount > 0 then
 			sinceBoom = 0
 			local byLayer: { [string]: { KartInfo } } = {}
+			local heldByLayer: { [string]: boolean } = {}
 			local function kartsFor(prop: Prop): { KartInfo }
 				local karts = byLayer[prop.layer]
 				if not karts then
@@ -726,11 +739,19 @@ function InteractiblePropService:Start()
 				end
 				return karts
 			end
+			local function heldFor(prop: Prop): boolean
+				local held = heldByLayer[prop.layer]
+				if held == nil then
+					held = explosivesHeld(prop.layer)
+					heldByLayer[prop.layer] = held
+				end
+				return held
+			end
 			for _, prop in props do
 				if not prop.part.Parent then
 					continue
 				end
-				if prop.kind.explosive and not prop.fusing and not prop.exploding then
+				if prop.kind.explosive and not prop.fusing and not prop.exploding and not heldFor(prop) then
 					checkDetonate(prop, kartsFor(prop), prevKartPos)
 				elseif prop.kind.drag then
 					checkDrag(prop, kartsFor(prop), prevKartPos)

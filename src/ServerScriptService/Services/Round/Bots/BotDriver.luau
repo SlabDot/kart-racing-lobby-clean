@@ -1948,6 +1948,17 @@ function BotDriver.parkAt(ownerId: number, cf: CFrame): boolean
 	return false
 end
 
+function BotDriver.respawn(ownerId: number, speed: number): boolean
+	for _, b in bots do
+		if b.ownerId == ownerId then
+			recoverToTrack(b)
+			b.inst.state.velocity = speed
+			return true
+		end
+	end
+	return false
+end
+
 -- Training test DUMMIES: permanently-locked bots that hold a HOME pose. A locked bot already runs
 -- the sim + Effects.apply every step, so it sits still yet reacts to abilities cast on it
 -- (knockback/fling/slow/…); it never drives, casts, or releases. TrainingDummyService places them and

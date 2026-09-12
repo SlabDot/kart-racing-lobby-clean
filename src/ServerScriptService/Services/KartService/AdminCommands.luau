@@ -4143,14 +4143,15 @@ local function runForEveryone(deps: Deps, caller: Player, cmd: string, handler: 
 	local reply = Reply.detach(thread)
 
 	broadcasting = true
-	-- An everyone-word does not refuse over one ranked racer: it applies to everyone it may and names
+	-- An everyone-word does not refuse over one protected racer: it applies to everyone it may and names
 	-- who it left out (Round/Ranked/RankGuard).
 	local RankGuard = Import("RankGuard")
 	local immune = RankGuard.Commands[cmd] == true
 	local done, failed, spared = 0, 0, {}
 	for _, target in Players:GetPlayers() do
-		if immune and RankGuard.protects(target) then
-			table.insert(spared, target.Name)
+		local protected = if immune then RankGuard.reason(target) else nil
+		if protected then
+			table.insert(spared, `{target.Name} ({protected})`)
 			continue
 		end
 		local copy = table.clone(args)
@@ -4182,8 +4183,8 @@ local function runHere(deps: Deps, caller: Player, cmd: string, handler: Handler
 		runForEveryone(deps, caller, cmd, handler, args, everyoneAt)
 		return
 	end
-	-- RANKED IS IMMUNE. Checked here rather than in each handler: this is the one place every command
-	-- passes through with both its name and its arguments still intact.
+	-- RANKED AND A FIRST RACE ARE IMMUNE. Checked here rather than in each handler: this is the one
+	-- place every command passes through with both its name and its arguments still intact.
 	local blocked = Import("RankGuard").blocksCommand(caller, cmd, args)
 	if blocked then
 		warn(string.format("%s /%s refused — %s", tag(caller), cmd, blocked))

@@ -307,7 +307,7 @@ end
 -- the target hits an overpass/tunnel ceiling and strands the kart on top of it. Both target kinds are
 -- already on the road, so we drop the kart a hair above the target at ride height and the integrator
 -- ground-snaps it within a tick.
-local function respawnAt(player: Player, target: CFrame): boolean
+local function respawnAt(player: Player, target: CFrame, speed: number?): boolean
 	local inst = karts[player]
 	if not inst then return false end
 
@@ -317,6 +317,8 @@ local function respawnAt(player: Player, target: CFrame): boolean
 
 	local lift = (inst.stats and inst.stats.RestingYOffset or 2) + 2
 	Unstuck.resetKartAt(inst, target.Position + Vector3.new(0, lift, 0), nil, nil)
+	local launch = speed or 0
+	inst.state.velocity = launch
 	inst.respawnGuardUntil = os.clock() + RESPAWN_GUARD_SECONDS
 	-- The timed guard alone loses the race whenever the client takes longer than it to rebootstrap
 	-- (ping spike, streaming pause): the first packet past the deadline is STILL the falling pose,
@@ -336,16 +338,16 @@ local function respawnAt(player: Player, target: CFrame): boolean
 	-- rebootstraps (else it rubber-bands back into the void).
 	inst.kartModel:SetAttribute("SnapPosition", inst.state.position)
 	inst.kartModel:SetAttribute("SnapYaw", inst.state.yaw)
-	inst.kartModel:SetAttribute("SnapVelocity", Vector3.zero)
+	inst.kartModel:SetAttribute("SnapVelocity", Vector3.new(-math.cos(yaw), 0, math.sin(yaw)) * launch)
 	inst.kartModel:SetAttribute("SnapTimestamp", workspace:GetServerTimeNow())
 	inst.kartModel:SetAttribute("UnstuckTick", (inst.kartModel:GetAttribute("UnstuckTick") or 0) + 1)
 	return true
 end
 
-local function respawnOnRoad(player: Player): boolean
+local function respawnOnRoad(player: Player, speed: number?): boolean
 	local target = lastRoadCFrame[player]
 	if not target then return false end
-	return respawnAt(player, target)
+	return respawnAt(player, target, speed)
 end
 
 function KartService:RespawnOnRoad(player: Player): boolean
@@ -613,7 +615,7 @@ end
 -- otherwise, which is exactly how karts were being put on a road node inside an unloaded map.
 -- Drowning is ordinary gameplay on a water map rather than a fault, so it is not worth a line per
 -- lap per player. A rescue that could place them nowhere still speaks whatever caused it.
-local QUIET_REASONS = { drowned = true }
+local QUIET_REASONS = { drowned = true, wrecked = true }
 
 -- A RESCUE STORM IS NOT A FALL. One rescue is a player who drove off the road; several in a few
 -- seconds, from the same place, means the kart is being put back somewhere its OWNER cannot stand --
@@ -676,7 +678,7 @@ local function rescueLog(player: Player, why: string?, from: Vector3, to: Vector
 		if to then string.format("(%.0f, %.0f, %.0f)", to.X, to.Y, to.Z) else "no placement", how))
 end
 
-local function respawnNearestTrack(player: Player, fallbackPos: Vector3?, why: string?)
+local function respawnNearestTrack(player: Player, fallbackPos: Vector3?, why: string?, speed: number?)
 	-- TRAINING HAS NO RACING LINE, so "nearest road node" is meaningless there -- the nearest one is
 	-- always some race map's, which is how a training kart ended up on the Underwater map's Node59.
 	-- Their own area is the answer, and if that cannot be done they belong in the lobby rather than
@@ -709,17 +711,17 @@ local function respawnNearestTrack(player: Player, fallbackPos: Vector3?, why: s
 	local anchorNode = anchorNodeFor(player)
 	if anchorNode then
 		local anchorCF = nodeCFrame(anchorNode)
-		if respawnAt(player, anchorCF) then
+		if respawnAt(player, anchorCF, speed) then
 			rescueLog(player, why, searchPos or Vector3.zero, anchorCF.Position, "last road node they drove")
 			return
 		end
 	end
 	local node = if searchPos then nearestTrackNode(player, searchPos) else nil
-	if node and respawnAt(player, node) then
+	if node and respawnAt(player, node, speed) then
 		rescueLog(player, why, searchPos or Vector3.zero, node.Position, "nearest road node")
 		return
 	end
-	if respawnOnRoad(player) then
+	if respawnOnRoad(player, speed) then
 		rescueLog(player, why, searchPos or Vector3.zero, if grounded then grounded.Position else nil, "last grounded pose")
 		return
 	end
@@ -729,7 +731,7 @@ local function respawnNearestTrack(player: Player, fallbackPos: Vector3?, why: s
 	local inst = karts[player]
 	local origin = inst and inst.poseOrigin
 	if typeof(origin) == "Vector3" and origin.Y > rescueYFor(inst) then
-		if respawnAt(player, CFrame.new(origin) * CFrame.fromOrientation(0, inst.state.yaw or 0, 0)) then
+		if respawnAt(player, CFrame.new(origin) * CFrame.fromOrientation(0, inst.state.yaw or 0, 0), speed) then
 			rescueLog(player, why, searchPos or Vector3.zero, origin, "their own spawn point")
 			return
 		end
@@ -750,6 +752,14 @@ function KartService:RecoverToTrack(player: Player, why: string?): boolean
 	local inst = karts[player]
 	if not inst then return false end
 	respawnNearestTrack(player, inst.state and inst.state.position, why or "off-track guard")
+	return true
+end
+
+-- Same anchor rule as RecoverToTrack, so a wreck can never buy track position.
+function KartService:RespawnAfterWreck(player: Player, speed: number): boolean
+	local inst = karts[player]
+	if not inst then return false end
+	respawnNearestTrack(player, inst.state and inst.state.position, "wrecked", speed)
 	return true
 end
 

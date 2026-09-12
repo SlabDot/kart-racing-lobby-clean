@@ -33,6 +33,8 @@ local RunService = game:GetService("RunService")
 local TweenService = game:GetService("TweenService")
 local Workspace = game:GetService("Workspace")
 
+local Log = require(game:GetService("ReplicatedStorage"):WaitForChild("Scripts"):WaitForChild("Log"))
+
 local CameraKit = {}
 
 local DEFAULT_TWEEN = TweenInfo.new(0.7, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
@@ -239,7 +241,7 @@ function CameraKit.release()
 			cc.CameraSubject = h
 		end
 	end
-	warn("[CameraKit] released with no character to point at - the lens holds its last pose until one spawns")
+	Log.print("[CameraKit] released with no character to point at - the lens holds its last pose until one spawns")
 	local lp = Players.LocalPlayer
 	if lp then
 		releaseWaiter = lp.CharacterAdded:Connect(retake)
@@ -335,9 +337,9 @@ function CameraKit.retireScope(scope: string)
 			table.remove(owners, i)
 		end
 	end
-	-- Only when there was something to retire: every one of these is a claim its owner never released.
+	-- Expected when the lobby return beats an owner's own teardown timer (WinnerShowcase), so not a warn.
 	if #retired > 0 then
-		warn(string.format("[CameraKit] retired %s claim(s) that were never unclaimed: %s",
+		Log.print(string.format("[CameraKit] retired %s claim(s) that were never unclaimed: %s",
 			scope, table.concat(retired, ", ")))
 	end
 	graceUntil = math.max(graceUntil, os.clock() + HANDOFF_GRACE)
@@ -366,7 +368,7 @@ local function watch(dt: number)
 		strikes += 1
 		if strikes >= WATCH_STRIKES and not unownedWarned then
 			unownedWarned = true
-			warn("[CameraKit] camera is unowned with no character to hand it back to - nothing is driving the lens")
+			Log.print("[CameraKit] camera is unowned with no character to hand it back to - nothing is driving the lens")
 		end
 		return
 	end

@@ -91,7 +91,7 @@ local CONFIG = {
 	-- A CEILING, not a brake. Effects.slow multiplies velocity every tick, so it compounds against
 	-- the integrator and parks a driving kart whatever the factor reads as -- the bomb landed as a
 	-- full stop. A cap costs the victim pace and the place, never the race.
-	BlastCapFactor = 0.6,
+	BlastCapFactor = 0.75,
 	BlastCapSeconds = 1.5,
 	-- DRIFT COMBO, PAID BY THE BAR. The blast throws bomblets across the road a beat later, ONE PER
 	-- DRIFT TIER held at the press: a flick of a slide buys one, a fully charged drift buys three and

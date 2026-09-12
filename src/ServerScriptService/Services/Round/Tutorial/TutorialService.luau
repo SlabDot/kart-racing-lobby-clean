@@ -1016,6 +1016,12 @@ end
 -- one buried in a rock both need the same two things, and speed is a fact the server already has off
 -- the pose stream, where "off the road" would be a new query that can disagree with the sim.
 
+-- Immune to the admin toybox, as ranked is (RankGuard.protects): a first race is a scripted lesson.
+-- The ATTRIBUTE, not the match's mode -- it goes up before the match exists, so a mode lookup is blind.
+function TutorialService.protects(player: Player): boolean
+	return player:GetAttribute(IN_TUTORIAL_ATTR) == true
+end
+
 -- The same answer off the PLAYER, for the window where there is no kart yet: Selection runs before the
 -- grid is built, and the ability picker is decided there.
 function TutorialService.roundFor(player: Player): number

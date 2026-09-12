@@ -620,11 +620,12 @@ function AdminActions.roundOp(player: Player, op: string, winnerId: number?): (s
 		return AdminActions.ffaOp(nil, nil)
 	end
 
-	-- RANKED IS IMMUNE. Caught here rather than at the command, because this is where the match is
-	-- actually chosen: with one race running, an admin standing in the LOBBY still resolves onto it,
-	-- and a skipped phase or a handed-out win is a settled ladder result nobody earned.
-	if Import("RankGuard").matchRanked(match) then
-		return string.format("%s is a RANKED match — admin commands don't touch the ladder", match.id), false
+	-- RANKED AND A FIRST RACE ARE IMMUNE. Caught here rather than at the command, because this is where
+	-- the match is actually chosen: with one race running, an admin standing in the LOBBY still resolves
+	-- onto it, and a skipped phase or a handed-out win is a settled result nobody earned.
+	local protected = Import("RankGuard").matchReason(match)
+	if protected then
+		return string.format("%s is %s — admin commands don't touch it", match.id, protected), false
 	end
 
 	if op == "endmatch" then

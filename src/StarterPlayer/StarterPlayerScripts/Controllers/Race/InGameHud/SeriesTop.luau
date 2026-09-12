@@ -54,10 +54,8 @@ local icons: { [number]: Icon } = {}
 local series: any = nil
 local lapGoal: number? = nil
 local phase: string? = nil
--- The round just decided, from THIS client's side: "won", "lost" or "draw". Held on the clock label
--- through the break and cleared by the next phase, which is the countdown to the round after it.
-local verdict: string? = nil
-local clockBase: Color3? = nil
+-- The viewer's own side, re-read once per paint (see displaySide).
+local mineSide: number? = nil
 -- What each score label READ last, so a point that lands can be told from a repaint of the same
 -- number. -1 rather than 0: the first paint of a 0-0 plate is not a point being scored.
 local shown = { -1, -1 }
@@ -65,14 +63,6 @@ local shown = { -1, -1 }
 -- Blue and red are sides 1 and 2 (yellow is 3, and has no score label of its own): the colour lives in
 -- the authored prefab, so nothing here tints anything -- this is only which side each label counts.
 local BLUE_SIDE, RED_SIDE = 1, 2
-
-local VERDICT_WORD = { won = "ROUND WON", lost = "ROUND LOST", draw = "ROUND DRAW" }
-local VERDICT_COLOR = {
-	won = Color3.fromRGB(120, 235, 140),
-	lost = Color3.fromRGB(255, 96, 96),
-	draw = Color3.fromRGB(235, 235, 235),
-}
-local VERDICT_PUNCH = 1.35
 
 local GOLD = Color3.fromRGB(255, 214, 92)
 local SCORE_PUNCH = 1.55
@@ -128,6 +118,25 @@ local function mySideId(): number?
 	return if kart then tonumber(kart:GetAttribute("SideId")) else nil
 end
 
+-- Re-read once per paint rather than per racer: the row repaints four times a second and this walks
+-- the karts folder to find one kart.
+local function refreshMine()
+	mineSide = mySideId()
+end
+
+-- YOU ARE ALWAYS BLUE: side ids are absolute on the wire, so a player dealt side 2 -- by queue order, a
+-- pad, or a rematch renumbering -- wore the enemy's colour on their own plate. A swap with side 1, which
+-- is its own inverse, so one function maps a prefab to a side and a score label back to one.
+local function displaySide(side: number?): number?
+	if side == nil or mineSide == nil or mineSide == 1 then
+		return side
+	end
+	if side == mineSide then
+		return 1
+	end
+	return if side == 1 then mineSide else side
+end
+
 local function winsFor(sideId: number): number
 	for _, row in (if series then series.wins else nil) or {} do
 		if row.teamId == sideId then
@@ -142,12 +151,6 @@ end
 -- off a remote, so it is a clock you JOIN (a watcher tuning in on "2" sees 2, not 3) and one code path
 -- serves a racer and a spectator alike.
 local function paintClock()
-	-- THE VERDICT OUTRANKS THE CLOCK. Between rounds there is nothing left to count -- the karts are
-	-- parked and the next countdown has not started -- so the label carries the one thing worth saying.
-	if verdict then
-		setText(clockLabel, VERDICT_WORD[verdict] or "")
-		return
-	end
 	local scene = MatchScene.scene(MatchLayer.viewLayer(player))
 	if not scene then
 		return
@@ -184,7 +187,9 @@ local function paintRule()
 end
 
 local function paintPoints()
-	local blue, red = winsFor(BLUE_SIDE), winsFor(RED_SIDE)
+	refreshMine()
+	-- The two labels are fixed art, so BLUE counts whichever absolute side the viewer's own is.
+	local blue, red = winsFor(displaySide(BLUE_SIDE) or BLUE_SIDE), winsFor(displaySide(RED_SIDE) or RED_SIDE)
 	setText(blueLabel, tostring(blue))
 	setText(redLabel, tostring(red))
 	-- A RISE only, never a fall: the plate is repainted from scratch on every deal-in, and a side's
@@ -244,7 +249,7 @@ local function paintSeats()
 		end
 		-- SideId, not TeamId: the tag is collapsed to "FFA" for any all-singleton roster (a 1v1 is one),
 		-- so it cannot tell side 1 from side 2 in exactly the mode this row is drawn for.
-		local sideId = tonumber(kart:GetAttribute("SideId"))
+		local sideId = displaySide(tonumber(kart:GetAttribute("SideId")))
 		local ownerId = tonumber(kart:GetAttribute("OwnerUserId"))
 		if not (sideId and ownerId) then
 			continue -- an FFA grid has no sides, and a kart with no owner has nobody to deal to
@@ -377,15 +382,6 @@ end
 function SeriesTop.onPhase(payload: any)
 	local data = if type(payload) == "table" then payload.data else nil
 	phase = if type(payload) == "table" then payload.phase else nil
-	-- The verdict belongs to the break between two rounds, and this packet ends it -- the next round's
-	-- countdown is about to take the label back.
-	if verdict then
-		verdict = nil
-		if clockLabel and clockBase then
-			UIAnim.reseat(clockLabel, "TextColor3")
-			clockLabel.TextColor3 = clockBase
-		end
-	end
 	series = if type(data) == "table" then data.series else nil
 	lapGoal = tonumber(if type(data) == "table" then data.lapGoal else nil) or lapGoal
 	if not series then
@@ -406,20 +402,6 @@ function SeriesTop.onScore(payload: any)
 	end
 	series = payload
 	SeriesTop.repaint()
-
-	-- Whose round it was, said from this client's side. A round nobody took is a draw rather than a
-	-- loss: it costs neither of them a point.
-	local mine = mySideId()
-	local winner = tonumber(payload.roundWinner)
-	verdict = if winner == nil then "draw" elseif mine ~= nil and winner == mine then "won" else "lost"
-	if clockLabel then
-		if clockBase == nil then
-			clockBase = clockLabel.TextColor3 -- the authored colour, to hand back at the next countdown
-		end
-		clockLabel.TextColor3 = VERDICT_COLOR[verdict] or clockLabel.TextColor3
-		UIAnim.punch(clockLabel, VERDICT_PUNCH)
-	end
-	paintClock()
 end
 
 function SeriesTop.repaint()

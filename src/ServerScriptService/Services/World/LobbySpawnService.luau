@@ -13,6 +13,7 @@ local ServerScriptService = game:GetService("ServerScriptService")
 local Shared = ReplicatedStorage:WaitForChild("Scripts")
 local MatchmakingConfig = require(ReplicatedStorage:WaitForChild("Config"):WaitForChild("MatchmakingConfig"))
 local Zones = require(Shared:WaitForChild("Zones"))
+local Log = require(Shared:WaitForChild("Log"))
 local MatchLayer = require(Shared:WaitForChild("MatchLayer"))
 local PlayerReset = require(script.Parent:WaitForChild("PlayerReset"))
 local Import = require(script:FindFirstAncestor("Services").Import)
@@ -40,11 +41,18 @@ end
 
 -- The marker is authored ~6 studs above the spawn deck, so the drop is measured, never assumed.
 local FLOOR_PROBE = 200
--- Landing clearance over the feet, and it is deliberately GENEROUS. Placed flush, a tall avatar or a
--- body still resolving an overlap with someone else ends up with its feet inside the deck, and a
--- Humanoid that starts the frame intersecting the floor is the one that gets wedged there. The cost of
--- too much is a short drop nobody reads as a fault; the cost of too little is standing in the floor.
-local STAND_CLEARANCE = 8
+-- Landing clearance over the feet: enough to never START inside the deck, and no more. SIZED AGAINST
+-- THE FLOOR, not guessed -- the clearance IS a drop, and a drop is a speed:
+--     v = sqrt(2 * 196.2 * h),  and the body moves v/60 studs per physics step
+-- At 8 that was 56 studs/s and 0.93 studs a step, against a spawn deck whose whole collision stack is
+-- 0.94 thick. The body cleared it in ONE step, touched nothing, and so was never pushed back out --
+-- tunnelling, not wedging. That is the sinking. At 0.25 it is 9.9 studs/s and 0.17 studs a step, under
+-- the thinnest disc on the pad, so there is nothing left to fall through.
+--
+-- The two reasons the old number was generous are both answered elsewhere now: restHeight() measures
+-- the rig's OWN hip and root, so a tall avatar is not a special case, and PlayerCharacter does not
+-- collide with itself (KartService.Physics.Groups), so there is no neighbour to be shoved out of.
+local STAND_CLEARANCE = 0.25
 -- Fallback for a body with no Humanoid yet: HipHeight 2 + half a 2-stud root.
 local REST_HEIGHT = 3
 
@@ -136,11 +144,152 @@ local function lobbyLandingCFrame(character: Model?): CFrame?
 	return CFrame.new(landAt) * (spawn.CFrame - at) * SPAWN_YAW
 end
 
+-- WAKE THE STATE MACHINE. A landing ANCHORS the body, pivots it, then lets go -- and an anchored
+-- Humanoid sits in Freefall. Released at rest, ON the floor, with no velocity, there is no impact to
+-- transition on, so it stays in Freefall: and a Freefall Humanoid does not run the standing controller,
+-- so it never lifts itself to HipHeight. The root ends up resting on the deck instead of two studs
+-- above it, which is a body standing with its legs through the floor -- the sink that survived every
+-- clearance and every slab, because it was never about the geometry.
+--
+-- Landed is the transition the fall it never took would have fired; the Humanoid picks Running from
+-- there the moment it sees a floor. Cheap and idempotent: a body that is already Running ignores it.
+local function wakeOnGround(character: Model)
+	local humanoid = character:FindFirstChildOfClass("Humanoid")
+	if not humanoid then
+		return
+	end
+	local state = humanoid:GetState()
+	if state == Enum.HumanoidStateType.Freefall or state == Enum.HumanoidStateType.Landed then
+		humanoid:ChangeState(Enum.HumanoidStateType.Landed)
+	end
+end
+
 -- No-respawn invariant: client UI caches its ScreenGuis assuming the character loads once, so keep the
 -- lobby avatar unkillable and never let a stray kill part respawn it.
 -- Per player and retired on replacement: the handler closes over its Humanoid, and a REPLACED body keeps
 -- its signals, so the closure would root the old character for the server's life.
 local aliveConns: { [Player]: RBXScriptConnection } = {}
+
+-- WHERE DOES HipHeight = 0 COME FROM? Nothing in this codebase writes the property -- the engine derives
+-- it under Humanoid.AutomaticScalingEnabled -- and a zero on an R15 rig is the whole sink: the Humanoid
+-- never lifts the body to hip height, so the legs hang through the deck, AND its floor sensor reads Air
+-- with solid ground inches away, so it sits in Freefall and no ChangeState will move it. Zero is correct
+-- on R6, which stands on its legs, so only R15 is worth shouting about.
+--
+-- The traceback answers the question the value alone cannot: a Luau writer shows up in it, and an engine
+-- recompute comes back empty.
+local function hipLine(player: Player, humanoid: Humanoid): string
+	local scale = humanoid:FindFirstChild("BodyHeightScale")
+	return string.format("%s hip=%.3f rig=%s autoScale=%s heightScale=%s state=%s floor=%s",
+		player.Name, humanoid.HipHeight,
+		tostring(humanoid.RigType):gsub("Enum.HumanoidRigType.", ""),
+		tostring(humanoid.AutomaticScalingEnabled),
+		if scale and scale:IsA("NumberValue") then string.format("%.2f", scale.Value) else "nil",
+		tostring(humanoid:GetState()):gsub("Enum.HumanoidStateType.", ""),
+		tostring(humanoid.FloorMaterial):gsub("Enum.Material.", ""))
+end
+
+local function watchHipHeight(player: Player, character: Model)
+	local humanoid = character:FindFirstChildOfClass("Humanoid")
+	if not humanoid then
+		return
+	end
+	local broken = humanoid.HipHeight <= 0 and humanoid.RigType == Enum.HumanoidRigType.R15
+	if broken then
+		warn(string.format("[LobbySpawnService] HIP ZERO ON ARRIVAL: %s -- this body cannot stand up",
+			hipLine(player, humanoid)))
+	else
+		Log.printf("[LobbySpawnService] HIP on arrival: %s", hipLine(player, humanoid))
+	end
+	PlayerConns.track(player, humanoid:GetPropertyChangedSignal("HipHeight"):Connect(function()
+		local line = hipLine(player, humanoid)
+		if humanoid.HipHeight <= 0 and humanoid.RigType == Enum.HumanoidRigType.R15 then
+			warn(string.format("[LobbySpawnService] HIP -> ZERO: %s", line))
+			-- Its own line: a Luau writer shows up in this, an engine recompute comes back bare.
+			warn(debug.traceback("[LobbySpawnService] HIP -> ZERO, set by:", 2))
+		else
+			Log.printf("[LobbySpawnService] HIP changed: %s", line)
+		end
+	end))
+	PlayerConns.track(player, humanoid:GetPropertyChangedSignal("AutomaticScalingEnabled"):Connect(function()
+		Log.printf("[LobbySpawnService] HIP autoScale -> %s: %s",
+			tostring(humanoid.AutomaticScalingEnabled), hipLine(player, humanoid))
+	end))
+end
+
+-- HipHeight is DERIVED PER PEER while AutomaticScalingEnabled is on (which is the default on every
+-- Humanoid). A client deriving it while the rig is still streaming in measures a leg chain that has not
+-- arrived and lands on ZERO -- and it never re-derives. A zero hip does two things at once: the Humanoid
+-- stops lifting the body to standing height, so the legs hang through the deck, AND its floor sensor
+-- reads Air with solid ground an inch below, so it sits in Freefall where no ChangeState can reach it.
+-- That is the lobby "sinking", and it is nothing to do with the floor: measured server 2.00 / client 0.00
+-- on the same Humanoid, and setting this one property stood the body straight back up.
+--
+-- The SERVER always holds the whole rig, so its value is the right one. Publishing it explicitly (and
+-- switching the derivation off) replaces every peer's guess with one answer.
+local HIP_PIN_TIMEOUT = 5
+local R15_LEGS = { "LeftUpperLeg", "LeftLowerLeg", "LeftFoot", "RightUpperLeg", "RightLowerLeg", "RightFoot" }
+local DEFAULT_HIP = 2
+
+-- Pinning a value derived from HALF A BODY is the bug with extra steps, so wait for the legs first.
+local function legsArrived(character: Model, humanoid: Humanoid): boolean
+	if humanoid.RigType ~= Enum.HumanoidRigType.R15 then
+		return true -- R6 stands on its legs; a zero hip is correct there and nothing needs pinning
+	end
+	for _, name in R15_LEGS do
+		if not character:FindFirstChild(name) then
+			return false
+		end
+	end
+	return true
+end
+
+-- THE CAUSE-SIDE HALF of the pin below, and the workaround the Roblox thread for this bug settles on
+-- ("HumanoidHipHeight spontaneously set to 0"): ask for the region around the body AS IT LOADS, so the
+-- client is not deriving a hip height against a world it has not received. streamAroundLanding already
+-- does this for where they are GOING; this is where they ARE, which is the moment the derivation runs.
+--
+-- Off-thread and pcall'd: it yields for up to PREFETCH_TIMEOUT, and CharacterAdded must not wait on it --
+-- holdOnArrival is anchoring the body on that same frame. Belt and braces with the pin, not instead of
+-- it: this makes the bad derivation less likely, the pin makes it harmless.
+local function streamAroundCharacter(player: Player, character: Model)
+	task.spawn(function()
+		local at = character:GetPivot().Position
+		pcall(function()
+			player:RequestStreamAroundAsync(at, PREFETCH_TIMEOUT)
+		end)
+	end)
+end
+
+local function pinHipHeight(player: Player, character: Model)
+	local humanoid = character:FindFirstChildOfClass("Humanoid")
+	if not humanoid or humanoid.RigType ~= Enum.HumanoidRigType.R15 then
+		return
+	end
+	task.spawn(function()
+		local deadline = os.clock() + HIP_PIN_TIMEOUT
+		while not legsArrived(character, humanoid) and os.clock() < deadline do
+			task.wait(0.1)
+		end
+		if player.Character ~= character or not character.Parent or not humanoid.Parent then
+			return
+		end
+		local hip = humanoid.HipHeight
+		if hip <= 0 then
+			-- The server derived a zero too, so the rig itself is unreadable rather than half-streamed.
+			-- Fall back to the default scaled by the avatar's own height, never a flat 2.
+			local scale = humanoid:FindFirstChild("BodyHeightScale")
+			hip = DEFAULT_HIP * (if scale and scale:IsA("NumberValue") then scale.Value else 1)
+			warn(string.format("[LobbySpawnService] %s's rig derives hip=0 ON THE SERVER too -- pinning %.2f"
+				.. " from BodyHeightScale. Their legs would otherwise be through the floor.", player.Name, hip))
+		end
+		-- Both, together: the explicit height is what replicates, and switching the derivation off is what
+		-- stops a client recomputing over it the next time the rig streams.
+		humanoid.AutomaticScalingEnabled = false
+		humanoid.HipHeight = hip
+		Log.printf("[LobbySpawnService] HIP pinned for %s: %.2f (derivation off)", player.Name, hip)
+	end)
+end
 
 local function keepAlive(player: Player, character: Model)
 	local humanoid = character:FindFirstChildOfClass("Humanoid")
@@ -182,9 +331,22 @@ local REASSERT_RADIUS = 250
 local SINK_SLACK = 1
 -- Past this from the pad they walked off it themselves and own where they are.
 local WALKED_STUDS = 30
--- Extra lift on a CORRECTION, over the clearance a first landing gets: the body being corrected is one
--- already stuck in the deck, so putting it back at the same height risks re-wedging it in place.
-local RESCUE_LIFT = 4
+-- ALREADY HOME. Roblox's own respawn puts a reloaded body on the SpawnLocation by itself, so a training
+-- exit arrives on the pad before we touch it -- and pivoting it again a third of a second later is a
+-- SECOND visible teleport for no gain. Inside this radius, at a sane height, the body is where it was
+-- going: leave it alone. Comfortably inside the scatter box, so this never mistakes the far edge of the
+-- pad for somewhere else.
+local ALREADY_HOME_STUDS = 22
+-- A CORRECTION DOES NOT DROP THEM AGAIN. This used to add 4 studs ON TOP of the landing clearance, so
+-- every rescue was a 12-stud fall -- ~69 studs/s, which at 60Hz is over a stud of travel per step. The
+-- spawn deck's whole collision stack is 0.94 studs thick, so the body cleared it in ONE step, the
+-- watchdog saw it low again a quarter second later, and re-dropped it faster still. That loop is what
+-- "never settled on the lobby spawn" was reporting: not a body stuck in the floor, a body being thrown
+-- back through it four times a second.
+--
+-- Put down AT rest instead, with zero velocity (place() clears it): nothing to tunnel WITH, and resting
+-- on the surface is not the same as starting the frame inside it, which is what the clearance guards.
+local RESCUE_DROP = 0
 -- Match arenas start 50k studs out (MatchManager SLOT_ROWS_Z) and nothing lobby-side is past ~2k, so
 -- past this reads as "in an arena" with nothing legitimate to confuse it with.
 local STRANDED_STUDS = 20000
@@ -209,7 +371,10 @@ local function landingState(character: Model, landing: CFrame): string
 end
 
 -- False = don't come back: the character went away ("gone"), or somebody else owns them ("claimed").
-local function place(player: Player, character: Model, root: BasePart?, landing: CFrame): (boolean, string?)
+-- EVERY PIVOT IS LOGGED, because "it teleported me twice" is otherwise invisible from the server: three
+-- separate things move a body home (the landing, the settle correction, the stranded sweep) and any of
+-- them can follow another. `why` is what tells them apart in the trace.
+local function place(player: Player, character: Model, root: BasePart?, landing: CFrame, why: string): (boolean, string?)
 	if player.Character ~= character or not character.Parent then
 		return false, "gone"
 	end
@@ -222,7 +387,12 @@ local function place(player: Player, character: Model, root: BasePart?, landing:
 	-- The on-foot flight gate cannot tell a server-held body from a client-held one, and unannounced it
 	-- corrects joining players every two seconds and flags them at three.
 	Import("FlightGuard").hold(player, SETTLE_WINDOW + 2)
+	local from = character:GetPivot().Position
 	character:PivotTo(landing)
+	Log.printf("[LobbySpawnService] PIVOT %s (%s): (%.0f, %.1f, %.0f) -> (%.0f, %.1f, %.0f), moved %.0f studs",
+		player.Name, why, from.X, from.Y, from.Z,
+		landing.Position.X, landing.Position.Y, landing.Position.Z,
+		(landing.Position - from).Magnitude)
 	return true
 end
 
@@ -352,7 +522,8 @@ local function settle(player: Player, character: Model, root: BasePart?, landing
 			reported = true
 			reportSink(player, character, landing)
 		end
-		local ok, why = place(player, character, root, landing + Vector3.new(0, RESCUE_LIFT, 0))
+		local ok, why = place(player, character, root,
+			landing - Vector3.new(0, STAND_CLEARANCE - RESCUE_DROP, 0), "settle:" .. state)
 		if not ok then
 			-- Claimed AFTER landing is ordinary (a rematch); claimed while still stranded means nobody
 			-- ever brings them home.
@@ -368,10 +539,27 @@ end
 -- Hold the body, wait for the destination to be on the client, put them down, let go, confirm it took.
 -- The release must come BEFORE the settle (anchored, the state check answers "standing" over nothing) and is
 -- repeated unconditionally after, so a landing that throws never leaves somebody anchored in mid-air.
-local function landInto(player: Player, character: Model, root: BasePart?, settleFirst: number?)
+-- A landing that STARTS while another just finished is the double teleport players report: a training
+-- exit reloads the body, so CharacterAdded (landOnSpawn) and the caller's own returnToLobby can each
+-- ask for one, and inFlight only collapses them while the first is still running.
+-- Weak keys: a landing record must never be what keeps a Player object alive after they leave.
+local lastLanding: { [Player]: { at: number, source: string } } = setmetatable({}, { __mode = "k" }) :: any
+local DOUBLE_WINDOW = 6
+
+local function landInto(player: Player, character: Model, root: BasePart?, settleFirst: number?, source: string)
 	if inFlight[player] then
+		Log.printf("[LobbySpawnService] landing (%s) for %s SKIPPED: one is already in flight",
+			source, player.Name)
 		return
 	end
+	local prev = lastLanding[player]
+	if prev and os.clock() - prev.at < DOUBLE_WINDOW then
+		warn(string.format("[LobbySpawnService] %s is being landed TWICE: %q %.1fs after %q finished."
+			.. " One of the two is redundant -- that is the double teleport.",
+			player.Name, source, os.clock() - prev.at, prev.source))
+	end
+	Log.printf("[LobbySpawnService] landing (%s) for %s, settleFirst=%s",
+		source, player.Name, tostring(settleFirst))
 	inFlight[player] = true
 	if root and root.Parent then
 		root.AssemblyLinearVelocity = Vector3.zero
@@ -388,7 +576,20 @@ local function landInto(player: Player, character: Model, root: BasePart?, settl
 			if settleFirst and settleFirst > 0 then
 				task.wait(settleFirst)
 			end
-			local placed = place(player, character, root, landing)
+			-- The scatter is there so arrivals do not stack on one point; a body Roblox already scattered
+			-- onto the pad does not need ours on top of it.
+			local at = character:GetPivot().Position
+			local rest = landing.Position.Y - STAND_CLEARANCE
+			local flat = (Vector3.new(at.X, 0, at.Z)
+				- Vector3.new(landing.Position.X, 0, landing.Position.Z)).Magnitude
+			local placed
+			if flat <= ALREADY_HOME_STUDS and math.abs(at.Y - rest) <= SINK_SLACK then
+				Log.printf("[LobbySpawnService] %s is already home (%.0f studs out, %.2f off rest) -- not moving them",
+					player.Name, flat, at.Y - rest)
+				placed = true -- home is home; the settle below still watches them
+			else
+				placed = place(player, character, root, landing, "landing:" .. source)
+			end
 			-- STAY ANCHORED A BEAT. Physics cannot resolve a body against a region the client has not got
 			-- yet, so releasing on the same frame as the pivot is what leaves them standing in the deck.
 			if placed then
@@ -397,6 +598,8 @@ local function landInto(player: Player, character: Model, root: BasePart?, settl
 			if root and root.Parent then
 				root.Anchored = false
 			end
+			-- ...and immediately after the release, while the body is still exactly where we put it.
+			wakeOnGround(character)
 			-- Only on a landing that took: a training or racing player owns their layer id legitimately.
 			if placed then
 				assertVisibleInLobby(player)
@@ -404,6 +607,7 @@ local function landInto(player: Player, character: Model, root: BasePart?, settl
 			-- Here is the first moment the move is TRUE; released any earlier the wipe gates on ground the
 			-- player has not left yet. A no-op when nothing raised a cover.
 			Import("ZoneService").settleCover(player)
+			lastLanding[player] = { at = os.clock(), source = source }
 			settle(player, character, root, landing)
 		end, function(err)
 			warn(`[LobbySpawnService] landing failed for {player.Name}: {err}`)
@@ -457,7 +661,7 @@ local function landOnSpawn(player: Player, character: Model)
 		if not (root and character.Parent) then
 			return
 		end
-		landInto(player, character, root, nil)
+		landInto(player, character, root, nil, "CharacterAdded")
 	end)
 end
 
@@ -469,10 +673,15 @@ local function bind(player: Player)
 		-- Synchronously, before the defer below: the whole point is to beat the first physics step.
 		holdOnArrival(player, character)
 		keepAlive(player, character)
+		streamAroundCharacter(player, character)
+		watchHipHeight(player, character)
+		pinHipHeight(player, character)
 		landOnSpawn(player, character)
 	end))
 	if player.Character then
 		keepAlive(player, player.Character)
+		watchHipHeight(player, player.Character)
+		pinHipHeight(player, player.Character)
 	end
 end
 
@@ -540,7 +749,8 @@ function LobbySpawnService.returnToLobby(player: Player)
 	-- The delay is for the caller's despawn: its unmount/weld teardown settles next frame and a pivot
 	-- inside that one is stomped. A freshBody was LoadCharacter'd seconds ago, so it has nothing to wait
 	-- for and paying the delay again is pure tail on every training exit.
-	landInto(player, character, root, if freshBody then 0 else LobbySpawnService.PIVOT_DELAY)
+	landInto(player, character, root, if freshBody then 0 else LobbySpawnService.PIVOT_DELAY,
+		if freshBody then "returnToLobby(reloaded body)" else "returnToLobby")
 end
 
 -- Stream the area they are about to be looking at, which is NOT always the spawn: a spectator never moved
@@ -835,7 +1045,7 @@ local function watchForStrandedPlayers()
 					-- than blocking the rescue thread here.
 					return
 				end
-				place(player, character :: Model, root, landing)
+				place(player, character :: Model, root, landing, "stranded-sweep")
 
 				local stuckFor = os.clock() - r.since
 				if not r.reloaded and stuckFor > RELOAD_AFTER then

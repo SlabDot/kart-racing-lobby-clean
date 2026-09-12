@@ -434,7 +434,11 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 		state.yaw = if typeof(snapYaw) == "number" then snapYaw else bodyYaw
 		local yaw = state.yaw
 		state.velDirAngle = yaw
-		state.velocity = 0
+		-- A wreck respawn hands the kart back already moving; every other snap stamps zero.
+		local snapVel = kartModel:GetAttribute("SnapVelocity")
+		state.velocity = if typeof(snapVel) == "Vector3"
+			then math.max(0, snapVel.Z * math.sin(yaw) - snapVel.X * math.cos(yaw))
+			else 0
 		state.verticalVel = 0
 		state.airHorizontalVel = nil
 		-- A Jump skin's pending re-bounces must not survive the warp and fire on an unrelated landing.
@@ -444,6 +448,7 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 		state.onGround = false
 		state.drift = false
 		state.driftDir = 0
+		state.driftYawDir = 0
 		state.driftCharge = 0
 		state.driftTier = 0
 		state.prevDriftInput = false
