@@ -104,8 +104,9 @@ local DRIFT_LEAN_RAD = math.rad(DRIFT_LEAN_DEG)
 -- VISUAL-ONLY drift yaw (SuperTuxKart's m_visual_rotation): angles the MODEL into the slide through
 -- PivotOffset, so the body reads sideways while the sim's own rotation stays tighter. Only pays off
 -- with a REDUCED DriftMaxSlipAngle -- stacked on a full one it just adds sideways. Negative flips it.
-local DRIFT_YAW_DEG = 12
-local DRIFT_YAW_TAU = 0.18
+local DRIFT_YAW_DEG = 10
+-- Also the side-switch: the swing eases THROUGH zero at this rate instead of snapping across.
+local DRIFT_YAW_TAU = 0.16
 -- Where the slide rotates AROUND, as a fraction of half-length forward (1 = front axle, 0 = centre).
 -- The front tyres keep grip through a drift, so a real car swings its tail about the nose; rotating
 -- about the centre sweeps both ends and reads as a spin.
@@ -113,11 +114,7 @@ local DRIFT_YAW_PIVOT = 1.0
 -- Share of the SIM's slip re-pivoted the same way. The sim turns the kart about its centre, so this
 -- contributes offset only (never rotation). 0 = off; higher plants the nose harder but walks the body
 -- further from its collision box.
-local DRIFT_SLIP_PIVOT = 0.6
--- A flip inverts driftDir in ONE tick, so every channel below would traverse its full range twice over
--- -- and the slip offset is studs, not degrees, which reads as the body sliding across the road. Drop
--- the whole swing on the flip and let it re-establish on the new side.
-local DRIFT_FLIP_SETTLE = 0.22
+local DRIFT_SLIP_PIVOT = 0.5
 
 -- Acceleration weight-shift: nose up on throttle (squat), down on brake (dive).
 -- Driven by current-speed minus a LAGGED average (speedDelta), not a raw /dt
@@ -216,18 +213,34 @@ local JOLT_MAX_ADVANCE = 0.25
 local JOLT_VEL_MAX = JOLT_PUSH * 3
 local JOLT_ROTVEL_MAX = JOLT_PITCH * 3
 
+-- Two-wheel tip from a side shove (ChassisTilt.tip): a slower, heavier spring than the jolt.
+local TIP_FREQ = 1.8
+local TIP_ZETA = 0.3
+local TIP_KICK = 10 -- rad/s of roll at a full-strength shove
+local TIP_MAX = math.rad(35)
+-- Past this a kart is already over, so a second stamp is ignored instead of pumping the spring higher.
+local TIP_BUSY = TIP_MAX * 0.35
+
 type Jolt = {
 	pos: Vector3,
 	posVel: Vector3,
 	-- (roll, yaw, pitch), matching the local-axis convention in the header.
 	rot: Vector3,
 	rotVel: Vector3,
+	tip: number,
+	tipVel: number,
 	state: Types.KartState,
 }
 
 -- Live handles by model, so a view that only holds the kart (OwnKartView, RemoteKartView) can
 -- jolt it without threading the tilt handle through. Entries are removed on detach.
 local joltByModel: { [Model]: Jolt } = {}
+-- A roll (KartRollController): a Body-space offset for this frame, nil once it has settled back upright.
+local rollByModel: { [Model]: (number) -> CFrame? } = {}
+
+function ChassisTilt.roll(kartModel: Model, pose: ((number) -> CFrame?)?)
+	rollByModel[kartModel] = pose
+end
 
 -- worldDir is the direction the hit pushed the kart; amount is 0..1.
 function ChassisTilt.jolt(kartModel: Model, worldDir: Vector3, amount: number)
@@ -244,6 +257,23 @@ function ChassisTilt.jolt(kartModel: Model, worldDir: Vector3, amount: number)
 	-- Nose dives away from a head-on hit (positive pitch = nose-down); a side hit rolls the body
 	-- and kicks the tail. Flip a sign here if a hit rocks the kart the wrong way.
 	j.rotVel += Vector3.new(across * JOLT_ROLL, across * JOLT_YAW, -along * JOLT_PITCH) * amount
+end
+
+-- worldDir is the way the kart was shoved; it tips over the wheels on that side. amount is 0..1.
+function ChassisTilt.tip(kartModel: Model, worldDir: Vector3, amount: number)
+	local j = joltByModel[kartModel]
+	if not j or amount ~= amount or amount <= 0 or worldDir.Magnitude < 1e-3 then return end
+	local fwd = MathUtil.forwardFromYaw(j.state.yaw)
+	local right = Vector3.new(-fwd.Z, 0, fwd.X)
+	local across = worldDir.Unit:Dot(right)
+	if math.abs(across) < 1e-3 then return end
+	if math.abs(j.tip) > TIP_BUSY then return end
+	-- World-right is body -Z, and a roll that swings the top toward -Z is a negative angle.
+	local kick = (if across > 0 then -1 else 1) * TIP_KICK * math.min(amount, 1)
+	-- Replaces the spring's speed rather than adding to it, so repeated kicks never stack energy.
+	if math.abs(kick) > math.abs(j.tipVel) then
+		j.tipVel = kick
+	end
 end
 
 local nextHandleId = 0
@@ -416,6 +446,8 @@ function ChassisTilt.attach(kartModel: Model, state: Types.KartState, getBasePos
 		posVel = Vector3.zero,
 		rot = Vector3.zero,
 		rotVel = Vector3.zero,
+		tip = 0,
+		tipVel = 0,
 		state = state,
 	}
 	joltByModel[kartModel] = jolt
@@ -429,8 +461,6 @@ function ChassisTilt.attach(kartModel: Model, state: Types.KartState, getBasePos
 	local currentTiltZ = 0
 	local driftYaw = 0
 	local driftSlip = 0
-	local prevDriftDir = state.driftDir
-	local flipDamp = 1
 	local prevOnGround = state.onGround
 	local landClock = -math.huge
 	local prevYaw = state.yaw
@@ -471,6 +501,16 @@ function ChassisTilt.attach(kartModel: Model, state: Types.KartState, getBasePos
 		-- so re-applying the held rotation to it is one CFrame multiply and the kart glides instead
 		-- of stepping. The own kart (neverThrottle) always runs the full step.
 		local now = os.clock()
+		-- Ahead of the LOD throttle: a tumble stepping at 15 Hz reads as a stutter, not a roll.
+		local rollPose = rollByModel[kartModel]
+		if rollPose then
+			local offset = rollPose(now)
+			if offset then
+				writePose(baseWorldPose(), offset * CFrame.Angles(currentTiltX, 0, currentTiltZ))
+				return
+			end
+			rollByModel[kartModel] = nil
+		end
 		if not neverThrottle and now - lastLodCheck >= CHASSIS_LOD_CHECK_INTERVAL then
 			lastLodCheck = now
 			local focus = getLocalFocusPosition()
@@ -518,6 +558,20 @@ function ChassisTilt.attach(kartModel: Model, state: Types.KartState, getBasePos
 			end
 		end
 
+		local tipping = math.abs(jolt.tip) > 1e-4 or math.abs(jolt.tipVel) > 1e-3
+		if tipping then
+			local w = TIP_FREQ * TWO_PI
+			local damp = 2 * TIP_ZETA * w
+			local stiff = w * w
+			local remaining = math.min(dt, JOLT_MAX_ADVANCE)
+			while remaining > 1e-6 do
+				local h = math.min(remaining, JOLT_MAX_STEP)
+				remaining -= h
+				jolt.tipVel -= (jolt.tip * stiff + jolt.tipVel * damp) * h
+				jolt.tip = math.clamp(jolt.tip + jolt.tipVel * h, -TIP_MAX, TIP_MAX)
+			end
+		end
+
 		-- Weight-shift signal (applied in the grounded branch). Updated every frame
 		-- so it stays continuous through the flip / wall-ride early-returns below.
 		smVelLag = smVelLag + (state.velocity - smVelLag) * alphaFn(dt, ACCEL_PITCH_LAG_TAU)
@@ -535,7 +589,8 @@ function ChassisTilt.attach(kartModel: Model, state: Types.KartState, getBasePos
 		local driftYawTarget = 0
 		if state.drift and state.driftDir ~= 0 then
 			local tierF = 0.55 + 0.15 * math.clamp(state.driftTier or 0, 0, 3)
-			driftYawTarget = state.driftDir * math.rad(feel("Kart_TiltDriftYawDeg", DRIFT_YAW_DEG)) * tierF
+			-- NEGATIVE driftDir: the sim turns yaw by -driftDir (GroundedStep), so this must too or it cancels the slide.
+			driftYawTarget = -state.driftDir * math.rad(feel("Kart_TiltDriftYawDeg", DRIFT_YAW_DEG)) * tierF
 		end
 		driftYaw = driftYaw + (driftYawTarget - driftYaw) * alphaFn(dt, feel("Kart_TiltDriftYawTau", DRIFT_YAW_TAU))
 
@@ -543,15 +598,6 @@ function ChassisTilt.attach(kartModel: Model, state: Types.KartState, getBasePos
 			then MathUtil.shortestArcDelta(state.yaw, state.velDirAngle)
 			else 0
 		driftSlip = driftSlip + (slipTarget - driftSlip) * alphaFn(dt, feel("Kart_TiltDriftYawTau", DRIFT_YAW_TAU))
-
-		-- Side CHANGE only: arming from neutral (0 -> +-1) is the start of a slide, not a flip.
-		if state.driftDir ~= prevDriftDir then
-			if state.driftDir ~= 0 and prevDriftDir ~= 0 then
-				flipDamp = 0
-			end
-			prevDriftDir = state.driftDir
-		end
-		flipDamp = flipDamp + (1 - flipDamp) * alphaFn(dt, feel("Kart_TiltDriftFlipSettle", DRIFT_FLIP_SETTLE))
 
 		-- Jump trick flip: full somersault driven by time (not smoothed) while the
 		-- window is live and airborne, landing upright. Overrides surface tilt.
@@ -757,8 +803,8 @@ function ChassisTilt.attach(kartModel: Model, state: Types.KartState, getBasePos
 		-- Swing the tail about the nose. The trailing inverse cancels the slip ROTATION (the sim already
 		-- turned the body by it) and keeps only the offset that rotation about the front implies, so the
 		-- nose ends up tracking the line while the back steps out.
-		local slipShare = driftSlip * feel("Kart_TiltDriftSlipPivot", DRIFT_SLIP_PIVOT) * flipDamp
-		local swing = driftYaw * flipDamp + slipShare
+		local slipShare = driftSlip * feel("Kart_TiltDriftSlipPivot", DRIFT_SLIP_PIVOT)
+		local swing = driftYaw + slipShare
 		if math.abs(swing) > 1e-4 then
 			local p = Vector3.new(-(body.Size.X / 2) * feel("Kart_TiltDriftYawPivot", DRIFT_YAW_PIVOT), 0, 0)
 			rot = rot * CFrame.new(p) * CFrame.Angles(0, swing, 0) * CFrame.new(-p) * CFrame.Angles(0, -slipShare, 0)
@@ -783,6 +829,11 @@ function ChassisTilt.attach(kartModel: Model, state: Types.KartState, getBasePos
 
 		if jolting then
 			rot = rot * CFrame.new(jolt.pos) * CFrame.Angles(jolt.rot.X, jolt.rot.Y, jolt.rot.Z)
+		end
+		if tipping then
+			-- About the bottom edge on the side it leans toward, so the other side's wheels lift off.
+			local edge = Vector3.new(0, -body.Size.Y / 2, if jolt.tip > 0 then body.Size.Z / 2 else -body.Size.Z / 2)
+			rot = rot * CFrame.new(edge) * CFrame.Angles(jolt.tip, 0, 0) * CFrame.new(-edge)
 		end
 
 		local currentPivot = baseWorldPose()

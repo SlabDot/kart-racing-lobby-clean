@@ -43,7 +43,8 @@ local NEAR_STUDS = 40
 -- So a human peer is carried forward by the age of their pose along their own travel direction. That
 -- puts both sides of the contact in the same instant. Capped, because a hitched or lagging client
 -- must never be extrapolated into a phantom that rams people from nowhere.
-local MAX_LEAD_SECONDS = 0.2
+-- 0.2 carried a racing human ~28 studs along a line they may already have turned off: a bot bumped air.
+local MAX_LEAD_SECONDS = 0.1
 
 export type Peer = { inst: any, model: Model, probe: BasePart }
 
@@ -119,6 +120,15 @@ function BotContact.capture(
 )
 	table.clear(hits)
 	table.clear(infoByProbe)
+	-- KartHealthConfig.NoContactAttr: hidden while its wreck or physical roll plays out.
+	local selfHidden = selfInst.kartModel and selfInst.kartModel:GetAttribute("NoContactUntil")
+	if typeof(selfHidden) == "number" and now <= selfHidden then
+		return
+	end
+	-- KartGhostService: a ghosted kart touches nobody and nobody touches it.
+	if selfInst.kartModel and selfInst.kartModel:GetAttribute("Ghosted") == true then
+		return
+	end
 	local selfState = selfInst.state
 	local selfStats = selfInst.stats
 	local position = selfState.position
@@ -143,6 +153,13 @@ function BotContact.capture(
 		-- Held on the start line: don't push off it, or a packed grid jitters itself apart during the
 		-- countdown. Same rule the client's provider applies.
 		if model:GetAttribute("Parked") == true then
+			continue
+		end
+		if model:GetAttribute("Ghosted") == true then
+			continue
+		end
+		local peerHidden = model:GetAttribute("NoContactUntil")
+		if typeof(peerHidden) == "number" and now <= peerHidden then
 			continue
 		end
 		-- Both sides inside an ability's no-collide window: ghost through each other. One side alone is
@@ -191,6 +208,37 @@ function BotContact.capture(
 			centerLocal = stats.KartCenter,
 			ramming = state.ramUntil ~= nil and now < state.ramUntil,
 		}
+	end
+end
+
+-- Every peer inside `range` as the entries Kart/Sim/Step/Slipstream reads. Ghosts are kept: they still
+-- leave a pocket on the client. `pool` holds one reused entry per peer, so a warm step allocates nothing.
+function BotContact.nearby(selfInst: any, peers: { Peer }, out: { any }, pool: { [any]: any }, range: number, now: number)
+	table.clear(out)
+	local position = selfInst.state.position
+	local rangeSq = range * range
+	for _, peer in peers do
+		if not (peer.model.Parent and peer.probe.Parent) then
+			continue
+		end
+		local vel = flatVelocity(peer.inst.state)
+		local here = livePosition(peer, vel, now)
+		local d = here - position
+		if d.X * d.X + d.Z * d.Z > rangeSq then
+			continue
+		end
+		local entry = pool[peer.inst]
+		if not entry then
+			entry = {}
+			pool[peer.inst] = entry
+		end
+		entry.position = here
+		entry.drawnPosition = here
+		entry.velocity = vel
+		entry.source = peer.inst
+		local scale = peer.inst.state.hitboxScale
+		entry.halfLength = peer.inst.stats.KartHalfLength * (if typeof(scale) == "number" then scale else 1)
+		table.insert(out, entry)
 	end
 end
 

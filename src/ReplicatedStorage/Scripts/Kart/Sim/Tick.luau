@@ -15,6 +15,7 @@ local Types = require(script.Parent.Parent.Types)
 local KartConfigs = require(script.Parent.Parent.Config.KartConfigs)
 local SurfaceFollow = require(script.Parent.Surface.SurfaceFollow)
 local Integrator = require(script.Parent.Step.Integrator)
+local Slipstream = require(script.Parent.Step.Slipstream)
 local MathUtil = require(script.Parent.Parent.Util.MathUtil)
 local LiveAttr = require(script.Parent.Parent.Util.LiveAttr)
 local DriftTune = require(script.Parent.Parent.Config.DriftTune)
@@ -96,6 +97,11 @@ function Tick.initialState(rootCFrame: CFrame, coins: number?): Types.KartState
 		surfaceSpeedMult = 1,
 		catchupBonus = 0,
 		catchupAccel = 0,
+		draftCharge = 0,
+		draftBonus = 0,
+		draftPeak = 0,
+		draftActive = false,
+		draftGrace = 0,
 		brakesCut = false,
 		-- Sim-suspension state seeded at the spawn pose so the spring starts at rest.
 		-- Re-seeded on teleport/unstuck via OwnKartView.rebootstrapFromBody.
@@ -159,8 +165,8 @@ function Tick.run(
 	-- unified path). Default ON like Kart_SimSusp so a lost place attribute can't
 	-- silently change contact feel.
 	state.wallV2 = LiveAttr.bool("Kart_WallV2", true)
-	-- Off = Mario Kart: a drift's side is locked until release; steering the other way straightens it.
-	local driftFlip = LiveAttr.bool("Kart_DriftFlip", false)
+	-- On: a held push to the other side flips the drift mid-slide. Off = Mario Kart's locked side.
+	local driftFlip = LiveAttr.bool("Kart_DriftFlip", true)
 
 	-- Hitbox scale (GiantMode/MiniMode) so the ground-contact test rests the kart at
 	-- the right height; without it a scaled kart can't re-ground after going airborne.
@@ -439,6 +445,7 @@ function Tick.run(
 		state.driftExitTicks -= 1
 	end
 
+	Slipstream.step(state, stats, world, dt)
 	Integrator.step(state, input, surface, stats, dt, world)
 
 	-- Rev / burnout: stopped on the ground while holding the brake AND a "go" input

@@ -71,6 +71,7 @@ type Entry = {
 	lift: number,
 	shown: boolean?,
 	rack: boolean?,
+	standIn: (BasePart | false)?,
 	teamConn: RBXScriptConnection,
 	conns: { RBXScriptConnection },
 }
@@ -248,8 +249,13 @@ local function fillStreak(entry: Entry)
 	end
 end
 
+-- The own kart as the observer handed it: the owner index hears of a new kart on the same deferred signal,
+-- so a repaint that asked it first read "no kart, no allies" and painted a teammate as an enemy for good.
+local myKart: Model? = nil
+
 local function paint(entry: Entry)
-	local ally = not entry.isDummy and Karts.areAllies(Karts.findByOwner(localPlayer.UserId), entry.kart)
+	local mine = if myKart and myKart.Parent then myKart else Karts.findByOwner(localPlayer.UserId)
+	local ally = not entry.isDummy and Karts.areAllies(mine, entry.kart)
 	entry.friend.Enabled = ally
 	entry.enemy.Enabled = not ally
 	entry.gui.MaxDistance = if entry.isDummy then DUMMY_NEAR_STUDS else math.huge
@@ -356,6 +362,7 @@ end
 local function watchLocalTeamChanges()
 	local function hookKart(kart: Model)
 		if kart:GetAttribute("OwnerUserId") ~= localPlayer.UserId then return end
+		myKart = kart
 		Conns.instance(kart, kart:GetAttributeChangedSignal("TeamId"):Connect(rescanAll))
 		rescanAll() -- local team may already be set before we hooked
 	end
@@ -403,6 +410,23 @@ local function setRack(e: Entry, on: boolean)
 	applyOffset(e)
 end
 
+-- A roll copy or wreck ragdoll draws the kart somewhere else; `false` hides the plate while nothing does.
+function TeammateMarker.follow(kart: Model, part: BasePart | false)
+	local e = entries[kart]
+	if not e then return end
+	e.standIn = part
+	e.gui.Adornee = if part then part else e.body
+	if part == false then setShown(e, false) end
+end
+
+-- Only the stand-in that is still current lets go, so a wreck taking over a roll keeps its own.
+function TeammateMarker.unfollow(kart: Model, part: BasePart | false)
+	local e = entries[kart]
+	if not e or e.standIn ~= part then return end
+	e.standIn = nil
+	e.gui.Adornee = e.body
+end
+
 -- Per kart this is attribute reads and writes skipped unless the value changed: a grid of sixteen
 -- otherwise rewrote three GuiObject properties each, twenty times a second, all unchanged.
 local function updateVisibility()
@@ -426,12 +450,14 @@ local function updateVisibility()
 		end
 		-- LayerVisibilityController never reaches a PlayerGui billboard, and AlwaysOnTop would betray a
 		-- cloaked teammate through walls. Range stays BillboardGui.MaxDistance's job (see paint).
-		local shown = MatchLayer.perceives(MatchLayer.kartLayer(e.kart), viewLayer)
+		local standIn = e.standIn
+		local shown = standIn ~= false and MatchLayer.perceives(MatchLayer.kartLayer(e.kart), viewLayer)
 			and not Karts.isCloaked(e.kart)
 		setShown(e, shown)
 		setRack(e, racks and not e.isDummy)
 		if shown and eye and not e.isDummy then
-			resize(e, math.clamp((e.body.Position - eye).Magnitude / FULL_SIZE_STUDS, 1, MAX_PLATE_GROWTH))
+			local anchor: BasePart = if standIn then standIn :: BasePart else e.body
+			resize(e, math.clamp((anchor.Position - eye).Magnitude / FULL_SIZE_STUDS, 1, MAX_PLATE_GROWTH))
 		end
 	end
 end

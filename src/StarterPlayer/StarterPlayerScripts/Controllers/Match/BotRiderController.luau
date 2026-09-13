@@ -355,6 +355,19 @@ local function watch(inst: Instance)
 			teardown(kart)
 		end
 	end))
+	-- A stand-in rider is replaced in place once the driver's own avatar publishes.
+	table.insert(session.conns, kart:GetAttributeChangedSignal("RiderAvatar"):Connect(function()
+		local old = session.rig
+		if old then
+			session.rig = nil
+			if ownRig == old then
+				ownRig = nil
+			end
+			old:Destroy()
+			BotRiderController.rigChanged:Fire(kart, nil)
+		end
+		startBuild(kart, session)
+	end))
 
 	startBuild(kart, session)
 end

@@ -59,6 +59,9 @@ M.WALL_FOLLOW_ALPHA = 0.5
 -- steerSmoothed ramps toward the raw key at this rate (units/s). Onset time to full
 -- lock ≈ 1/rate: 9 → ~110ms (mushy), 18 → ~55ms (crisp), 30 → ~33ms, 60 → ~1 tick (instant).
 M.STEER_RESPONSE_RATE = 26.0
+-- Keyboard steer only: a slow build turns a tap into a nudge, a fast return stops the overshoot you tap out of.
+M.KEY_STEER_ATTACK = 5.5 -- ~0.18s to full lock
+M.KEY_STEER_RELEASE = 14.0 -- ~70ms back to centre
 -- Depth-aware depenetration: overlap-push loops move out by the actual WallProbe
 -- penetration (+ skin), capped per iteration. A 1-stud overlap pops free in one
 -- tick; the cap keeps a deep tunnel from reading as a teleport.
@@ -71,15 +74,9 @@ M.SPIN_STEER_MULT = 1.6
 -- because BaseAccel scales the whole curve -- it would drag the top end up with it, and the top
 -- third being slow to win back is the thing that makes a scrubbed corner cost you.
 M.ACCEL_LAUNCH_MULT = 2.4
--- The TOP end of the throttle curve. Kept softer than the launch end so a corner you scrubbed speed
--- in costs real time and a drift that carried it pays -- but 0.3 was 7 studs/s^2 near the cap, which
--- is not "earned", it is the kart refusing to respond for the whole upper half of its range.
---
--- 0.5 keeps the shape (still a third of the launch rate, still the slowest part of the curve) while
--- making the climb something a driver can feel happening. NOTE THE COUPLING: a drift release is now
--- cap-only plus a partial curve blend, so its payoff is measured against THIS number. Raise it much
--- further and the gap between boosting and just driving closes -- the drift stops being the reward.
-M.ACCEL_TOP_MULT = 0.5
+-- The TOP end of the throttle curve: 1.5 puts 0->90% at ~2.2s and 50->90% at ~1.1s (kart-racer targets).
+-- Coupled: a drift release's curve blend is measured against this, so raising it shrinks the boost's edge.
+M.ACCEL_TOP_MULT = 1.5
 M.DEBUG_ATTRIBUTE = "KartGroundDebug"
 
 function M.groundDebugEnabled(): boolean

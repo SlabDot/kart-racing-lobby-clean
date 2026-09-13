@@ -44,6 +44,7 @@ local Unstuck = require(script.Parent.Lifecycle.Unstuck)
 local Network = require(script.Parent.Net.Inbound)
 local KartRegistry = require(script.Parent.Registry)
 local KartPlacement = require(Shared.Kart.Util.KartPlacement)
+local RoadPath = require(Shared.RoadPath)
 local PoseBatcher = require(script.Parent.Net.PoseBatcher)
 local PlayerConns = require(script:FindFirstAncestor("Services").Core.PlayerConns)
 
@@ -388,7 +389,7 @@ local function nodeIndex(node: BasePart): number
 	return tonumber(node.Name:match("^Node(%d+)$")) or math.huge
 end
 
-type Chain = { nodes: { BasePart }, loop: boolean }
+type Chain = { nodes: { BasePart }, loop: boolean, path: RoadPath.Path }
 
 local function buildChain(candidates: { Instance }): Chain?
 	local nodes: { BasePart } = {}
@@ -406,7 +407,12 @@ local function buildChain(candidates: { Instance }): Chain?
 		return nodeIndex(a) < nodeIndex(b)
 	end)
 	local folder = nodes[1].Parent
-	return { nodes = nodes, loop = folder ~= nil and folder:GetAttribute("Loop") == true }
+	local loop = folder ~= nil and folder:GetAttribute("Loop") == true
+	local positions: { Vector3 } = {}
+	for i, node in nodes do
+		positions[i] = node.Position
+	end
+	return { nodes = nodes, loop = loop, path = { positions = positions, loop = loop } }
 end
 
 -- The ordered chain for a kart's layer, scoped exactly like nearestTrackNode below. Cached per source
@@ -755,11 +761,26 @@ function KartService:RecoverToTrack(player: Player, why: string?): boolean
 	return true
 end
 
--- Same anchor rule as RecoverToTrack, so a wreck can never buy track position.
-function KartService:RespawnAfterWreck(player: Player, speed: number): boolean
+-- The racing line and this player's anchor index on it; read at wreck time, before the fling moves it.
+function KartService:RoadAnchor(player: Player): (RoadPath.Path?, number?)
+	local chain = if anchorNodeFor(player) then roadChain(player) else nil
+	if not chain then
+		return nil, nil
+	end
+	return chain.path, lastRoadNodeIdx[player]
+end
+
+-- `target` is the on-road wreck point (KartHealthService); without one, the RecoverToTrack anchor rule.
+function KartService:RespawnAfterWreck(player: Player, speed: number, target: CFrame?): boolean
 	local inst = karts[player]
 	if not inst then return false end
-	respawnNearestTrack(player, inst.state and inst.state.position, "wrecked", speed)
+	local from = inst.state and inst.state.position
+	if target and target.Position.Y > rescueYFor(inst) and not inKillVolume(inst, target.Position)
+		and respawnAt(player, target, speed) then
+		rescueLog(player, "wrecked", from or target.Position, target.Position, "where they wrecked")
+		return true
+	end
+	respawnNearestTrack(player, from, "wrecked", speed)
 	return true
 end
 
@@ -819,6 +840,11 @@ function KartService:SetRoadNodesForLayer(layer: string, gameLogic: Instance?)
 	else
 		roadNodesByLayer[layer] = nil
 	end
+end
+
+-- The RoadNodes folder registered for a match layer, for anything reading that arena's racing line.
+function KartService:RoadNodesForLayer(layer: string): Instance?
+	return roadNodesByLayer[layer]
 end
 
 -- Register/clear this match layer's KillVolumes, alongside its RoadNodes. Same arena-clone scoping:

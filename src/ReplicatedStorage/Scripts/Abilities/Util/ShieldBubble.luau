@@ -429,7 +429,7 @@ end
 
 -- Returns false when the authored asset is missing/malformed so the caller can fall
 -- back to its procedural bubble.
-function ShieldBubble.spawn(ownerId: number, kart: Model, body: BasePart, skinId: string?, duration: number): boolean
+function ShieldBubble.spawn(ownerId: number, kart: Model, body: BasePart, skinId: string?, duration: number, rest: number?): boolean
 	local model, shell, tiles = resolve(skinId)
 	if not model or not shell then
 		return false
@@ -455,7 +455,7 @@ function ShieldBubble.spawn(ownerId: number, kart: Model, body: BasePart, skinId
 
 	local look = lookFor(skinId)
 	applyLook(model, tiles, look)
-	local restT = restTransparency(look)
+	local restT = rest or restTransparency(look)
 
 	for _, p in tiles do
 		p.Transparency = 1

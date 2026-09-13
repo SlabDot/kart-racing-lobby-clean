@@ -162,7 +162,8 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 	local driftBonus = if state.drift
 		then DriftTune.num(stats, "DriftTopSpeedBonus") + DriftTune.num(stats, "DriftTopSpeedBonusPerTier") * state.driftTier
 		else 0
-	local topSpeed = (stats.BaseTopSpeed + boostBonus + driftBonus + state.sustainBonus + state.catchupBonus) * coinFactor * speedMult
+	local topSpeed = (stats.BaseTopSpeed + boostBonus + driftBonus + state.sustainBonus + state.catchupBonus
+		+ (state.draftBonus or 0)) * coinFactor * speedMult
 	local PEDAL_EASE = 0.4 -- share of RollingFriction used to settle down onto a lowered stick
 	local pedal = if boosting then 1 else math.clamp(input.throttleAmount or 1, 0, 1)
 	local pedalTop = topSpeed * pedal

@@ -39,7 +39,7 @@ end
 
 local FIELDS: { Field } = {
 	{ key = "DriftYawMultiplier", attr = "Kart_DriftYawMul", label = "Yaw", values = { 0.8, 1.0, 1.2, 1.5, 1.85, 2.2, 2.6, 3.0 } },
-	{ key = "DriftMaxSlipAngle", attr = "Kart_DriftSlipMax", label = "Slip", values = rads(25, 30, 35, 45, 60, 74, 85, 95), deg = true },
+	{ key = "DriftMaxSlipAngle", attr = "Kart_DriftSlipMax", label = "Slip", values = rads(10, 15, 20, 25, 30, 35, 45, 60), deg = true },
 	{ key = "DriftMinSpeed", attr = "Kart_DriftMinSpeed", label = "Entry", values = { 2, 4, 8, 15, 25 } },
 	{ key = "DriftReleaseTau", attr = "Kart_DriftReleaseTau", label = "Grip", values = { 0.03, 0.05, 0.07, 0.12, 0.2 } },
 	{ key = "DriftExitTau", attr = "Kart_DriftExitTau", label = "Exit tau", values = { 0.06, 0.12, 0.2, 0.3 } },

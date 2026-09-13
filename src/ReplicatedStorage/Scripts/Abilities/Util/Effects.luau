@@ -882,6 +882,77 @@ register({
 	end,
 })
 
+-- DAZE (a roll): hands off the wheel, and a speed ceiling easing from From down to From x Keep across the
+-- window, so the kart coasts on through its tumble instead of braking to a stop the way Stun does.
+register({
+	name = "Daze",
+	order = 71,
+	attrs = { "Effect_Daze_Start", "Effect_Daze_Until", "Effect_Daze_From", "Effect_Daze_Keep" },
+	apply = function(state: any, kartModel: Model, _stats: any)
+		local start = kartModel:GetAttribute("Effect_Daze_Start")
+		local until_ = kartModel:GetAttribute("Effect_Daze_Until")
+		local from = kartModel:GetAttribute("Effect_Daze_From")
+		local keep = kartModel:GetAttribute("Effect_Daze_Keep")
+		if typeof(start) ~= "number" or typeof(until_) ~= "number" or typeof(from) ~= "number"
+			or typeof(keep) ~= "number" then
+			return
+		end
+		local t = now()
+		if t > until_ then
+			Effects.clear(kartModel, "Daze")
+			return
+		end
+		local share = math.clamp((t - start) / math.max(until_ - start, 1e-3), 0, 1)
+		local cap = from * (1 - (1 - keep) * share)
+		if typeof(state.velocity) == "number" and state.velocity > cap then
+			state.velocity = cap
+		end
+		if typeof(state.input) == "table" then
+			state.input.throttle = true
+			state.input.steer = 0
+			state.input.brake = false
+			state.input.drift = false
+		end
+	end,
+})
+
+-- SHOVE (a kart hit): an eased sideways offset handed to the kart's own contact solve, so walls sweep it; steering
+-- is dulled while it lands. A stamp first seen after its window is dropped rather than snapped in late.
+local SHOVE_STEER_KEEP = 0.6
+
+register({
+	name = "Shove",
+	order = 73,
+	attrs = { "Effect_Shove_Offset", "Effect_Shove_Start", "Effect_Shove_Until" },
+	apply = function(state: any, kartModel: Model, _stats: any)
+		local offset = kartModel:GetAttribute("Effect_Shove_Offset")
+		local start = kartModel:GetAttribute("Effect_Shove_Start")
+		local until_ = kartModel:GetAttribute("Effect_Shove_Until")
+		if typeof(offset) ~= "Vector3" or typeof(start) ~= "number" or typeof(until_) ~= "number" then
+			return
+		end
+		local t = now()
+		if state.shoveStamp ~= start then
+			state.shoveStamp, state.shoveApplied = start, 0
+			if t > until_ then
+				state.shoveApplied = 1
+			end
+		end
+		local share = math.clamp((t - start) / math.max(until_ - start, 1e-3), 0, 1)
+		local eased = 1 - (1 - share) * (1 - share)
+		local delta = eased - (state.shoveApplied or 0)
+		if delta > 0 then
+			state.shoveApplied = eased
+			state.shoveCarry = (state.shoveCarry or Vector3.zero) + offset * delta
+		end
+		if t > until_ then
+			Effects.clear(kartModel, "Shove")
+		elseif typeof(state.steerSmoothed) == "number" then
+			state.steerSmoothed = state.steerSmoothed * SHOVE_STEER_KEEP
+		end
+	end,
+})
+
 -- STUN: suppress driver control for a window. Halves forward velocity each tick
 -- (glides to a stop over ~3-5 ticks, floored at 0 so it never reverses a forward
 -- kart) and zeroes state.input throttle/steer so the driver can't fight the brake.
@@ -1273,6 +1344,24 @@ end
 function Effects.stun(kart: Model, durationSec: number)
 	if isImmune(kart) then return end
 	kart:SetAttribute("Effect_Stun_Until", now() + durationSec)
+end
+
+-- Hands off and coasting down to `keep` of `fromSpeed` (a roll). Not immunity-gated: the roll already was.
+function Effects.daze(kart: Model, durationSec: number, keep: number, fromSpeed: number)
+	local start = now()
+	kart:SetAttribute("Effect_Daze_From", fromSpeed)
+	kart:SetAttribute("Effect_Daze_Keep", keep)
+	kart:SetAttribute("Effect_Daze_Start", start)
+	kart:SetAttribute("Effect_Daze_Until", start + durationSec)
+end
+
+-- A kart hit's sideways shove (KartHealthService): `offset` studs, landed over `seconds`.
+function Effects.shove(kart: Model, offset: Vector3, seconds: number)
+	if isImmune(kart) then return end
+	local start = now()
+	kart:SetAttribute("Effect_Shove_Offset", offset)
+	kart:SetAttribute("Effect_Shove_Start", start)
+	kart:SetAttribute("Effect_Shove_Until", start + seconds)
 end
 
 -- Disable a kart's brakes for a window (CutTheBrakes). The victim's

@@ -34,13 +34,19 @@ local TopSpeed = require(ReplicatedStorage.Scripts.Kart.TopSpeed)
 
 local MathUtil = require(ReplicatedStorage.Scripts.Kart.Util.MathUtil)
 local BotConfig = require(ReplicatedStorage.Config.BotConfig)
+local KartHealthConfig = require(ReplicatedStorage.Config.KartHealthConfig)
+local Karts = require(ReplicatedStorage.Scripts.Abilities.Util.Karts)
 local LANES = BotConfig.Lanes
+local RACE = BotConfig.Racecraft
 local Import = require(script:FindFirstAncestor("Services").Import)
 local RoadPath = Import("Scripts/RoadPath")
 local BotHazards = require(script.Parent.BotHazards)
 local HAZ = BotConfig.Hazards
 
 local BotPilot = {}
+
+-- Strikes each human has taken this race, keyed by userId; one table per layer, shared by its bots.
+export type StrikeLedger = { [number]: { count: number, at: number } }
 
 -- Corner solving. The bend is measured over this much road ahead — roughly 1.4s of travel at racing
 -- pace, which is where a driver is actually looking.
@@ -167,6 +173,26 @@ export type Mind = {
 	-- Lateral aim shift away from whoever is in the way, slewed toward avoidTarget.
 	avoid: number,
 	avoidTarget: number,
+	-- Racecraft (BotConfig.Racecraft): 0..1 aggression, this bot's own kart, and the slewed lateral line
+	-- it is defending, attacking or shoving on, with the window it is committed to that line for.
+	aggression: number,
+	model: Model?,
+	race: number,
+	raceTarget: number,
+	raceSlew: number,
+	raceCommitUntil: number,
+	defendSince: number?,
+	shoveUntil: number,
+	-- Strikes (see strike()): aggression, per-human budget and ram permission from the mode, the layer's
+	-- shared ledger, the kart being struck, and until when a ram wants its boost fired (BotDriver reads it).
+	strikeAggression: number,
+	strikeBudget: number,
+	strikeRam: boolean,
+	ledger: StrikeLedger?,
+	strikePeer: any?,
+	strikeUntil: number,
+	strikeReadyAt: number,
+	ramUntil: number,
 	-- Lateral shift around the solid hazards of a hard map (BotHazards), on the same slewed channel as
 	-- the avoidance above, plus the bias held after backing off one (see shy()).
 	hazard: number,
@@ -272,9 +298,45 @@ local function applyForm(mind: Mind, form: number): BotConfig.Tier
 	return out
 end
 
-function BotPilot.newMind(tier: BotConfig.Tier, yaw: number, sense: RaycastParams?, nodeIdx: number, bendEvery: number?, lane: number?): Mind
+-- How hard this bot races the karts around it, 0..1: its tier (a rookie races clean) times the mode.
+function BotPilot.aggressionFor(tier: BotConfig.Tier, profile: BotConfig.Profile?): number
+	if not RACE.Enabled then
+		return 0
+	end
+	local scale = if profile and profile.racecraft ~= nil then profile.racecraft else 1
+	return math.clamp((tier.level - RACE.LevelFloor) / (1 - RACE.LevelFloor), 0, 1) * scale
+end
+
+-- How keen this bot is to land a real hit, 0..1. Every tier strikes a little: a clean-racing rookie still hits.
+function BotPilot.strikeAggressionFor(tier: BotConfig.Tier, profile: BotConfig.Profile?): number
+	if not RACE.Enabled then
+		return 0
+	end
+	local scale = if profile and profile.strikeScale ~= nil then profile.strikeScale else 1
+	local keen = math.clamp((tier.level - RACE.LevelFloor) / (1 - RACE.LevelFloor), RACE.StrikeMinAggression, 1)
+	return keen * scale
+end
+
+function BotPilot.newMind(tier: BotConfig.Tier, yaw: number, sense: RaycastParams?, nodeIdx: number, bendEvery: number?, lane: number?,
+	aggression: number?, model: Model?): Mind
 	local now = os.clock()
 	return {
+		aggression = aggression or 0,
+		model = model,
+		race = 0,
+		raceTarget = 0,
+		raceSlew = RACE.Slew,
+		raceCommitUntil = 0,
+		defendSince = nil,
+		shoveUntil = 0,
+		strikeAggression = 0,
+		strikeBudget = 0,
+		strikeRam = false,
+		ledger = nil,
+		strikePeer = nil,
+		strikeUntil = 0,
+		strikeReadyAt = 0,
+		ramUntil = 0,
 		tier = tier,
 		form = 1,
 		bendEvery = bendEvery or BEND_EVERY_TICKS,
@@ -386,6 +448,188 @@ local function avoidTarget(mind: Mind, pos: Vector3, fwd: Vector3, side: Vector3
 	return math.clamp(push, -LANES.AvoidMax, LANES.AvoidMax)
 end
 
+local function speedAlong(st: any, dir: Vector3): number
+	local a = st.velDirAngle or st.yaw or 0
+	return (-math.cos(a) * dir.X + math.sin(a) * dir.Z) * (st.velocity or 0)
+end
+
+-- Picks the racecraft line on the corner cadence: shove a rival alongside, else attack the one ahead
+-- (sit in its wake, then pull out), else shadow the one closing from behind. `base` is lane + wander.
+local function racecraft(mind: Mind, state: any, pos: Vector3, dir: Vector3, side: Vector3, base: number,
+	peers: { any }?, now: number, solveDt: number)
+	local aggression = mind.aggression
+	local model = mind.model
+	if aggression <= 0 or not peers or (model and model:GetAttribute("Ghosted") == true) then
+		mind.raceTarget = 0
+		return
+	end
+	if now < mind.shoveUntil then
+		return
+	end
+	local mySpeed = speedAlong(state, dir)
+	local attackAlong, attackLat, attackWeight = math.huge, 0, 0
+	local defendAlong, defendLat, defendWeight = -math.huge, 0, 0
+	local shoveLat, shoveWeight = 0, 0
+	for _, peer in peers do
+		local inst = peer.inst
+		local st = inst and inst.state
+		local peerModel = peer.model
+		if not st or peerModel:GetAttribute("Ghosted") == true or Karts.areAllies(model, peerModel) then
+			continue
+		end
+		local weight = aggression * (if (inst.ownerUserId or 0) < 0 then RACE.BotRivalScale else 1)
+		local d = st.position - pos
+		local along = d.X * dir.X + d.Z * dir.Z
+		local lat = d.X * side.X + d.Z * side.Z
+		if math.abs(along) <= RACE.ShoveOverlap then
+			local gap = math.abs(lat)
+			if gap >= RACE.ShoveMinGap and gap <= RACE.ShoveMaxGap and weight > shoveWeight then
+				shoveLat, shoveWeight = lat, weight
+			end
+		elseif along > 0 then
+			if along <= RACE.AttackRange and math.abs(lat) <= RACE.AttackWidth and along < attackAlong then
+				attackAlong, attackLat, attackWeight = along, lat, weight
+			end
+		elseif along >= -RACE.DefendRange and along > defendAlong
+			and speedAlong(st, dir) - mySpeed >= RACE.DefendMinClosing then
+			defendAlong, defendLat, defendWeight = along, lat, weight
+		end
+	end
+
+	-- A hairpin is where a block or a shove costs the corner and parks the bot in the wall.
+	local calm = mind.radius < RACE.CalmRadius
+	if shoveWeight > 0 and not calm and mySpeed >= RACE.ShoveMinSpeed
+		and math.random() < RACE.ShoveChance * shoveWeight * solveDt then
+		local toward = if shoveLat >= 0 then 1 else -1
+		mind.raceTarget = math.clamp(mind.race + shoveLat + toward * RACE.ShoveOvershoot, -RACE.AttackMaxShift, RACE.AttackMaxShift)
+		mind.raceSlew = RACE.ShoveSlew
+		mind.shoveUntil = now + RACE.ShoveSeconds
+		mind.raceCommitUntil = now + RACE.ShoveSeconds
+		return
+	end
+	if now < mind.raceCommitUntil then
+		return
+	end
+	mind.raceSlew = RACE.Slew
+
+	if attackWeight > 0 then
+		local pull = 0
+		if attackAlong <= RACE.AttackPullOut then
+			-- Out the side it isn't on (the same way avoidance already leans); room only breaks a dead-centre tie.
+			local here = base + mind.avoid + mind.race
+			local peerOffset = here + attackLat
+			local sideSign = if math.abs(attackLat) > 1.5 then (if attackLat > 0 then -1 else 1)
+				elseif LANES.Max - peerOffset >= LANES.Max + peerOffset then 1
+				else -1
+			pull = sideSign * RACE.AttackClearance
+		end
+		mind.raceTarget = math.clamp(mind.race + (attackLat + pull) * attackWeight, -RACE.AttackMaxShift, RACE.AttackMaxShift)
+		mind.raceCommitUntil = now + RACE.AttackCommitSeconds
+		mind.defendSince = nil
+		return
+	end
+
+	if defendWeight > 0 and not calm then
+		local since = mind.defendSince
+		if not since then
+			mind.defendSince = now
+			return
+		end
+		if now - since >= RACE.DefendReaction then
+			-- An easing bot (form < 1) must not also sit on the player's line: that is the band made visible.
+			local strength = defendWeight * math.min(mind.form, 1)
+			mind.raceTarget = math.clamp(mind.race + defendLat * strength, -RACE.DefendMaxShift, RACE.DefendMaxShift)
+			mind.raceCommitUntil = now + RACE.DefendCommitSeconds
+		end
+		return
+	end
+	mind.defendSince = nil
+	mind.raceTarget = 0
+end
+
+-- A kart a strike may land on: damage counts for it and nothing (shield, immunity, ghost, roll) protects it.
+local function strikeable(victim: Model, serverNow: number): boolean
+	if victim:GetAttribute(KartHealthConfig.ActiveAttr) ~= true or victim:GetAttribute("Ghosted") == true
+		or victim:GetAttribute("Parked") == true or Karts.isImmune(victim) then
+		return false
+	end
+	local hidden = victim:GetAttribute(KartHealthConfig.NoContactAttr)
+	local rolling = victim:GetAttribute(KartHealthConfig.RollEndsAttr)
+	return not (typeof(hidden) == "number" and hidden > serverNow)
+		and not (typeof(rolling) == "number" and rolling > serverNow)
+end
+
+-- A real hit on an enemy HUMAN, rationed through the layer's ledger: a swipe throws the line through a kart
+-- alongside, a ram lines up on one ahead and flags `ramUntil` so BotDriver fires the held boost into it.
+-- The victim's lateral is re-read every solve while committed. True while a strike owns the line.
+local function strike(mind: Mind, state: any, pos: Vector3, dir: Vector3, side: Vector3, peers: { any }?, now: number,
+	solveDt: number): boolean
+	local held = mind.strikePeer
+	if held then
+		local st = held.inst and held.inst.state
+		if now < mind.strikeUntil and st then
+			local d = st.position - pos
+			local lat = d.X * side.X + d.Z * side.Z
+			local overshoot = if now < mind.ramUntil then 0 else (if lat >= 0 then 1 else -1) * RACE.StrikeOvershoot
+			mind.raceTarget = math.clamp(mind.race + lat + overshoot, -RACE.AttackMaxShift, RACE.AttackMaxShift)
+			return true
+		end
+		mind.strikePeer = nil
+		mind.raceSlew = RACE.Slew
+		mind.raceTarget = 0
+	end
+	local ledger = mind.ledger
+	local launchAt = mind.launchAt
+	local model = mind.model
+	if mind.strikeAggression <= 0 or not peers or not ledger or not model or not launchAt
+		or now < launchAt + RACE.StrikeGrace or now < mind.strikeReadyAt or mind.radius < RACE.CalmRadius
+		or model:GetAttribute("Ghosted") == true or speedAlong(state, dir) < RACE.StrikeMinSpeed
+		or math.random() >= RACE.StrikeChance * mind.strikeAggression * solveDt then
+		return false
+	end
+	local serverNow = workspace:GetServerTimeNow()
+	for _, candidate in peers do
+		local inst = candidate.inst
+		local uid = (inst and inst.ownerUserId) or 0
+		local st = inst and inst.state
+		local victim = candidate.model
+		if uid <= 0 or not st or Karts.areAllies(model, victim) or not strikeable(victim, serverNow) then
+			continue
+		end
+		local spent = ledger[uid]
+		if spent and (spent.count >= mind.strikeBudget or now - spent.at < RACE.StrikeHumanGap) then
+			continue
+		end
+		local d = st.position - pos
+		local along = d.X * dir.X + d.Z * dir.Z
+		local lat = d.X * side.X + d.Z * side.Z
+		local gap = math.abs(lat)
+		local swipe = math.abs(along) <= RACE.StrikeOverlap and gap >= RACE.ShoveMinGap and gap <= RACE.StrikeSideGap
+		local ram = mind.strikeRam and along > RACE.StrikeOverlap and along <= RACE.StrikeRange and gap <= RACE.StrikeWidth
+		if not (swipe or ram) then
+			continue
+		end
+		local hold = if swipe then RACE.StrikeSeconds else RACE.StrikeRamSeconds
+		mind.strikePeer = candidate
+		mind.strikeUntil = now + hold
+		mind.shoveUntil = now + hold
+		mind.raceCommitUntil = now + hold
+		mind.raceSlew = RACE.StrikeSlew
+		mind.ramUntil = if swipe then 0 else now + hold
+		mind.strikeReadyAt = now + RACE.StrikeCooldown
+		if spent then
+			spent.count += 1
+			spent.at = now
+		else
+			ledger[uid] = { count = 1, at = now }
+		end
+		local overshoot = if swipe then (if lat >= 0 then 1 else -1) * RACE.StrikeOvershoot else 0
+		mind.raceTarget = math.clamp(mind.race + lat + overshoot, -RACE.AttackMaxShift, RACE.AttackMaxShift)
+		return true
+	end
+	return false
+end
+
 -- meanSpacing walks the whole chain for a per-map constant: solve it once per path, not per bot.
 type Scan = { near: number, spacing: number, step: number }
 local scanByPath: { [any]: Scan } = setmetatable({}, { __mode = "k" }) :: any
@@ -457,14 +701,20 @@ local function lineSteer(mind: Mind, state: any, path: RoadPath.Path, tick: numb
 			end
 		end
 		mind.avoidTarget = avoidTarget(mind, pos, dir, side, peers)
+		local solveNow = os.clock()
+		if not strike(mind, state, pos, dir, side, peers, solveNow, dt * mind.bendEvery) then
+			racecraft(mind, state, pos, dir, side, mind.lane + mind.lineOffset, peers, solveNow, dt * mind.bendEvery)
+		end
 	end
 	local slew = LANES.AvoidSlew * dt
 	mind.avoid += math.clamp(mind.avoidTarget - mind.avoid, -slew, slew)
+	local raceSlew = mind.raceSlew * dt
+	mind.race += math.clamp(mind.raceTarget - mind.race, -raceSlew, raceSlew)
 	local lineSlew = LINE_SLEW * dt
 	mind.lineOffset += math.clamp(mind.lineTarget - mind.lineOffset, -lineSlew, lineSlew)
 	-- WHERE THIS BOT DRIVES: its own lane, plus a few studs of wander, plus whatever it takes to miss
-	-- the kart in front. Clamped so the sum can never lane a bot off the road.
-	local offset = math.clamp(mind.lane + mind.lineOffset + mind.avoid, -LANES.Max, LANES.Max)
+	-- the kart in front, plus the line it is racing someone on. Clamped so the sum never leaves the road.
+	local offset = math.clamp(mind.lane + mind.lineOffset + mind.avoid + mind.race, -LANES.Max, LANES.Max)
 	-- ...and then around the rocks, which unlike a kart will not move and cost the race rather than a
 	-- place. Solved on the corner's cadence and slewed in, so it is a line change, not a swerve.
 	if hazards then

@@ -15,6 +15,7 @@ local LiveAttr = require(script.Parent.Parent.Util.LiveAttr)
 export type World = {
 	TravelScale: number,
 	TravelCameraComp: number,
+	TopSpeedScale: number,
 	Gravity: number,
 	JumpGravityScale: number,
 	FallGravityScale: number,
@@ -29,21 +30,28 @@ export type World = {
 	WallOverlapMaxIterations: number,
 	ImpulseMagnitudeCap: number,
 	MaxSeparationPush: number,
-	KartBumpForce: boolean,
-	KartBounceStunTicks: number,
-	KartBumpMinClosing: number,
-	KartRestitution: number,
-	KartBounceYawSpinFactor: number,
-	KartBumpSpeedKeep: number,
-	KartBumpMaxRedirect: number,
-	KartBumpMaxSpeedGain: number,
-	KartPushRate: number,
-	KartPushSelfBleed: number,
-	KartPushMaxGainPerSec: number,
-	KartPushMaxRedirect: number,
-	KartRubSpeedKeep: number,
+	KartContactRelaxTau: number,
+	KartContactVelTau: number,
+	KartContactSelfShare: number,
+	KartContactReleaseSeconds: number,
+	KartContactLeadMax: number,
 	KartSlidePushPerSec: number,
 	KartRubFullClosing: number,
+	KartShoveGain: number,
+	KartImpactClosing: number,
+	DraftRange: number,
+	DraftMinGap: number,
+	DraftWidth: number,
+	DraftSpread: number,
+	DraftMinSpeed: number,
+	DraftLeadSpeedShare: number,
+	DraftChargeSeconds: number,
+	DraftLoseSeconds: number,
+	DraftGraceSeconds: number,
+	DraftFarShare: number,
+	DraftMaxBonus: number,
+	DraftSlingshotBonus: number,
+	DraftFadePerSec: number,
 	KartHitboxScale: number,
 	WallBounceMinSine: number,
 	WallBounceMinApproach: number,
@@ -96,9 +104,11 @@ local World: World = {
 	-- blur, camera lens, wheel spin) divide by it, so lowering this slows the kart across the map
 	-- without slowing what the player sees. Gravity is NOT scaled: jumps keep their arc but land
 	-- shorter, so re-check every ramp gap after moving it.
-	TravelScale = 0.5,
+	TravelScale = 1.0,
 	-- Share of TravelScale the chase lens pulls in by (0 = off, 1 = the ground rushes past as before).
-	TravelCameraComp = 0.5,
+	TravelCameraComp = 0.8,
+	-- Hidden top-speed cut: only BaseTopSpeed drops, and the speedo, bar, lens and blur still read the old dial.
+	TopSpeedScale = 0.8,
 	-- Studs/s². Roblox default is 196.2; 80 read as moon-floaty. Raise toward
 	-- ~196 for heavier falls, lower for longer ramp jumps. At 140 the kart floated off
 	-- the lip of steep downhill ramps (momentum carried it past the crest before it
@@ -141,83 +151,54 @@ local World: World = {
 	-- WallBounceMinApproach REBOUND along the reflection at WallBounceKeepSpeed of
 	-- entry speed with a WallBounceStunTicks throttle pause. Facing is never turned
 	-- by the wall — yaw stays the player's through every hit.
-	WallBounceMinSine = 0.5, -- sin of incidence; 0.5 = 30 deg into the face, below = scrape
+	WallBounceMinSine = 0.64, -- sin of incidence; 0.64 = 40 deg into the face, below = scrape
 	WallBounceMinApproach = 6, -- studs/s into the wall; slower presses just stop/scrape
-	WallBounceKeepSpeed = 0.35, -- a rebound returns this fraction of entry speed
-	WallBounceStunTicks = 16, -- ~0.27s throttle/drift pause so a crash reads as a crash
-	WallScrapePerSec = 2.4, -- full-press scrape bleeds ~90% of speed per second
+	WallBounceKeepSpeed = 0.55, -- a rebound returns this fraction of entry speed (45 deg hit ~ -49%)
+	WallBounceStunTicks = 6, -- ~0.1s throttle/drift pause: reads as a hit without stalling the race
+	WallScrapePerSec = 1.2, -- full-press scrape bleeds ~70% of speed per second; a 20 deg graze ~7%
 	ImpulseMagnitudeCap = 3000,
 	MaxSeparationPush = 2.5,
-	-- Kart-vs-kart contact: a momentum-conserving impulse applied straight to the
-	-- velocity vector, changing only the normal component and preserving the
-	-- tangential, so rubbing keeps your speed and only real rams redirect you.
-	--
-	-- MASTER SWITCH. false = contact resolves as pure separation: karts still can't drive
-	-- through each other, but nothing below applies -- no impulse, no ram fling, no yaw
-	-- twist, no stun, and no collision FX either (the thud, sparks, camera shake and
-	-- chassis jolt all hang off collidedThisTick, which never sets). Every knob after this
-	-- one is dead while it is false; they are kept tuned so flipping it back restores the
-	-- old feel in one edit.
-	KartBumpForce = false,
-	-- Throttle/drift freeze ticks on a bump. 0 = control + powerslide never pause,
-	-- so you drive/drift through contact. Raise to 1-2 only if hard rams need a beat.
-	KartBounceStunTicks = 0,
-	-- Normal-direction closing speed (studs/sec) a contact must exceed to BUMP
-	-- (rebound impulse). Below it is a RUB: gentle separation with full speed + drift
-	-- kept, so you can lean side-by-side. Higher = more contact is harmless rubbing.
-	KartBumpMinClosing = 14,
-	-- Kart-vs-kart restitution (walls have their own WallBounce* knobs above, so
-	-- softening car contact never changes wall feel). How much closing speed bounces back: 0 =
-	-- inelastic (rear-ends punt cleanly, no pop), 1 = springy. The main "how hard do
-	-- bumps feel" lever.
-	KartRestitution = 0.25,
-	-- Mild yaw twist when clipped on the side (kart-only; walls never turn yaw),
-	-- scaled by the impulse. Small -- a heading nudge.
-	KartBounceYawSpinFactor = 0.005,
-	-- A bump costs LINE, not momentum. Floor on the speed one contact may leave you
-	-- with, as a fraction of the speed you arrived at: 0.92 = a bump can never take
-	-- more than 8%. Getting shunted to a crawl mid-pack is unrecoverable in a race,
-	-- which is a worse failure than a bump reading slightly soft.
-	KartBumpSpeedKeep = 0.92,
-	-- Ceiling on how far one contact may swing the MOTION heading. Past ~90deg off
-	-- yaw the throttle branch reads the kart as travelling backwards and brakes it to
-	-- a stop, so an unclamped side hit is a full stop dressed as a nudge.
-	KartBumpMaxRedirect = math.rad(20),
-	-- Ceiling on how much speed ONE contact may ADD (studs/sec). A rear-end from a
-	-- faster kart legitimately punts you along, so this is not 0 -- but without a
-	-- ceiling, trading paint down a bot's flank pays out like a boost pad. Sized to
-	-- read as a shove: noticeable, never a lap-winning shortcut.
-	KartBumpMaxSpeedGain = 12,
-	-- SOFT contact (the KartBumpForce = false path). CLOSING SPEED IS THE WHOLE HIT: two karts at
-	-- the same speed barely feel each other, and one arriving 40 studs/s faster moves the other
-	-- 40 studs/s worth. How much of that gap the pair closes each tick -- a fraction, not an
-	-- impulse, so contact converges over a few ticks instead of landing in one.
-	KartPushRate = 0.3,
-	-- ...and how much of its OWN share the kart that drove in takes. Well under 1: running into
-	-- someone should cost you a little speed, never park you behind them. The kart in front still
-	-- takes its full share, so the shove reads as a shove.
-	KartPushSelfBleed = 0.25,
-	-- Ceiling (studs/sec) on how fast being shoved may PAY you. A SAFETY NET, not the main lever:
-	-- one encounter already self-limits, because the push shrinks to nothing as the pair reaches a
-	-- shared speed (150 into 110 converges on 130 and stops there). This is here for the sustained
-	-- case -- a faster kart parked on your bumper for a whole straight, which the reduced self-bleed
-	-- above no longer pays for out of its own speed.
-	KartPushMaxGainPerSec = 200,
-	-- Ceiling on how far one tick of shove may swing the MOTION heading. Past ~90deg off yaw the
-	-- throttle branch reads the kart as reversing and brakes it to a stop.
-	KartPushMaxRedirect = math.rad(8),
-	-- Floor on the speed contact may leave you with, as a fraction of what you arrived at. Only a
-	-- near head-on meeting removes enough to reach it; without it two karts nose-to-nose in a
-	-- hairpin both stop dead.
-	KartRubSpeedKeep = 0.9,
-	-- Ceiling on the separation push, in studs/SEC rather than per tick. MaxSeparationPush bounds
-	-- one contact's penetration; this bounds what the whole tick may move you, so being squeezed
-	-- between two karts leans you out instead of popping. 90 = 1.5 studs/tick at 60Hz.
-	KartSlidePushPerSec = 110,
-	-- Closing speed (studs/s) a rub is FULL loudness at, for the sustained scrape + haptics.
-	-- Low, because a rub is by definition the gentle half of contact: the hard half is gated
-	-- off at KartBumpMinClosing and never reaches this.
+	-- KART-VS-KART CONTACT (Sim/Step/KartContact): relaxed, never impulsive, because each client resolves
+	-- only itself against a neighbour it draws a round trip late.
+	-- Seconds to relax an overlap away; a one-tick snap re-overlaps the late-drawn neighbour and jitters.
+	KartContactRelaxTau = 0.08,
+	-- Seconds to remove the closing speed. Normal part only, so sliding along someone keeps your pace.
+	KartContactVelTau = 0.035,
+	-- Least share of an overlap each client removes itself; the other side's share arrives late.
+	KartContactSelfShare = 0.7,
+	-- Apart this long before a touch is over, so a held lean is one hit, not one per hull breath.
+	KartContactReleaseSeconds = 0.25,
+	-- Ceiling on how far toward the present another kart's contact pose is led (render delay + half RTT).
+	KartContactLeadMax = 0.15,
+	-- Ceiling on what contact may move you in a second, so being squeezed between two karts leans you out.
+	KartSlidePushPerSec = 220,
+	-- Closing speed (studs/s) a rub is full loudness at (scrape + haptics).
 	KartRubFullClosing = 22,
+	-- Sideways shove: studs/s of displacement per studs/s the OTHER kart drove in with.
+	KartShoveGain = 3.6,
+	-- A touch that begins closing faster than this is a HIT (thud, sparks, camera punch), once per episode.
+	KartImpactClosing = 25,
+	-- SLIPSTREAM (Sim/Step/Slipstream). The pocket: from DraftMinGap to DraftRange studs ahead, DraftWidth
+	-- half-wide at the other kart's tail and DraftSpread wider per stud further back.
+	-- Past ~105 studs RemoteContactProvider's query radius no longer returns the kart ahead.
+	DraftRange = 120,
+	DraftMinGap = 4,
+	DraftWidth = 4,
+	DraftSpread = 0.1,
+	DraftMinSpeed = 50,
+	-- The kart ahead must be doing at least this share of your speed along your heading.
+	DraftLeadSpeedShare = 0.4,
+	DraftChargeSeconds = 0.9,
+	DraftLoseSeconds = 0.8,
+	DraftGraceSeconds = 0.3,
+	-- Share of the tow at the far end of the pocket; it rises to the full tow tucked in behind.
+	DraftFarShare = 0.35,
+	-- Studs/s of top speed at full charge, and the slingshot for pulling out fully charged; both fade out.
+	-- Sized to draw alongside and fight for it, not to pass in one pull: a bigger tow ends battles instead.
+	DraftMaxBonus = 16,
+	DraftSlingshotBonus = 20,
+	DraftFadePerSec = 14,
+	DraftRisePerSec = 18,
 	-- Head-on collapse: when a wall slide retains less than this fraction of the
 	-- pre-slide motion, drop the leftover so the kart doesn't crumb perpendicular to
 	-- the wall. Lower = keeps sliding on more head-on hits (only a near-perpendicular
@@ -226,7 +207,7 @@ local World: World = {
 	-- Scales the kart's collision footprint without changing the model bbox. 1.0 =
 	-- full BB (spoilers/decorations included, often past the visual chassis); 0.85 ≈
 	-- the visible body. Drop further if karts collide from too far away.
-	KartHitboxScale = 0.85,
+	KartHitboxScale = 0.82,
 	-- ── Wall riding ──
 	-- Opt-in: drive/jump into a "WallRide"-tagged part with enough speed and the kart
 	-- clings and glides instead of stopping/plummeting. Inert until walls are tagged.
@@ -384,9 +365,21 @@ local function travelCameraMul(): number
 	return travelScale() ^ comp
 end
 
+local function topSpeedScale(): number
+	local v = LiveAttr.num("Kart_TopSpeedScale", World.TopSpeedScale)
+	return if v > 0 then v else World.TopSpeedScale
+end
+
+-- What every player-facing speed readout divides by, so no hidden cut shows on the dial.
+local function shownSpeedScale(): number
+	return travelScale() * topSpeedScale()
+end
+
 return table.freeze({
 	World = table.freeze(World),
 	Net = table.freeze(Net),
 	travelScale = travelScale,
 	travelCameraMul = travelCameraMul,
+	topSpeedScale = topSpeedScale,
+	shownSpeedScale = shownSpeedScale,
 })

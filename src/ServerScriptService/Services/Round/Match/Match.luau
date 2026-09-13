@@ -364,8 +364,7 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 	local function onWinScreen(): boolean
 		return self.phase == Enums.Phase.PostRace and (series == nil or series.over())
 	end
-	-- Laps that END a race early, when the mode asks for one. No mode does today: a series round is its
-	-- full clock and goes to whoever leads at the buzzer, and every other mode has always been timed.
+	-- Laps that END a round early, when a mode asks for one. None does: a round runs its clock and goes to the most laps.
 	local lapGoal: number? = mode and mode.lapGoal
 
 	-- Each racer's start-pad floor, for the on-death respawn (so a fall/death isn't a DNF).
@@ -937,7 +936,10 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			model:SetAttribute("LapGoal", lapGoal)
 			KartService:SetLockedForRound(model, true)
 			-- Lazy require: AbilityService pulls in Round.LapService.
-			Import("AbilityService").stampLoadout(p, model)
+			local AbilityService = Import("AbilityService")
+			-- Repaired before the stamp, or the grid shows the saved rack until GO swaps it (a tutorial's forced one).
+			AbilityService.normalizeLoadout(p)
+			AbilityService.stampLoadout(p, model)
 		end
 		lastSpawnKart[p.UserId] = kartId
 		-- Captured at the grid, not at payout, so a post-race unequip can't dodge losing the stake.
@@ -2264,6 +2266,7 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 						-- anchor until their kart becomes one, so taking it away any earlier leaves them with neither
 						-- for the whole of that vote -- 12s of holding on nothing but Match's grid focus. Both votes
 						-- run after the phase packet either way, which is the claim stowing had to wait for.
+						forEachPlayerAsync(members(), "awaitAvatar", PlayerRider.AVATAR_WAIT + 1, PlayerRider.awaitAvatar)
 						stowMembers()
 						-- Populate the grid NOW so players watch their karts (locked, collision-off) while they pick.
 						spawnGrid()
@@ -2458,7 +2461,8 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 				for _, bd in BotDriver.roster(id) do
 					table.insert(botRacers, { ownerId = bd.ownerId, name = bd.name })
 				end
-				lap = LapTracker.new(winner, mapHandle.gameLogic(), mapHandle.getLapDetection(), racers, send, botRacers)
+				lap = LapTracker.new(winner, mapHandle.gameLogic(), mapHandle.getLapDetection(), racers, send, botRacers,
+					modeId ~= TutorialConfig.ModeId)
 				sprintMap = lap.isSprint()
 				-- Pace the AI field off the same standings the scoreboard shows (BotGovernor): bots ease
 				-- off when they pull away and press when they drop back, so the race stays a race. The
@@ -2759,6 +2763,13 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			-- and the authored WinPanel draws its banner over them, THEN its stat cards. No markers
 			-- (or nobody scored) skips straight to the cards.
 			local showcase = PodiumShowcase.build(results, MatchScene.kartsFolder(id), mapHandle.gameLogic(), RoundConfig.ShowcaseTime)
+			-- Held from here so it streams in under the banners: a racer who stopped short of the podium
+			-- is streaming wherever their kart stands (LongHallway's podium is 14k studs from its grid).
+			local showcaseMarkers = if showcase then mapHandle.gameLogic() and mapHandle.gameLogic():FindFirstChild("Showcase") else nil
+			local podiumFocus = showcaseMarkers and showcaseMarkers:FindFirstChildWhichIsA("BasePart", true)
+			if podiumFocus then
+				setStreamFocus(podiumFocus)
+			end
 
 			-- Sent per racer, never broadcast: this is "did YOU win". Spectators get nothing (they lost
 			-- nothing), and the bot rows resolve to no Player through their negative owner ids.

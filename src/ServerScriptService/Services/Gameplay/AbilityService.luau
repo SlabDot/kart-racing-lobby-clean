@@ -781,6 +781,11 @@ function AbilityService.normalizeLoadout(player: Player): ({ string }, { { lost:
 	end
 	local current = DataService:Get(player, "EquippedAbilities")
 	current = if type(current) == "table" then current else {}
+	-- A saved rack (Jump in slot 1) would skip the lessons: round 1 only opens slot 1, and it must be Nitro.
+	local inTutorial = player:GetAttribute("InTutorial") == true
+	if inTutorial then
+		current = table.clone(TutorialConfig.RecommendedAbilities)
+	end
 
 	-- What may FILL a hole: owned, alive, never admin-only. An already-equipped admin-only ability is
 	-- preserved below; it is just never handed out as filler.
@@ -812,7 +817,8 @@ function AbilityService.normalizeLoadout(player: Player): ({ string }, { { lost:
 		end
 	end
 	for _, id in reachable do
-		if castableId(id) and not AbilityService.isBanned(player, id) then
+		if castableId(id) and not AbilityService.isBanned(player, id)
+			and (not inTutorial or table.find(TutorialConfig.AllowedAbilities, id)) then
 			ownsIt[id] = true
 			if not AbilityConfigs.isAdminOnly(id) and not table.find(pool, id) then
 				table.insert(pool, id)

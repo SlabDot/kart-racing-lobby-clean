@@ -54,9 +54,9 @@ return {
 	-- Low entry gate so drifting is reachable almost off the line.
 	DriftMinSpeed = 4,
 	-- Drift turn rate vs normal steering, before the steer blends below (Mix and Jam's remap sits at 1).
-	DriftYawMultiplier = 1.0,
+	DriftYawMultiplier = 0.8,
 	-- Facing-vs-travel cap: how sideways the kart sits. The icy feel lives in DriftReleaseTau, not here.
-	DriftMaxSlipAngle = math.rad(45),
+	DriftMaxSlipAngle = math.rad(10),
 	-- velDirAngle easing back to yaw. Controls drift-release feel AND post-wall-slide
 	-- recovery (how fast motion direction returns to facing). Also the NORMAL steering
 	-- lag, so it doubles as the grip knob: lower = the kart goes where it points.
@@ -78,7 +78,7 @@ return {
 	DriftFlipHoldTime = 0.1,
 	-- Seconds for the yaw rate to cross from one side of a flip to the other. 0 = the old one-tick
 	-- inversion, which threw the kart across the corner.
-	DriftFlipEaseTime = 0.12,
+	DriftFlipEaseTime = 0.06,
 	-- Drifting is the FAST line: +6 at tier 1 rising to +12 at tier 4, on top of a sustain bonus the
 	-- slide does not bleed off. Zeroing this made a slide strictly slower than holding the throttle,
 	-- which reads as "the game got slower and braindead" on any map without many corners -- there was
@@ -96,10 +96,10 @@ return {
 	-- commit to the slide quickly.
 	DriftHopSpeed = 14,
 	-- Steer blends on the drift turn rate: inward tightens, neutral tracks, outward straightens.
-	DriftSteerInwardMul = 1.5,
-	DriftSteerNeutralMul = 0.8,
-	-- 0 = steering out of a drift runs it dead straight (the escape). Never negative: that reverses yaw.
-	DriftSteerOutwardMul = 0,
+	DriftSteerInwardMul = 1.0,
+	DriftSteerNeutralMul = 0.65,
+	-- Outward still turns, so a push toward a flip keeps carving until it commits. Never negative.
+	DriftSteerOutwardMul = 0.3,
 	-- Drift turbo timings at full inward drift; a threshold divided by the charge rate IS its time
 	-- in seconds -- at 150/s that is tier1 0.87s, tier2 1.33s, tier3 2.8s, tier4 4.67s. Charge is steer-weighted,
 	-- so outward steer takes longer. The gaps WIDEN on purpose: the first is a reflex, the second a

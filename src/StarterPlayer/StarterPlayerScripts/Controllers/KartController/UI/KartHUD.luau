@@ -577,9 +577,9 @@ function KartHUD.attach(state: any, stats: any): Handle
 		-- a subscription per attach would outlive every kart it was made for.
 		refresh()
 		local speed = math.abs(state.velocity or 0)
-		-- Undo TravelScale: the number is the SENSATION of speed, and the whole point of slowing the
+		-- Undo the hidden speed scales: the number is the SENSATION of speed, and the whole point of slowing the
 		-- kart is that the player should not be able to tell from the dial.
-		local shownStuds = math.floor(speed / Tuning.travelScale() + 0.5)
+		local shownStuds = math.floor(speed / Tuning.shownSpeedScale() + 0.5)
 		if shownStuds ~= shownSpeed then
 			shownSpeed = shownStuds
 			speedLabel.Text = tostring(shownStuds) -- tostring allocates too; only on a real change

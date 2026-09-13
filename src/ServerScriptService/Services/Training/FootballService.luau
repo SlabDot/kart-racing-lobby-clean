@@ -54,6 +54,8 @@ local facing: { Vector3 } = {} -- team i's driving direction (toward the goal it
 local roster: { [Player]: number } = {}
 local lastJoin: { [Player]: number } = {}
 local savedLoadout: { [Player]: { string } } = {}
+-- The pitch's Jump handed out only so the locked slot fires; taken back on the way out, or it stays owned for good.
+local grantedLocked: { [Player]: boolean } = {}
 local goalsBy: { [number]: number } = {}
 local scores = { 0, 0 }
 local matchOver = false
@@ -141,6 +143,7 @@ local function lockLoadout(player: Player)
 		local copy = table.clone(owned)
 		table.insert(copy, locked)
 		DataService:Set(player, "OwnedAbilities", copy)
+		grantedLocked[player] = true
 	end
 
 	-- Only the locked slot is written; every OTHER slot is left exactly as the player had it, and the
@@ -168,8 +171,19 @@ end
 local function restoreLoadout(player: Player)
 	local saved = savedLoadout[player]
 	savedLoadout[player] = nil
+	local granted = grantedLocked[player]
+	grantedLocked[player] = nil
 	if not DataService:GetProfile(player) then
 		return -- profile already released (leaving the game); nothing to write to
+	end
+	if granted then
+		local owned = DataService:Get(player, "OwnedAbilities")
+		local at = if type(owned) == "table" then table.find(owned, FootballConfig.LockedAbility) else nil
+		if at then
+			local copy = table.clone(owned)
+			table.remove(copy, at)
+			DataService:Set(player, "OwnedAbilities", copy)
+		end
 	end
 	if saved and #saved > 0 then
 		DataService:Set(player, "EquippedAbilities", saved)

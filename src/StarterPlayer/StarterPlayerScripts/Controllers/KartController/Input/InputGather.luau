@@ -20,6 +20,7 @@ local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local Types = Import("Scripts/Kart/Types")
 local RuntimeToggles = require(script.Parent:WaitForChild("RuntimeToggles"))
 local Keybinds = Import("Keybinds")
+local InputMode = Import("InputMode")
 local DebugFlags = Import("Scripts/Kart/Util/DebugFlags")
 local Zones = Import("Scripts/Zones")
 local Log = Import("Scripts/Log")
@@ -331,6 +332,7 @@ function InputGather.snapshot(): Types.Input
 		steer = steer,
 		throttle = throttle,
 		throttleAmount = throttleAmount,
+		keyboardSteer = InputMode.isKeyboard(),
 		brake = brake,
 		drift = drift,
 		slow = slow,

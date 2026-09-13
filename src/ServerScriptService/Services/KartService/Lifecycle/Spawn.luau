@@ -809,10 +809,9 @@ function Lifecycle.new(ctx: Context)
 	end
 	self.spawnKart = spawnKart
 
-	-- Despawn + re-spawn the player's kart (same resolved kartId) without
-	-- touching the character. No-op if no character.
+	-- Despawn + re-spawn the player's kart (same resolved kartId) without touching the character.
 	local function respawnKart(player: Player): boolean
-		if not player.Character then return false end
+		if not player.Character and not PlayerRider.canDraw(player) then return false end
 		-- Rebuild where the old kart stands (live sim position — the server never moves the Body
 		-- itself). Passing no floor is the WORLD ORIGIN branch, which from a live swap (garage equip
 		-- while cruising, /respawnkart, admin vehicle swap) read as the kart vanishing into the void.
@@ -825,9 +824,11 @@ function Lifecycle.new(ctx: Context)
 			local ground = pos - Vector3.new(0, inst.kartModel:GetExtentsSize().Y / 2, 0)
 			floor = CFrame.new(ground) * CFrame.Angles(0, yaw or 0, 0)
 		end
-		destroyKart(player)
+		-- No destroyKart first: spawnKart replaces the kart itself and keeps a drawn rider stowed, where a
+		-- bare destroyKart hands their body back mid-race.
 		spawnKart(player, floor)
-		return ctx.karts[player] ~= nil
+		local fresh = ctx.karts[player]
+		return fresh ~= nil and fresh ~= inst
 	end
 	self.respawnKart = respawnKart
 
@@ -854,7 +855,7 @@ function Lifecycle.new(ctx: Context)
 		ctx.DataService:Set(player, "EquippedKart", kartId)
 		-- Only respawn live if a kart is active; in the on-foot lobby we must NOT
 		-- spawn one — equipping there just persists for the next race.
-		if not player.Character or not ctx.karts[player] then
+		if not ctx.karts[player] then
 			return true, nil
 		end
 		if not respawnKart(player) then

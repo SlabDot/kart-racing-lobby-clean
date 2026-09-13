@@ -321,4 +321,74 @@ function RoadPath.bendAhead(path: Path, idx: number, studs: number): number
 	return (RoadPath.shapeAhead(path, idx, studs))
 end
 
+-- Segments searched behind `idx` by restPoint: a caller's anchor can trail the point it asks about.
+local REST_BACK_SEGMENTS = 4
+
+local function flatUnit(a: Vector3, b: Vector3): Vector3?
+	local x, z = b.X - a.X, b.Z - a.Z
+	local len = math.sqrt(x * x + z * z)
+	return if len > 1e-3 then Vector3.new(x / len, 0, z / len) else nil
+end
+
+-- `pos` projected onto the line near `idx` (3D nearest, so a road overhead never wins), pulled `back`
+-- studs down-track. Returns that point, the heading there, pos's signed side offset, flat distance off, line Y.
+function RoadPath.restPoint(path: Path, pos: Vector3, idx: number, back: number): (Vector3?, Vector3, number, number, number)
+	local positions = path.positions
+	local n = #positions
+	local bestI, bestT, bestD = 0, 0, math.huge
+	for off = -REST_BACK_SEGMENTS, 1 do
+		local i = idx + off
+		if path.loop then
+			i = (i - 1) % n + 1
+		elseif i < 1 or i >= n then
+			continue
+		end
+		local a, b = positions[i], positions[if i == n then 1 else i + 1]
+		local sx, sz = b.X - a.X, b.Z - a.Z
+		local lenSq = sx * sx + sz * sz
+		local t = if lenSq > 1e-6 then math.clamp(((pos.X - a.X) * sx + (pos.Z - a.Z) * sz) / lenSq, 0, 1) else 0
+		local d = (a:Lerp(b, t) - pos).Magnitude
+		if d < bestD then
+			bestI, bestT, bestD = i, t, d
+		end
+	end
+	if bestI == 0 then
+		return nil, Vector3.zero, 0, math.huge, 0
+	end
+	local a, b = positions[bestI], positions[if bestI == n then 1 else bestI + 1]
+	local lineHeading = flatUnit(a, b)
+	if not lineHeading then
+		return nil, Vector3.zero, 0, math.huge, 0
+	end
+	local on = a:Lerp(b, bestT)
+	local dx, dz = pos.X - on.X, pos.Z - on.Z
+	local lateral = dz * lineHeading.X - dx * lineHeading.Z
+	local offLine = math.sqrt(dx * dx + dz * dz)
+
+	local i, t, left = bestI, bestT, back
+	while left > 0 do
+		local seg = (positions[if i == n then 1 else i + 1] - positions[i]).Magnitude
+		local along = t * seg
+		if along >= left then
+			t = (along - left) / seg
+			break
+		end
+		left -= along
+		local prev = i - 1
+		if prev < 1 then
+			if not path.loop then
+				t = 0
+				break
+			end
+			prev = n
+		end
+		if prev == bestI then
+			break
+		end
+		i, t = prev, 1
+	end
+	local from, to = positions[i], positions[if i == n then 1 else i + 1]
+	return from:Lerp(to, t), flatUnit(from, to) or lineHeading, lateral, offLine, on.Y
+end
+
 return RoadPath

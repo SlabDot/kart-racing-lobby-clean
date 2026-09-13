@@ -16,7 +16,10 @@ export type Handle = {
 	detach: () -> (),
 }
 
-local MAX_VOLUME = 0.55
+local MAX_VOLUME = 0.18
+-- A light lean is silent: the scrape only starts past this intensity, then ramps from 0.
+local AUDIBLE_FROM = 0.35
+local REMOTE_VOLUME_SCALE = 0.4
 local MAX_RATE = 26
 -- Hold the level briefly past the last rubbing tick: contact strobes on and off as the two
 -- hulls breathe against each other, and following it raw makes one long lean stutter.
@@ -60,6 +63,8 @@ function RubFX.attach(kartModel: Model): Handle
 	sound.RollOffMaxDistance = 160
 	sound.RollOffMinDistance = 25
 	sound.Parent = body
+	local own = kartModel:GetAttribute("OwnerUserId") == game:GetService("Players").LocalPlayer.UserId
+	local volumeScale = if own then 1 else REMOTE_VOLUME_SCALE
 
 	local level = 0
 	local lastAt = os.clock()
@@ -92,7 +97,12 @@ function RubFX.attach(kartModel: Model): Handle
 			return
 		end
 		sparks.Rate = MAX_RATE * level
-		sound.Volume = MAX_VOLUME * level
+		local audible = math.clamp((level - AUDIBLE_FROM) / (1 - AUDIBLE_FROM), 0, 1)
+		if audible <= 0 then
+			if sound.IsPlaying then sound:Stop() end
+			return
+		end
+		sound.Volume = MAX_VOLUME * audible * volumeScale
 		sound.PlaybackSpeed = PITCH_MIN + (PITCH_MAX - PITCH_MIN) * level
 		if not sound.IsPlaying then sound:Play() end
 	end

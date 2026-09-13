@@ -167,6 +167,11 @@ end
 -- One step toward `target`, capped by the profile's slew. The cap is the point: the result of the
 -- band should be visible, the band itself never.
 function BotGovernor.approach(current: number, target: number, profile: BotConfig.Profile, dt: number): number
+	-- Letting go of a chase is quick (BotConfig.ChaseReleaseSlew) down to 1; easing below 1 stays at the slew.
+	if current > 1 and target < current then
+		local release = math.max(profile.slew, BotConfig.ChaseReleaseSlew) * math.clamp(dt, 0, 1)
+		return math.max(math.max(target, 1), current - release)
+	end
 	local maxStep = profile.slew * math.clamp(dt, 0, 1)
 	local delta = target - current
 	if math.abs(delta) <= maxStep then

@@ -329,7 +329,9 @@ function TouchControls.mount(ctx: any)
 		-- drives the throttle off its Y axis; the two write different fields and are OR'd, so either
 		-- thumb works.
 		local driftOnPad = not MobileAssist.driftDisabled() and not driftWithheld()
-		if gas then gas.Visible = true end
+		-- The tutorial drives off the stick alone: only drops Gas where the stick really carries the throttle.
+		local tutorialNoGas = pedalsOnStick and player:GetAttribute("InTutorial") == true
+		if gas then gas.Visible = not tutorialNoGas end
 		if brake then brake.Visible = not pedalsOnStick end
 		if drift then drift.Visible = driftOnPad end
 		-- Only on a real mode change: refresh() re-runs on every kart / zone / phase poke, and clearing
@@ -377,6 +379,7 @@ function TouchControls.mount(ctx: any)
 		ctx.onHud(watchDrift)
 		watchDrift()
 	end
+	player:GetAttributeChangedSignal("InTutorial"):Connect(refresh)
 	player:GetAttributeChangedSignal("SteerMode"):Connect(refresh)
 	player:GetAttributeChangedSignal(SETTING_ATTR):Connect(refresh)
 	MobileAssist.changed(refresh)

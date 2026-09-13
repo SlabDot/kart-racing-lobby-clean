@@ -73,7 +73,7 @@ local TUNE = table.freeze({
 	-- MAX_FOV caps the whole stack (speed + boost + punch + warp + the player's offset), which can
 	-- otherwise compose past Roblox's silent 120 ceiling and lose the top of the range.
 	IDLE_FOV = 66,
-	TOP_FOV = 104,
+	TOP_FOV = 112,
 	MAX_FOV = 118,
 	BOOST_FOV_PEAK = 18,
 	-- Fraction of the boost lens/punch a CAP-ONLY boost (a drift release) gets; one knob so the
@@ -94,6 +94,8 @@ local TUNE = table.freeze({
 	ACCEL_PUNCH_TAU = 0.18,
 
 	DRIFT_LATERAL = 3.0,
+	DRIFT_DIST_BONUS = -6, -- pulls the lens in during a slide so the body swing reads bigger
+
 	-- Speed band the drift swing/bank mirrors across as travel flips forward-to-back.
 	SLIP_DIR_BAND = 8,
 	-- Share of the slip angle the chase yaw refuses to follow: 0 glues the lens to the nose (so a
@@ -388,6 +390,7 @@ local introPending = false
 local introFrom: CFrame? = nil
 local introFromFov = 70
 local introUntil = 0
+local introDur = INTRO_DUR
 
 -- The chase cam yields while MatchViewController owns the camera during Selection; the flag clearing
 -- is what kicks off the intro swoop.
@@ -402,6 +405,7 @@ do
 				-- primed=false snaps the chase channels so the swoop's target pose is stable.
 				primed = false
 				introPending = true
+				introDur = INTRO_DUR
 			end
 		end
 		readHold()
@@ -753,7 +757,7 @@ local function step(rawDt: number)
 	local travel = Tuning.travelScale()
 	local camMul = Tuning.travelCameraMul()
 	local relNorm = math.clamp(speed / (stats.BaseTopSpeed * TUNE.SPEED_FEEL_CEILING), 0, 1)
-	local absNorm = math.clamp(speed / (TUNE.ABS_SPEED_REF * travel), 0, 1)
+	local absNorm = math.clamp(speed / (TUNE.ABS_SPEED_REF * Tuning.shownSpeedScale()), 0, 1)
 	local speedNorm = (relNorm * (1 - TUNE.ABS_SPEED_WEIGHT) + absNorm * TUNE.ABS_SPEED_WEIGHT)
 		^ TUNE.SPEED_NORM_EXP
 
@@ -793,6 +797,7 @@ local function step(rawDt: number)
 
 	local distTarget = TUNE.IDLE_DIST
 		+ (if boosting then TUNE.BOOST_DIST_BONUS else 0)
+		+ (if drifting then TUNE.DRIFT_DIST_BONUS else 0)
 		+ (if followAir then TUNE.FOLLOW_AIR_DIST_BONUS else 0)
 		+ (if spectacle then TUNE.SPECTACLE_DIST_BONUS else 0)
 		+ (if giant then TUNE.GIANT_DIST_BONUS else 0)
@@ -1218,12 +1223,12 @@ local function step(rawDt: number)
 	if introPending then
 		introFrom = cam.CFrame
 		introFromFov = cam.FieldOfView
-		introUntil = now + INTRO_DUR
+		introUntil = now + introDur
 		introPending = false
 	end
 	local outCF, outFov = targetCF, targetFov
 	if introFrom and now < introUntil then
-		local a = 1 - (introUntil - now) / INTRO_DUR
+		local a = 1 - (introUntil - now) / introDur
 		a = a * a * (3 - 2 * a) -- smoothstep ease-in-out
 		outCF = (introFrom :: CFrame):Lerp(targetCF, a)
 		outFov = introFromFov + (targetFov - introFromFov) * a
@@ -1334,6 +1339,13 @@ end
 -- anything, which looks from the seat exactly like the camera having come off the kart.
 function KartCamera.isBound(): boolean
 	return bound
+end
+
+-- A lens that held the camera (a roll) hands back through a short swoop instead of a cut to the chase pose.
+function KartCamera.handoff(seconds: number)
+	primed = false
+	introPending = true
+	introDur = math.max(seconds, 1e-3)
 end
 
 function KartCamera.stop()

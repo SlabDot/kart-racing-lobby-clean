@@ -103,6 +103,33 @@ function DummyRider.isPublished(userId: number?): boolean
 	return avatarFolder():FindFirstChild(avatarName(userId)) ~= nil
 end
 
+function DummyRider.avatarName(userId: number): string
+	return avatarName(userId)
+end
+
+-- One shared body a human wears while their own avatar is still building (PlayerRider swaps it out).
+DummyRider.STAND_IN = "StandIn"
+
+function DummyRider.publishStandIn(prebuilt: Model): string
+	local folder = avatarFolder()
+	if not folder:FindFirstChild(DummyRider.STAND_IN) then
+		local copy = prebuilt:Clone()
+		copy.Name = DummyRider.STAND_IN
+		neuter(copy)
+		copy.Parent = folder
+	end
+	return DummyRider.STAND_IN
+end
+
+function DummyRider.hasStandIn(): boolean
+	return avatarFolder():FindFirstChild(DummyRider.STAND_IN) ~= nil
+end
+
+function DummyRider.seatAvatar(kart: Model, avatar: string)
+	kart:SetAttribute("RiderAvatar", avatar)
+	CollectionService:AddTag(kart, DummyRider.TAG)
+end
+
 -- Drop an account's published body. Called when BotIdentity hands the account back: `used` frees the
 -- userId at the same moment, so no other live bot can be wearing this face.
 function DummyRider.unpublish(userId: number?)

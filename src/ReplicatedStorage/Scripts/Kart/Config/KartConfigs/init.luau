@@ -315,10 +315,10 @@ local OrderList: { string } = {}
 -- field on Default would be inherited by the whole roster and hide all of it.
 local PRESET_IDS: { [string]: boolean } = { Default = true }
 
--- Every stat measured in studs/s or studs/s². Vertical ones (DriftHopSpeed, gravity) and the yaw rates stay
--- out: the kart covers less GROUND, it does not turn or jump in slow motion.
+-- Every stat measured in studs/s or studs/s². Vertical ones (DriftHopSpeed, gravity), the yaw rates and BaseAccel
+-- stay out: the kart covers less GROUND, it does not turn, launch or jump in slow motion.
 local TRAVEL_SCALED = table.freeze({
-	"BaseTopSpeed", "BaseAccel", "BrakeAccel", "RollingFriction", "ReverseTopSpeed", "OverspeedDecay",
+	"BaseTopSpeed", "BrakeAccel", "RollingFriction", "ReverseTopSpeed", "OverspeedDecay",
 	"DriftMinSpeed", "DriftTopSpeedBonus", "DriftTopSpeedBonusPerTier",
 	"DriftReleaseBoost1Magnitude", "DriftReleaseBoost2Magnitude",
 	"DriftReleaseBoost3Magnitude", "DriftReleaseBoost4Magnitude",
@@ -507,6 +507,10 @@ function KartConfigs.resolveForModel(kartId: string, model: Model): Stats
 		end
 		-- The wheels must keep spinning at the speed the player is SHOWN, not the one they travel at.
 		out.WheelSpinScale = (out.WheelSpinScale or 1) / travel
+	end
+	local top = Tuning.topSpeedScale()
+	if top ~= 1 then
+		out.BaseTopSpeed = out.BaseTopSpeed * top
 	end
 	return table.freeze(out) :: any
 end

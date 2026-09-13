@@ -148,7 +148,7 @@ TutorialConfig.StageConeRelax = 0.65
 -- AnswerAbility is READY, so nobody is hit by something they have no answer to.
 TutorialConfig.WithheldBotAbilities = { "Magnetizer", "SlimeThrow" }
 
--- Never released. BEWARE's slab rises 14 studs off the CASTER's own rear, so a partner ~58 studs up the
+-- Never released. BEWARE's slab rises 14 studs off the CASTER's own rear, so a partner ~20 studs up the
 -- road puts a wall in the player's face at 130 studs/s with no cue and nothing to answer it with.
 TutorialConfig.BotBannedAbilities = { "BEWARE" }
 TutorialConfig.WithholdUntilLesson = 2 -- the Shield lesson, i.e. once AnswerAbility has been taught
@@ -165,10 +165,11 @@ TutorialConfig.RoundResults = { true, false, true }
 -- their clock out and the standings stand.
 TutorialConfig.OvertimeFromRound = 3
 
--- DRIFT IS WITHHELD until this round, so a first-timer spends round one steering rather than fighting
--- a slide they did not ask for. Server-set on the kart and mirrored into the sim (Kart/Sim/Tick); the
--- client never decides it. 1 = never withheld.
-TutorialConfig.DriftFromRound = 3
+-- DRIFT IS WITHHELD until this round, and inside it until the player has driven this share of the lap
+-- (measured along RoadNodes). Server-set on the kart and mirrored into the sim (Kart/Sim/Tick); the
+-- client never decides it. DriftFromRound 1 with share 0 = never withheld.
+TutorialConfig.DriftFromRound = 2
+TutorialConfig.DriftFromLapShare = 0.5
 TutorialConfig.DRIFT_LOCK_ATTR = "DriftLocked"
 
 -- ...ON EVERY DEVICE. Drift arrives in the same round whatever you are holding, so the tutorial teaches

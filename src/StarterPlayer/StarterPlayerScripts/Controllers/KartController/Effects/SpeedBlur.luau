@@ -31,9 +31,9 @@ local SETTING = "Setting_SpeedBlur"
 -- Studs/s, and the speedometer prints studs/s as km/h 1:1 -- so these ARE the numbers on the HUD.
 -- Base top speed is 138 and a tier-3 drift caps near 162, so only a boost or a long straight reaches
 -- the start of the ramp.
--- Scaled with TravelScale so the blur still arrives at the same point on the dial.
-local SPEED_START = 170 * Tuning.travelScale()
-local SPEED_FULL = 215 * Tuning.travelScale()
+-- Scaled with the hidden speed scales so the blur still arrives at the same point on the dial.
+local SPEED_START = 170 * Tuning.shownSpeedScale()
+local SPEED_FULL = 215 * Tuning.shownSpeedScale()
 -- NEAR carries the effect: it softens the ground and the scenery rushing PAST the kart, which is
 -- where the sense of speed lives. FAR stays low on purpose -- the road ahead is what the player is
 -- reading to take the next corner, and blurring it is how a speed effect turns into a handicap.

@@ -96,11 +96,11 @@ end
 
 -- Tame drift for thumbs: must stay SOFTER than Default on every field, or "tame" is the wild option.
 local TAME: { [string]: number } = {
-	DriftMaxSlipAngle = math.rad(35),
+	DriftMaxSlipAngle = math.rad(10),
 	DriftYawMultiplier = 0.8,
 	DriftReleaseTau = 0.11,
 	DriftExitTau = 0.18,
-	DriftSteerNeutralMul = 0.8,
+	DriftSteerNeutralMul = 0.65,
 	DriftSteerOutwardMul = 0,
 	DriftChargeOutwardScale = 0.85,
 	-- The flip gate is the ONE place tame was slower than the keyboard rather than softer: 0.8 of a

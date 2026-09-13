@@ -138,8 +138,17 @@ BotConfig.SkinTones = {
 BotConfig.Outfits = {} :: { { shirt: string?, pants: string? } }
 
 -- Bots never drift, so the drift bonus a player carries is handed back as a flat top-speed term sized
--- off the kart's own drift numbers at this tier. 0 = bots race the raw no-drift speed.
-BotConfig.DriftMatchTier = 3
+-- off the kart's own drift numbers at this tier (0 = the flat bonus alone, ~+4). Negative = none.
+-- Kept small on purpose: a permanent speed edge is what made the field feel unfair, not the driving.
+BotConfig.DriftMatchTier = 0
+
+-- Share of the race, off the leader's laps / LapGoal, over which the bot CHASE and player catch-up ease to
+-- neutral, so the last stretch is decided by driving. A bot ahead keeps easing off, or the finish is its breakaway.
+BotConfig.LateRaceFadeShare = 0.2
+
+-- Form units/s a governed bot sheds CHASE form (above 1) once it stops being behind; at the profile's own
+-- slew a 1.8 chase carried the bot ~70 studs past the player before it let go.
+BotConfig.ChaseReleaseSlew = 1.6
 
 -- Floor between casts (the ability's own BaseCooldown wins when longer), opening grace after GO, and
 -- the jitter that stops a grid firing on one beat. All scaled per bot by its tier's `castScale`.
@@ -164,6 +173,31 @@ BotConfig.RackStagger = 2.5
 -- Only a CEILING on how far a bot looks; each ability is still held to its own `Range` in BotDriver's
 -- rack, because a bot force-casts at a named victim and so skips CanActivate's range check.
 BotConfig.TargetRange = 260
+
+-- Rivals fight back: near a rival (a human preferred) a bot casts sooner, aims its offence at them and
+-- raises a defence when one closes from behind. Scaled by tier level, so a rookie stays tame.
+BotConfig.Rivalry = {
+	Enabled = true,
+	NearStuds = 140,
+	ThreatStuds = 45,
+	-- Wait between casts and ability cooldown near a rival, at full aggression (an elite).
+	NearCastScale = 0.55,
+	NearCooldownScale = 0.8,
+	-- Share of that aggression a level-0 tier still gets.
+	MinAggression = 0.25,
+	RetrySeconds = 0.4,
+	-- A bot target is scored this much further away than a human at the same distance.
+	BotTargetPenalty = 2.0,
+	-- Share of the slipstream tow + slingshot a bot gets; the player keeps all of it, so the player closes faster.
+	DraftScale = 0.85,
+	Defensive = { Shield = true, Jump = true, BalloonBoost = true } :: { [string]: boolean },
+}
+
+-- A bot whose form says it is chasing (behind its station) spends these to close; otherwise they are held for it.
+BotConfig.ChaseCast = {
+	MinForm = 1.2,
+	Abilities = { NitroBoost = true } :: { [string]: boolean },
+}
 
 -- Candidate lists, one per role, intersected with the live player roster -- a disabled, admin-only or
 -- misspelled id is dropped, and a role left with nothing simply doesn't fill its slot. One per role
@@ -233,8 +267,19 @@ export type Profile = {
 	-- Fixed steps between corner solves; 1 = every tick. Deliberately no per-mode pose RATE: two rate
 	-- limiters in series beat against each other, so PoseBatcher's `Kart_PoseHz` owns the wire alone.
 	bendEvery: number,
+	-- Scale on every bot's racecraft aggression (BotConfig.Racecraft); 0 races clean. nil = 1.
+	racecraft: number?,
+	-- Strike attempts on each enemy human per race (nil = Racecraft.StrikeBudget), a scale on strike
+	-- aggression (nil = 1), and false = swipes only, never a boosted ram.
+	strikeBudget: number?,
+	strikeScale: number?,
+	strikeRam: boolean?,
 	-- Cap on an ability's own cooldown for this mode's bots, seconds. nil = no cap.
 	castCooldownCap: number?,
+	-- false opts this mode's bots out of BotConfig.Rivalry.
+	rivalry: boolean?,
+	-- false keeps this mode's bands at full strength to the flag (BotConfig.LateRaceFadeShare). nil = fade.
+	lateFade: boolean?,
 	-- Fixed roster in spawn order, so a mode being TUNED is the same race twice. Empty = roll everything.
 	-- Identity is never pinned. `abilities` pins the whole rack (boost/assist/fun); `ability` is the
 	-- older one-ability form, still honoured as a rack of one.
@@ -282,18 +327,29 @@ BotConfig.Profiles = {
 		maxForm = 1.6,
 		-- Flat-out to easing in ~2s: quick enough to track a player who just crashed without being seen to.
 		slew = 0.55,
-		allyGap = 0.015,
-		enemyGap = -0.012,
-		jitter = 0.015,
+		-- Partner ~20 studs up as a line, opponents ~16 back: close enough that neither side runs away.
+		allyGap = 0.005,
+		enemyGap = -0.004,
+		jitter = 0.008,
 		-- 45 studs/s over a 138 base -- the same assist a human straggler gets.
 		chaseBonus = 45,
 		chaseAccel = 0.9,
 		-- A corner does not change shape in 16ms; 1 bought a node-chain walk per bot per tick and no
 		-- sharper a line (the steering that consumes the answer runs every tick either way).
 		bendEvery = 2,
+		-- A first race is taught, not contested: no blocking, no passing moves, no shoves.
+		racecraft = 0,
+		-- ...except a gentle swipe or two, so a first race still shows what a hit costs. No boosted rams.
+		strikeBudget = 0,
+		strikeScale = 0.5,
+		strikeRam = false,
 		-- Bots still only fire when the player's shield is up (TutorialService.applyWithheld), so a short
 		-- cap raises the number of teachable moments, not the difficulty.
 		castCooldownCap = 8,
+		-- The lessons script who casts at whom; a bot hunting the player would talk over them.
+		rivalry = false,
+		-- The lesson script and its overtime concession own the finish.
+		lateFade = false,
 		-- The field concedes the sudden-death lap: a first-timer must win and know why. Everything below
 		-- is a target, never a rule -- crash on the lap and you still lose it.
 		overtime = {
@@ -344,29 +400,28 @@ BotConfig.Profiles = {
 	default = {
 		tiers = {},
 		abilities = {},
-		-- ~23 studs of free racing either side. Narrower and the band starts showing.
-		deadzone = 0.004,
-		-- Full ease-off by ~234 studs clear: past that a leader simply left the screen.
-		full = 0.05,
-		-- Tighter still: closing starts about a straight back, not half a lap back.
-		fullBehind = 0.014,
+		-- ~12 studs of free racing either side: inside it the pack is decided by driving, not the band.
+		deadzone = 0.003,
+		-- Full ease-off by ~47 studs clear: a bot that gets ahead is reeled back before it reads as a breakaway.
+		full = 0.012,
+		-- Full chase ~47 studs back, so a dropped bot rejoins the pack before it's out of sight.
+		fullBehind = 0.012,
 		-- BotPilot.applyForm spends this across corner speed, line and mistakes, not top speed alone --
 		-- a bot that only lost speed on the straight then nailed the apex reads as scripted.
 		minForm = 0.74,
-		maxForm = 1.80,
+		maxForm = 1.5,
 		-- Full swing in ~1.2s. Faster and the band is a surge you can watch.
 		slew = 0.45,
 		allyGap = 0,
-		-- ~43 studs behind: level means the pack drifts either side of you at random, and a nose
-		-- ahead means the player only ever passes on a bot's mistake.
-		enemyGap = -0.011,
-		-- Each bot's own fixed scatter; at 0.03 it was +/-117 studs and the field never felt near.
-		jitter = 0.012,
-		-- Sized against what a PLAYER runs: a bot never drifts, so a drifting player sits 12-24 studs/s
-		-- over its honest ceiling and a chase under that loses ground every lap.
-		chaseBonus = 90,
+		-- Level with you: the field sits around the best human so every straight is side by side.
+		enemyGap = 0,
+		-- Each bot's own fixed scatter, ~+/-16 studs: some a nose ahead, some a nose behind, all within reach.
+		jitter = 0.004,
+		-- Enough to recover a straight on a player who is only drifting; fair AI loses ground on mistakes.
+		chaseBonus = 65,
 		chaseAccel = 1.3,
 		bendEvery = 4,
+		racecraft = 1,
 		-- Live cooldowns are balanced for a player choosing their moment; a bot on a 35s Magnetizer uses
 		-- it twice a race. Still slower than the floor between two casts, and castScale moves it again.
 		castCooldownCap = 16,
@@ -385,11 +440,11 @@ BotConfig.Pressure = {
 	RiseSeconds = 3.5,
 	FallSeconds = 14,
 	-- The ceiling full pressure turns the chase into, not the norm.
-	MaxForm = 2.1,
+	MaxForm = 1.8,
 	FullBehind = 0.018,
 	-- Held under KartRegistry.plausibleTopSpeed (~276 on the default kart) -- past it the anti-cheat
 	-- refuses the bot's own lap progress.
-	ChaseBonus = 105,
+	ChaseBonus = 80,
 	ChaseAccel = 1.5,
 }
 
@@ -445,6 +500,62 @@ BotConfig.Lanes = {
 	AvoidMax = 12.0,
 	-- Studs/s the avoidance term may move; snapping it reads as a twitch.
 	AvoidSlew = 22,
+}
+
+-- RACECRAFT (BotPilot): bots defend, attack and lean on rivals. Every behaviour scales with a bot's
+-- aggression: its tier's `level` above LevelFloor (a rookie races clean) times the profile's `racecraft`.
+BotConfig.Racecraft = {
+	Enabled = true,
+	LevelFloor = 0.2,
+	-- A rival that is itself a bot counts this much: the fight is with the player, not an AI pile-up.
+	BotRivalScale = 0.4,
+	-- A corner tighter than this ahead: take the corner, not the block.
+	CalmRadius = 80,
+	-- DEFEND: a rival this far behind, closing at least this fast, gets its line shadowed.
+	DefendRange = 45,
+	DefendMinClosing = 2,
+	DefendReaction = 0.35,
+	DefendMaxShift = 7,
+	-- One defensive move per this long: blocking once is racing, weaving is not.
+	DefendCommitSeconds = 1.6,
+	-- ATTACK: a rival ahead inside AttackRange x AttackWidth is followed in its wake, then passed from AttackPullOut.
+	AttackRange = 60,
+	AttackWidth = 9,
+	AttackPullOut = 22,
+	AttackClearance = 7,
+	AttackMaxShift = 10,
+	AttackCommitSeconds = 2.2,
+	-- SHOVE: alongside (ShoveOverlap ahead/behind, ShoveMinGap..ShoveMaxGap across), a burst of line at the rival.
+	ShoveOverlap = 6,
+	ShoveMinGap = 3.5,
+	ShoveMaxGap = 9,
+	ShoveChance = 0.35, -- per second, at aggression 1
+	ShoveSeconds = 0.45,
+	ShoveOvershoot = 2.5,
+	ShoveMinSpeed = 45,
+	-- Studs/s the racecraft line may move; a shove moves faster so it lands as contact.
+	Slew = 9,
+	ShoveSlew = 26,
+	-- STRIKE: a real hit on an enemy HUMAN, rationed per human per race. A swipe throws the line through a
+	-- kart alongside (StrikeOverlap fore/aft, ShoveMinGap..StrikeSideGap across); a ram lines up on one ahead
+	-- (inside StrikeRange x StrikeWidth) and fires a held RamAbilities boost into it.
+	StrikeMinAggression = 0.3,
+	StrikeBudget = 5,
+	StrikeChance = 0.6, -- per second, at strike aggression 1
+	StrikeGrace = 10,
+	StrikeCooldown = 9,
+	-- Between any two bots' strikes on the same human: never a dogpile.
+	StrikeHumanGap = 14,
+	StrikeMinSpeed = 100,
+	StrikeOverlap = 8,
+	StrikeSideGap = 14,
+	StrikeOvershoot = 5,
+	StrikeSeconds = 0.6,
+	StrikeRange = 40,
+	StrikeWidth = 5,
+	StrikeRamSeconds = 1.4,
+	StrikeSlew = 48,
+	RamAbilities = { NitroBoost = true } :: { [string]: boolean },
 }
 
 -- SOLID hazards (Boulder), which the lane system above cannot see: it only knows about karts, so on
