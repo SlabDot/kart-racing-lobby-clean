@@ -58,6 +58,9 @@ InputGather.touch = {
 local TOUCH_THROTTLE_GRACE = 0.25
 local touchThrottleUntil = 0
 
+-- A client-side driver (the post-wreck auto-drive): returns the input to sim, or nil to hand back to the keys.
+InputGather.autopilot = nil :: (() -> Types.Input?)?
+
 -- The left stick STEERS AND NOTHING ELSE, which is how every console racer does it -- the triggers are
 -- the pedals. It cannot be a Keybind (a thumbstick is an axis; Keybinds.isDown answers about buttons),
 -- so it is merged in snapshot() the same way the touch source is. Analog, because the sim reads steer
@@ -274,6 +277,13 @@ function InputGather.snapshot(): Types.Input
 			drift = false,
 			slow = true,
 		}
+	end
+	local autopilot = InputGather.autopilot
+	if autopilot then
+		local driven = autopilot()
+		if driven then
+			return driven
+		end
 	end
 	-- Every action is POLLED, never event-latched: cheap keyboards / focus-loss can drop an
 	-- InputEnded and strand a key true forever, and with shift-lock the Shift press arrives

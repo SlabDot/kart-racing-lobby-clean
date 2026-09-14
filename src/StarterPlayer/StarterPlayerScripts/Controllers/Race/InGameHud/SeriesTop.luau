@@ -270,7 +270,7 @@ local function paintSeats()
 			local entry = list[i]
 			setVisible(seat.node, entry ~= nil)
 			if entry then
-				setText(seat.place, if entry.place < 99 then tostring(entry.place) else "")
+				setText(seat.place, if entry.place < 99 then `#{entry.place}` else "")
 				local image = headshot(entry.kart)
 				if seat.avatar and seat.avatar.Image ~= image then
 					seat.avatar.Image = image

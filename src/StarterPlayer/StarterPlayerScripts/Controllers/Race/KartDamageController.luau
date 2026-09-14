@@ -1,7 +1,7 @@
 --!strict
 --@title: KartDamageController
 --[[@description:
-	What kart HP looks like: a bar over any damaged kart, a chassis jolt on every hit, and a kart that
+	What kart HP looks like: a bar over any damaged kart (the slice a hit took stays white, then drains), a chassis jolt on every hit, and a kart that
 	smokes, burns and sheds wheels as it drops, all mending as it regenerates. Reads KartHealthService's
 	stamps; local and cosmetic.
 ]]
@@ -17,6 +17,7 @@ local Config = require(ReplicatedStorage.Config.KartHealthConfig)
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local Conns = Import("Conns")
 local ChassisTilt = Import("ChassisTilt")
+local UIAnim = Import("UIAnim")
 local ShieldBubble = require(ReplicatedStorage.Scripts.Abilities.Util.ShieldBubble)
 
 local KartDamageController = {}
@@ -34,6 +35,9 @@ local MIN_SHIELD_SECONDS = 0.5
 local WHEEL_FLY_UP = 40
 local WHEEL_FLY_OUT = 30
 local JOLT_FULL_DAMAGE = 40
+local CHUNK_HOLD = 0.35
+local CHUNK_DRAIN = TweenInfo.new(0.3, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+local BAR_PUNCH = 1.15
 
 type View = {
 	gui: BillboardGui?,
@@ -44,6 +48,9 @@ type View = {
 	effects: { Instance },
 	hiddenWheels: { BasePart },
 	shieldUntil: number,
+	shell: GuiObject?,
+	chunk: GuiObject?,
+	lastFrac: number,
 }
 
 local localPlayer = Players.LocalPlayer
@@ -205,10 +212,31 @@ local function ensureBar(kart: Model, view: View): GuiObject?
 	local healthbar = bar:FindFirstChild("Healthbar", true)
 	local fill = healthbar and healthbar:FindFirstChild("Bar")
 	local label = healthbar and healthbar:FindFirstChild("Health")
-	bar.Parent = playerGui
 	view.gui = bar
 	view.fill = if fill and fill:IsA("GuiObject") then fill else nil
 	view.label = if label and label:IsA("TextLabel") then label else nil
+	view.shell = if healthbar and healthbar:IsA("GuiObject") then healthbar else nil
+	view.chunk = nil
+	local barFill = view.fill
+	if barFill and healthbar then
+		-- A plain white copy under the fill: what's left showing of it is the slice the last hit took.
+		local chunk = barFill:Clone()
+		chunk.Name = "_Chunk"
+		for _, d in chunk:GetChildren() do
+			if not d:IsA("UICorner") then
+				d:Destroy()
+			end
+		end
+		chunk.BackgroundColor3 = Color3.new(1, 1, 1)
+		chunk.ZIndex = barFill.ZIndex
+		barFill.ZIndex += 1
+		if view.label then
+			view.label.ZIndex = math.max(view.label.ZIndex, barFill.ZIndex + 1)
+		end
+		chunk.Parent = healthbar
+		view.chunk = chunk
+	end
+	bar.Parent = playerGui
 	return view.fill
 end
 
@@ -235,7 +263,19 @@ local function refresh(kart: Model)
 	end
 	if fill then
 		fill.Size = UDim2.fromScale(frac, fill.Size.Y.Scale)
+		local chunk = view.chunk
+		if chunk and frac < view.lastFrac then
+			chunk.Size = UDim2.fromScale(math.max(chunk.Size.X.Scale, view.lastFrac), chunk.Size.Y.Scale)
+			task.delay(CHUNK_HOLD, function()
+				if chunk.Parent and view.lastFrac == frac then
+					UIAnim.tween(chunk, CHUNK_DRAIN, { Size = UDim2.fromScale(frac, chunk.Size.Y.Scale) })
+				end
+			end)
+		elseif chunk then
+			chunk.Size = UDim2.fromScale(frac, chunk.Size.Y.Scale)
+		end
 	end
+	view.lastFrac = frac
 	if showBar and view.label then
 		view.label.Text = `{math.ceil(hp)}/{Config.MaxHP}`
 	end
@@ -254,6 +294,10 @@ local function onHit(kart: Model)
 	end
 	if typeof(dir) == "Vector3" and typeof(amount) == "number" then
 		ChassisTilt.jolt(kart, dir, math.clamp(amount / JOLT_FULL_DAMAGE, 0.2, 1))
+	end
+	local view = views[kart]
+	if view and view.shell and view.gui and view.gui.Enabled then
+		UIAnim.punch(view.shell, BAR_PUNCH)
 	end
 end
 
@@ -276,7 +320,7 @@ local function onImmune(kart: Model)
 end
 
 local function watch(kart: Model)
-	views[kart] = { band = 0, missing = 0, effects = {}, hiddenWheels = {}, shieldUntil = 0 }
+	views[kart] = { band = 0, missing = 0, effects = {}, hiddenWheels = {}, shieldUntil = 0, lastFrac = 1 }
 	Conns.instance(kart, kart:GetAttributeChangedSignal(IMMUNE_ATTR):Connect(function()
 		onImmune(kart)
 	end))

@@ -16,6 +16,7 @@ local RunService = game:GetService("RunService")
 local Shared = ReplicatedStorage:WaitForChild("Scripts")
 local Kart = Shared:WaitForChild("Kart")
 local MathUtil = require(Kart:WaitForChild("Util"):WaitForChild("MathUtil"))
+local TopSpeed = require(Kart:WaitForChild("TopSpeed"))
 
 local Karts = require(script.Parent:WaitForChild("Karts"))
 
@@ -91,9 +92,9 @@ local LEVITATE_MAX_CLIMB = 35
 -- in well under a second, so the ability was a guaranteed multi-second stop with no counterplay --
 -- the single most oppressive thing in the kit. Now momentum only trickles away and speed is capped
 -- to a fraction of the victim's own top speed, so being abducted costs you position, not the race.
-local LEVITATE_VEL_DAMP = 0.985
-local LEVITATE_AIRVEL_DAMP = 0.97
-local LEVITATE_DRIVE_CAP = 0.45 -- fraction of the victim's BaseTopSpeed allowed while beamed
+local LEVITATE_VEL_DAMP = 0.99 -- per tick, and only above the cap, so the slowdown eases in
+local LEVITATE_AIRVEL_DAMP = 0.99
+local LEVITATE_DRIVE_CAP = 0.7 -- fraction of the victim's BaseTopSpeed allowed while beamed
 -- The hold is AIRBORNE, and airborne a kart only answers throttle/steering when `airControl` is set --
 -- so capping state.velocity (the GROUND scalar, frozen the moment the wheels leave) capped nothing the
 -- victim could feel, and the damp above bled the carried momentum to a standstill. Granting air control
@@ -498,13 +499,10 @@ register({
 		-- Poor traction, not zero: momentum trickles off and speed is capped to a fraction of this
 		-- kart's OWN top speed (same proportional rule as Disco, so a slow kart isn't punished harder
 		-- than a Default). The victim keeps throttle and steering the whole time.
-		if typeof(state.velocity) == "number" then
-			state.velocity = state.velocity * LEVITATE_VEL_DAMP
-			if typeof(stats.BaseTopSpeed) == "number" then
-				local cap = stats.BaseTopSpeed * LEVITATE_DRIVE_CAP
-				if state.velocity > cap then
-					state.velocity = cap
-				end
+		if typeof(state.velocity) == "number" and typeof(stats.BaseTopSpeed) == "number" then
+			local cap = stats.BaseTopSpeed * LEVITATE_DRIVE_CAP
+			if state.velocity > cap then
+				state.velocity = math.max(cap, state.velocity * LEVITATE_VEL_DAMP)
 			end
 		end
 		-- Air control on a MAX rule so a bigger window (a Jump caught mid-flight) still owns the feel.
@@ -628,6 +626,35 @@ register({
 		-- A FRACTION of the victim's own top speed, so a slow kart and a fast one are throttled by the
 		-- same proportion (same rule as Disco and Levitate).
 		local cap = stats.BaseTopSpeed * math.max(factor, 0)
+		if state.velocity > cap then
+			state.velocity = cap
+		end
+	end,
+})
+
+-- DRAIN: SpeedCap measured against what the kart can do RIGHT NOW (boost, sustain, draft included),
+-- eased in and out, so a kart at full pace or on nitro loses the same share instead of hitting a wall.
+local DRAIN_IN_SECONDS = 0.5
+local DRAIN_OUT_SECONDS = 0.8
+register({
+	name = "Drain",
+	order = 45,
+	attrs = { "Effect_Drain_Factor", "Effect_Drain_Start", "Effect_Drain_Until" },
+	apply = function(state: any, kartModel: Model, stats: any)
+		local factor = kartModel:GetAttribute("Effect_Drain_Factor")
+		local start = kartModel:GetAttribute("Effect_Drain_Start")
+		local until_ = kartModel:GetAttribute("Effect_Drain_Until")
+		if typeof(factor) ~= "number" or typeof(start) ~= "number" or typeof(until_) ~= "number" then return end
+		local t = now()
+		if t > until_ then
+			Effects.clear(kartModel, "Drain")
+			return
+		end
+		local envelope = math.min((t - start) / DRAIN_IN_SECONDS, (until_ - t) / DRAIN_OUT_SECONDS, 1)
+		if envelope <= 0 then return end
+		local live = TopSpeed.live(state, stats)
+		if live <= 0 then return end
+		local cap = live * (1 - (1 - math.clamp(factor, 0, 1)) * envelope)
 		if state.velocity > cap then
 			state.velocity = cap
 		end
@@ -1200,6 +1227,15 @@ function Effects.speedCap(kart: Model, factor: number, durationSec: number)
 	if isImmune(kart) then return end
 	kart:SetAttribute("Effect_SpeedCap_Factor", factor)
 	kart:SetAttribute("Effect_SpeedCap_Until", now() + durationSec)
+end
+
+-- Take `1 - factor` of the kart's live top speed for the window, eased in and out (the Drain kind).
+function Effects.drain(kart: Model, factor: number, durationSec: number)
+	if isImmune(kart) then return end
+	local t = now()
+	kart:SetAttribute("Effect_Drain_Factor", factor)
+	kart:SetAttribute("Effect_Drain_Start", t)
+	kart:SetAttribute("Effect_Drain_Until", t + durationSec)
 end
 
 export type SlipOpts = {

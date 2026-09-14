@@ -11,15 +11,19 @@
 		ROUND WON / ROUND LOST — the same remote on a series round break, the lesser pair of the above
 		OVERTIME         — RaceOvertime, when the buzzer finds the leaders tied on laps
 		+1 LAP           — LapUpdated, on the local player's own lap (not during sudden death)
+		ROLLED! / KNOCKOUT! — KartHitFeedback, a TextLabel on the same pop motion, for the attacker
+		-N HP            — damageTaken, called by KartImpactFXController when your own kart is hit
 	/banner <kind> plays any of them on demand. ]]
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local SoundService = game:GetService("SoundService")
+local TweenService = game:GetService("TweenService")
 
 local Network = require(ReplicatedStorage.Scripts.Network)
 local SoundKit = require(ReplicatedStorage.Scripts.SoundKit)
 local BannerConfig = require(ReplicatedStorage.Config.BannerConfig)
+local KartHealthConfig = require(ReplicatedStorage.Config.KartHealthConfig)
 
 local Controllers = script:FindFirstAncestor("Controllers")
 local UI = require(Controllers:WaitForChild("Shared"):WaitForChild("UI"))
@@ -100,6 +104,37 @@ local STREAK_IN = TweenInfo.new(ALERT_IN, Enum.EasingStyle.Quint, Enum.EasingDir
 local STREAK_OUT = TweenInfo.new(ALERT_OUT, Enum.EasingStyle.Quart, Enum.EasingDirection.In)
 local SPRING_UP = TweenInfo.new(POP_IN, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
 local LIFT_OUT = TweenInfo.new(POP_OUT, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+local POP_FADE_IN = TweenInfo.new(POP_IN * 0.35)
+
+-- Hit popups: the +1 LAP pop on a TextLabel, below the lap's band so the two never land on each other.
+local HIT_TEXT_HOLD = 0.6
+local HIT_TEXT_Y = 0.62
+local HIT_TEXT_X_MIN, HIT_TEXT_X_MAX = 0.3, 0.7
+-- Damage you take sits low and centred, just above the KartHUD speed stack.
+local TAKEN_TEXT_Y = 0.8
+local HIT_TEXT_SIZE = UDim2.fromScale(0.24, 0.052)
+-- Damage at which a popup is at its biggest; from HIT_SHAKE_DAMAGE it also rattles.
+local HIT_FULL_DAMAGE = 40
+local HIT_MAX_GROW = 0.3
+local HIT_TILT = 10
+local HIT_SHAKE_DAMAGE = 25
+local HIT_SHAKE_X = 0.02
+local COMBINE_PUNCH = 1.3
+local HIT_COMBINE_SECONDS = POP_IN + HIT_TEXT_HOLD
+local TILT_SETTLE = TweenInfo.new(0.4, Enum.EasingStyle.Elastic, Enum.EasingDirection.Out)
+local SHAKE = TweenInfo.new(0.04, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, 3, true)
+local HIT_TEXT_FONT = Font.new("rbxassetid://11702779517", Enum.FontWeight.ExtraBold, Enum.FontStyle.Italic)
+-- The colour is the message: damage is red top to bottom (never gold, that reads as a lap), a roll orange, a knockout violet.
+local function vertical(top: Color3, mid: Color3, bottom: Color3): ColorSequence
+	return ColorSequence.new({
+		ColorSequenceKeypoint.new(0, top),
+		ColorSequenceKeypoint.new(0.45, mid),
+		ColorSequenceKeypoint.new(1, bottom),
+	})
+end
+local DAMAGE_GRADIENT = vertical(Color3.fromRGB(255, 125, 115), Color3.fromRGB(255, 35, 30), Color3.fromRGB(190, 0, 0))
+local ROLL_GRADIENT = vertical(Color3.fromRGB(255, 235, 170), Color3.fromRGB(255, 150, 20), Color3.fromRGB(235, 90, 0))
+local KNOCKOUT_GRADIENT = vertical(Color3.fromRGB(245, 200, 255), Color3.fromRGB(190, 60, 255), Color3.fromRGB(110, 0, 200))
 
 local root: GuiObject? = nil
 local word: ImageLabel? = nil
@@ -112,6 +147,20 @@ local lineClip: Frame? = nil
 local wordScale: UIScale? = nil
 local generation = 0
 local overtime = false
+
+type Popup = { holder: Frame, label: TextLabel, stroke: UIStroke, gradient: UIGradient, scale: UIScale,
+	gen: number, kind: string?, amount: number, shownAt: number, home: UDim2 }
+local dealtPop: Popup? = nil
+local takenPop: Popup? = nil
+local lastBigPopAt = -math.huge
+
+local function hidePop(pop: Popup?)
+	if pop then
+		pop.gen += 1
+		pop.kind = nil
+		pop.holder.Visible = false
+	end
+end
 
 local sting: Sound? = nil
 local sting2: Sound? = nil
@@ -148,6 +197,8 @@ local function hide()
 	if root then
 		root.Visible = false
 	end
+	hidePop(dealtPop)
+	hidePop(takenPop)
 end
 
 -- The Line keeps the AUTHORED width and takes its height from the art's own aspect, so every
@@ -528,6 +579,143 @@ local function play(kind: string)
 	})
 end
 
+local function randomPopX(): number
+	return HIT_TEXT_X_MIN + math.random() * (HIT_TEXT_X_MAX - HIT_TEXT_X_MIN)
+end
+
+local function weightOf(amount: number): number
+	return math.clamp(amount / HIT_FULL_DAMAGE, 0, 1)
+end
+
+-- Bigger hits land bigger and tilted, settling back; from HIT_SHAKE_DAMAGE the word rattles in place.
+local function punchPop(pop: Popup, weight: number)
+	local grow = 1 + HIT_MAX_GROW * weight
+	pop.holder.Size = UDim2.fromScale(HIT_TEXT_SIZE.X.Scale * grow, HIT_TEXT_SIZE.Y.Scale * grow)
+	pop.label.Rotation = (if math.random() < 0.5 then -1 else 1) * HIT_TILT * (0.4 + 0.6 * weight)
+	TweenService:Create(pop.label, TILT_SETTLE, { Rotation = 0 }):Play()
+	pop.label.Position = UDim2.fromScale(0, 0)
+	if weight * HIT_FULL_DAMAGE >= HIT_SHAKE_DAMAGE then
+		TweenService:Create(pop.label, SHAKE, { Position = UDim2.fromScale(HIT_SHAKE_X, 0) }):Play()
+	end
+end
+
+local function holdAndLift(pop: Popup, gen: number)
+	local home = pop.home
+	UIAnim.tween(pop.holder, TweenInfo.new(HIT_TEXT_HOLD, Enum.EasingStyle.Sine, Enum.EasingDirection.Out), {
+		Position = home + UDim2.fromScale(0, -POP_FLOAT),
+	})
+	task.delay(HIT_TEXT_HOLD, function()
+		if pop.gen ~= gen or not pop.holder.Parent then
+			return
+		end
+		UIAnim.tween(pop.scale, LIFT_OUT, { Scale = POP_EXIT_SCALE })
+		UIAnim.tween(pop.label, LIFT_OUT, { TextTransparency = 1 })
+		UIAnim.tween(pop.stroke, LIFT_OUT, { Transparency = 1 })
+		UIAnim.tween(pop.holder, LIFT_OUT, { Position = home + UDim2.fromScale(0, -POP_EXIT_RISE) })
+		task.delay(POP_OUT, function()
+			if pop.gen == gen then
+				pop.holder.Visible = false
+				pop.kind = nil
+			end
+		end)
+	end)
+end
+
+-- playPop's beats on a TextLabel: springs up, drifts up while it holds, lifts away. A new one cuts the last.
+local function showPop(pop: Popup, text: string, gradient: ColorSequence, weight: number, kind: string, x: number, y: number)
+	pop.gen += 1
+	local gen = pop.gen
+	pop.kind = kind
+	pop.shownAt = os.clock()
+	pop.home = UDim2.fromScale(x, y)
+	pop.label.Text = text
+	pop.gradient.Color = gradient
+	pop.label.TextTransparency = 1
+	pop.stroke.Transparency = 1
+	pop.holder.Position = pop.home + UDim2.fromScale(0, POP_ENTER_DROP)
+	pop.scale.Scale = POP_START_SCALE
+	pop.holder.Visible = true
+	punchPop(pop, weight)
+	UIAnim.tween(pop.holder, SPRING_UP, { Position = pop.home })
+	UIAnim.tween(pop.scale, SPRING_UP, { Scale = 1 })
+	UIAnim.tween(pop.label, POP_FADE_IN, { TextTransparency = 0 })
+	UIAnim.tween(pop.stroke, POP_FADE_IN, { Transparency = 0 })
+	task.delay(POP_IN, function()
+		if pop.gen == gen and pop.holder.Parent then
+			holdAndLift(pop, gen)
+		end
+	end)
+end
+
+-- Hits landing while the last damage pop still shows add up on it: the number climbs and re-punches.
+local function addDamage(pop: Popup?, prefix: string, suffix: string, amount: number, x: number, y: number)
+	if not pop then
+		return
+	end
+	if pop.kind == "damage" and os.clock() - pop.shownAt < HIT_COMBINE_SECONDS then
+		pop.gen += 1
+		pop.amount += amount
+		pop.shownAt = os.clock()
+		pop.label.Text = `{prefix}{math.round(pop.amount)} {suffix}`
+		pop.gradient.Color = DAMAGE_GRADIENT
+		pop.label.TextTransparency = 0
+		pop.stroke.Transparency = 0
+		pop.holder.Position = pop.home
+		pop.scale.Scale = COMBINE_PUNCH
+		UIAnim.tween(pop.scale, SPRING_UP, { Scale = 1 })
+		punchPop(pop, weightOf(pop.amount))
+		holdAndLift(pop, pop.gen)
+		return
+	end
+	pop.amount = amount
+	showPop(pop, `{prefix}{math.round(amount)} {suffix}`, DAMAGE_GRADIENT, weightOf(amount), "damage", x, y)
+end
+
+local function onHitFeedback(kind: any, amount: any)
+	local clock = os.clock()
+	if kind == "wreck" or kind == "roll" then
+		lastBigPopAt = clock
+		if dealtPop then
+			showPop(dealtPop, if kind == "wreck" then "KNOCKOUT!" else "ROLLED!",
+				if kind == "wreck" then KNOCKOUT_GRADIENT else ROLL_GRADIENT, 1, kind, randomPopX(), HIT_TEXT_Y)
+		end
+	end
+end
+
+local function buildPopup(parent: Instance, name: string): Popup
+	local holder = Instance.new("Frame")
+	holder.Name = name
+	holder.AnchorPoint = Vector2.new(0.5, 0.5)
+	holder.Size = HIT_TEXT_SIZE
+	holder.BackgroundTransparency = 1
+	holder.ZIndex = 32
+	holder.Visible = false
+	local scale = Instance.new("UIScale")
+	scale.Parent = holder
+	local label = Instance.new("TextLabel")
+	label.Size = UDim2.fromScale(1, 1)
+	label.BackgroundTransparency = 1
+	label.FontFace = HIT_TEXT_FONT
+	label.TextScaled = true
+	label.TextColor3 = Color3.new(1, 1, 1)
+	label.ZIndex = 32
+	label.Text = ""
+	label.Parent = holder
+	local gradient = Instance.new("UIGradient")
+	gradient.Rotation = 90
+	gradient.Color = DAMAGE_GRADIENT
+	gradient.Parent = label
+	local stroke = Instance.new("UIStroke")
+	stroke.Color = Color3.new(0, 0, 0)
+	stroke.StrokeSizingMode = Enum.StrokeSizingMode.ScaledSize
+	stroke.Thickness = 0.07
+	stroke.LineJoinMode = Enum.LineJoinMode.Round
+	stroke.Parent = label
+	holder.Parent = parent
+	return { holder = holder, label = label, stroke = stroke, gradient = gradient, scale = scale,
+		gen = 0, kind = nil, amount = 0, shownAt = -math.huge, home = UDim2.new() }
+end
+
 local function onOvertime()
 	overtime = true
 	play("Overtime")
@@ -556,6 +744,13 @@ local function onShowBanner(payload: any)
 	play(kind)
 end
 
+-- Your own kart took `amount` from anything (a kart, a wall, an ability): a -n HP pop low and centre.
+function RaceBannerController.damageTaken(amount: number)
+	if amount >= 1 then
+		addDamage(takenPop, "-", "HP", amount, 0.5, TAKEN_TEXT_Y)
+	end
+end
+
 function RaceBannerController:Init() end
 
 function RaceBannerController:Start()
@@ -565,6 +760,7 @@ function RaceBannerController:Start()
 	Network.onClient("RaceOvertime", onOvertime)
 	Network.onClient("ShowBanner", onShowBanner)
 	Network.onClient("LapUpdated", onLapUpdated)
+	Network.onClient(KartHealthConfig.HitFeedbackRemote, onHitFeedback)
 	Network.onClient("RoundPhase", hide)
 
 	task.spawn(function()
@@ -587,6 +783,9 @@ function RaceBannerController:Start()
 		end
 		-- The authored rest pose is the target every reveal springs back to, so it's captured once
 		-- rather than written into the code.
+		-- A sibling of the banner, not a child: the banner hides its own frame, and a hit popup outlives that.
+		dealtPop = buildPopup(root.Parent or root, "HitPopup")
+		takenPop = buildPopup(root.Parent or root, "DamageTakenPopup")
 		wordHome = word.Position
 		if line then
 			lineHome = line.Size

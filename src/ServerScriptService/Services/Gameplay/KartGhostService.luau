@@ -94,7 +94,10 @@ local function reasonFor(model: Model, inst: any, w: Watch, layer: string, clock
 	end
 	local rejoin = w.respawnUntil
 	if rejoin then
-		if speed >= Config.RejoinSpeed or clock >= rejoin then
+		-- A wreck respawn lands immune and already at speed: ghosting it would only flash the kart see-through.
+		local immune = model:GetAttribute("Effect_Immune_Until")
+		if speed >= Config.RejoinSpeed or clock >= rejoin
+			or (typeof(immune) == "number" and immune > workspace:GetServerTimeNow()) then
 			w.respawnUntil = nil
 		else
 			return "respawn"
@@ -108,7 +111,8 @@ local function reasonFor(model: Model, inst: any, w: Watch, layer: string, clock
 		end
 	end
 
-	local path = if speed >= Config.WrongWayMinSpeed then pathFor(layer) else nil
+	-- Reverse gear is backing up, not driving the wrong way: ghosting it fades your own kart out from under you.
+	local path = if v >= Config.WrongWayMinSpeed then pathFor(layer) else nil
 	local heading = path and RoadPath.headingAt(path, pos)
 	if heading and (vx * heading.X + vz * heading.Z) / speed < Config.WrongWayDot then
 		w.wrongFor += dt

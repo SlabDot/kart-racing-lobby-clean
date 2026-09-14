@@ -104,13 +104,15 @@ local DRIFT_LEAN_RAD = math.rad(DRIFT_LEAN_DEG)
 -- VISUAL-ONLY drift yaw (SuperTuxKart's m_visual_rotation): angles the MODEL into the slide through
 -- PivotOffset, so the body reads sideways while the sim's own rotation stays tighter. Only pays off
 -- with a REDUCED DriftMaxSlipAngle -- stacked on a full one it just adds sideways. Negative flips it.
-local DRIFT_YAW_DEG = 10
+local DRIFT_YAW_DEG = 18
 -- Also the side-switch: the swing eases THROUGH zero at this rate instead of snapping across.
 local DRIFT_YAW_TAU = 0.16
 -- Where the slide rotates AROUND, as a fraction of half-length forward (1 = front axle, 0 = centre).
 -- The front tyres keep grip through a drift, so a real car swings its tail about the nose; rotating
 -- about the centre sweeps both ends and reads as a spin.
 local DRIFT_YAW_PIVOT = 1.0
+-- Downward studs/s kicked into the jolt spring as a drift starts (~0.27 stud dip at JOLT_FREQ).
+local DRIFT_ENTRY_DIP = 6
 -- Share of the SIM's slip re-pivoted the same way. The sim turns the kart about its centre, so this
 -- contributes offset only (never rotation). 0 = off; higher plants the nose harder but walks the body
 -- further from its collision box.
@@ -461,6 +463,7 @@ function ChassisTilt.attach(kartModel: Model, state: Types.KartState, getBasePos
 	local currentTiltZ = 0
 	local driftYaw = 0
 	local driftSlip = 0
+	local wasDrifting = false
 	local prevOnGround = state.onGround
 	local landClock = -math.huge
 	local prevYaw = state.yaw
@@ -525,6 +528,12 @@ function ChassisTilt.attach(kartModel: Model, state: Types.KartState, getBasePos
 		lastWriteAt = now
 		dt += skippedDt
 		skippedDt = 0
+
+		local driftingNow = state.drift == true and state.onGround
+		if driftingNow and not wasDrifting then
+			jolt.posVel += Vector3.new(0, -DRIFT_ENTRY_DIP, 0)
+		end
+		wasDrifting = driftingNow
 
 		local jolting = jolt.pos.Magnitude > 1e-4 or jolt.posVel.Magnitude > 1e-3
 			or jolt.rot.Magnitude > 1e-4 or jolt.rotVel.Magnitude > 1e-3

@@ -180,25 +180,26 @@ local World: World = {
 	KartImpactClosing = 25,
 	-- SLIPSTREAM (Sim/Step/Slipstream). The pocket: from DraftMinGap to DraftRange studs ahead, DraftWidth
 	-- half-wide at the other kart's tail and DraftSpread wider per stud further back.
-	-- Past ~105 studs RemoteContactProvider's query radius no longer returns the kart ahead.
-	DraftRange = 120,
+	DraftRange = 280,
 	DraftMinGap = 4,
-	DraftWidth = 4,
-	DraftSpread = 0.1,
+	DraftWidth = 10,
+	DraftSpread = 0.15,
 	DraftMinSpeed = 50,
 	-- The kart ahead must be doing at least this share of your speed along your heading.
 	DraftLeadSpeedShare = 0.4,
-	DraftChargeSeconds = 0.9,
-	DraftLoseSeconds = 0.8,
-	DraftGraceSeconds = 0.3,
+	DraftChargeSeconds = 1.1,
+	DraftLoseSeconds = 1.5,
+	DraftGraceSeconds = 0.5,
 	-- Share of the tow at the far end of the pocket; it rises to the full tow tucked in behind.
-	DraftFarShare = 0.35,
+	DraftFarShare = 0.6,
 	-- Studs/s of top speed at full charge, and the slingshot for pulling out fully charged; both fade out.
 	-- Sized to draw alongside and fight for it, not to pass in one pull: a bigger tow ends battles instead.
 	DraftMaxBonus = 16,
-	DraftSlingshotBonus = 20,
-	DraftFadePerSec = 14,
-	DraftRisePerSec = 18,
+	DraftSlingshotBonus = 10,
+	DraftFadePerSec = 7,
+	DraftRisePerSec = 9,
+	-- A teammate's pocket tows at this share, so the pack you race is the other side, not your own.
+	DraftAllyShare = 0.5,
 	-- Head-on collapse: when a wall slide retains less than this fraction of the
 	-- pre-slide motion, drop the leftover so the kart doesn't crumb perpendicular to
 	-- the wall. Lower = keeps sliding on more head-on hits (only a near-perpendicular

@@ -56,7 +56,7 @@ return {
 	-- Drift turn rate vs normal steering, before the steer blends below (Mix and Jam's remap sits at 1).
 	DriftYawMultiplier = 0.8,
 	-- Facing-vs-travel cap: how sideways the kart sits. The icy feel lives in DriftReleaseTau, not here.
-	DriftMaxSlipAngle = math.rad(10),
+	DriftMaxSlipAngle = math.rad(15),
 	-- velDirAngle easing back to yaw. Controls drift-release feel AND post-wall-slide
 	-- recovery (how fast motion direction returns to facing). Also the NORMAL steering
 	-- lag, so it doubles as the grip knob: lower = the kart goes where it points.
@@ -95,11 +95,10 @@ return {
 	-- Just needs to clear stick-ground (vY < 5); short airtime so the player can
 	-- commit to the slide quickly.
 	DriftHopSpeed = 14,
-	-- Steer blends on the drift turn rate: inward tightens, neutral tracks, outward straightens.
+	-- Steer picks the arc, never straight (Mario Kart): inward tight, neutral medium, outward wide. Never negative.
 	DriftSteerInwardMul = 1.0,
-	DriftSteerNeutralMul = 0.65,
-	-- Outward still turns, so a push toward a flip keeps carving until it commits. Never negative.
-	DriftSteerOutwardMul = 0.3,
+	DriftSteerNeutralMul = 0.4,
+	DriftSteerOutwardMul = 0.15,
 	-- Drift turbo timings at full inward drift; a threshold divided by the charge rate IS its time
 	-- in seconds -- at 150/s that is tier1 0.87s, tier2 1.33s, tier3 2.8s, tier4 4.67s. Charge is steer-weighted,
 	-- so outward steer takes longer. The gaps WIDEN on purpose: the first is a reflex, the second a
@@ -109,8 +108,8 @@ return {
 	-- RATE RAISED FROM 100 TO FIT THESE ROADS. The same thresholds at 100/s meant 2s and 4.2s, and a
 	-- corner long enough to hold a four-second slide does not exist on this circuit -- tier 3 was
 	-- unreachable by track geometry rather than by skill, which is not a difficulty, it is a lie.
-	DriftChargeRate = 150,
-	DriftChargeOutwardScale = 0.4,
+	DriftChargeRate = 100,
+	DriftChargeNeutralScale = 0.9,
 	-- 130, not 90: 90 was 0.6s of sliding for a 1s boost, which is a positive duty cycle -- the kart
 	-- could stay boosted forever on flicks alone. A tier still has to cost about what it pays.
 	DriftTier1Charge = 90,
@@ -123,7 +122,7 @@ return {
 	-- bought is one the kart can actually reach before the timer runs out.
 	--
 	-- Read these as "+N studs/s of top speed", because that is exactly what they are. The step widens
-	-- with the tier (+16/+28/+40/+55) rather than climbing evenly: an even ladder made tier 4 barely
+	-- with the tier (+18/+32/+46/+63) rather than climbing evenly: an even ladder made tier 4 barely
 	-- worth the extra 280 charge it costs, and the top tier has to be the one worth chasing.
 	--
 	-- DURATION IS NOT THE REWARD -- MAGNITUDE IS. Long durations turned the boost into a plateau you
@@ -141,13 +140,13 @@ return {
 	--
 	-- The three dials that decide whether it stays sustainable, if it ever needs reining in: these
 	-- durations against DriftChargeRate, DriftChainMinTier, and DriftBoostMaxHold.
-	DriftReleaseBoost1Magnitude = 16,
+	DriftReleaseBoost1Magnitude = 18,
 	DriftReleaseBoost1Duration = 1.5,
-	DriftReleaseBoost2Magnitude = 28,
+	DriftReleaseBoost2Magnitude = 32,
 	DriftReleaseBoost2Duration = 2.0,
-	DriftReleaseBoost3Magnitude = 40,
+	DriftReleaseBoost3Magnitude = 46,
 	DriftReleaseBoost3Duration = 2.8,
-	DriftReleaseBoost4Magnitude = 55,
+	DriftReleaseBoost4Magnitude = 63,
 	DriftReleaseBoost4Duration = 3.5,
 	-- The release EASES in over this window instead of snapping the cap up. Only the drift release
 	-- ramps; nitro and panels stay a kick.

@@ -53,6 +53,7 @@ local ROUTINE_DROP: { [string]: boolean } = {
 	["parked"] = true,
 	["race-over"] = true,
 	["in-garage"] = true,
+	["wrecked"] = true,
 }
 local function logDrop(reason: string, detail: string?)
 	if ROUTINE_DROP[reason] and not RunService:IsStudio() then
@@ -89,6 +90,8 @@ function AbilityClient.attach(state: Types.KartState): Handle
 	-- Client-side cooldown gate (per ability), fed by the server's result. Drops a
 	-- mashed key locally instead of flooding the server with requests it'll reject.
 	local cdEndsAt: { [string]: number } = {}
+	-- Booked by a prediction the server has not ruled on: released with the predictor's own booking if no verdict comes.
+	local unconfirmed: { [string]: boolean } = {}
 
 	local function requestActivate(slot: number)
 		-- A loadout picker is up: the ability you would be casting is the one you have not chosen yet.
@@ -140,6 +143,10 @@ function AbilityClient.attach(state: Types.KartState): Handle
 			end
 			return
 		end
+		if unconfirmed[equipped] and AbilityPredict.readyIn(equipped) <= 0 then
+			unconfirmed[equipped] = nil
+			cdEndsAt[equipped] = nil
+		end
 		if os.clock() < (cdEndsAt[equipped] or 0) then
 			-- still cooling down locally; drop the press instead of flooding the server
 			local remain = cdEndsAt[equipped] - os.clock()
@@ -164,6 +171,7 @@ function AbilityClient.attach(state: Types.KartState): Handle
 			-- Booked from the catalog so a mashed key is dropped here; the server's number replaces it
 			-- when the verdict lands, and only ever downward under an admin cooldown scale.
 			cdEndsAt[equipped] = os.clock() + AbilityPredict.localCooldown(cfg)
+			unconfirmed[equipped] = true
 		end
 		req:FireServer(equipped, act, AbilityPredict.begin(equipped, played == true))
 	end
@@ -195,6 +203,9 @@ function AbilityClient.attach(state: Types.KartState): Handle
 		table.insert(conns, result.OnClientEvent:Connect(function(success, abilityId, reason, cdRemaining, castId)
 			local wasPredicted = AbilityPredict.wasPredicted(castId)
 			AbilityPredict.resolve(castId)
+			if type(abilityId) == "string" then
+				unconfirmed[abilityId] = nil
+			end
 			if not success then
 				-- A predicted cast the server threw out. Nothing to unwind — its VFX is already playing
 				-- and its cooldown was never real — but the slot has to go ready again or the press is

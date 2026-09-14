@@ -175,6 +175,12 @@ local SHAKE = table.freeze({
 	HOP_MAX = 0.16,
 	HOP_FOV = 5,
 
+	DRIFT_START_FOV = -3, -- the lens crunches in as the tyres bite
+	DRIFT_START_SHAKE = 0.08,
+	TIER_UP_FOV = 2, -- + TIER_UP_FOV_PER per tier above 1
+	TIER_UP_FOV_PER = 1,
+	TIER_UP_SHAKE = 0.12,
+
 	-- The snap at the moment a boost fires, on top of the sustained BOOST_FOV_PEAK. Scaled by the
 	-- boost's magnitude, not the mini-turbo tier -- the tier is already zeroed when this edge fires.
 	BOOST_FOV = 7,
@@ -378,6 +384,8 @@ local revCount = 0
 local prevAirborne = false
 local prevBoosting = false
 local prevSpectacle = false
+local prevDrifting = false
+local prevDriftTier = 0
 local autoRearLatched = false
 local autoRearDwell = 0
 local lastPos = Vector3.zero
@@ -884,9 +892,15 @@ local function step(rawDt: number)
 	local tookOff = (not prevAirborne) and airborne
 	local boostStarted = boosting and not prevBoosting
 	local spectacleStarted = spectacle and not prevSpectacle
+	local driftingNow = s.drift == true and not airborne
+	local driftTier = if driftingNow then s.driftTier or 0 else 0
+	local driftStarted = driftingNow and not prevDrifting
+	local tierUp = driftingNow and driftTier > prevDriftTier and driftTier > 0
 	prevAirborne = airborne
 	prevBoosting = boosting
 	prevSpectacle = spectacle
+	prevDrifting = driftingNow
+	prevDriftTier = driftTier
 
 	if snap then
 		Sm.yaw = yawTarget
@@ -989,6 +1003,14 @@ local function step(rawDt: number)
 		end
 		if spectacleStarted then
 			CameraShake.impulse(SHAKE.SPECTACLE)
+		end
+		if driftStarted then
+			CameraShake.impulse(SHAKE.DRIFT_START_SHAKE, -Vector3.yAxis)
+			CameraPunch.fov(SHAKE.DRIFT_START_FOV)
+		end
+		if tierUp then
+			CameraShake.impulse(SHAKE.TIER_UP_SHAKE)
+			CameraPunch.fov(SHAKE.TIER_UP_FOV + SHAKE.TIER_UP_FOV_PER * (driftTier - 1))
 		end
 	end
 
@@ -1339,6 +1361,40 @@ end
 -- anything, which looks from the seat exactly like the camera having come off the kart.
 function KartCamera.isBound(): boolean
 	return bound
+end
+
+-- The resting chase pose for the mounted kart at its current speed (step's rig, no drift/steer/punch): a lens
+-- that hands back can already be standing here, so the handoff has nothing left to settle. nil in first person.
+function KartCamera.chasePose(): CFrame?
+	local s, stats, m = stateRef, statsRef, kartModel
+	if not s or not stats or not m or not m.Parent or firstPersonPref then
+		return nil
+	end
+	local pos, yaw = readPose()
+	local speed = math.abs(s.velocity)
+	local camMul = Tuning.travelCameraMul()
+	local relNorm = math.clamp(speed / (stats.BaseTopSpeed * TUNE.SPEED_FEEL_CEILING), 0, 1)
+	local absNorm = math.clamp(speed / (TUNE.ABS_SPEED_REF * Tuning.shownSpeedScale()), 0, 1)
+	local speedNorm = (relNorm * (1 - TUNE.ABS_SPEED_WEIGHT) + absNorm * TUNE.ABS_SPEED_WEIGHT) ^ TUNE.SPEED_NORM_EXP
+	local minHeight = stats.CameraHalfHeight + TUNE.MIN_HEIGHT_OVER_KART
+	local dist = stats.KartHalfLength + (TUNE.IDLE_DIST - TUNE.REF_HALF_LENGTH) * sizeMul
+		+ (TUNE.TOP_DIST - TUNE.IDLE_DIST) * speedNorm
+	local height = math.max(stats.CameraHalfHeight + (TUNE.IDLE_HEIGHT - TUNE.REF_HALF_HEIGHT) * sizeMul
+		+ (TUNE.TOP_HEIGHT - TUNE.IDLE_HEIGHT) * speedNorm, minHeight)
+	dist = stats.KartHalfLength + (dist - stats.KartHalfLength) * camMul + stats.CameraDistBonus
+	height = math.max(stats.CameraHalfHeight + (height - stats.CameraHalfHeight) * camMul, minHeight)
+		+ stats.CameraHeightBonus
+	local tuned = height
+	height = math.max(height + cameraHeightOffset,
+		stats.CameraHalfHeight + (if cameraHeightOffset < 0 then LOW_CLEARANCE else TUNE.MIN_HEIGHT_OVER_KART))
+	dist += (height - tuned) * HEIGHT_DIST_RATIO
+	local fwd = MathUtil.forwardFromYaw(yaw)
+	local lookAhead = stats.KartHalfLength + (TUNE.LOOK_AHEAD - TUNE.REF_HALF_LENGTH) * sizeMul
+	local chaseLook = stats.KartHalfLength + (lookAhead - stats.KartHalfLength) * camMul
+	local camPos = pos - fwd * dist + Vector3.yAxis * height
+	local lookAt = pos + fwd * chaseLook
+		- Vector3.yAxis * ((TUNE.LOOK_DOWN_OFFSET + stats.CameraLookDown + speedNorm * TUNE.SPEED_LOOK_DOWN) * camMul)
+	return CFrame.lookAt(camPos, lookAt)
 end
 
 -- A lens that held the camera (a roll) hands back through a short swoop instead of a cut to the chase pose.

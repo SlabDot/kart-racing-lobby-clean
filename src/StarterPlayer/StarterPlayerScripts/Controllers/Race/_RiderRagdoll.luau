@@ -199,4 +199,85 @@ function RiderRagdoll.pullBack(body: Model, seated: Model, seconds: number, done
 	end)
 end
 
+export type Jump = { follow: () -> CFrame?, conn: RBXScriptConnection? }
+
+-- Share of the leap the limbs take to fold into the seated pose, and the one flip it turns on the way.
+local TUCK_SHARE = 0.35
+local FLIP_TURN = math.pi * 2
+
+-- A leap onto a moving seat: tucked early, one flip over `apex`, landing on `follow()` at server time `landAt`,
+-- then riding it until stopJump. `seatedOn` is the kart pose the seated rig's parts are measured against.
+function RiderRagdoll.jumpInto(body: Model, seated: Model, seatedOn: CFrame, follow: () -> CFrame?, landAt: number,
+	seconds: number, apex: number): Jump
+	local targets: { [string]: BasePart } = {}
+	for _, p in seated:GetDescendants() do
+		if p:IsA("BasePart") then
+			targets[partKey(p)] = p
+		end
+	end
+	local torso = RiderRagdoll.focus(body)
+	local parts: { BasePart } = {}
+	local from: { CFrame } = {}
+	local rel: { CFrame } = {}
+	local centreIdx = 1
+	for _, p in body:GetDescendants() do
+		if p:IsA("BasePart") then
+			local target = targets[partKey(p)]
+			if target then
+				p.Anchored = true
+				table.insert(parts, p)
+				table.insert(from, p.CFrame)
+				table.insert(rel, seatedOn:ToObjectSpace(target.CFrame))
+				if p == torso then
+					centreIdx = #parts
+				end
+			else
+				p.Transparency = 1
+			end
+		end
+	end
+	local frames = table.create(#parts) :: { CFrame }
+	local jump: Jump = { follow = follow }
+	local startAt = landAt - seconds
+	local last = seatedOn
+	if #parts == 0 then
+		return jump
+	end
+	jump.conn = RunService.RenderStepped:Connect(function()
+		if not body.Parent then
+			RiderRagdoll.stopJump(jump)
+			return
+		end
+		local pivot = jump.follow() or last
+		last = pivot
+		local a = math.clamp((workspace:GetServerTimeNow() - startAt) / seconds, 0, 1)
+		if a >= 1 then
+			for i, r in rel do
+				frames[i] = pivot * r
+			end
+		else
+			local e = a * a * (3 - 2 * a)
+			local tuck = math.min(a / TUCK_SHARE, 1)
+			tuck = tuck * tuck * (3 - 2 * tuck)
+			local lift = Vector3.new(0, math.sin(math.pi * a) * apex, 0)
+			local centre = from[centreIdx].Position:Lerp((pivot * rel[centreIdx]).Position, e) + lift
+			-- Kart forward is -RightVector, so LookVector is its axle: the flip goes head over heels.
+			local flip = CFrame.new(centre) * CFrame.fromAxisAngle(pivot.LookVector, (1 - e) * FLIP_TURN) * CFrame.new(-centre)
+			for i, r in rel do
+				local goal = pivot * r
+				frames[i] = flip * (CFrame.new(from[i].Position:Lerp(goal.Position, e) + lift) * from[i].Rotation:Lerp(goal.Rotation, tuck))
+			end
+		end
+		workspace:BulkMoveTo(parts, frames, Enum.BulkMoveMode.FireCFrameChanged)
+	end)
+	return jump
+end
+
+function RiderRagdoll.stopJump(jump: Jump?)
+	if jump and jump.conn then
+		jump.conn:Disconnect()
+		jump.conn = nil
+	end
+end
+
 return RiderRagdoll

@@ -125,6 +125,9 @@ KartTuning.ROWS = {
 	-- nearest ones. ClockDebug measures the karts we are MEANT to have; this one finds the rest.
 	{ kind = "toggle", inst = "StreamDebug", pref = "KartStreamDebug", default = false,
 		title = "Stream Debug", desc = "Karts resident vs perceived, foreign layers and their cost" },
+	-- Kart_ContactDebug: the ContactDebug overlay; its server boxes only reach admins.
+	{ kind = "toggle", inst = "ContactDebug", pref = "KartContactDebug", default = false,
+		title = "Contact Debug", desc = "Fade karts and draw drawn, client and server hitboxes" },
 	-- Setting_FpsCap. Not a Kart_* knob and not applied here -- Shared/FpsCap owns the attribute and
 	-- does the limiting. It sits on this tab because this is where the staff-gated A/B knobs live, and
 	-- because what it exists to exercise (the sim's fixed-step accumulator, KartCamera's teleport and
@@ -291,6 +294,10 @@ function KartTuning.apply()
 	local sdbg = pref("KartStreamDebug")
 	if sdbg ~= nil then
 		setKnob("Kart_StreamDebug", sdbg == true)
+	end
+	local cdbg = pref("KartContactDebug")
+	if cdbg ~= nil then
+		setKnob("Kart_ContactDebug", cdbg == true)
 	end
 end
 

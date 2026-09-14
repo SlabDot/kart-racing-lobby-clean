@@ -470,6 +470,17 @@ local function onKart(kart: Model)
 			attach(kart)
 		end
 	end)
+	-- A thin bot grafted late (layer not perceived yet on join) was plated on its parked probe: rebuild on the real Body.
+	Conns.instance(kart, kart:GetAttributeChangedSignal("_visualGrafted"):Connect(function()
+		task.defer(function()
+			if entries[kart] then
+				TeammateMarker.detach(kart)
+			end
+			if kart.Parent then
+				attach(kart)
+			end
+		end)
+	end))
 	attach(kart)
 end
 

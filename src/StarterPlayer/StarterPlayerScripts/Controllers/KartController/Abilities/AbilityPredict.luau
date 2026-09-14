@@ -199,9 +199,23 @@ end
 -- decides to run Apply early, so every surface is gated by construction.
 local predictedUntil: { [string]: number } = {}
 
+-- A verdict that never came (rate-limited, or the kart view rebuilt under the listener) releases the
+-- booking instead of holding the card for a whole cooldown the server never charged.
+local function expireUnanswered(abilityId: string, now: number)
+	for i = math.max(nextId - KEEP + 1, 1), nextId do
+		local c = casts[i]
+		if c and c.abilityId == abilityId and c.predicted and c.at ~= -math.huge and now - c.at >= PENDING_MAX then
+			c.at = -math.huge
+			predictedUntil[abilityId] = nil
+		end
+	end
+end
+
 function AbilityPredict.readyIn(abilityId: string?): number
 	if not abilityId then return 0 end
-	return math.max(0, (predictedUntil[abilityId] or 0) - os.clock())
+	local now = os.clock()
+	expireUnanswered(abilityId, now)
+	return math.max(0, (predictedUntil[abilityId] or 0) - now)
 end
 
 -- The server has ruled on a cast this machine predicted: its number replaces the guess (it can only go

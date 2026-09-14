@@ -25,6 +25,9 @@ local IS_SERVER = RunService:IsServer()
 
 ActionFeed.EVENT = "ActionFeedEvent" -- server -> viewers on the layer
 ActionFeed.REPORT = "ActionFeedHit" -- victim client -> server
+-- Kart wrecks ride the feed under ids no ability owns: a credited kill, and a wreck nobody caused.
+ActionFeed.WRECK = "Wreck"
+ActionFeed.CRASH = "Crash"
 
 -- Fallback dedupe for a landing whose cast was never stamped (see `namedByCast`). One ability can
 -- stamp several effects on the same victim in the same cast (slow + tumble + fling), and both
@@ -66,6 +69,7 @@ local VERBS: { [string]: string } = {
 	TripMine = "mined",
 	UFO = "abducted",
 	UFOAbduction = "abducted",
+	Wreck = "wrecked",
 }
 
 -- A skin only needs an entry when it changes what the hit READS as — Tornado throws racers up
@@ -111,7 +115,12 @@ local CAST_VERBS: { [string]: string } = {
 	TNTDrop = "lobbed",
 	TripMine = "mined",
 	UFO = "beamed",
+	Crash = "crashed",
 }
+
+function ActionFeed.isWreck(abilityId: string): boolean
+	return abilityId == ActionFeed.WRECK or abilityId == ActionFeed.CRASH
+end
 
 function ActionFeed.verb(abilityId: string, skinId: string?): string
 	if skinId then
@@ -216,7 +225,7 @@ end
 -- One line per victim: an AoE that swept up five racers names all five, one after another, rather
 -- than heading the line with one of them and a "+4" tail nobody can read a name out of.
 -- victimId 0 = the victimless CAST line, which the caster themself never receives.
-local function emit(casterId: number, victimId: number, abilityId: string)
+local function emit(casterId: number, victimId: number, abilityId: string, toCaster: boolean?)
 	local event = remote(ActionFeed.EVENT)
 	if not event then
 		return
@@ -228,7 +237,7 @@ local function emit(casterId: number, victimId: number, abilityId: string)
 	local casterName = nameFor(casterId)
 	local victimName = if victimId ~= 0 then nameFor(victimId) else ""
 	for _, viewer in Players:GetPlayers() do
-		if victimId == 0 and viewer.UserId == casterId then
+		if victimId == 0 and viewer.UserId == casterId and not toCaster then
 			continue
 		end
 		if MatchLayer.hears(layer, MatchLayer.viewLayer(viewer)) then
@@ -304,6 +313,21 @@ function ActionFeed.reportCast(casterId: number?, abilityId: string?)
 	end
 	namedByCast[`{casterId}!{abilityId}`] = {}
 	emit(casterId, 0, abilityId)
+end
+
+-- Server only: a kart wrecked. Credited to the kart that last hit it, else a one-headshot CRASHED line
+-- naming the victim. Everyone on the layer sees it, victim and attacker included; never an ability hit.
+function ActionFeed.reportWreck(victimId: number?, attackerId: number?)
+	if not IS_SERVER or type(victimId) ~= "number" then
+		return
+	end
+	if type(attackerId) == "number" and attackerId ~= victimId then
+		if fresh(`{attackerId}>{victimId}>{ActionFeed.WRECK}`) then
+			emit(attackerId, victimId, ActionFeed.WRECK)
+		end
+	elseif fresh(`{victimId}>0>{ActionFeed.CRASH}`) then
+		emit(victimId, 0, ActionFeed.CRASH, true)
+	end
 end
 
 -- Server only: accept victim reports. The sender IS the victim, so the only claim being trusted is

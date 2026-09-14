@@ -46,6 +46,8 @@ export type KartState = {
 	-- frame; crossing through zero instead runs the kart briefly straight, the way letting go of one
 	-- slide and catching the other does. Snapped to 0 when the drift ends, so exits are unchanged.
 	driftYawDir: number,
+	-- The steer blend on the drift turn rate, eased so a key press swings the arc instead of snapping it. Nil off-drift.
+	driftBlend: number?,
 	driftCharge: number,
 	driftTier: number,
 	-- Last tick's input.drift, captured to detect rising/falling edge.
@@ -382,6 +384,8 @@ export type KartContactInfo = {
 	ramming: boolean?,
 	-- Stable identity across ticks (probe on the client, bot inst on the server): what Slipstream tracks.
 	source: any?,
+	-- On the resolving kart's team (never in FFA): Slipstream tows at DraftAllyShare behind it.
+	ally: boolean?,
 }
 
 export type Snapshot = {

@@ -1,14 +1,15 @@
 --!strict
 --@title: KartImpactFXController
 --[[@description:
-	The payoff for landing a hit: sparks on every damaging hit, a shockwave for a roll, and the explosion,
-	burning chunks and landing pop of the Inferno roll a nearly dead kart gets. Cosmetic.
+	The payoff for landing a hit: sparks and a red flash on every damaging hit, a shockwave for a roll, and the
+	explosion, burning chunks and landing pop of the Inferno roll. Your own kart's hits also reach your screen. Cosmetic.
 ]]
 
 local Debris = game:GetService("Debris")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
+local TweenService = game:GetService("TweenService")
 
 local MatchScene = require(ReplicatedStorage.Scripts.MatchScene)
 local MatchLayer = require(ReplicatedStorage.Scripts.MatchLayer)
@@ -19,7 +20,9 @@ local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local Conns = Import("Conns")
 local CameraShake = Import("CameraShake")
 local PerfMode = Import("PerfMode")
+local HitVignette = Import("HitVignette")
 local KartWreckController = require(script.Parent.KartWreckController)
+local RaceBannerController = require(script.Parent.RaceBannerController)
 
 local KartImpactFXController = {}
 
@@ -63,6 +66,17 @@ local INFERNO_CHUNKS = 5
 local INFERNO_CHUNK_BURN = 0.6
 local POP_SCALE = 0.45
 
+-- Your own kart taking a hit: popup, edge wash and shake, all full at this much damage.
+local TAKEN_FULL_DAMAGE = 40
+local TAKEN_SHAKE = 0.35
+local TAKEN_VIGNETTE = 0.55
+local TAKEN_COLOR = Color3.fromRGB(255, 30, 30)
+-- Roblox caps live Highlights, so a few are reused round-robin for the hit flash.
+local FLASH_POOL = 4
+local FLASH_SECONDS = 0.22
+local FLASH_COLOR = Color3.fromRGB(255, 60, 50)
+local FLASH_FADE = TweenInfo.new(FLASH_SECONDS, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+
 local localPlayer = Players.LocalPlayer
 local fxPart: BasePart? = nil
 local sparks: ParticleEmitter? = nil
@@ -74,6 +88,8 @@ local edges: { Frame } = {}
 local edgeAt = -math.huge
 local predictedAt: { [Model]: number } = setmetatable({}, { __mode = "k" }) :: any
 local renderConn: RBXScriptConnection? = nil
+local flashes: { Highlight } = {}
+local nextFlash = 1
 
 local function perceives(kart: Model): boolean
 	return MatchLayer.perceives(MatchLayer.kartLayer(kart), MatchLayer.perceivedLayer(localPlayer))
@@ -322,6 +338,35 @@ function KartImpactFXController.infernoPop(pos: Vector3, own: boolean)
 	emitAt(sparks, pos, if PerfMode.on() then 12 else 30)
 end
 
+local function flashKart(kart: Model)
+	if #flashes == 0 then
+		for i = 1, FLASH_POOL do
+			local h = Instance.new("Highlight")
+			h.Name = "_HitFlash"
+			h.FillColor = FLASH_COLOR
+			h.OutlineColor = Color3.new(1, 1, 1)
+			h.FillTransparency = 1
+			h.OutlineTransparency = 1
+			h.DepthMode = Enum.HighlightDepthMode.Occluded
+			h.Enabled = false
+			flashes[i] = h
+		end
+	end
+	local h = flashes[nextFlash]
+	nextFlash = nextFlash % FLASH_POOL + 1
+	h.Adornee = kart
+	h.Parent = MatchScene.localVfxParent()
+	h.FillTransparency = 0.25
+	h.OutlineTransparency = 0.2
+	h.Enabled = true
+	TweenService:Create(h, FLASH_FADE, { FillTransparency = 1, OutlineTransparency = 1 }):Play()
+	task.delay(FLASH_SECONDS, function()
+		if h.Adornee == kart and h.FillTransparency > 0.99 then
+			h.Enabled = false
+		end
+	end)
+end
+
 local function onHit(kart: Model)
 	local amount = kart:GetAttribute(Config.HitAmountAttr)
 	local body = MatchScene.bodyOf(kart)
@@ -330,11 +375,18 @@ local function onHit(kart: Model)
 	end
 	local dir = kart:GetAttribute(Config.HitDirAttr)
 	local away = if typeof(dir) == "Vector3" then dir else Vector3.zero
+	if isOwn(kart) then
+		local w = math.clamp(amount / TAKEN_FULL_DAMAGE, 0.2, 1)
+		RaceBannerController.damageTaken(amount)
+		HitVignette.pulse(TAKEN_COLOR, TAKEN_VIGNETTE * w)
+		CameraShake.impulse(TAKEN_SHAKE * w, away)
+	end
 	local contact = body.Position - away * CONTACT_OFFSET + Vector3.new(0, 1, 0)
 	local s = math.clamp(amount / FULL_HIT_DAMAGE, 0.15, 1)
 	if not visibleFrom(contact, HIT_FX_DIST) then
 		return
 	end
+	flashKart(kart)
 	local lite = PerfMode.on()
 	emitAt(sparks, contact, math.floor((10 + 40 * s) * (if lite then 0.5 else 1)))
 	if not lite then

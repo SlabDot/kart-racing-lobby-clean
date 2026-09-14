@@ -100,9 +100,9 @@ local TAME: { [string]: number } = {
 	DriftYawMultiplier = 0.8,
 	DriftReleaseTau = 0.11,
 	DriftExitTau = 0.18,
-	DriftSteerNeutralMul = 0.65,
+	DriftSteerNeutralMul = 0,
 	DriftSteerOutwardMul = 0,
-	DriftChargeOutwardScale = 0.85,
+	DriftChargeNeutralScale = 0.9,
 	-- The flip gate is the ONE place tame was slower than the keyboard rather than softer: 0.8 of a
 	-- 54px stick radius held for 0.22s is over a third of a second before an S-curve starts to answer.
 	DriftFlipSteerThreshold = 0.6,
@@ -114,7 +114,6 @@ local TOUCH_ACCEL: { [string]: number } = {
 	AccelLaunchMult = 2.1,
 	AccelTopMult = 0.3,
 }
-
 -- The live table handed back by tuneStats. Held so a settings change repaints it in place: the caller
 -- captured this table once at kart attach and passes it to a dozen consumers, so swapping the
 -- reference later is not an option -- but it is OURS (a copy), so writing into it is safe where
@@ -138,8 +137,7 @@ local function repaintStats()
 	if InputMode.isTouchDevice() then
 		for k, v in TOUCH_ACCEL do
 			t.out[k] = v
-		end
-	end
+		end	end
 end
 
 -- Wrap a resolved kart stat table. Returns a COPY: the resolved config is shared with every other

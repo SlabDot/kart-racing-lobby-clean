@@ -16,7 +16,7 @@ KartHealthConfig.AnywhereAttr = "KartHealthAnywhere"
 KartHealthConfig.InTutorial = true
 KartHealthConfig.InTraining = true
 
-KartHealthConfig.MaxHP = 100
+KartHealthConfig.MaxHP = 130
 KartHealthConfig.HPAttr = "KartHP"
 -- On every kart HP currently counts for; Catchup and the HP bar read it.
 KartHealthConfig.ActiveAttr = "KartHealthOn"
@@ -27,17 +27,22 @@ KartHealthConfig.NoContactAttr = "NoContactUntil"
 KartHealthConfig.HitAttr = "HitAt"
 KartHealthConfig.HitDirAttr = "HitDir"
 KartHealthConfig.HitAmountAttr = "HitAmount"
+-- Server -> the attacking player only: (kind "hit" | "roll" | "wreck", damage dealt). RaceBannerController pops it.
+KartHealthConfig.HitFeedbackRemote = "KartHitFeedback"
+-- Client -> server: the driver's render delay, so a hit is also judged where their screen drew the victim.
+KartHealthConfig.ViewDelayRemote = "KartViewDelay"
+KartHealthConfig.HitFeedbackGapSeconds = 0.4
 
-KartHealthConfig.SmokeBelow = 60
-KartHealthConfig.FireBelow = 35
-KartHealthConfig.CrippledBelow = 15
+KartHealthConfig.SmokeBelow = 78
+KartHealthConfig.FireBelow = 46
+KartHealthConfig.CrippledBelow = 20
 
 -- Pack racing (Round/Catchup), measured against the MIDDLE of the field: a little behind gets nothing, only a
 -- dropped kart is pulled up, slowly; the front is eased back so it reads as the kart, not as a brake.
 KartHealthConfig.PackMaxBonus = 35
 KartHealthConfig.PackTailBonus = 10
 KartHealthConfig.PackMaxPenalty = 18
-KartHealthConfig.PackDeadzoneLaps = 0.013
+KartHealthConfig.PackDeadzoneLaps = 0.008
 KartHealthConfig.PackFullGapLaps = 0.06
 KartHealthConfig.PackPenaltySlew = 3
 
@@ -50,6 +55,8 @@ KartHealthConfig.HitClosingExponent = 0.8
 KartHealthConfig.HitSpeedExponent = 2.5
 -- The kart that drove into the other takes this share of the damage.
 KartHealthConfig.HitterShare = 0.3
+-- A human-driven kart (OwnerUserId >= 0) takes this share of every hit; bots take it all.
+KartHealthConfig.PlayerDamageTaken = 1
 -- Sideways shove on the victim's flank, landed by its own sim (Effects.shove), x side-on and drive-in share.
 KartHealthConfig.KnockStudsPerClosing = 0.1
 KartHealthConfig.KnockMaxStuds = 6
@@ -69,8 +76,20 @@ KartHealthConfig.PairApproachStuds = 6
 KartHealthConfig.RegenDelay = 7
 KartHealthConfig.RegenPerSecond = 1.5
 
--- Wreck to respawn. The whole beat (+ DropInSeconds + the camera hand-back) must stay under KartCamera's
--- 5s STALE_HOLD, or it evicts the wreck camera mid-flight.
+-- Driving into a wall: CrashDamage x ((into - Min) / (Full - Min))^CrashExponent, `into` being the speed INTO the face.
+KartHealthConfig.CrashMinSpeed = 70
+KartHealthConfig.CrashFullSpeed = 230
+KartHealthConfig.CrashDamage = 70
+KartHealthConfig.CrashExponent = 1.3
+KartHealthConfig.CrashCooldown = 0.6
+-- Speed lost straight into the wall at or past this wrecks the kart outright, whatever its HP.
+KartHealthConfig.CrashWreckSpeed = 150
+-- Explosive barrels: BarrelDamage at the centre, falling to BarrelEdgeShare of it at the blast edge.
+KartHealthConfig.BarrelDamage = 45
+KartHealthConfig.BarrelEdgeShare = 0.33
+
+-- Wreck to respawn. The own camera holds from the blast to the end of WreckAutoDriveSeconds: keep that under
+-- KartCamera's 5s STALE_HOLD, or it evicts the wreck camera mid-shot.
 KartHealthConfig.RespawnDelay = 3
 KartHealthConfig.RespawnSpeed = 110
 -- A wreck ON the road respawns where it happened, this far back down the racing line so it never buys a place.
@@ -86,10 +105,25 @@ KartHealthConfig.ImmunitySeconds = 3
 KartHealthConfig.RollShieldSeconds = 4
 KartHealthConfig.ShieldBubbleTransparency = 0.82
 
-KartHealthConfig.WreckFlingOut = 30
-KartHealthConfig.WreckFlingUp = 60
-KartHealthConfig.WreckTumbleRate = 10
-KartHealthConfig.DropInSeconds = 0.9
+-- 0 HP: the kart cartwheels on down its own road on fire (WreckTumble), then blows apart where it stops.
+KartHealthConfig.WreckBlastSeconds = 1.6
+-- Forward speed it tumbles at, never under WreckMinSpeed so a crawling kart still visibly goes, easing to Keep.
+KartHealthConfig.WreckMinSpeed = 120
+KartHealthConfig.WreckKeepSpeed = 0.9
+-- The wreck is thrown on at this x its speed, so it visibly flies ahead down the road.
+KartHealthConfig.WreckLaunchScale = 1.15
+KartHealthConfig.WreckSpeedAttr = "WreckSpeed"
+-- A wreck this soon after a kart hit it is that kart's on the action feed (a shove into a wall counts).
+KartHealthConfig.WreckCreditSeconds = 3
+KartHealthConfig.DropInSeconds = 0.45
+-- Server stamps the road CFrame it will respawn the wreck at when it blows; a delivery kart drives in onto it.
+KartHealthConfig.WreckRespawnAttr = "WreckRespawn"
+KartHealthConfig.WreckDeliveryStuds = 110
+-- The thrown rider leaps back in over this long, peaking this high, landing as the delivery kart arrives.
+KartHealthConfig.WreckJumpSeconds = 0.55
+KartHealthConfig.WreckJumpApex = 10
+-- After the hand-back the driver's own client steers down the road with the throttle held (InputGather.autopilot).
+KartHealthConfig.WreckAutoDriveSeconds = 1.5
 -- The client's wreck show (KartWreckController): rider launch, flailing, and the kart bursting apart.
 KartHealthConfig.WreckEjectUp = 95
 KartHealthConfig.WreckEjectOut = 30
@@ -114,7 +148,7 @@ KartHealthConfig.TiltMinAmount = 0.15
 -- One hit at least this big rolls the victim for real (KartRollController); a real hit picks a random variant.
 KartHealthConfig.RollDamage = 65
 -- A roll that leaves the kart alive under this HP is the explosive Inferno variant instead of a random one.
-KartHealthConfig.ExplosiveRollBelow = 25
+KartHealthConfig.ExplosiveRollBelow = 33
 -- Impact rolls: closing the attacker drove in with, RollImpactRear (rear ram) to RollImpactSide (T-bone) at RollRefSpeed,
 -- scaled by sqrt(RollRefSpeed / attacker speed): faster arrivals need a little less, never so little nitro rolls everyone.
 KartHealthConfig.RollImpactSide = 70
@@ -123,7 +157,7 @@ KartHealthConfig.RollRefSpeed = 160
 KartHealthConfig.RollMinAttackerSpeed = 120
 -- A roll tumbles the real kart where it is: its sim keeps driving it (dazed), so it never teleports.
 -- Share of its speed the kart still has when the roll ends; the ceiling eases down to it across `seconds`.
-KartHealthConfig.RollKeepSpeed = 0.6
+KartHealthConfig.RollKeepSpeed = 0.75
 KartHealthConfig.RollAttr = "RollAt"
 -- Server time the roll hands control back; KartGhostService keeps the kart untouchable just past it.
 KartHealthConfig.RollEndsAttr = "RollEndsAt"
@@ -151,13 +185,17 @@ export type RollVariant = {
 }
 
 KartHealthConfig.RollVariants = {
-	{ name = "Tumble", seconds = 2.5, axis = "roll", turns = 2, hops = 3, hop = 5, bounce = 0.5 },
-	{ name = "Cartwheel", seconds = 2.6, axis = "flip", turns = 2, hops = 3, hop = 6, bounce = 0.5 },
-	{ name = "Pinball", seconds = 2.4, axis = "tumble", turns = 2, hops = 4, hop = 5, bounce = 0.6 },
-	{ name = "Helicopter", seconds = 2.6, axis = "flat", turns = 3, hops = 2, hop = 7, bounce = 0.45 },
-	{ name = "Pancake", seconds = 2.5, axis = "roll", turns = 1, hops = 2, hop = 3.5, bounce = 0.4 },
-	{ name = "Inferno", seconds = 2.6, axis = "tumble", turns = 2, hops = 3, hop = 9, bounce = 0.5, explosive = true },
+	{ name = "Tumble", seconds = 1.7, axis = "roll", turns = 2, hops = 3, hop = 5, bounce = 0.5 },
+	{ name = "Cartwheel", seconds = 1.75, axis = "flip", turns = 2, hops = 3, hop = 6, bounce = 0.5 },
+	{ name = "Pinball", seconds = 1.6, axis = "tumble", turns = 2, hops = 4, hop = 5, bounce = 0.6 },
+	{ name = "Helicopter", seconds = 1.75, axis = "flat", turns = 3, hops = 2, hop = 7, bounce = 0.45 },
+	{ name = "Pancake", seconds = 1.7, axis = "roll", turns = 1, hops = 2, hop = 3.5, bounce = 0.4 },
+	{ name = "Inferno", seconds = 1.75, axis = "tumble", turns = 2, hops = 3, hop = 9, bounce = 0.5, explosive = true },
 } :: { RollVariant }
+
+-- Outlasts WreckBlastSeconds a touch, so the kart is already hidden when the tumble sets it upright.
+KartHealthConfig.WreckTumble = { name = "Wreck", seconds = 1.75, axis = "flip", turns = 3, hops = 2, hop = 11,
+	bounce = 0.45, explosive = true } :: RollVariant
 
 KartHealthConfig.ExplosiveRollVariant = 0
 local randomPool: { number } = {}
@@ -193,7 +231,33 @@ function KartHealthConfig.damageFor(closing: number, hitterSpeed: number): numbe
 	return math.min(KartHealthConfig.MaxHP, KartHealthConfig.HitFloorDamage + KartHealthConfig.HitDamage * close * speed)
 end
 
-local KNOCK_ATTRS = { KartHealthConfig.HitAttr, KartHealthConfig.RollEndsAttr, KartHealthConfig.NoContactAttr }
+function KartHealthConfig.damageTaken(kart: Instance, amount: number): number
+	local owner = kart:GetAttribute("OwnerUserId")
+	return if typeof(owner) == "number" and owner >= 0 then amount * KartHealthConfig.PlayerDamageTaken else amount
+end
+
+function KartHealthConfig.crashDamage(into: number): number
+	local t = (into - KartHealthConfig.CrashMinSpeed) / (KartHealthConfig.CrashFullSpeed - KartHealthConfig.CrashMinSpeed)
+	if t <= 0 then
+		return 0
+	end
+	return KartHealthConfig.CrashDamage * math.min(t, 1) ^ KartHealthConfig.CrashExponent
+end
+
+local KNOCK_ATTRS ={ KartHealthConfig.HitAttr, KartHealthConfig.RollEndsAttr, KartHealthConfig.NoContactAttr }
+
+-- From the wreck until the post-respawn auto-drive ends: both cast gates refuse, so no press is predicted into it.
+function KartHealthConfig.wreckCastBlocked(kart: Instance, serverNow: number): boolean
+	local wreckedAt = kart:GetAttribute(KartHealthConfig.WreckedAttr)
+	if typeof(wreckedAt) ~= "number" then
+		return false
+	end
+	local respawnedAt = kart:GetAttribute(KartHealthConfig.RespawnedAttr)
+	if typeof(respawnedAt) ~= "number" or respawnedAt < wreckedAt then
+		return true
+	end
+	return serverNow < respawnedAt + KartHealthConfig.WreckAutoDriveSeconds
+end
 
 function KartHealthConfig.recentlyKnocked(kart: Instance, serverNow: number): boolean
 	local grace = KartHealthConfig.KnockedGraceSeconds

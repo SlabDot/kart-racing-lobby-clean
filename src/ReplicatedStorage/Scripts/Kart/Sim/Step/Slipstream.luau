@@ -3,8 +3,8 @@
 --@title: Slipstream
 --[[@description:
 	Drafting. Behind a kart travelling your way, a charge builds and pays top speed, weak at the far end of
-	the pocket and full tucked in; pull out fully charged and it slingshots you ALONGSIDE, cut the moment
-	your nose draws level with the kart that towed you. Runs off world.nearbyKarts. Switch: Kart_Slipstream.
+	the pocket and full tucked in; pull out fully charged and it slingshots you past, cut once your nose
+	is a kart length ahead of the kart that towed you. Runs off world.nearbyKarts. Switch: Kart_Slipstream.
 ]]
 
 local LiveAttr = require(script.Parent.Parent.Parent.Util.LiveAttr)
@@ -12,8 +12,8 @@ local MathUtil = require(script.Parent.Parent.Parent.Util.MathUtil)
 
 local Slipstream = {}
 
--- The pass is earned on pace and line, so once level the leftover tow bleeds off in well under a second.
-local DRAW_LEVEL_FADE_MUL = 4
+-- Kart lengths your nose must be past the tower's before the draft is cut, so a pass has room to complete.
+local PASS_CLEAR_LENGTHS = 1
 
 -- The strongest tow on offer (0 when no kart ahead leaves a pocket) and the identity of the kart giving it.
 local function pocketTow(state: any, stats: any, nearby: { any }): (number, any)
@@ -32,7 +32,8 @@ local function pocketTow(state: any, stats: any, nearby: { any }): (number, any)
 			local leadSpeed = info.velocity.X * fwd.X + info.velocity.Z * fwd.Z
 			if side <= stats.DraftWidth + ahead * stats.DraftSpread and leadSpeed >= speed * stats.DraftLeadSpeedShare then
 				local close = 1 - (ahead - stats.DraftMinGap) / (stats.DraftRange - stats.DraftMinGap)
-				local tow = stats.DraftFarShare + (1 - stats.DraftFarShare) * close
+				local tow = (stats.DraftFarShare + (1 - stats.DraftFarShare) * close)
+					* (if info.ally then stats.DraftAllyShare or 1 else 1)
 				if tow > best then
 					best, bestSource = tow, info.source
 				end
@@ -83,8 +84,7 @@ function Slipstream.step(state: any, stats: any, world: any, dt: number)
 			local lead = sourceLead(state, stats, nearby, state.draftSource)
 			if lead == nil then
 				state.draftSource = nil
-			elseif lead <= 0 then
-				-- Drawn level: the tow brought you alongside, it never carries you past.
+			elseif lead <= -2 * stats.KartHalfLength * (state.hitboxScale or 1) * PASS_CLEAR_LENGTHS then
 				state.draftCut = true
 				charge = 0
 			end
@@ -99,8 +99,7 @@ function Slipstream.step(state: any, stats: any, world: any, dt: number)
 				state.draftSlingshotAt = os.clock()
 			end
 			charge = math.max(0, charge - dt / stats.DraftLoseSeconds)
-			local fade = if state.draftCut then stats.DraftFadePerSec * DRAW_LEVEL_FADE_MUL else stats.DraftFadePerSec
-			peak = math.max(0, peak - fade * dt)
+			peak = math.max(0, peak - stats.DraftFadePerSec * dt)
 		end
 	end
 	bonus = if bonus < peak then math.min(peak, bonus + stats.DraftRisePerSec * dt) else peak

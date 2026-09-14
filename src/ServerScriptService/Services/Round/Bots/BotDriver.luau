@@ -186,6 +186,7 @@ type Bot = {
 	-- to the player, rolled once so it holds station instead of hunting.
 	gapJitter: number,
 	governed: boolean, -- a standings poll has reached it; until then it drives its own tier
+	paceAlly: boolean,
 	tick: number,
 	seq: number,
 	nextCast: number,
@@ -682,6 +683,7 @@ local function addBot(layer: string, cf: CFrame, locked: boolean, teamId: string
 		},
 		gapJitter = (math.random() * 2 - 1) * profile.jitter,
 		governed = false,
+		paceAlly = false,
 		peers = {},
 		contactHits = {},
 		contactInfo = {},
@@ -1754,14 +1756,17 @@ function BotDriver.pace(layer: string, standings: { BotGovernor.Standing })
 		if not laps then
 			continue -- not on the board yet (a bot that just spawned); leave it on its own tier
 		end
-		-- Pace against the best RIVAL human, so a 5v5 bot races the other side, not a teammate out front.
+		-- Pace against the NEAREST rival human: pacing off the best one parked a bot beside a friend out
+		-- front and held it 50-100 studs clear of the human actually racing it.
 		local enemyRef: number?, allyRef: number? = nil, nil
 		for uid, team in humanTeam do
 			local humanLaps = lapsById[uid]
 			if team == "FFA" or team ~= b.teamId then
-				enemyRef = if enemyRef then math.max(enemyRef, humanLaps) else humanLaps
-			else
-				allyRef = if allyRef then math.max(allyRef, humanLaps) else humanLaps
+				if not enemyRef or math.abs(humanLaps - laps) < math.abs(enemyRef - laps) then
+					enemyRef = humanLaps
+				end
+			elseif not allyRef or math.abs(humanLaps - laps) < math.abs(allyRef - laps) then
+				allyRef = humanLaps
 			end
 		end
 		local isAlly = enemyRef == nil
@@ -1769,10 +1774,11 @@ function BotDriver.pace(layer: string, standings: { BotGovernor.Standing })
 		local target = BotGovernor.targetGap(profile, isAlly, b.gapJitter, b.ownerId)
 		local want = BotGovernor.targetForm(profile, laps - botReference, target)
 		if want > 1 then
-			want = 1 + (want - 1) * fade
+			want = 1 + (want - 1) * fade * (if isAlly then profile.allyChaseScale or 1 else 1)
 		end
 		mind.form = BotGovernor.approach(mind.form, want, profile, dt)
 		b.governed = true
+		b.paceAlly = isAlly
 	end
 end
 

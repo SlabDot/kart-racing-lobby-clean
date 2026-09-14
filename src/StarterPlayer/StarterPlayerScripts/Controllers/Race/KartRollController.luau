@@ -97,8 +97,7 @@ local function oneShot(name: string, id: string, parent: Instance, volume: numbe
 	SoundKit.reap(sound, sound.PlaybackSpeed)
 end
 
-local function plan(r: Roll, pick: number, speed: number, side: number)
-	local variant = Config.rollVariant(pick)
+local function plan(r: Roll, variant: Config.RollVariant, speed: number, side: number)
 	local turns = Config.rollTurns(variant, speed)
 	-- Body space: forward is -X and world-right is -Z, so tipping over to the right is a negative turn about X.
 	local axis, sign = Vector3.xAxis, -side
@@ -255,7 +254,7 @@ local function step()
 	end
 end
 
-local function start(kart: Model, pick: number, speed: number, side: number, startedAt: number): Roll?
+local function start(kart: Model, variant: Config.RollVariant, speed: number, side: number, startedAt: number): Roll?
 	local body = MatchScene.bodyOf(kart)
 	if not body then
 		return nil
@@ -315,7 +314,7 @@ local function start(kart: Model, pick: number, speed: number, side: number, sta
 		sparks = sparks,
 		sparkAtt = att,
 	}
-	plan(r, pick, speed, side)
+	plan(r, variant, speed, side)
 	rolls[kart] = r
 	ChassisTilt.roll(kart, function(now: number): CFrame?
 		return poseOf(r, now)
@@ -327,7 +326,11 @@ local function start(kart: Model, pick: number, speed: number, side: number, sta
 	if r.own then
 		CameraShake.impulse(HIT_SHAKE)
 	end
-	if Config.rollVariant(pick).explosive then
+	if variant == Config.WreckTumble then
+		-- The wreck's booms and debris are KartWreckController's; tearing panels off here would outlive the respawn.
+		r.explosive = true
+		r.burning = KartImpactFXController.burn(body, INFERNO_BURN_SCALE)
+	elseif variant.explosive then
 		ignite(r)
 	end
 	return r
@@ -353,7 +356,7 @@ local function watch(kart: Model)
 			current.confirmBy = nil
 			if os.clock() - current.startedAt < current.seconds * ADOPT_BEFORE_SHARE then
 				current.startedAt = os.clock() - elapsed
-				plan(current, pick, speed, side)
+				plan(current, Config.rollVariant(pick), speed, side)
 			end
 			if Config.rollVariant(pick).explosive then
 				ignite(current)
@@ -366,13 +369,22 @@ local function watch(kart: Model)
 		if not MatchLayer.perceives(MatchLayer.kartLayer(kart), MatchLayer.perceivedLayer(localPlayer)) then
 			return
 		end
-		start(kart, pick, speed, side, os.clock() - elapsed)
+		start(kart, Config.rollVariant(pick), speed, side, os.clock() - elapsed)
 	end))
+	-- A wreck tumbles on down the road on fire until KartWreckController blows it apart where it stops.
 	Conns.instance(kart, kart:GetAttributeChangedSignal(Config.WreckedAttr):Connect(function()
 		local r = rolls[kart]
 		if r then
 			finish(r)
 		end
+		local at = kart:GetAttribute(Config.WreckedAttr)
+		local elapsed = if typeof(at) == "number" then workspace:GetServerTimeNow() - at else math.huge
+		if elapsed > STALE_SECONDS
+			or not MatchLayer.perceives(MatchLayer.kartLayer(kart), MatchLayer.perceivedLayer(localPlayer)) then
+			return
+		end
+		local speed = numberAttr(kart, Config.WreckSpeedAttr, Config.WreckMinSpeed)
+		start(kart, Config.WreckTumble, speed, 1, os.clock() - elapsed)
 	end))
 end
 
@@ -382,7 +394,8 @@ function KartRollController.predict(kart: Model, victimVel: Vector3, victimYaw: 
 		return
 	end
 	local hp = kart:GetAttribute(Config.HPAttr)
-	local left = (if typeof(hp) == "number" then hp else Config.MaxHP) - Config.damageFor((attackerVel - victimVel):Dot(away), attackerVel.Magnitude)
+	local left = (if typeof(hp) == "number" then hp else Config.MaxHP)
+		- Config.damageTaken(kart, Config.damageFor((attackerVel - victimVel):Dot(away), attackerVel.Magnitude))
 	-- A hit that finishes the kart is a wreck, which KartWreckController shows off the server's stamp.
 	if left <= 0 then
 		return
@@ -390,7 +403,7 @@ function KartRollController.predict(kart: Model, victimVel: Vector3, victimYaw: 
 	local pick = if left < Config.ExplosiveRollBelow then Config.ExplosiveRollVariant else Config.randomRollVariant(rng)
 	local forward = Vector3.new(-math.cos(victimYaw), 0, math.sin(victimYaw))
 	local speed = math.max(victimVel:Dot(forward), 0)
-	local r = start(kart, pick, speed, Config.rollSide(victimYaw, away), os.clock())
+	local r = start(kart, Config.rollVariant(pick), speed, Config.rollSide(victimYaw, away), os.clock())
 	if r then
 		r.confirmBy = os.clock() + CONFIRM_SECONDS
 		predictedAt[kart] = os.clock()

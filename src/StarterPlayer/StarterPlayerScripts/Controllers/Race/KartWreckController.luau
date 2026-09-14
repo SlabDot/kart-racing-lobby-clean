@@ -1,8 +1,8 @@
 --@title: KartWreckController
 --[[@description:
-	A wreck as every viewer sees it: the boom, the kart bursting into debris, its rider launched as a
-	flailing ragdoll that loses its hat, then sailed back into the respawned kart. Your own wreck hands the
-	camera to the flying body, then back to whichever kart you own once it respawns. Keyed off WreckedAt.
+	A wreck as every viewer sees it: a boom, the burning kart tumbling on down its road (KartRollController),
+	then where it stops it bursts into debris and its rider flies out as a flailing ragdoll, sailed back into
+	the respawned kart. Your own camera follows the body from the blast, then hands back. Keyed off WreckedAt.
 ]]
 
 local Debris = game:GetService("Debris")
@@ -20,9 +20,11 @@ local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local Conns = Import("Conns")
 local CameraKit = Import("CameraKit")
 local CameraShake = Import("CameraShake")
+local KartCamera = Import("KartCamera")
 local BotRiderController = Import("BotRiderController")
 local TeammateMarker = Import("TeammateMarker")
 local RiderRagdoll = require(script.Parent._RiderRagdoll)
+local WreckDelivery = require(script.Parent._WreckDelivery)
 
 local KartWreckController = {}
 
@@ -31,6 +33,8 @@ local ABILITY_ID = "TNTDrop"
 local FALLBACK_BOOM_ID = "rbxassetid://138081500"
 local BOOM_COLOR = Color3.fromRGB(255, 140, 30)
 local PEAK_STUDS = 34
+local OPENING_BOOM = 0.6
+local OPENING_SHAKE = 0.5
 -- A kart that streams in carrying an old stamp must not explode on arrival.
 local STALE_SECONDS = 1
 local FLAIL_STOP_BEFORE = 0.4
@@ -48,11 +52,29 @@ local CAM_FAR = 30
 local CAM_NEAR = 13
 local CAM_UP = 10
 local CAM_ORBIT = 0.6
-local CAM_TAU = 0.18
-local HANDBACK_SECONDS = 0.35
-local HANDBACK_BACK = 16
-local HANDBACK_UP = 6
+local CAM_TAU = 0.3
+local LOOK_TAU = 0.28
+-- The pick-up is watched from beside the road near the respawn point: (ahead, up, out) per candidate, best first.
+local SIDE_SPOTS = {
+	Vector3.new(6, 7, 18),
+	Vector3.new(2, 6, 16),
+	Vector3.new(10, 8, 20),
+	Vector3.new(0, 9, 14),
+}
+local SIDE_SIGNS = { 1, -1 }
+local SIDE_GROUND_DROP = 30
+local SIDE_HEADROOM = 5
+-- Share of the way the side lens creeps toward the landing point while the kart arrives.
+local SIDE_DOLLY = 0.25
+local SIDE_DOLLY_SECONDS = 1.2
+local FALLBACK_BACK = 18
+local FALLBACK_UP = 10
+-- The ONE move back: at the swap KartCamera lerps from wherever this lens stands onto its own live chase pose.
+local HANDOFF_SECONDS = 1
 local CAM_FAILSAFE = 2
+local MAX_LEAD_SPEED = 250
+local CAM_LIMIT = Config.RespawnDelay - Config.WreckBlastSeconds + RESPAWN_WAIT + RIG_WAIT + Config.DropInSeconds
+	+ CAM_FAILSAFE
 
 local localPlayer = Players.LocalPlayer
 local rng = Random.new()
@@ -62,9 +84,24 @@ local camFocus: BasePart? = nil
 local camOwner = 0
 local camBack = Vector3.xAxis
 local camStartedAt = 0
-local camHandbackAt: number? = nil
 local camToken = 0
 local following = false
+local camChase: BasePart? = nil
+local camChaseBack = Vector3.xAxis
+local camChaseLast: Vector3? = nil
+local camFallbackOffset = Vector3.zero
+local camSide: Vector3? = nil
+local camSideAim = Vector3.zero
+local camSideAt = 0
+local camLeapBody: BasePart? = nil
+local camLeapAt: number? = nil
+local camLook = Vector3.zero
+-- A side spot needs both clear: the kart sim's wall set (Probes ignores CanCollide) and the drawn world.
+local probeCast = RaycastParams.new()
+probeCast.FilterType = Enum.RaycastFilterType.Exclude
+probeCast.CollisionGroup = "Probes"
+local worldCast = RaycastParams.new()
+worldCast.FilterType = Enum.RaycastFilterType.Exclude
 
 -- Also the Inferno roll's blasts (KartImpactFXController); a `scale` under 1 is a smaller pop without the authored burst.
 function KartWreckController.boom(pos: Vector3, scale: number?)
@@ -134,20 +171,23 @@ function KartWreckController.burst(source: Instance, center: Vector3, max: numbe
 	return chunks
 end
 
-local function releaseCamera()
+local function releaseCamera(evicted: boolean?)
 	if not following then
 		return
 	end
 	following = false
-	camFocus, camHandbackAt = nil, nil
+	camFocus, camChase, camChaseLast, camSide, camLeapBody, camLeapAt = nil, nil, nil, nil, nil, nil
 	RunService:UnbindFromRenderStep(CAM_BIND)
 	CameraKit.unclaim(CAM_OWNER)
+	if not evicted then
+		KartCamera.handoff(HANDOFF_SECONDS)
+	end
 end
 
 local function cameraStep(dt: number)
 	-- Outranked or evicted (KartCamera does after a long park): yield rather than fight over the lens.
 	if not CameraKit.isTop(CAM_OWNER) then
-		releaseCamera()
+		releaseCamera(true)
 		return
 	end
 	local cam = workspace.CurrentCamera
@@ -155,20 +195,37 @@ local function cameraStep(dt: number)
 	-- By owner, not by Model: a respawn can rebuild the kart as a new one.
 	local kart = MatchScene.findByOwner(camOwner)
 	local focus = camFocus
-	local handbackAt = camHandbackAt
 	local target: Vector3
 	local want: Vector3
-	if handbackAt then
-		if not kart or now - handbackAt >= HANDBACK_SECONDS then
-			releaseCamera()
-			return
+	local posTau, lookTau = CAM_TAU, LOOK_TAU
+	if camChase and camChase.Parent then
+		local kartPos = camChase.Position
+		local last = camChaseLast or kartPos
+		camChaseLast = kartPos
+		local lead = if dt > 1e-4 then (kartPos - last) / dt else Vector3.zero
+		if lead.Magnitude > MAX_LEAD_SPEED then
+			lead = lead.Unit * MAX_LEAD_SPEED
 		end
-		local pivot = kart:GetPivot()
-		target = pivot.Position
-		-- Kart forward is -RightVector, so +RightVector is the chase side the kart camera resumes from.
-		want = target + pivot.RightVector * HANDBACK_BACK + Vector3.new(0, HANDBACK_UP, 0)
+		local leapBody, leapAt = camLeapBody, camLeapAt
+		local aim = kartPos
+		if leapBody and leapBody.Parent and leapAt and workspace:GetServerTimeNow() >= leapAt then
+			aim = leapBody.Position:Lerp(kartPos, 0.5)
+		end
+		local side = camSide
+		if side then
+			local creep = math.clamp((now - camSideAt) / SIDE_DOLLY_SECONDS, 0, 1)
+			want = side:Lerp(camSideAim, creep * SIDE_DOLLY)
+			-- Aimed where the kart will be one look-tau on, so the smoothed aim sits on it instead of trailing.
+			target = aim + lead * lookTau
+		else
+			local offset = camChaseBack * FALLBACK_BACK + Vector3.new(0, FALLBACK_UP, 0)
+			camFallbackOffset = camFallbackOffset:Lerp(offset, 1 - math.exp(-dt / CAM_TAU))
+			want = kartPos + camFallbackOffset
+			target = aim
+			posTau, lookTau = 0, 0
+		end
 	elseif focus and focus.Parent then
-		local progress = math.clamp((now - camStartedAt) / Config.RespawnDelay, 0, 1)
+		local progress = math.clamp((now - camStartedAt) / (Config.RespawnDelay - Config.WreckBlastSeconds), 0, 1)
 		local dist = CAM_FAR + (CAM_NEAR - CAM_FAR) * progress
 		local orbit = CFrame.fromAxisAngle(Vector3.yAxis, (now - camStartedAt) * CAM_ORBIT)
 		target = focus.Position
@@ -180,8 +237,50 @@ local function cameraStep(dt: number)
 	else
 		return
 	end
-	local pos = cam.CFrame.Position:Lerp(want, 1 - math.exp(-dt / CAM_TAU))
-	cam.CFrame = CameraShake.apply(CFrame.lookAt(pos, target), dt)
+	local pos = if posTau > 0 then cam.CFrame.Position:Lerp(want, 1 - math.exp(-dt / posTau)) else want
+	camLook = if lookTau > 0 then camLook:Lerp(target, 1 - math.exp(-dt / lookTau)) else target
+	cam.CFrame = CameraShake.apply(CFrame.lookAt(pos, camLook), dt)
+end
+
+-- A frame that throws must not leave the lens frozen on a claim: release instead, once.
+local function guardedStep(dt: number)
+	local ok, err = pcall(cameraStep, dt)
+	if not ok then
+		warn("[KartWreckController] camera step failed, releasing: " .. tostring(err))
+		releaseCamera()
+	end
+end
+
+local function clearLine(from: Vector3, to: Vector3): boolean
+	local dir = to - from
+	return not workspace:Raycast(from, dir, probeCast) and not workspace:Raycast(from, dir, worldCast)
+end
+
+-- Beside the road near the respawn point, on whichever side sees both the kart coming in and where it lands.
+local function sideSpot(stamp: CFrame, ignore: { Instance }): Vector3?
+	local forward = Vector3.new(-stamp.RightVector.X, 0, -stamp.RightVector.Z)
+	forward = if forward.Magnitude > 1e-3 then forward.Unit else Vector3.xAxis
+	local side = Vector3.new(-forward.Z, 0, forward.X)
+	probeCast.FilterDescendantsInstances = ignore
+	worldCast.FilterDescendantsInstances = ignore
+	local landing = stamp.Position + Vector3.new(0, 3, 0)
+	local incoming = landing - forward * Config.WreckDeliveryStuds
+	local best: Vector3? = nil
+	local bestScore = -math.huge
+	for i, spot in SIDE_SPOTS do
+		for _, sign in SIDE_SIGNS do
+			local p = stamp.Position + forward * spot.X + Vector3.new(0, spot.Y, 0) + side * (spot.Z * sign)
+			if clearLine(landing, p) and clearLine(p, incoming)
+				and not workspace:Raycast(p, Vector3.new(0, SIDE_HEADROOM, 0), worldCast) then
+				local grounded = workspace:Raycast(p, Vector3.new(0, -SIDE_GROUND_DROP, 0), worldCast) ~= nil
+				local score = (if grounded then 1 else 0) - i * 0.1
+				if score > bestScore then
+					best, bestScore = p, score
+				end
+			end
+		end
+	end
+	return best
 end
 
 local function followCamera(body: Model, owner: number)
@@ -193,22 +292,25 @@ local function followCamera(body: Model, owner: number)
 	local look = cam.CFrame.LookVector
 	local flat = Vector3.new(-look.X, 0, -look.Z)
 	camBack = if flat.Magnitude > 1e-3 then flat.Unit else Vector3.xAxis
-	camFocus, camOwner, camHandbackAt = focus, owner, nil
+	camFocus, camOwner = focus, owner
+	camChase, camChaseLast, camSide, camLeapBody, camLeapAt = nil, nil, nil, nil, nil
+	-- Aim starts on what the lens already looks at, at the body's range, so the first frame never swings.
+	camLook = cam.CFrame.Position + look * (focus.Position - cam.CFrame.Position).Magnitude
 	camStartedAt = os.clock()
 	camToken += 1
 	local token = camToken
-	CameraKit.claim(CAM_OWNER, CameraKit.Scope.Match, CameraKit.Priority.Foreground)
-	cam.CameraType = Enum.CameraType.Scriptable
-	if not following then
-		following = true
-		RunService:BindToRenderStep(CAM_BIND, Enum.RenderPriority.Camera.Value + 1, cameraStep)
-	end
-	local limit = Config.RespawnDelay + RESPAWN_WAIT + RIG_WAIT + Config.DropInSeconds + HANDBACK_SECONDS + CAM_FAILSAFE
-	task.delay(limit, function()
+	-- Armed before the claim: anything that throws below must still hand the lens back.
+	task.delay(CAM_LIMIT, function()
 		if camToken == token then
 			releaseCamera()
 		end
 	end)
+	CameraKit.claim(CAM_OWNER, CameraKit.Scope.Match, CameraKit.Priority.Foreground)
+	cam.CameraType = Enum.CameraType.Scriptable
+	if not following then
+		following = true
+		RunService:BindToRenderStep(CAM_BIND, Enum.RenderPriority.Camera.Value + 1, guardedStep)
+	end
 end
 
 -- The kart the rider goes back into: this Model once the server stamps RespawnedAt, or whatever replaced it.
@@ -243,11 +345,7 @@ local function awaitRider(kart: Model): Model?
 	return nil
 end
 
-local function play(kart: Model, at: number)
-	playing[kart] = at
-	local ownerAttr = kart:GetAttribute("OwnerUserId")
-	local owner: number? = if typeof(ownerAttr) == "number" then ownerAttr else nil
-	local own = owner ~= nil and owner == localPlayer.UserId
+local function blowApart(kart: Model, at: number, owner: number?, own: boolean)
 	local chassis = MatchScene.bodyOf(kart)
 	local center = if chassis then chassis.Position else kart:GetPivot().Position
 	KartWreckController.boom(center)
@@ -275,7 +373,7 @@ local function play(kart: Model, at: number)
 			followCamera(body, owner)
 		end
 		task.spawn(function()
-			local stopAt = at + Config.RespawnDelay - FLAIL_STOP_BEFORE
+			local stopAt = at + Config.RespawnDelay - math.max(FLAIL_STOP_BEFORE, Config.WreckJumpSeconds)
 			while playing[kart] == at and body.Parent and workspace:GetServerTimeNow() < stopAt do
 				RiderRagdoll.flail(parts, Config.WreckFlailImpulse)
 				task.wait(Config.WreckFlailInterval)
@@ -286,18 +384,92 @@ local function play(kart: Model, at: number)
 	local standIn: BasePart | false = (if flying then RiderRagdoll.focus(flying) else nil) or false
 	TeammateMarker.follow(kart, standIn)
 
+	local delivery: WreckDelivery.Handle? = nil
+	local jump: RiderRagdoll.Jump? = nil
+	local seatRig = rig
+	local deliverIn = at + Config.RespawnDelay - WreckDelivery.leadSeconds() - workspace:GetServerTimeNow()
+	task.delay(math.max(0, deliverIn), function()
+		if playing[kart] ~= at then
+			return
+		end
+		delivery = WreckDelivery.start(kart, at, own)
+		local stamp = kart:GetAttribute(Config.WreckRespawnAttr)
+		if delivery and own and following then
+			camChase, camChaseBack, camChaseLast = delivery.focus, delivery.back, nil
+			camFallbackOffset = workspace.CurrentCamera.CFrame.Position - delivery.focus.Position
+			if typeof(stamp) == "CFrame" then
+				local ignore: { Instance } = { kart, delivery.model, MatchScene.localVfxParent() }
+				if flying then
+					table.insert(ignore, flying)
+				end
+				camSide, camSideAim, camSideAt = sideSpot(stamp, ignore), stamp.Position + Vector3.new(0, 3, 0), os.clock()
+			end
+		end
+		local ride = delivery
+		if ride and flying and flying.Parent and seatRig then
+			jump = RiderRagdoll.jumpInto(flying, seatRig, kart:GetPivot(), function()
+				return ride.pivot
+			end, at + Config.RespawnDelay, Config.WreckJumpSeconds, Config.WreckJumpApex)
+			if own and following then
+				camLeapBody, camLeapAt = RiderRagdoll.focus(flying), at + Config.RespawnDelay - Config.WreckJumpSeconds
+			end
+			if own then
+				ride.onArrive = function()
+					CameraShake.impulse(0.25, Vector3.yAxis)
+				end
+			end
+		end
+	end)
+
 	local delay = math.max(0, at + Config.RespawnDelay - workspace:GetServerTimeNow())
 	task.delay(delay, function()
 		local live = awaitRespawn(kart, owner, at)
 		if playing[kart] ~= at then
+			RiderRagdoll.stopJump(jump)
 			if flying then
 				flying:Destroy()
 			end
+			WreckDelivery.stop(delivery)
 			return
 		end
-		RiderRagdoll.paint(kart, false)
+		local handle = delivery
+		local swapped = handle == nil
+		local onSwapped: (() -> ())? = nil
+		if handle then
+			-- The copy keeps rolling and converges onto the real kart once its snap reaches this view, then they swap.
+			if live and live ~= kart then
+				RiderRagdoll.paint(live, true)
+			end
+			WreckDelivery.handOver(handle, live or kart, function()
+				RiderRagdoll.paint(kart, false)
+				if live and live ~= kart then
+					RiderRagdoll.paint(live, false)
+				end
+				if camChase == handle.focus and own and following then
+					releaseCamera()
+				end
+				local riding = jump
+				local liveKart = live
+				if riding and liveKart then
+					riding.follow = function()
+						return if liveKart.Parent then liveKart:GetPivot() else nil
+					end
+				end
+				WreckDelivery.stop(handle)
+				swapped = true
+				if onSwapped then
+					onSwapped()
+				end
+			end)
+		else
+			RiderRagdoll.paint(kart, false)
+		end
+		if own and live then
+			WreckDelivery.autoDrive(live)
+		end
 		local seated = if live then awaitRider(live) else nil
 		local function finish()
+			RiderRagdoll.stopJump(jump)
 			if flying then
 				flying:Destroy()
 			end
@@ -306,16 +478,40 @@ local function play(kart: Model, at: number)
 			end
 			TeammateMarker.unfollow(kart, standIn)
 			if own and following then
-				camHandbackAt = os.clock()
+				releaseCamera()
 			end
 			if playing[kart] == at then
 				playing[kart] = nil
 			end
 		end
-		if flying and flying.Parent and seated then
+		if jump and flying and flying.Parent then
+			-- Already landed on the delivery kart: it rides it until the swap, then the seated rider takes over.
+			if swapped then
+				finish()
+			else
+				onSwapped = finish
+			end
+		elseif flying and flying.Parent and seated then
 			RiderRagdoll.pullBack(flying, seated, Config.DropInSeconds, finish, Config.WreckDropArc)
 		else
 			finish()
+		end
+	end)
+end
+
+local function play(kart: Model, at: number)
+	playing[kart] = at
+	local ownerAttr = kart:GetAttribute("OwnerUserId")
+	local owner: number? = if typeof(ownerAttr) == "number" then ownerAttr else nil
+	local own = owner ~= nil and owner == localPlayer.UserId
+	local chassis = MatchScene.bodyOf(kart)
+	KartWreckController.boom(if chassis then chassis.Position else kart:GetPivot().Position, OPENING_BOOM)
+	if own then
+		CameraShake.impulse(OPENING_SHAKE, Vector3.yAxis)
+	end
+	task.delay(math.max(0, at + Config.WreckBlastSeconds - workspace:GetServerTimeNow()), function()
+		if playing[kart] == at and kart.Parent then
+			blowApart(kart, at, owner, own)
 		end
 	end)
 end

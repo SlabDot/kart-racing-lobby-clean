@@ -28,6 +28,7 @@ local ServerScriptService = game:GetService("ServerScriptService")
 local Kart = ReplicatedStorage.Scripts.Kart
 local KartConfigs = require(Kart.Config.KartConfigs)
 local MatchScene = require(ReplicatedStorage.Scripts.MatchScene)
+local Karts = require(ReplicatedStorage.Scripts.Abilities.Util.Karts)
 local KartRegistry = require(ServerScriptService.Services.KartService.Registry)
 
 local BotContact = {}
@@ -236,6 +237,7 @@ function BotContact.nearby(selfInst: any, peers: { Peer }, out: { any }, pool: {
 		entry.drawnPosition = here
 		entry.velocity = vel
 		entry.source = peer.inst
+		entry.ally = Karts.areAllies(selfInst.kartModel, peer.model)
 		local scale = peer.inst.state.hitboxScale
 		entry.halfLength = peer.inst.stats.KartHalfLength * (if typeof(scale) == "number" then scale else 1)
 		table.insert(out, entry)

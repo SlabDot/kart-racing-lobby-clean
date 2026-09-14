@@ -35,6 +35,8 @@ local MatchScene = require(game:GetService("ReplicatedStorage").Scripts.MatchSce
 local MatchLayer = require(game:GetService("ReplicatedStorage").Scripts.MatchLayer)
 local Effects = require(game:GetService("ReplicatedStorage").Scripts.Abilities.Util.Effects)
 local Karts = require(game:GetService("ReplicatedStorage").Scripts.Abilities.Util.Karts)
+local KartDamage = require(game:GetService("ReplicatedStorage").Scripts.Abilities.Util.KartDamage)
+local KartHealthConfig = require(game:GetService("ReplicatedStorage").Config.KartHealthConfig)
 local Log = require(game:GetService("ReplicatedStorage").Scripts.Log)
 local TutorialConfig = require(game:GetService("ReplicatedStorage").Config.TutorialConfig)
 
@@ -546,6 +548,9 @@ local function detonate(prop: Prop)
 		if away.Magnitude < 1e-3 then
 			away = Vector3.xAxis
 		end
+		-- Before the fling, so the HitAt it stamps also keeps the flung stop from reading as a wall crash.
+		local edge = math.clamp((k.pos - origin).Magnitude / BLAST_RADIUS, 0, 1)
+		KartDamage.hit(k.model, KartHealthConfig.BarrelDamage * (1 - (1 - KartHealthConfig.BarrelEdgeShare) * edge), away.Unit)
 		Effects.fling(k.model, away, FLING_OUT, FLING_UP)
 		Effects.tumble(k.model, TUMBLE_RATE, TUMBLE_SECONDS)
 		Effects.stun(k.model, STUN_SECONDS)

@@ -264,6 +264,8 @@ export type Profile = {
 	-- band -- two bands on one kart surge.
 	chaseBonus: number,
 	chaseAccel: number,
+	-- Share of the chase (form above 1 and its assist) a bot on the reference human's own side gets. nil = 1.
+	allyChaseScale: number?,
 	-- Fixed steps between corner solves; 1 = every tick. Deliberately no per-mode pose RATE: two rate
 	-- limiters in series beat against each other, so PoseBatcher's `Kart_PoseHz` owns the wire alone.
 	bendEvery: number,
@@ -402,24 +404,27 @@ BotConfig.Profiles = {
 		abilities = {},
 		-- ~12 studs of free racing either side: inside it the pack is decided by driving, not the band.
 		deadzone = 0.003,
-		-- Full ease-off by ~47 studs clear: a bot that gets ahead is reeled back before it reads as a breakaway.
-		full = 0.012,
+		-- Full ease-off by ~117 studs clear: a clean human closes 100 studs in ~8 s, never in one straight.
+		full = 0.03,
 		-- Full chase ~47 studs back, so a dropped bot rejoins the pack before it's out of sight.
 		fullBehind = 0.012,
 		-- BotPilot.applyForm spends this across corner speed, line and mistakes, not top speed alone --
 		-- a bot that only lost speed on the straight then nailed the apex reads as scripted.
-		minForm = 0.74,
-		maxForm = 1.5,
-		-- Full swing in ~1.2s. Faster and the band is a surge you can watch.
-		slew = 0.45,
-		allyGap = 0,
-		-- Level with you: the field sits around the best human so every straight is side by side.
-		enemyGap = 0,
-		-- Each bot's own fixed scatter, ~+/-16 studs: some a nose ahead, some a nose behind, all within reach.
-		jitter = 0.004,
-		-- Enough to recover a straight on a player who is only drifting; fair AI loses ground on mistakes.
-		chaseBonus = 65,
-		chaseAccel = 1.3,
+		minForm = 0.78,
+		-- A chase that closes over a straight, never one that rockets past and is gone.
+		maxForm = 1.4,
+		-- Full swing in ~1.7s. Faster and the band is a surge you can watch.
+		slew = 0.35,
+		-- Teammates ~16 studs back, opponents ~8 up: at 0/0 the partners the player drafts sat in the deadzone
+		-- ahead all race and the opponents were left behind, so there was nobody to fight.
+		allyGap = -0.004,
+		enemyGap = 0.002,
+		-- Each bot's own fixed scatter, ~+/-12 studs: never a clump, never out of reach.
+		jitter = 0.003,
+		chaseBonus = 45,
+		chaseAccel = 1.1,
+		-- A dropped opponent closes firmly; a teammate behind only drifts back up.
+		allyChaseScale = 0.5,
 		bendEvery = 4,
 		racecraft = 1,
 		-- Live cooldowns are balanced for a player choosing their moment; a bot on a 35s Magnetizer uses
@@ -440,12 +445,11 @@ BotConfig.Pressure = {
 	RiseSeconds = 3.5,
 	FallSeconds = 14,
 	-- The ceiling full pressure turns the chase into, not the norm.
-	MaxForm = 1.8,
+	MaxForm = 1.6,
 	FullBehind = 0.018,
-	-- Held under KartRegistry.plausibleTopSpeed (~276 on the default kart) -- past it the anti-cheat
-	-- refuses the bot's own lap progress.
-	ChaseBonus = 80,
-	ChaseAccel = 1.5,
+	-- Held under KartRegistry.plausibleTopSpeed -- past it the anti-cheat refuses the bot's own lap progress.
+	ChaseBonus = 60,
+	ChaseAccel = 1.3,
 }
 
 -- One 0..1 rating per player, moved by where they finish (Round/Bots/BotSkill). It picks WHO IS ON THE

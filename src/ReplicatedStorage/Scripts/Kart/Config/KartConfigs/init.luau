@@ -153,10 +153,9 @@ export type PerKart = {
 	DriftSteerInwardMul: number,
 	DriftSteerNeutralMul: number,
 	DriftSteerOutwardMul: number,
-	-- Charge rate (units/sec) when inward/neutral above DriftMinSpeed; outward earns
-	-- DriftChargeOutwardScale * rate so straightening doesn't farm tiers.
+	-- Charge rate (units/sec) at full inward steer; straight earns DriftChargeNeutralScale of it.
 	DriftChargeRate: number,
-	DriftChargeOutwardScale: number,
+	DriftChargeNeutralScale: number,
 	-- Thresholds for tiers 1/2/3; crossing latches the tier, releasing fires its boost.
 	DriftTier1Charge: number,
 	DriftTier2Charge: number,

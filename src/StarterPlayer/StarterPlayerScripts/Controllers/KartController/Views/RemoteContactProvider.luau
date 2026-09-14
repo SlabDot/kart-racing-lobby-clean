@@ -31,6 +31,7 @@ local KartHealthConfig = require(ReplicatedStorage:WaitForChild("Config"):WaitFo
 local BotRiderController = require(script:FindFirstAncestor("Controllers").Shared.Import)("BotRiderController")
 local KartRollController = require(script:FindFirstAncestor("Controllers").Shared.Import)("KartRollController")
 local Log = require(Shared:WaitForChild("Log"))
+local Network = require(Shared:WaitForChild("Network"))
 
 local KART_BODY_TAG = "Kart"
 
@@ -40,6 +41,21 @@ local LEAD_MAX_YAW = math.rad(20)
 local PING_SAMPLE_SECONDS = 0.5
 local halfRtt = 0
 local pingSampledAt = -math.huge
+
+-- KartHealthService rewinds the kart we hit by this, so the server judges it where our screen drew it.
+local VIEW_DELAY_STEP = 0.01
+local sentViewDelay = -1
+
+local function reportViewDelay(delay: number)
+	if math.abs(delay - sentViewDelay) < VIEW_DELAY_STEP then
+		return
+	end
+	local remote = Network.findEvent(KartHealthConfig.ViewDelayRemote)
+	if remote then
+		sentViewDelay = delay
+		remote:FireServer(delay)
+	end
+end
 
 export type Provider = {
 	preTickContacts: { BasePart },
@@ -111,6 +127,19 @@ local function remoteQueryPosition(model: Model, body: BasePart, now: number?): 
 end
 
 local RemoteContactProvider = {}
+
+export type DebugView = {
+	kartModel: Model,
+	stats: KartConfigs.Stats,
+	nearby: { Types.KartContactInfo },
+	ownState: () -> Types.KartState?,
+}
+local debugView: DebugView? = nil
+
+--- The own kart's live contact picture, for Debug/ContactDebug.
+function RemoteContactProvider.debugView(): DebugView?
+	return debugView
+end
 
 --- Everything a kart's world probes must see THROUGH: every other kart, the locally drawn riders and
 --- our own character. Karts are found by TAG, not by folder — they live in per-match scenes, so
@@ -265,6 +294,20 @@ function RemoteContactProvider.new(opts: Options): Provider
 	RemoteContactProvider.onExclusionsChanged(trove, notifyFiltersChanged)
 
 	local lastOwnState: Types.KartState? = nil
+	local view: DebugView = {
+		kartModel = kartModel,
+		stats = stats,
+		nearby = preTickNearby,
+		ownState = function()
+			return lastOwnState
+		end,
+	}
+	debugView = view
+	trove:Add(function()
+		if debugView == view then
+			debugView = nil
+		end
+	end)
 
 	local function captureContacts(ownState: Types.KartState)
 		lastOwnState = ownState
@@ -301,8 +344,8 @@ function RemoteContactProvider.new(opts: Options): Provider
 		local ownHalfL = stats.KartHalfLength * ownSize
 		local ownHalfW = stats.KartHalfWidth * ownSize
 		local broadMargin = 1.0 + math.abs(ownState.velocity) * stats.FixedDt
-		-- Sized for the slipstream pocket (Tuning.DraftRange), not for contact, which only needs the hulls.
-		local queryRadius = math.sqrt(ownHalfL * ownHalfL + ownHalfW * ownHalfW) + broadMargin + 150
+		-- Sized for the slipstream pocket, not for contact, which only needs the hulls.
+		local queryRadius = math.sqrt(ownHalfL * ownHalfL + ownHalfW * ownHalfW) + broadMargin + stats.DraftRange
 		local candidates = octree:RadiusSearch(contactQueryPosition(Vector3.new(ownCenterX, 0, ownCenterZ)), queryRadius)
 		-- No-collide pairs skip the custom contact resolver (the CollisionGroup path
 		-- handles physics-engine collision separately; both pipelines must opt out).
@@ -318,15 +361,16 @@ function RemoteContactProvider.new(opts: Options): Provider
 			return
 		end
 		-- Others are drawn in the past and resolve against our past; leading the contact pose meets near the present.
+		local sampleClock = os.clock()
+		if sampleClock - pingSampledAt >= PING_SAMPLE_SECONDS then
+			pingSampledAt = sampleClock
+			local localPlayer = Players.LocalPlayer
+			local ok, ping = pcall(localPlayer.GetNetworkPing, localPlayer)
+			halfRtt = if ok and typeof(ping) == "number" then ping * 0.5 else 0
+			reportViewDelay(RemoteKartNet.renderDelay())
+		end
 		local lead = 0
 		if LiveAttr.bool("Kart_ContactLead", true) then
-			local clock = os.clock()
-			if clock - pingSampledAt >= PING_SAMPLE_SECONDS then
-				pingSampledAt = clock
-				local localPlayer = Players.LocalPlayer
-				local ok, ping = pcall(localPlayer.GetNetworkPing, localPlayer)
-				halfRtt = if ok and typeof(ping) == "number" then ping * 0.5 else 0
-			end
 			lead = math.clamp(RemoteKartNet.renderDelay() + halfRtt, 0, stats.KartContactLeadMax)
 		end
 		-- A ghosted kart (KartGhostService) still drafts and is still drafted, so it stays in preTickNearby.
@@ -413,6 +457,7 @@ function RemoteContactProvider.new(opts: Options): Provider
 				-- Server-stamped window (AbilityService.grantRamWindow), on the shared server clock. This
 				-- decides whether WE get flung, so it can't come from the rammer's own client.
 				ramming = (tonumber(model:GetAttribute("RamUntil")) or 0) > workspace:GetServerTimeNow(),
+				ally = Karts.areAllies(kartModel, model),
 			}
 			table.insert(preTickNearby, preTickInfoByProbe[probe])
 			if ownGhosted or model:GetAttribute("Ghosted") == true then

@@ -281,14 +281,10 @@ function Tick.run(
 	-- A reverse slide is a turning aid only: no charge, so it can never pay out a
 	-- release boost that would fire while the kart points the wrong way.
 	if state.drift and state.velocity > 0 then
-		-- Continuous in the steer axis rather than a 3-way step: a touch stick almost never
-		-- sits exactly neutral, and the step dropped a hair of counter-steer straight to the
-		-- outward rate, so a phone player charged far slower than the same line on keyboard.
-		-- Neutral and anything inward still earn full rate; ±1 keyboard steer is unchanged.
-		local aligned = input.steer * state.driftDir
-		local alignment = if aligned >= 0
-			then 1.0
-			else 1.0 + aligned * (1.0 - DriftTune.num(stats, "DriftChargeOutwardScale"))
+		-- Scales with inward steer: straight (or outward, which also slides straight) earns only the neutral share.
+		local inward = math.clamp(input.steer * state.driftDir, 0, 1)
+		local neutral = DriftTune.num(stats, "DriftChargeNeutralScale")
+		local alignment = neutral + (1 - neutral) * inward
 		state.driftCharge = state.driftCharge + DriftTune.num(stats, "DriftChargeRate") * alignment * dt
 		-- Latch tier from charge thresholds.
 		if state.driftCharge >= DriftTune.num(stats, "DriftTier4Charge") then

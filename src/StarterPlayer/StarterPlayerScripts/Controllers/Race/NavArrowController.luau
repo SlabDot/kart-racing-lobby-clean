@@ -355,6 +355,7 @@ local function setPanel(which: string?)
 	frame.Visible = true
 end
 local reason: string? = nil
+local panelParked = false
 -- A reason held down by /navarrow, so every surface (arrows, banner, panel, wash) can be looked at
 -- without driving backwards into a wall to earn it. nil = the detector decides, as normal.
 local forced: string? = nil
@@ -746,6 +747,7 @@ local function tick(dt: number)
 		-- after they have turned round makes it a false one. The arrows are not a statement, they are directions, and
 		-- those stay useful for exactly as long as it takes to follow them (ARROW_HOLD).
 		setPanel(found)
+		panelParked = false
 	elseif noticeWhich and not reason then
 		-- Nobody is lost, so the panel is free: hold the event's words until their window runs out.
 		if os.clock() >= noticeUntil then
@@ -754,6 +756,12 @@ local function tick(dt: number)
 		else
 			setPanel(noticeWhich)
 		end
+	end
+	-- A stopped kart isn't going any way, so the words hide; the latch stays so moving off backwards re-shows them.
+	local park = reason == "wrongWay" and not forced and probe.speed < AFK_SPEED
+	if park ~= panelParked then
+		panelParked = park
+		setPanel(if park then nil else reason)
 	end
 	local limit = wrongLimit()
 	if reason or wrongLatched or wrongFor > 0 then
@@ -822,6 +830,7 @@ local function disarm()
 	cachedKart = nil
 	MobileAssist.setRecovery(false)
 	setPanel(nil)
+	panelParked = false
 	clearArrows()
 end
 

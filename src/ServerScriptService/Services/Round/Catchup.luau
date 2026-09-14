@@ -38,22 +38,26 @@ local MAX_ACCEL_BONUS = 0.8 -- fraction added to acceleration at full strength (
 local TAIL_RANK_BONUS = 10
 -- Distance behind the leader, in laps: nothing inside the deadzone, full strength at FULL_GAP.
 -- ~50 studs of nothing, full only ~270 studs back: a kart a little behind catches up on its own driving.
-local DEADZONE_LAPS = 0.013
+local DEADZONE_LAPS = 0.008
 local FULL_GAP_LAPS = 0.07
+-- Past the full gap the lead enemy is out of sight; this stacks on top of either band, full at ~780 studs back.
+local FAR_GAP_LAPS = 0.2
+local FAR_BONUS = 25
+local FAR_ACCEL_BONUS = 0.4
 -- Ceiling on how fast the published bonus may move (per second), so it is never felt arriving or
 -- leaving -- only the top speed it settles at. Without this the value steps at the poll rate and
 -- reads as the engine surging.
 local BONUS_SLEW_PER_SEC = 16
 local ACCEL_SLEW_PER_SEC = 0.30
 -- Arrival rate: the pull-in is felt building over several seconds, never as a surge.
-local BONUS_RISE_PER_SEC = 5
+local BONUS_RISE_PER_SEC = 7
 local ACCEL_RISE_PER_SEC = 0.2
 
 -- KartRegistry's honest speed ceiling reads this, so a bigger band can never flag a legal racer.
 Catchup.MAX_BONUS = math.max(
 	MAX_TOP_SPEED_BONUS + TAIL_RANK_BONUS,
 	KartHealthConfig.PackMaxBonus + KartHealthConfig.PackTailBonus
-)
+) + FAR_BONUS
 
 export type Entry = {
 	userId: number,
@@ -163,8 +167,10 @@ function Catchup.new(lateFade: boolean?): Band
 			end
 			-- 0 = level with the lead enemy (never a penalty), 1 = a full gap behind.
 			local strength: number
+			local far = 0
 			if enemyLeadLaps and e.lapsDone then
 				strength = smoothstep((enemyLeadLaps - e.lapsDone - DEADZONE_LAPS) / (FULL_GAP_LAPS - DEADZONE_LAPS))
+				far = smoothstep((enemyLeadLaps - e.lapsDone - FULL_GAP_LAPS) / (FAR_GAP_LAPS - FULL_GAP_LAPS))
 			else
 				strength = if enemies > 0 then enemiesAhead / enemies else 0
 			end
@@ -184,19 +190,19 @@ function Catchup.new(lateFade: boolean?): Band
 				-- chasing one would be slowed for the crime of being ahead of the pack's middle.
 				local ahead = if enemiesAhead == 0 then math.clamp((-gap - KartHealthConfig.PackDeadzoneLaps) / span, 0, 1) else 0
 				local target = ((KartHealthConfig.PackMaxBonus + KartHealthConfig.PackTailBonus * tailFrac) * behind
-					- KartHealthConfig.PackMaxPenalty * ahead) * fade
+					+ FAR_BONUS * far - KartHealthConfig.PackMaxPenalty * ahead) * fade
 				-- A cut that arrives at the normal rate is felt as the engine dying.
 				local slew = if target >= s.bonus then BONUS_RISE_PER_SEC
 					elseif s.bonus <= 0 then KartHealthConfig.PackPenaltySlew
 					else BONUS_SLEW_PER_SEC
 				s.bonus = approach(s.bonus, target, slew * dt)
-				local accelTarget = MAX_ACCEL_BONUS * behind * fade
+				local accelTarget = (MAX_ACCEL_BONUS * behind + FAR_ACCEL_BONUS * far) * fade
 				s.accel = approach(s.accel, accelTarget,
 					(if accelTarget > s.accel then ACCEL_RISE_PER_SEC else ACCEL_SLEW_PER_SEC) * dt)
 			else
 				local ceiling = MAX_TOP_SPEED_BONUS + TAIL_RANK_BONUS * tailFrac
-				local bonusTarget = ceiling * strength * fade
-				local accelTarget = MAX_ACCEL_BONUS * strength * fade
+				local bonusTarget = (ceiling * strength + FAR_BONUS * far) * fade
+				local accelTarget = (MAX_ACCEL_BONUS * strength + FAR_ACCEL_BONUS * far) * fade
 				s.bonus = approach(s.bonus, bonusTarget,
 					(if bonusTarget > s.bonus then BONUS_RISE_PER_SEC else BONUS_SLEW_PER_SEC) * dt)
 				s.accel = approach(s.accel, accelTarget,

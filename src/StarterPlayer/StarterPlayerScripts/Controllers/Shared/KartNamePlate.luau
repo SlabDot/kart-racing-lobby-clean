@@ -105,7 +105,7 @@ local function nameFor(kart: Model): string?
 	return (DisplayName.forKart(kart))
 end
 
-local conns: { [Model]: RBXScriptConnection } = {}
+local conns: { [Model]: { RBXScriptConnection } } = {}
 
 local function refresh(kart: Model)
 	local name = nameFor(kart)
@@ -120,16 +120,24 @@ local function onKart(kart: Model)
 	if conns[kart] then
 		return
 	end
-	conns[kart] = kart:GetAttributeChangedSignal("OwnerUserId"):Connect(function()
-		refresh(kart)
-	end)
+	conns[kart] = {
+		kart:GetAttributeChangedSignal("OwnerUserId"):Connect(function()
+			refresh(kart)
+		end),
+		-- A thin bot has no plate mesh until KartVisualGraft builds it, which waits for the layer on join.
+		kart:GetAttributeChangedSignal("_visualGrafted"):Connect(function()
+			task.defer(refresh, kart)
+		end),
+	}
 	refresh(kart)
 end
 
 local function onKartGone(kart: Model)
-	local c = conns[kart]
-	if c then
-		c:Disconnect()
+	local list = conns[kart]
+	if list then
+		for _, c in list do
+			c:Disconnect()
+		end
 		conns[kart] = nil
 	end
 end

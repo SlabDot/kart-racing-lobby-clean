@@ -19,6 +19,10 @@ local Karts = require(ReplicatedStorage.Scripts.Abilities.Util.Karts)
 local Effects = require(ReplicatedStorage.Scripts.Abilities.Util.Effects)
 local KartDamage = require(ReplicatedStorage.Scripts.Abilities.Util.KartDamage)
 local RoadPath = require(ReplicatedStorage.Scripts.RoadPath)
+local WallClassify = require(ReplicatedStorage.Scripts.Kart.Sim.Wall.WallClassify)
+local Network = require(ReplicatedStorage.Scripts.Network)
+local RateLimit = require(ReplicatedStorage.Scripts.RateLimit)
+local ActionFeed = require(ReplicatedStorage.Scripts.ActionFeed)
 local KartRegistry = require(ServerScriptService.Services.KartService.Registry)
 -- By path: KartService is a folder, and Import indexes by module name.
 local KartService = require(ServerScriptService.Services.KartService.Main)
@@ -28,12 +32,17 @@ local BotDriver = Import("BotDriver")
 
 local KartHealthService = {}
 
-local BROAD_STUDS = 40
+-- Wide enough for a victim rewound CONTACT_REWIND_MAX behind at top speed.
+local BROAD_STUDS = 60
 -- The hitbox is KartHitboxScale of the bodywork, so this slop still sits inside what both clients draw touching.
 local CONTACT_SLOP = 0.75
 -- A human's pose is one network trip old; carry it forward, capped so a lagging client can't ram from nowhere.
 local MAX_LEAD_SECONDS = 0.1
 local MAX_POSE_AGE = 0.5
+-- The most a client's claimed render delay may rewind a victim (RemoteKartNet draws 50-350 ms back).
+local CONTACT_REWIND_MAX = 0.35
+local VIEW_DELAY_RATE = 4
+local viewDelays: { [number]: number } = {}
 local LAYER_RECHECK_SECONDS = 5
 -- A "not live yet" answer is re-read fast: cached for 5s it left the start of round 1 with no damage at all.
 local NOT_LIVE_RECHECK_SECONDS = 0.5
@@ -56,6 +65,29 @@ local buckets: { [string]: { Model } } = {}
 local layerAllowed: { [string]: boolean } = {}
 local layerCheckedAt: { [string]: number } = {}
 local heartbeat: RBXScriptConnection? = nil
+local parkConns: { [Model]: RBXScriptConnection } = {}
+local lastFeedbackAt: { [Model]: number } = {}
+-- Wall crashes are read off each kart's own state stream: the last sample's flat velocity, and when a crash last hurt.
+type CrashSample = { at: number, pos: Vector3, vx: number, vz: number, hurtAt: number }
+local crashSamples: { [Model]: CrashSample } = {}
+local contactAt: { [Model]: number } = {}
+-- The last kart to hit each kart, and when: a wreck inside WreckCreditSeconds is that kart's on the feed.
+local lastHitterId: { [Model]: number } = {}
+local lastHitterAt: { [Model]: number } = {}
+-- The kart sim's own wall set: its casts run on the Probes group and ignore CanCollide (invisible Barriers count).
+local crashCast = RaycastParams.new()
+crashCast.FilterType = Enum.RaycastFilterType.Exclude
+crashCast.CollisionGroup = "Probes"
+local CRASH_MAX_SAMPLE_GAP = 0.3
+-- Velocity change (share of CrashMinSpeed) before a wall is even looked for: braking never gets there.
+local CRASH_DV_SHARE = 0.5
+local CRASH_CONTACT_GRACE = 0.5
+local CRASH_REACH_PAD = 4
+local CRASH_TELEPORT_SLACK = 12
+-- Anything that yanks velocity on its own: a stop under one of these is the effect, not a wall.
+local CRASH_EFFECT_ATTRS = { "Effect_Stun_Until", "Effect_Fling_Until", "Effect_Spin_Until", "Effect_Freeze_Until",
+	"Effect_Knockback_Until", "Effect_Pull_Until", "Effect_Daze_Until", "Effect_Shove_Until", "Effect_Tumble_Until",
+	"Effect_Launch_Until" }
 local rng = Random.new()
 
 local function raceLayer(layer: string, clock: number): boolean
@@ -106,8 +138,8 @@ local function flatVelocity(state: any): (number, number)
 	return -math.cos(a) * v, math.sin(a) * v
 end
 
-local function extent(state: any, stats: any, nx: number, nz: number): number
-	local yaw = state.yaw or 0
+local function extent(state: any, stats: any, nx: number, nz: number, yawAt: number?): number
+	local yaw = yawAt or state.yaw or 0
 	local fx, fz = -math.cos(yaw), math.sin(yaw)
 	local scale = if typeof(state.hitboxScale) == "number" then state.hitboxScale else 1
 	local along = math.abs(nx * fx + nz * fz)
@@ -170,14 +202,13 @@ local function roadSpawn(model: Model, path: any, idx: number?, origin: Vector3?
 		* CFrame.fromOrientation(0, math.atan2(heading.Z, -heading.X), 0)
 end
 
-local function respawn(model: Model, path: any, idx: number?, origin: Vector3?)
+local function respawn(model: Model, target: CFrame?)
 	local inst = KartRegistry.instByModel(model)
 	local uid = inst and inst.ownerUserId
 	-- The lobby has no racing line to put a kart back on; it just gets its HP back where it stands.
 	if typeof(uid) ~= "number" or not MatchLayer.hasOwnWorld(MatchLayer.kartLayer(model)) then
 		return
 	end
-	local target = roadSpawn(model, path, idx, origin, Config.WreckRespawnBackStuds)
 	if uid < 0 then
 		BotDriver.respawn(uid, Config.RespawnSpeed, target)
 	else
@@ -188,29 +219,65 @@ local function respawn(model: Model, path: any, idx: number?, origin: Vector3?)
 	end
 end
 
-local function wreck(model: Model, away: Vector3)
+local function wreck(model: Model, _away: Vector3)
 	-- Before the fling: afterwards the kart and its anchor are wherever it was thrown.
 	local origin = KartRegistry.positionByModel(model)
 	local path, idx = roadAnchor(model)
+	local inst = KartRegistry.instByModel(model)
+	local speed = math.max((if inst and inst.state then inst.state.velocity or 0 else 0) * Config.WreckLaunchScale, Config.WreckMinSpeed)
 	wrecked[model] = true
-	model:SetAttribute(Config.WreckedAttr, workspace:GetServerTimeNow())
-	model:SetAttribute(Config.NoContactAttr, workspace:GetServerTimeNow() + Config.RespawnDelay)
-	Effects.fling(model, away, Config.WreckFlingOut, Config.WreckFlingUp)
-	-- Stops short of the respawn, or the spin turns the respawned kart off its road heading.
-	Effects.tumble(model, Config.WreckTumbleRate, Config.RespawnDelay * 0.85)
-	-- Ends before the respawn, or its per-tick velocity halving eats the launch speed.
-	Effects.stun(model, Config.RespawnDelay * 0.9)
+	local victimId = if inst then inst.ownerUserId else model:GetAttribute("OwnerUserId")
+	local creditedAt = lastHitterAt[model]
+	ActionFeed.reportWreck(victimId,
+		if creditedAt and os.clock() - creditedAt <= Config.WreckCreditSeconds then lastHitterId[model] else nil)
+	local serverNow = workspace:GetServerTimeNow()
+	model:SetAttribute(Config.WreckSpeedAttr, speed)
+	model:SetAttribute(Config.WreckRespawnAttr, nil)
+	model:SetAttribute(Config.WreckedAttr, serverNow)
+	model:SetAttribute(Config.NoContactAttr, serverNow + Config.RespawnDelay)
+	-- Its own sim carries it on down the road through the tumble, so walls hold it and every viewer agrees.
+	Effects.daze(model, Config.WreckBlastSeconds, Config.WreckKeepSpeed, speed)
+	Effects.speedFloor(model, speed * Config.WreckKeepSpeed, Config.WreckBlastSeconds)
+	local target: CFrame? = nil
+	task.delay(Config.WreckBlastSeconds, function()
+		if not wrecked[model] then
+			return
+		end
+		-- Stops dead where it blew apart; ends before the respawn, or its velocity halving eats the launch speed.
+		Effects.stun(model, Config.RespawnDelay * 0.9 - Config.WreckBlastSeconds)
+		if model:GetAttribute("Parked") == true then
+			return
+		end
+		-- Where the tumble carried it, not back where it blew: it already lost RespawnDelay, so this buys nothing.
+		local endPos = KartRegistry.positionByModel(model)
+		-- The road anchor lags a tumbling kart, so walk the path forward from where it died to where it stopped.
+		local endIdx = if path and idx and endPos and origin
+			then RoadPath.advance(path, endPos, idx, math.ceil((endPos - origin).Magnitude / RoadPath.meanSpacing(path)) + 3)
+			else nil
+		local back = Config.WreckRespawnBackStuds
+		target = if endPos then roadSpawn(model, path, endIdx, endPos, back) else nil
+		if not target and endIdx and endIdx ~= idx then
+			-- Stopped off the road: the racing line level with it, still ahead of where it died.
+			target = roadSpawn(model, path, endIdx, path.positions[endIdx], back)
+		end
+		if not target then
+			target = roadSpawn(model, path, idx, origin, back)
+		end
+		-- Stamped now so every client can drive the delivery kart in onto exactly where the respawn lands.
+		model:SetAttribute(Config.WreckRespawnAttr, target)
+	end)
 	task.delay(Config.RespawnDelay, function()
 		if not tracked[model] then
 			return
 		end
 		local parked = model:GetAttribute("Parked") == true
 		if not parked then
-			respawn(model, path, idx, origin)
+			respawn(model, target)
 		end
 		model:SetAttribute(Config.RespawnedAttr, workspace:GetServerTimeNow())
 		setHP(model, Config.MaxHP)
 		lastHitAt[model] = nil
+		lastHitterId[model], lastHitterAt[model] = nil, nil
 		wrecked[model] = nil
 		Effects.grantImmunity(model, Config.ImmunitySeconds)
 		-- A kart regridded meanwhile (the round break is as long as RespawnDelay) would be driven off its pad.
@@ -253,7 +320,7 @@ local function roll(model: Model, away: Vector3, index: number?)
 	end)
 end
 
-local function damage(model: Model, amount: number, away: Vector3, attackerVel: Vector3?)
+local function damage(model: Model, amount: number, away: Vector3, attackerVel: Vector3?, noRoll: boolean?)
 	if amount <= 0 or wrecked[model] then
 		return
 	end
@@ -267,7 +334,7 @@ local function damage(model: Model, amount: number, away: Vector3, attackerVel: 
 		wreck(model, away)
 	else
 		setHP(model, left)
-		if amount >= Config.RollDamage then
+		if amount >= Config.RollDamage and not noRoll then
 			roll(model, away)
 		end
 	end
@@ -336,6 +403,20 @@ local function impactRoll(victim: Model, state: any, nx: number, nz: number, imp
 	end
 end
 
+local function notifyAttacker(hitter: Model, kind: string, amount: number, clock: number)
+	local uid = hitter:GetAttribute("OwnerUserId")
+	local player = if typeof(uid) == "number" and uid >= 0 then Players:GetPlayerByUserId(uid) else nil
+	if not player then
+		return
+	end
+	-- Only plain hits are throttled: a roll or knockout always gets its moment.
+	if kind == "hit" and clock - (lastFeedbackAt[hitter] or -math.huge) < Config.HitFeedbackGapSeconds then
+		return
+	end
+	lastFeedbackAt[hitter] = clock
+	Network:FireClient(Config.HitFeedbackRemote, player, kind, math.round(amount))
+end
+
 local function episodeOf(a: Model, b: Model, clock: number): Episode
 	local fromA = episodes[a]
 	if not fromA then
@@ -372,7 +453,22 @@ local function release(ep: Episode, clock: number)
 	end
 end
 
-local function resolvePair(a: Model, b: Model, clock: number)
+local function rewindOn(): boolean
+	return workspace:GetAttribute("Kart_ContactRewind") ~= false
+end
+
+-- Hull separation (negative = overlapping) and the a->b normal; yaw nil means the live state's.
+local function hullGap(sa: any, statsA: any, pa: Vector3, yawA: number?, sb: any, statsB: any, pb: Vector3, yawB: number?): (number, number, number)
+	local dx, dz = pb.X - pa.X, pb.Z - pa.Z
+	local dist = math.sqrt(dx * dx + dz * dz)
+	if dist < 1e-3 then
+		return math.huge, 0, 0
+	end
+	local nx, nz = dx / dist, dz / dist
+	return dist - (extent(sa, statsA, nx, nz, yawA) + extent(sb, statsB, nx, nz, yawB)), nx, nz
+end
+
+local function resolvePair(a: Model, b: Model, clock: number, now: number)
 	local instA, instB = KartRegistry.instByModel(a), KartRegistry.instByModel(b)
 	if not instA or not instB then
 		return
@@ -391,9 +487,33 @@ local function resolvePair(a: Model, b: Model, clock: number)
 	end
 	local sa, sb = instA.state, instB.state
 	local statsA, statsB = instA.stats, instB.stats
-	local dist = math.sqrt(distSq)
-	local nx, nz = dx / dist, dz / dist
-	local reach = extent(sa, statsA, nx, nz) + extent(sb, statsB, nx, nz)
+	local gap, nx, nz = hullGap(sa, statsA, pa, nil, sb, statsB, pb, nil)
+	-- Each driver sees the other kart in the past: a hit also counts where that driver's screen drew it.
+	if rewindOn() then
+		local delayA = viewDelays[instA.ownerUserId or 0]
+		if delayA then
+			local rb, ryb = KartRegistry.poseAt(b, now - delayA)
+			if rb then
+				local g, x, z = hullGap(sa, statsA, pa, nil, sb, statsB, rb, ryb)
+				if g < gap then
+					gap, nx, nz = g, x, z
+				end
+			end
+		end
+		local delayB = viewDelays[instB.ownerUserId or 0]
+		if delayB then
+			local ra, rya = KartRegistry.poseAt(a, now - delayB)
+			if ra then
+				local g, x, z = hullGap(sa, statsA, ra, rya, sb, statsB, pb, nil)
+				if g < gap then
+					gap, nx, nz = g, x, z
+				end
+			end
+		end
+	end
+	if gap == math.huge then
+		return
+	end
 	local vGap = math.abs((pb.Y + statsB.KartCenter.Y) - (pa.Y + statsA.KartCenter.Y))
 	local level = vGap <= (statsA.KartHalfHeight + statsB.KartHalfHeight) * (statsA.KartHitboxScale or 1)
 
@@ -403,15 +523,15 @@ local function resolvePair(a: Model, b: Model, clock: number)
 	local pushB = -(bvx * nx + bvz * nz)
 	local closing = pushA + pushB
 
-	if not (level and dist <= reach + CONTACT_SLOP) then
-		if level and dist <= reach + Config.PairApproachStuds then
+	if not (level and gap <= CONTACT_SLOP) then
+		if level and gap <= Config.PairApproachStuds then
 			ep = ep or episodeOf(a, b, clock)
 		end
 		if ep then
 			ep.seenAt = clock
 			if not ep.touching then
 				ep.approach = closing
-			elseif dist > reach + Config.PairReleaseMargin or not level then
+			elseif gap > Config.PairReleaseMargin or not level then
 				release(ep, clock)
 			else
 				ep.apartSince = nil
@@ -424,12 +544,17 @@ local function resolvePair(a: Model, b: Model, clock: number)
 	live.seenAt = clock
 	live.apartSince = nil
 	live.touching = true
+	contactAt[a], contactAt[b] = clock, clock
 	if live.fired then
 		return
 	end
 	live.fired = true
 	if Karts.areAllies(a, b) then
 		return
+	end
+	if typeof(instA.ownerUserId) == "number" and typeof(instB.ownerUserId) == "number" then
+		lastHitterId[a], lastHitterAt[a] = instB.ownerUserId, clock
+		lastHitterId[b], lastHitterAt[b] = instA.ownerUserId, clock
 	end
 	-- Judged on the approach, never on the push of two karts already stuck together: that re-fired every tick.
 	local impact = math.max(closing, live.approach)
@@ -451,14 +576,103 @@ local function resolvePair(a: Model, b: Model, clock: number)
 		knock(b, sb, nx, nz, impact, pushA, if aIsHitter then 1 else Config.HitterKnockShare)
 		knock(a, sa, -nx, -nz, impact, pushB, if aIsHitter then Config.HitterKnockShare else 1)
 	end
+	local hitter, victim = if aIsHitter then a else b, if aIsHitter then b else a
+	local victimWasWrecked, victimRoll = wrecked[victim], rollingUntil[victim]
+	local dealt = if total > 0 then Config.damageTaken(victim, total) else 0
 	-- Damage first: the roll reads the HP a kart is left with to pick the explosive variant.
 	if total > 0 then
 		local hitterDamage = total * Config.HitterShare
-		damage(a, if aIsHitter then hitterDamage else total, Vector3.new(-nx, 0, -nz), velB)
-		damage(b, if aIsHitter then total else hitterDamage, Vector3.new(nx, 0, nz), velA)
+		damage(a, Config.damageTaken(a, if aIsHitter then hitterDamage else total), Vector3.new(-nx, 0, -nz), velB)
+		damage(b, Config.damageTaken(b, if aIsHitter then total else hitterDamage), Vector3.new(nx, 0, nz), velA)
 	end
 	impactRoll(b, sb, nx, nz, impact, pushA, velA)
 	impactRoll(a, sa, -nx, -nz, impact, pushB, velB)
+	local kind = if wrecked[victim] and not victimWasWrecked then "wreck"
+		elseif rollingUntil[victim] ~= victimRoll then "roll"
+		elseif dealt >= 1 then "hit"
+		else nil
+	if kind then
+		notifyAttacker(hitter, kind, dealt, clock)
+	end
+end
+
+local function crashEffectActive(model: Model, now: number): boolean
+	for _, attr in CRASH_EFFECT_ATTRS do
+		local untilAt = model:GetAttribute(attr)
+		if typeof(untilAt) == "number" and now <= untilAt then
+			return true
+		end
+	end
+	return false
+end
+
+-- A flat wall face within reach along `dir`, never a kart or the ground.
+local function wallAhead(origin: Vector3, dirX: number, dirZ: number, reach: number): Vector3?
+	local len = math.sqrt(dirX * dirX + dirZ * dirZ)
+	if len < 1e-3 then
+		return nil
+	end
+	local hit = WallClassify.rayPastKarts(origin, Vector3.new(dirX / len * reach, 0, dirZ / len * reach), crashCast)
+	if not hit or not WallClassify.isWall(hit.Normal, hit.Instance) or Karts.modelFromDescendant(hit.Instance) then
+		return nil
+	end
+	local flat = Vector3.new(hit.Normal.X, 0, hit.Normal.Z)
+	return if flat.Magnitude > 1e-3 then flat.Unit else nil
+end
+
+-- The server's own read of a wall crash: a velocity change a wall ahead explains, never a client's word.
+local function checkCrash(model: Model, inst: any, now: number, clock: number)
+	local state = inst.state
+	local at = if (inst.ownerUserId or 0) >= 0 then KartRegistry.lastPoseAt(inst) else clock
+	if not at then
+		return
+	end
+	local vx, vz = flatVelocity(state)
+	local pos = state.position
+	local s = crashSamples[model]
+	if not s then
+		crashSamples[model] = { at = at, pos = pos, vx = vx, vz = vz, hurtAt = -math.huge }
+		return
+	end
+	if at == s.at then
+		return
+	end
+	local gap, pvx, pvz, ppos = at - s.at, s.vx, s.vz, s.pos
+	s.at, s.pos, s.vx, s.vz = at, pos, vx, vz
+	local prevSpeed = math.sqrt(pvx * pvx + pvz * pvz)
+	if gap > CRASH_MAX_SAMPLE_GAP or prevSpeed < Config.CrashMinSpeed then
+		return
+	end
+	local dvx, dvz = vx - pvx, vz - pvz
+	if dvx * dvx + dvz * dvz < (Config.CrashMinSpeed * CRASH_DV_SHARE) ^ 2 then
+		return
+	end
+	local mx, mz = pos.X - ppos.X, pos.Z - ppos.Z
+	if clock - s.hurtAt < Config.CrashCooldown or clock - (contactAt[model] or -math.huge) < CRASH_CONTACT_GRACE
+		or mx * mx + mz * mz > (prevSpeed * gap + CRASH_TELEPORT_SLACK) ^ 2
+		or Config.recentlyKnocked(model, now) or crashEffectActive(model, now) then
+		return
+	end
+	local stats = inst.stats
+	local origin = Vector3.new(ppos.X, ppos.Y + math.max(stats.KartCenter.Y, WallClassify.stepClimbHeight() + 0.5), ppos.Z)
+	local reach = prevSpeed * gap + stats.KartHalfLength + CRASH_REACH_PAD
+	local normal = wallAhead(origin, pvx, pvz, reach) or wallAhead(origin, -dvx, -dvz, reach)
+	if not normal then
+		return
+	end
+	local approach = -(pvx * normal.X + pvz * normal.Z)
+	local into = math.min(approach, approach + (vx * normal.X + vz * normal.Z))
+	local amount = Config.crashDamage(into)
+	if amount <= 0 then
+		return
+	end
+	s.hurtAt = clock
+	if into >= Config.CrashWreckSpeed then
+		amount = math.max(amount, hp[model] or Config.MaxHP)
+	else
+		amount = Config.damageTaken(model, amount)
+	end
+	damage(model, amount, normal, nil, true)
 end
 
 local function step(dt: number)
@@ -482,6 +696,7 @@ local function step(dt: number)
 		if not contactable(model, now) then
 			continue
 		end
+		checkCrash(model, inst, now, clock)
 		local pos = inst.state.position
 		if (inst.ownerUserId or 0) >= 0 then
 			local at = KartRegistry.lastPoseAt(inst)
@@ -507,28 +722,58 @@ local function step(dt: number)
 		end
 		for i = 1, #bucket - 1 do
 			for j = i + 1, #bucket do
-				resolvePair(bucket[i], bucket[j], clock)
+				resolvePair(bucket[i], bucket[j], clock, now)
 			end
 		end
 	end
 end
 
+local function forgetEpisodes(model: Model)
+	episodes[model] = nil
+	for _, others in episodes do
+		others[model] = nil
+	end
+end
+
+-- A fresh grid: a bot's kart is re-parked between rounds rather than rebuilt, so nothing else resets it.
+local function resetKart(model: Model)
+	setHP(model, Config.MaxHP)
+	lastHitAt[model] = nil
+	rollingUntil[model] = nil
+	crashSamples[model] = nil
+	forgetEpisodes(model)
+	model:SetAttribute(Config.NoContactAttr, nil)
+	model:SetAttribute(Config.RollEndsAttr, nil)
+	Effects.clearImmunity(model)
+end
+
 local function track(model: Model)
 	tracked[model] = true
 	setHP(model, Config.MaxHP)
+	parkConns[model] = model:GetAttributeChangedSignal("Parked"):Connect(function()
+		if model:GetAttribute("Parked") == true and not wrecked[model] then
+			resetKart(model)
+		end
+	end)
 end
 
 local function untrack(model: Model)
 	tracked[model] = nil
+	local conn = parkConns[model]
+	if conn then
+		conn:Disconnect()
+		parkConns[model] = nil
+	end
 	hp[model] = nil
 	lastHitAt[model] = nil
 	wrecked[model] = nil
 	rollingUntil[model] = nil
 	positions[model] = nil
-	episodes[model] = nil
-	for _, others in episodes do
-		others[model] = nil
-	end
+	lastFeedbackAt[model] = nil
+	crashSamples[model] = nil
+	contactAt[model] = nil
+	lastHitterId[model], lastHitterAt[model] = nil, nil
+	forgetEpisodes(model)
 end
 
 local function refresh()
@@ -578,19 +823,65 @@ function KartHealthService.roll(kart: Model, variant: number?)
 	end
 end
 
+function KartHealthService.resetKart(kart: Model)
+	if tracked[kart] and not wrecked[kart] then
+		resetKart(kart)
+	end
+end
+
 function KartHealthService.hpOf(kart: Model): number?
 	return hp[kart]
 end
 
-function KartHealthService:Init() end
+KartHealthService.CONTACT_SLOP = CONTACT_SLOP
+
+function KartHealthService.running(): boolean
+	return heartbeat ~= nil
+end
+
+function KartHealthService.viewDelayOf(userId: number): number?
+	return if rewindOn() then viewDelays[userId] else nil
+end
+
+--- Every kart the last step tested for contact, at the pose it was judged on (humans carried forward).
+function KartHealthService.eachContactPose(fn: (Model, string, Vector3, any) -> ())
+	if not heartbeat then
+		return
+	end
+	for layer, bucket in buckets do
+		for _, model in bucket do
+			local inst = KartRegistry.instByModel(model)
+			local pos = positions[model]
+			if inst and inst.state and inst.stats and pos then
+				fn(model, layer, pos, inst)
+			end
+		end
+	end
+end
+
+function KartHealthService:Init()
+	Network.getRemoteEvent(Config.HitFeedbackRemote)
+	Network.getRemoteEvent(Config.ViewDelayRemote)
+end
 
 function KartHealthService:Start()
 	KartDamage.bind(function(kart: Model, amount: number, away: Vector3?)
 		if heartbeat and kart:GetAttribute(Config.ActiveAttr) == true and not Karts.isImmune(kart) then
-			KartHealthService.hit(kart, amount, away)
+			KartHealthService.hit(kart, Config.damageTaken(kart, amount), away)
 		end
 	end)
 	MatchScene.observeKarts(track, untrack)
+	local viewDelayLimit = RateLimit.New(VIEW_DELAY_RATE)
+	Network.OnServerEvent(Config.ViewDelayRemote):Connect(function(player: Player, delay: unknown)
+		if typeof(delay) ~= "number" or delay ~= delay or not viewDelayLimit:CheckRate(player) then
+			return
+		end
+		viewDelays[player.UserId] = math.clamp(delay, 0, CONTACT_REWIND_MAX)
+	end)
+	Players.PlayerRemoving:Connect(function(player)
+		viewDelays[player.UserId] = nil
+		viewDelayLimit:CleanSource(player)
+	end)
 	workspace:GetAttributeChangedSignal(Config.Attr):Connect(refresh)
 	refresh()
 end

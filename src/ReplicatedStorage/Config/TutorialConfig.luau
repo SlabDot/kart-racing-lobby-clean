@@ -201,7 +201,8 @@ TutorialConfig.HitToughness = 0.5
 -- nothing. NAME THE KIND THE ABILITY APPLIES (SlimeThrow stamps "slip", not "slow") and only pair an
 -- effect with an ability that genuinely answers it.
 TutorialConfig.Reactions = {
-	{ effect = "SpeedCap", ability = "Shield" }, -- Magnetizer
+	{ effect = "Drain", ability = "Shield" }, -- Magnetizer
+	{ effect = "SpeedCap", ability = "Shield" }, -- Bomb / Rocket blast
 	{ effect = "Slip", ability = "Shield" }, -- SlimeThrow, and its Tomato skin
 	{ effect = "Slow", ability = "Shield" }, -- any Slow a bot lands
 } :: { { effect: string, ability: string } }

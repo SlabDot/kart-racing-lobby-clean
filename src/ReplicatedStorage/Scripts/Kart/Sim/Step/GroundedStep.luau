@@ -34,6 +34,7 @@ local function bankRampBoost(state: any, ramp: Instance)
 end
 local DriftTune = S.DriftTune
 local SPIN_STEER_MULT = S.SPIN_STEER_MULT
+local DRIFT_BLEND_TAU = 0.12
 local ACCEL_LAUNCH_MULT = S.ACCEL_LAUNCH_MULT
 local ACCEL_TOP_MULT = S.ACCEL_TOP_MULT
 local pushDirFromContacts = S.pushDirFromContacts
@@ -372,11 +373,17 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 				else DriftTune.num(stats, "DriftSteerOutwardMul")
 			blend = blend + (target - blend) * amount
 		end
+		local prevBlend = state.driftBlend or blend
+		blend = prevBlend + (blend - prevBlend) * (1 - math.exp(-stats.FixedDt / DRIFT_BLEND_TAU))
+		state.driftBlend = blend
 		-- Mirrors the inversion Steering applies outside drift.
 		local reverseSign = if state.velocity < -0.01 then -1 else 1
 		-- driftYawDir, not driftDir: the eased side, so a flip crosses through zero instead of
 		-- inverting the rate in one tick. The blend above still reads the crisp driftDir (intent).
 		yawRate = state.driftYawDir * mag * blend * reverseSign
+	end
+	if not state.drift then
+		state.driftBlend = nil
 	end
 	-- Head-on contact collapses velocity, zeroing Steering's speed gate and leaving no yaw authority; force LowSpeedYawRate so the player can pivot off the wall.
 	local wallOverrideFired = false

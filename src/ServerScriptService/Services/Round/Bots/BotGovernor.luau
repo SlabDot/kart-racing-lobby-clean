@@ -17,10 +17,9 @@
 	capped still corners perfectly and still pulls away through the twisty part, and a player watching
 	a car brake on the straight and then drive a flawless apex knows exactly what is happening.
 
-	WHERE EACH BOT WANTS TO BE. Not "next to the player" — a profile gives allies a small POSITIVE
-	target gap and opponents a small negative one, so a teammate runs just ahead as a line to follow
-	and an opponent sits just behind as pressure that can still be answered. Per-bot jitter on top, or
-	the field eases off in one visible block.
+	WHERE EACH BOT WANTS TO BE. Each side has its own target gap (Profile.allyGap / enemyGap), so a mode
+	decides whether teammates lead or trail the player. Per-bot jitter on top, or the field eases off in
+	one visible block.
 
 	Pure helper: no Init/Start, no state of its own (BotDriver owns each bot's form).
 ]]
