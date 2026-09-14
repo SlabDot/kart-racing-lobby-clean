@@ -48,6 +48,8 @@ local KartRegistry = require(ServerScriptService.Services.KartService.Registry)
 local RoadPath = Import("Scripts/RoadPath")
 local RoundConfig = require(ReplicatedStorage.Config.RoundConfig)
 local BotConfig = require(ReplicatedStorage.Config.BotConfig)
+local KartGhostConfig = require(ReplicatedStorage.Config.KartGhostConfig)
+local KartHealthConfig = require(ReplicatedStorage.Config.KartHealthConfig)
 local BotPersona = require(script.Parent.BotPersona)
 local BotIdentity = require(script.Parent.BotIdentity)
 local BotPilot = require(script.Parent.BotPilot)
@@ -143,8 +145,8 @@ end
 -- The drift bonus this kart's driver would be carrying. A bot never drifts, so without this it races
 -- a straight a dozen studs/s down on anyone who does -- see BotConfig.DriftMatchTier.
 local function driftMatchFor(stats: any): number
-	local tier = BotConfig.DriftMatchTier or 0
-	if type(stats) ~= "table" or tier <= 0 then
+	local tier = BotConfig.DriftMatchTier or -1
+	if type(stats) ~= "table" or tier < 0 then
 		return 0
 	end
 	local flat = tonumber(stats.DriftTopSpeedBonus) or 0
@@ -184,6 +186,7 @@ type Bot = {
 	-- to the player, rolled once so it holds station instead of hunting.
 	gapJitter: number,
 	governed: boolean, -- a standings poll has reached it; until then it drives its own tier
+	paceAlly: boolean,
 	tick: number,
 	seq: number,
 	nextCast: number,
@@ -213,6 +216,9 @@ type Bot = {
 	contactHits: { BasePart },
 	contactInfo: { [BasePart]: any },
 	getContact: ((BasePart) -> any)?, -- built once per bot; a per-tick closure would allocate at 60Hz
+	-- Slipstream scratch (BotContact.nearby): the karts in draft reach and one reused entry per peer.
+	nearby: { any },
+	nearbyPool: { [any]: any },
 	-- How many Effect_* attributes are stamped on this kart right now. Effects.apply pumps NINETEEN
 	-- kinds, each reading two or three attributes, and it ran per bot per tick whether or not the bot
 	-- had a single effect on it -- thousands of attribute reads a second for nothing. Counted off one
@@ -300,6 +306,17 @@ local pressureStepByLayer: { [string]: number } = {}
 local pressureLoggedAt: { [string]: number } = {}
 local PRESSURE_LOG_PERIOD = 5
 local lastPaceAt: { [string]: number } = {}
+-- Strikes each human has taken this race (BotPilot strike), reset at GO: the bots ration them together.
+local strikeLedgerByLayer: { [string]: BotPilot.StrikeLedger } = {}
+
+local function strikeLedgerFor(layer: string): BotPilot.StrikeLedger
+	local ledger = strikeLedgerByLayer[layer]
+	if not ledger then
+		ledger = {}
+		strikeLedgerByLayer[layer] = ledger
+	end
+	return ledger
+end
 local ownerCounter = 0
 -- Rolling cost of the whole bot loop, so "are the bots what's lagging?" is a measurement rather than
 -- a guess (/botperf). Costs one os.clock pair per frame.
@@ -411,13 +428,14 @@ end
 -- nearest-target pick lands on, which is as often its own partner. The distance comes back because a
 -- force-cast skips CanActivate, so this is the ONLY place a bot's reach is checked against the
 -- ability's own Range.
-local function nearestEnemy(b: Bot, range: number): (number?, number)
+local function nearestEnemy(b: Bot, range: number): (number?, number, Vector3?)
 	local kf = MatchScene.kartsFolder(b.layer)
 	if not kf then
 		return nil, math.huge
 	end
 	local from = b.inst.state.position
-	local bestId: number?, bestD = nil, range * range
+	local bestId: number?, bestScore: number, bestDist: number, bestPos: Vector3? = nil, math.huge, math.huge, nil
+	local now = workspace:GetServerTimeNow()
 	for _, m in kf:GetChildren() do
 		if not m:IsA("Model") then
 			continue
@@ -429,6 +447,11 @@ local function nearestEnemy(b: Bot, range: number): (number?, number)
 		-- FFA tags every kart "FFA", so an equal tag only means "same side" in a team match.
 		local team = m:GetAttribute("TeamId")
 		if b.teamId ~= "FFA" and team == b.teamId then
+			continue
+		end
+		-- Never aim at a kart nothing can touch: a ghost, or one hidden mid-wreck or mid-roll.
+		local hidden = m:GetAttribute(KartHealthConfig.NoContactAttr)
+		if m:GetAttribute(KartGhostConfig.GhostedAttr) == true or (typeof(hidden) == "number" and hidden > now) then
 			continue
 		end
 		-- The LIVE sim position, never the Body: the server stopped moving Body.CFrame (Net/Inbound), so
@@ -443,12 +466,14 @@ local function nearestEnemy(b: Bot, range: number): (number?, number)
 		if not pos then
 			continue
 		end
-		local d2 = (pos - from).Magnitude ^ 2
-		if d2 < bestD then
-			bestD, bestId = d2, oid
+		local dist = (pos - from).Magnitude
+		-- A human wins a near tie: the player is who a bot is meant to be racing.
+		local score = dist * (if oid < 0 then BotConfig.Rivalry.BotTargetPenalty else 1)
+		if dist <= range and score < bestScore then
+			bestScore, bestId, bestDist, bestPos = score, oid, dist, pos
 		end
 	end
-	return bestId, if bestId then math.sqrt(bestD) else math.huge
+	return bestId, bestDist, bestPos
 end
 
 -- Publish the bot's whole rack (and each ability's own remaining cooldown) on its kart, the only
@@ -628,7 +653,9 @@ local function addBot(layer: string, cf: CFrame, locked: boolean, teamId: string
 				sense,
 				if layerPath then RoadPath.nearestIndex(layerPath, cf.Position) else 0,
 				profile.bendEvery,
-				laneFor(racerIndex)
+				laneFor(racerIndex),
+				BotPilot.aggressionFor(persona.tier, profile),
+				inst.kartModel
 			)
 			else nil,
 		tick = 0,
@@ -656,9 +683,12 @@ local function addBot(layer: string, cf: CFrame, locked: boolean, teamId: string
 		},
 		gapJitter = (math.random() * 2 - 1) * profile.jitter,
 		governed = false,
+		paceAlly = false,
 		peers = {},
 		contactHits = {},
 		contactInfo = {},
+		nearby = {},
+		nearbyPool = {},
 		restTicks = 0,
 		slept = false,
 		effectCount = 0,
@@ -666,6 +696,13 @@ local function addBot(layer: string, cf: CFrame, locked: boolean, teamId: string
 		spawnCF = cf,
 		home = home,
 	}
+	local mind = bot.mind
+	if mind and persona and not home then
+		mind.strikeAggression = BotPilot.strikeAggressionFor(persona.tier, profile)
+		mind.strikeBudget = profile.strikeBudget or BotConfig.Racecraft.StrikeBudget
+		mind.strikeRam = profile.strikeRam ~= false
+		mind.ledger = strikeLedgerFor(layer)
+	end
 	-- HALF-RATE SIM for racing bots (Kart_BotHalfRate ~= false). The pose stream clients draw bots
 	-- from is 30Hz, so a 60Hz server sim spends half its raycasts/pilot/contact on poses that never
 	-- leave the machine. FixedDt is doubled to match -- stats is per-instance (resolveForModel builds
@@ -809,8 +846,19 @@ end
 -- respawnNearestTrack): the road node nearest where it was LAST GROUNDED, facing down-track. Anchored
 -- to the grounded sample rather than to where it ended up, or a ramp-fling forward would pay the bot
 -- the track it skipped. A map with no road path has no known-good pose but the start pad.
-local function recoverToTrack(b: Bot, toPad: boolean?, advance: number?)
+local function placeBot(b: Bot, cf: CFrame)
 	local state = b.inst.state
+	local _, yaw = cf:ToOrientation()
+	state.position = cf.Position + Vector3.new(0, (b.inst.stats and b.inst.stats.RestingYOffset or 2) + 2, 0)
+	state.yaw = yaw
+	state.velDirAngle = yaw
+	state.velocity = 0
+	state.verticalVel = 0
+	state.airHorizontalVel = nil
+	b.stuck = 0
+end
+
+local function recoverToTrack(b: Bot, toPad: boolean?, advance: number?)
 	local anchor = if toPad then b.spawnCF else (b.lastRoadCF or b.spawnCF)
 	local path = nodePathByLayer[b.layer]
 	local target: CFrame? = nil
@@ -839,15 +887,7 @@ local function recoverToTrack(b: Bot, toPad: boolean?, advance: number?)
 	if not target then
 		return
 	end
-	local cf = target :: CFrame
-	local _, yaw = cf:ToOrientation()
-	state.position = cf.Position + Vector3.new(0, (b.inst.stats and b.inst.stats.RestingYOffset or 2) + 2, 0)
-	state.yaw = yaw
-	state.velDirAngle = yaw
-	state.velocity = 0
-	state.verticalVel = 0
-	state.airHorizontalVel = nil
-	b.stuck = 0
+	placeBot(b, target :: CFrame)
 end
 
 -- GHOST TIER. A match layer with ZERO pose recipients -- no human racing in it, nobody spectating
@@ -961,7 +1001,8 @@ local function stepBot(b: Bot)
 		-- hold. Recovering it at all matters because nothing else ever will — it would fall forever.
 		recoverToTrack(b, b.locked)
 		b.offRoad = 0
-	elseif not b.locked and b.home == nil and not onRoad(b, state.position) then
+	elseif not b.locked and b.home == nil and not onRoad(b, state.position)
+		and not KartHealthConfig.recentlyKnocked(inst.kartModel, workspace:GetServerTimeNow()) then
 		-- Off the road but not below anything: the water on Underwater, a ledge, the scenery behind a
 		-- barrier. Given OFF_ROAD_TICKS to drive itself back on before the recovery does it, because a
 		-- bot that clips a verge and rejoins should never be teleported for it.
@@ -986,7 +1027,8 @@ local function stepBot(b: Bot)
 		-- Only a RACER counts a wedge. A parked dummy is stopped by definition, and a bot being held
 		-- still by an ability is not stuck on anything -- both would otherwise bank three "wedges" and
 		-- be set back on the road for standing where they were told to.
-		if b.stuck == STUCK_TICKS and b.mind and not b.home and b.effectCount == 0 then
+		if b.stuck == STUCK_TICKS and b.mind and not b.home and b.effectCount == 0
+			and not KartHealthConfig.recentlyKnocked(inst.kartModel, workspace:GetServerTimeNow()) then
 			local now = os.clock()
 			b.wedges = if b.wedgeAt and now - b.wedgeAt < WEDGE_MEMORY then b.wedges + 1 else 0
 			b.wedgeAt = now
@@ -1068,6 +1110,13 @@ local function stepBot(b: Bot)
 		end
 	end
 
+	-- The slipstream reads every kart in reach, not only the ones touching (Kart/Sim/Step/Slipstream).
+	if mind then
+		BotContact.nearby(inst, b.peers, b.nearby, b.nearbyPool, inst.stats.DraftRange or 0, workspace:GetServerTimeNow())
+		inst.world.nearbyKarts = b.nearby
+		inst.world.draftScale = BotConfig.Rivalry.DraftScale
+	end
+
 	-- Mirror the driver client's pre-tick setup, then run the authoritative sim.
 	Wallcast.setCurrentKart(inst.rootPart, inst.overlapProbe)
 	local prevY = state.position.Y
@@ -1128,7 +1177,11 @@ local function stepBot(b: Bot)
 			mind.avoid, mind.nodeIdx, mind.speedTarget or -1, b.posesSent, tostring(b.inst.poseSlot))
 		b.posesSent = 0
 	end
-	if mind and not b.locked and b.home == nil and b.effectCount == 0 and (b.tick % ROAD_SAMPLE_TICKS) == 0 then
+	if mind and not b.locked and b.home == nil and (b.tick % ROAD_SAMPLE_TICKS) == 0
+		and (b.effectCount > 0 or KartHealthConfig.recentlyKnocked(inst.kartModel, workspace:GetServerTimeNow())) then
+		-- The clock restarts, or the rescue fires the moment a long daze or knock ends.
+		b.progressTick = b.tick
+	elseif mind and not b.locked and b.home == nil and (b.tick % ROAD_SAMPLE_TICKS) == 0 then
 		local path = nodePathByLayer[b.layer]
 		local delta = mind.nodeIdx - b.progressIdx
 		if path and path.loop then
@@ -1431,8 +1484,10 @@ local function ensureRunning()
 			end
 		end
 		for _, b in bots do
-			if not b.locked and not isGhost(b) and castLiveByLayer[b.layer] and not mutedByLayer[b.layer]
+			if not b.locked and not isGhost(b) and castLiveByLayer[b.layer]
 				and #b.abilities > 0 and now >= b.nextCast then
+				-- A muted field still boosts itself back into the race; it just fires nothing at anyone.
+				local muted = mutedByLayer[b.layer] == true
 				-- Not mid-corner. A boost spent in a bend is mostly scrubbed off by the turn, and a
 				-- cast animation while cornering is where a bot looks least like it is driving. Waiting
 				-- for the road to straighten costs a second and reads as deliberate.
@@ -1446,34 +1501,65 @@ local function ensureRunning()
 				-- skipped rather than cast at nothing — and the bot falls through to a self-cast it can
 				-- still use, which is the whole reason a rack beats a single ability. The enemy is
 				-- resolved at most once per bot per frame, not once per candidate.
-				local victimId: number? = nil
-				local victimDist = math.huge
-				local victimChecked = false
+				-- A ghosted bot (respawning, stopped, wrong way) fires nothing through its ghost.
+				if b.inst.kartModel:GetAttribute(KartGhostConfig.GhostedAttr) == true then
+					b.nextCast = now + 1
+					continue
+				end
+				local victimId, victimDist, victimPos = nearestEnemy(b, BotConfig.TargetRange)
+				local rivalry = BotConfig.Rivalry
+				local layerProfile = profileByLayer[b.layer]
+				local rivalNear = rivalry.Enabled and not (layerProfile and layerProfile.rivalry == false)
+					and victimId ~= nil and victimDist <= rivalry.NearStuds
+				local level = (mind and mind.tier and mind.tier.level) or 0.5
+				local aggression = rivalry.MinAggression + (1 - rivalry.MinAggression) * level
+				local threatened = false
+				if rivalNear and victimPos then
+					local st = b.inst.state
+					local fwd = MathUtil.forwardFromYaw(st.yaw)
+					local rel = victimPos - st.position
+					threatened = victimDist <= rivalry.ThreatStuds and rel.X * fwd.X + rel.Z * fwd.Z < 0
+				end
 				local chosen: { id: string, targeted: boolean, range: number, readyAt: number }? = nil
 				local withheld = withheldByLayer[b.layer]
-				for _, entry in b.abilities do
-					if now < entry.readyAt then
+				local ramming = mind ~= nil and now < mind.ramUntil
+				-- A boost is saved for a ram while a human rival is near and this bot still has strikes on them.
+				local spent = mind and mind.ledger and victimId and mind.ledger[victimId]
+				local holdRam = mind ~= nil and mind.strikeRam and mind.strikeAggression > 0 and rivalNear
+					and victimId ~= nil and victimId > 0 and not (spent and spent.count >= mind.strikeBudget)
+				local chasing = mind ~= nil and (mind.form or 1) >= BotConfig.ChaseCast.MinForm
+				-- Pass 0 fires a boost into a lined-up ram, pass 1 defends against a rival closing from behind,
+				-- pass 2 boosts a chasing bot back to its station, pass 3 attacks a rival in range, pass 4 takes
+				-- anything usable (a chase boost is saved for a chase). A withheld ability is skipped WITHOUT
+				-- burning a cooldown.
+				for pass = 0, 4 do
+					if (muted and pass ~= 2) or (pass == 0 and not ramming) or (pass == 1 and not threatened)
+						or (pass == 2 and not chasing) or (pass == 3 and not rivalNear) then
 						continue
 					end
-					-- Not yet allowed on this layer: skipped WITHOUT burning a cooldown, so the bot falls
-					-- through to something it may use rather than standing down for the whole window.
-					if withheld and withheld[entry.id] then
-						continue
-					end
-					if entry.targeted then
-						if not victimChecked then
-							victimChecked = true
-							victimId, victimDist = nearestEnemy(b, BotConfig.TargetRange)
-						end
-						if not victimId or victimDist > entry.range then
+					for _, entry in b.abilities do
+						if now < entry.readyAt or (withheld and withheld[entry.id]) then
 							continue
 						end
+						if entry.targeted and (not victimId or victimDist > entry.range) then
+							continue
+						end
+						local ram = BotConfig.Racecraft.RamAbilities[entry.id] == true
+						local chaseBoost = BotConfig.ChaseCast.Abilities[entry.id] == true
+						if (pass == 0 and not ram) or (pass == 1 and not rivalry.Defensive[entry.id])
+							or (pass == 2 and not chaseBoost) or (pass == 3 and not entry.targeted)
+							or (pass == 4 and ((ram and holdRam) or (chaseBoost and not chasing))) then
+							continue
+						end
+						chosen = entry
+						break
 					end
-					chosen = entry
-					break
+					if chosen then
+						break
+					end
 				end
 				if not chosen then
-					b.nextCast = now + 1 -- nothing ready, or nothing to aim at yet
+					b.nextCast = now + (if rivalNear then rivalry.RetrySeconds else 1)
 					continue
 				end
 				local pickCast = chosen :: { id: string, targeted: boolean, range: number, readyAt: number }
@@ -1499,12 +1585,16 @@ local function ensureRunning()
 				local cd = math.max(BotConfig.CastFloor, declared) * scale
 				-- Jitter so a grid doesn't fire on one shared beat, which is the cadence tell.
 				cd += rollRange(BotConfig.CastJitter)
+				local rivalScale = if rivalNear then 1 - (1 - rivalry.NearCastScale) * aggression else 1
+				if rivalNear then
+					cd *= 1 - (1 - rivalry.NearCooldownScale) * aggression
+				end
 				-- Two clocks: this ability's own recharge, and the bot's floor between ANY two casts, so
 				-- a full rack is spent as a driver would spend it rather than dumped in one corner.
 				pickCast.readyAt = now + cd
 				-- Jittered too: two bots whose racks happen to drift into step would otherwise stay
 				-- there, both held by the same fixed floor between casts.
-				b.nextCast = now + BotConfig.CastFloor * scale + rollRange(BotConfig.CastJitter) * 0.5
+				b.nextCast = now + (BotConfig.CastFloor * scale + rollRange(BotConfig.CastJitter) * 0.5) * rivalScale
 				-- OFF the Heartbeat. forceActivate runs the ability's server half AND multicasts to
 				-- every client; doing that inline made the frame a bot cast on measurably longer than
 				-- the frames around it, which is exactly the hitch "it spikes when they use abilities"
@@ -1585,21 +1675,27 @@ function BotDriver.pace(layer: string, standings: { BotGovernor.Standing })
 		return -- nobody human to pace against (a bot-only sim): everyone drives their own tier
 	end
 	local lapsById: { [number]: number } = {}
+	local leadLaps = 0
 	for _, s in standings do
 		if s.lapsDone then
 			lapsById[s.userId] = s.lapsDone
+			leadLaps = math.max(leadLaps, s.lapsDone)
 		end
 	end
 	-- The reference human's side, so a bot knows whether it is meant to be leading the player round
 	-- (a teammate showing the line) or pressuring them (an opponent).
-	local refTeam: string? = nil
+	local refKart: Model? = nil
 	local refBest = -math.huge
+	local humanTeam: { [number]: string } = {}
 	for uid, laps in lapsById do
-		if uid > 0 and laps >= refBest then
-			refBest = laps
+		if uid > 0 then
 			local kart = MatchScene.findByOwner(uid)
 			local team = kart and kart:GetAttribute("TeamId")
-			refTeam = if typeof(team) == "string" then team else nil
+			humanTeam[uid] = if typeof(team) == "string" then team else "FFA"
+			if laps >= refBest then
+				refBest = laps
+				refKart = kart
+			end
 		end
 	end
 
@@ -1644,6 +1740,13 @@ function BotDriver.pace(layer: string, standings: { BotGovernor.Standing })
 	if not profile then
 		return
 	end
+	-- Over the last LateRaceFadeShare of the race the CHASE eases to neutral on the leader's progress, so the
+	-- finish is driven; easing off stays, or the last lap is a bot's breakaway. A concession keeps its own band.
+	local fade = 1
+	local goal = refKart and refKart:GetAttribute("LapGoal")
+	if profile.lateFade ~= false and not concededByLayer[layer] and typeof(goal) == "number" and goal > 0 then
+		fade = math.clamp((goal - leadLaps) / (goal * BotConfig.LateRaceFadeShare), 0, 1)
+	end
 	for _, b in bots do
 		local mind = b.mind
 		if b.layer ~= layer or not mind or b.home then
@@ -1653,11 +1756,29 @@ function BotDriver.pace(layer: string, standings: { BotGovernor.Standing })
 		if not laps then
 			continue -- not on the board yet (a bot that just spawned); leave it on its own tier
 		end
-		local isAlly = refTeam ~= nil and refTeam ~= "FFA" and b.teamId == refTeam
+		-- Pace against the NEAREST rival human: pacing off the best one parked a bot beside a friend out
+		-- front and held it 50-100 studs clear of the human actually racing it.
+		local enemyRef: number?, allyRef: number? = nil, nil
+		for uid, team in humanTeam do
+			local humanLaps = lapsById[uid]
+			if team == "FFA" or team ~= b.teamId then
+				if not enemyRef or math.abs(humanLaps - laps) < math.abs(enemyRef - laps) then
+					enemyRef = humanLaps
+				end
+			elseif not allyRef or math.abs(humanLaps - laps) < math.abs(allyRef - laps) then
+				allyRef = humanLaps
+			end
+		end
+		local isAlly = enemyRef == nil
+		local botReference = enemyRef or allyRef or reference
 		local target = BotGovernor.targetGap(profile, isAlly, b.gapJitter, b.ownerId)
-		local want = BotGovernor.targetForm(profile, laps - reference, target)
+		local want = BotGovernor.targetForm(profile, laps - botReference, target)
+		if want > 1 then
+			want = 1 + (want - 1) * fade * (if isAlly then profile.allyChaseScale or 1 else 1)
+		end
 		mind.form = BotGovernor.approach(mind.form, want, profile, dt)
 		b.governed = true
+		b.paceAlly = isAlly
 	end
 end
 
@@ -1865,6 +1986,7 @@ function BotDriver.release(layer: string)
 	local now = os.clock()
 	local castFloor = now + BotConfig.CastGrace
 	castLiveByLayer[layer] = true
+	table.clear(strikeLedgerFor(layer))
 	-- Bots sim server-side and never read the mirrored attribute, so stamp the start-line no-bump
 	-- grace straight onto their state (same deadline the drivers get from SetLockedForRound).
 	local noBump = if RoundConfig.StartNoBumpTime > 0
@@ -1940,8 +2062,59 @@ function BotDriver.parkAt(ownerId: number, cf: CFrame): boolean
 			st.boostTimer = 0
 			st.boostMagnitude = 0
 			b.pushAngle = nil
+			-- A locked pilot never re-tracks, so last round's node, anchor and progress would drive the next
+			-- round's recoveries: a no-progress or fall check teleported the bot back to where it was.
+			local path = nodePathByLayer[b.layer]
+			local idx = if path and #path.positions > 0 then RoadPath.nearestIndex(path, cf.Position) else nil
+			if b.mind and idx then
+				b.mind.nodeIdx = idx
+			end
+			b.lastRoadCF = cf
+			b.lastRoadIdx = idx
+			b.progressIdx = 0
+			b.progressTick = 0
+			b.stuck = 0
+			b.offRoad = 0
+			b.wedges = 0
+			b.wedgeAt = nil
+			b.ghostWp = nil
+			Effects.clear(b.inst.kartModel)
 			b.locked = true
 			b.inst.kartModel:SetAttribute("Parked", true)
+			return true
+		end
+	end
+	return false
+end
+
+-- The racing line and the index this bot last drove on it; read at wreck time, before the fling moves it.
+function BotDriver.roadAnchor(ownerId: number): (any, number?)
+	for _, b in bots do
+		if b.ownerId == ownerId then
+			return nodePathByLayer[b.layer], b.lastRoadIdx
+		end
+	end
+	return nil, nil
+end
+
+-- `target` is where it wrecked on the road (KartHealthService); without one it goes back to its anchor.
+function BotDriver.respawn(ownerId: number, speed: number, target: CFrame?): boolean
+	for _, b in bots do
+		if b.ownerId == ownerId then
+			local path = nodePathByLayer[b.layer]
+			if target and path then
+				local from = b.lastRoadIdx or RoadPath.nearestIndex(path, target.Position)
+				local idx = RoadPath.advance(path, target.Position, from, 2, 4)
+				if b.mind then
+					b.mind.nodeIdx = idx
+				end
+				b.lastRoadIdx = idx
+				b.lastRoadCF = target
+				placeBot(b, target)
+			else
+				recoverToTrack(b)
+			end
+			b.inst.state.velocity = speed
 			return true
 		end
 	end
@@ -2169,6 +2342,7 @@ function BotDriver.clearLayer(layer: string)
 	pressureByLayer[layer] = nil
 	pressureStepByLayer[layer] = nil
 	lastPaceAt[layer] = nil
+	strikeLedgerByLayer[layer] = nil
 	stopIfEmpty()
 end
 

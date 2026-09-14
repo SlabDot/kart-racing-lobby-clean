@@ -15,6 +15,7 @@ local Types = require(script.Parent.Parent.Types)
 local KartConfigs = require(script.Parent.Parent.Config.KartConfigs)
 local SurfaceFollow = require(script.Parent.Surface.SurfaceFollow)
 local Integrator = require(script.Parent.Step.Integrator)
+local Slipstream = require(script.Parent.Step.Slipstream)
 local MathUtil = require(script.Parent.Parent.Util.MathUtil)
 local LiveAttr = require(script.Parent.Parent.Util.LiveAttr)
 local DriftTune = require(script.Parent.Parent.Config.DriftTune)
@@ -49,6 +50,7 @@ function Tick.initialState(rootCFrame: CFrame, coins: number?): Types.KartState
 		onGround = false,
 		drift = false,
 		driftDir = 0,
+		driftYawDir = 0,
 		driftCharge = 0,
 		driftTier = 0,
 		prevDriftInput = false,
@@ -95,6 +97,11 @@ function Tick.initialState(rootCFrame: CFrame, coins: number?): Types.KartState
 		surfaceSpeedMult = 1,
 		catchupBonus = 0,
 		catchupAccel = 0,
+		draftCharge = 0,
+		draftBonus = 0,
+		draftPeak = 0,
+		draftActive = false,
+		draftGrace = 0,
 		brakesCut = false,
 		-- Sim-suspension state seeded at the spawn pose so the spring starts at rest.
 		-- Re-seeded on teleport/unstuck via OwnKartView.rebootstrapFromBody.
@@ -158,9 +165,7 @@ function Tick.run(
 	-- unified path). Default ON like Kart_SimSusp so a lost place attribute can't
 	-- silently change contact feel.
 	state.wallV2 = LiveAttr.bool("Kart_WallV2", true)
-	-- Mid-drift direction flip. true (default) = a locked drift flips to the opposite
-	-- key so you can S-curve without re-committing; false = Mario-Kart style, a drift
-	-- can't change direction mid-slide — release drift and re-drift to go the other way.
+	-- On: a held push to the other side flips the drift mid-slide. Off = Mario Kart's locked side.
 	local driftFlip = LiveAttr.bool("Kart_DriftFlip", true)
 
 	-- Hitbox scale (GiantMode/MiniMode) so the ground-contact test rests the kart at
@@ -276,14 +281,10 @@ function Tick.run(
 	-- A reverse slide is a turning aid only: no charge, so it can never pay out a
 	-- release boost that would fire while the kart points the wrong way.
 	if state.drift and state.velocity > 0 then
-		-- Continuous in the steer axis rather than a 3-way step: a touch stick almost never
-		-- sits exactly neutral, and the step dropped a hair of counter-steer straight to the
-		-- outward rate, so a phone player charged far slower than the same line on keyboard.
-		-- Neutral and anything inward still earn full rate; ±1 keyboard steer is unchanged.
-		local aligned = input.steer * state.driftDir
-		local alignment = if aligned >= 0
-			then 1.0
-			else 1.0 + aligned * (1.0 - DriftTune.num(stats, "DriftChargeOutwardScale"))
+		-- Scales with inward steer: straight (or outward, which also slides straight) earns only the neutral share.
+		local inward = math.clamp(input.steer * state.driftDir, 0, 1)
+		local neutral = DriftTune.num(stats, "DriftChargeNeutralScale")
+		local alignment = neutral + (1 - neutral) * inward
 		state.driftCharge = state.driftCharge + DriftTune.num(stats, "DriftChargeRate") * alignment * dt
 		-- Latch tier from charge thresholds.
 		if state.driftCharge >= DriftTune.num(stats, "DriftTier4Charge") then
@@ -385,6 +386,16 @@ function Tick.run(
 		state.driftExitTicks = math.max(1, math.round(DriftTune.num(stats, "DriftExitAlignTime") / stats.FixedDt))
 	end
 
+	-- Placed after the end-of-drift block so driftDir is final for the tick: a drift that ENDED snaps
+	-- to zero (the exit owns its own realign), and only a live flip eases.
+	local flipEase = DriftTune.num(stats, "DriftFlipEaseTime")
+	if state.driftDir == 0 or flipEase <= 0 then
+		state.driftYawDir = state.driftDir
+	else
+		state.driftYawDir = state.driftYawDir
+			+ (state.driftDir - state.driftYawDir) * (1 - math.exp(-dt / flipEase))
+	end
+
 	state.prevDriftInput = driftHeld
 	-- The chain window measures the GAP BETWEEN corners, so it is frozen while a slide is armed: a
 	-- long hairpin is the chain, not a break in it. Decaying through the drift meant a corner that
@@ -430,6 +441,7 @@ function Tick.run(
 		state.driftExitTicks -= 1
 	end
 
+	Slipstream.step(state, stats, world, dt)
 	Integrator.step(state, input, surface, stats, dt, world)
 
 	-- Rev / burnout: stopped on the ground while holding the brake AND a "go" input

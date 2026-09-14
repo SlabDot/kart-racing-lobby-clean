@@ -30,6 +30,13 @@ local ENABLED_ATTR = "Kart_LocalRiders"
 -- FallenPartsDestroyHeight and outside every arena slot band.
 local PARK_AT = CFrame.new(-150000, 500, -150000)
 
+-- How long Match holds the grid for an avatar still building; past it the racer gets the stand-in.
+PlayerRider.AVATAR_WAIT = 8
+
+-- A failed build keeps retrying in the background, and a stand-in rider is swapped out when one lands.
+local RETRY_ROUNDS = 5
+local RETRY_GAP = 20
+
 -- Players whose real character we took away, so restore() only ever hands one back to someone we
 -- took it from -- a player dying mid-race also has no character, and must not be double-loaded.
 local stowed: { [Player]: true } = {}
@@ -37,6 +44,9 @@ local stowed: { [Player]: true } = {}
 -- Accounts whose avatar is built or being built. Not the folder: a build that is still yielding has
 -- published nothing yet, and a second spawn in that window must not start a second one.
 local warming: { [number]: boolean } = {}
+
+local standInKarts: { [Player]: Model } = {}
+local standInBuilding = false
 
 function PlayerRider.enabled(): boolean
 	return workspace:GetAttribute(ENABLED_ATTR) ~= false
@@ -46,7 +56,7 @@ end
 -- call that returns a JOINTED rig, and every driver clip in this game is R15. Yields twice (the
 -- description fetch and the build), which is the whole reason this is warmed at join.
 -- Both calls are rate limited, and a refusal used to cost this player their rider for the session.
-local WEB_ATTEMPTS = 3
+local WEB_ATTEMPTS = 4
 
 local function webCall<T>(label: string, fn: () -> T): T?
 	for attempt = 1, WEB_ATTEMPTS do
@@ -57,10 +67,14 @@ local function webCall<T>(label: string, fn: () -> T): T?
 		if attempt == WEB_ATTEMPTS then
 			warn(string.format("[PlayerRider] %s failed %d times: %s", label, attempt, tostring(result)))
 		else
-			task.wait(0.4 * attempt)
+			task.wait(attempt)
 		end
 	end
 	return nil
+end
+
+local function jointed(rig: Instance?): boolean
+	return rig ~= nil and rig:IsA("Model") and rig:FindFirstChild("HumanoidRootPart") ~= nil
 end
 
 local function buildRig(userId: number): Model?
@@ -73,12 +87,55 @@ local function buildRig(userId: number): Model?
 	local built = webCall("rig build for " .. userId, function()
 		return Players:CreateHumanoidModelFromDescription(desc, Enum.HumanoidRigType.R15)
 	end)
-	if built and built:IsA("Model") and built:FindFirstChild("HumanoidRootPart") then
-		return built
+	if jointed(built) then
+		return built :: Model
 	elseif built then
 		(built :: Instance):Destroy()
 	end
 	return nil
+end
+
+-- A default blocky body, built once. Needs no account, so it is the one rig that is always obtainable.
+local function buildStandIn()
+	if standInBuilding or DummyRider.hasStandIn() then
+		return
+	end
+	standInBuilding = true
+	task.spawn(function()
+		local built = webCall("stand-in rig", function()
+			return Players:CreateHumanoidModelFromDescription(Instance.new("HumanoidDescription"), Enum.HumanoidRigType.R15)
+		end)
+		if jointed(built) then
+			DummyRider.publishStandIn(built :: Model)
+		end
+		if built then
+			(built :: Instance):Destroy()
+		end
+		standInBuilding = false
+	end)
+end
+
+-- Synchronous: a spawn cannot wait for buildStandIn, so borrow any authored rig if it has not landed.
+local function standIn(): string?
+	if DummyRider.hasStandIn() then
+		return DummyRider.STAND_IN
+	end
+	local assets = ReplicatedStorage:FindFirstChild("Assets")
+	local rigs = assets and assets:FindFirstChild("Rigs")
+	for _, d in if rigs then rigs:GetDescendants() else {} do
+		if jointed(d) and d:FindFirstChildOfClass("Humanoid") then
+			return DummyRider.publishStandIn(d :: Model)
+		end
+	end
+	return nil
+end
+
+local function swapIn(player: Player)
+	local kart = standInKarts[player]
+	standInKarts[player] = nil
+	if kart and kart.Parent and kart:GetAttribute(KartPlacement.RIDER_ATTR) == DummyRider.STAND_IN then
+		kart:SetAttribute(KartPlacement.RIDER_ATTR, DummyRider.avatarName(player.UserId))
+	end
 end
 
 -- Build + publish this account's avatar off the caller's thread. Idempotent, and cheap after the
@@ -87,6 +144,7 @@ function PlayerRider.warm(player: Player)
 	if not PlayerRider.enabled() then
 		return
 	end
+	buildStandIn()
 	local userId = player.UserId
 	if userId <= 0 or warming[userId] then
 		return
@@ -96,46 +154,68 @@ function PlayerRider.warm(player: Player)
 	end
 	warming[userId] = true
 	task.spawn(function()
-		local rig = buildRig(userId)
-		if rig then
-			DummyRider.publishAvatar(rig, userId)
-			rig:Destroy() -- publish clones; the source is ours to drop
+		for round = 1, RETRY_ROUNDS do
+			local rig = buildRig(userId)
+			if rig then
+				DummyRider.publishAvatar(rig, userId)
+				rig:Destroy() -- publish clones; the source is ours to drop
+				swapIn(player)
+				break
+			end
+			if round == RETRY_ROUNDS or player.Parent ~= Players then
+				warn(`[PlayerRider] {player.Name} ({userId}): no avatar after {round} rounds, keeps the stand-in`)
+				break
+			end
+			task.wait(RETRY_GAP)
 		end
 		if workspace:GetAttribute("Kart_AvatarLog") == true then
 			print(string.format("[PlayerRider] %s (%d): %s", player.Name, userId,
-				if rig then "avatar published" else "NO avatar -- falls back to the real character"))
+				if DummyRider.isPublished(userId) then "avatar published" else "NO avatar -- stand-in"))
 		end
-		-- Cleared either way. A failed fetch (offline, rate-limited) leaves nothing published and
-		-- PlayerRider.seat falls through to the real character, which is the pre-flag behaviour.
 		warming[userId] = nil
 	end)
 end
 
---- Will this player's rider be DRAWN when their kart spawns? Asked before the kart exists, by callers
---- deciding whether the real body is still needed (Match claims its members a whole vote + selection
---- before the grid). Answering wrong in the optimistic direction strands a racer with no body AND no
---- seat weld, so this is the published avatar, not just the flag.
-function PlayerRider.canDraw(player: Player): boolean
-	return PlayerRider.enabled() and player.UserId > 0 and DummyRider.isPublished(player.UserId)
+--- Yields until this player's avatar is published, its build gives up, or AVATAR_WAIT runs out.
+function PlayerRider.awaitAvatar(player: Player)
+	local deadline = os.clock() + PlayerRider.AVATAR_WAIT
+	while warming[player.UserId] and not DummyRider.isPublished(player.UserId) and os.clock() < deadline do
+		task.wait(0.25)
+	end
 end
 
--- Stamp the kart so every client seats this player itself. False = not ours to draw (flag off, or the
--- avatar never published), and the caller should mount the real character instead.
+--- Will this player's rider be DRAWN when their kart spawns? Asked before the kart exists, by callers
+--- deciding whether the real body is still needed. Wrong in the optimistic direction strands a racer
+--- with no body AND no seat weld, so it asks for a rig that actually exists.
+function PlayerRider.canDraw(player: Player): boolean
+	return PlayerRider.enabled() and (DummyRider.isPublished(player.UserId) or standIn() ~= nil)
+end
+
+-- Stamp the kart so every client seats this player itself: their avatar, else the stand-in until it
+-- lands. False only when no rig exists at all, and the caller mounts the real character instead.
 function PlayerRider.seat(kart: Model, kartId: string, player: Player): boolean
 	if not PlayerRider.enabled() then
 		return false
 	end
-	if not DummyRider.isPublished(player.UserId) then
-		PlayerRider.warm(player) -- next spawn gets it; this one wears the real body
+	if DummyRider.isPublished(player.UserId) then
+		standInKarts[player] = nil
+		DummyRider.seat(kart, kartId, nil, nil, nil, player.UserId)
+		return true
+	end
+	PlayerRider.warm(player)
+	local body = standIn()
+	if not body then
+		warn(`[PlayerRider] {player.Name}: no avatar and no stand-in rig, welding the real character`)
 		return false
 	end
-	DummyRider.seat(kart, kartId, nil, nil, nil, player.UserId)
+	standInKarts[player] = kart
+	DummyRider.seatAvatar(kart, body)
 	return true
 end
 
 -- "Is this kart's driver DRAWN rather than welded?" Read off the kart, not the flag, so a mixed grid
--- (an avatar that never published falls back to the real body) answers per kart. The seat watchdog
--- asks: a drawn rider has no seat weld by design, and striking on its absence resets the player.
+-- answers per kart. The seat watchdog asks: a drawn rider has no seat weld by design, and striking on
+-- its absence resets the player.
 function PlayerRider.isDrawn(kart: Model?): boolean
 	return KartPlacement.isDrawn(kart)
 end
@@ -215,6 +295,7 @@ function PlayerRider.release(player: Player)
 	local userId = player.UserId
 	warming[userId] = nil
 	stowed[player] = nil
+	standInKarts[player] = nil
 	DummyRider.unpublish(userId)
 end
 

@@ -88,7 +88,8 @@ TutorialConfig.Lessons = {
 	-- The one ability that hits nobody, so it belongs in the round that is only about driving.
 	{ ability = "NitroBoost", text = TutorialCopy.Lessons.NitroBoost, round = 1 },
 
-	{ ability = "Shield", text = TutorialCopy.Lessons.Shield, round = 2,
+	-- A lap before the first rocket: round two opened by firing at a player still finding the line.
+	{ ability = "Shield", text = TutorialCopy.Lessons.Shield, round = 2, afterLap = 1,
 		stageFrom = "T2", stageAbility = "Rocket",
 		stageRange = 170, stageMinRange = 60, stageCone = 0.85, stageNeedsSight = true,
 		stageAheadOptional = true, stageLeadBoost = 45, stageRepeat = 7,
@@ -147,7 +148,7 @@ TutorialConfig.StageConeRelax = 0.65
 -- AnswerAbility is READY, so nobody is hit by something they have no answer to.
 TutorialConfig.WithheldBotAbilities = { "Magnetizer", "SlimeThrow" }
 
--- Never released. BEWARE's slab rises 14 studs off the CASTER's own rear, so a partner ~58 studs up the
+-- Never released. BEWARE's slab rises 14 studs off the CASTER's own rear, so a partner ~20 studs up the
 -- road puts a wall in the player's face at 130 studs/s with no cue and nothing to answer it with.
 TutorialConfig.BotBannedAbilities = { "BEWARE" }
 TutorialConfig.WithholdUntilLesson = 2 -- the Shield lesson, i.e. once AnswerAbility has been taught
@@ -164,10 +165,11 @@ TutorialConfig.RoundResults = { true, false, true }
 -- their clock out and the standings stand.
 TutorialConfig.OvertimeFromRound = 3
 
--- DRIFT IS WITHHELD until this round, so a first-timer spends round one steering rather than fighting
--- a slide they did not ask for. Server-set on the kart and mirrored into the sim (Kart/Sim/Tick); the
--- client never decides it. 1 = never withheld.
-TutorialConfig.DriftFromRound = 3
+-- DRIFT IS WITHHELD until this round, and inside it until the player has driven this share of the lap
+-- (measured along RoadNodes). Server-set on the kart and mirrored into the sim (Kart/Sim/Tick); the
+-- client never decides it. DriftFromRound 1 with share 0 = never withheld.
+TutorialConfig.DriftFromRound = 2
+TutorialConfig.DriftFromLapShare = 0.5
 TutorialConfig.DRIFT_LOCK_ATTR = "DriftLocked"
 
 -- ...ON EVERY DEVICE. Drift arrives in the same round whatever you are holding, so the tutorial teaches
@@ -199,7 +201,8 @@ TutorialConfig.HitToughness = 0.5
 -- nothing. NAME THE KIND THE ABILITY APPLIES (SlimeThrow stamps "slip", not "slow") and only pair an
 -- effect with an ability that genuinely answers it.
 TutorialConfig.Reactions = {
-	{ effect = "SpeedCap", ability = "Shield" }, -- Magnetizer
+	{ effect = "Drain", ability = "Shield" }, -- Magnetizer
+	{ effect = "SpeedCap", ability = "Shield" }, -- Bomb / Rocket blast
 	{ effect = "Slip", ability = "Shield" }, -- SlimeThrow, and its Tomato skin
 	{ effect = "Slow", ability = "Shield" }, -- any Slow a bot lands
 } :: { { effect: string, ability: string } }

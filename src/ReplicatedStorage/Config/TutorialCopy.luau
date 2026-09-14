@@ -42,8 +42,10 @@ TutorialCopy.ObjectiveSeconds = 6
 -- nothing has been taken away yet, so nothing is being given back.
 TutorialCopy.RoundUnlock = {
 	[2] = "SHIELD UNLOCKED! Block what they throw at you.",
-	[3] = "BOMB and DRIFT UNLOCKED! Fight back, and slide the corners.",
+	[3] = "BOMB UNLOCKED! Throw it at them.",
 }
+-- Said the moment drift is handed over, half way round lap two (TutorialConfig.DriftFromLapShare).
+TutorialCopy.DriftUnlock = "DRIFT UNLOCKED! Hold it to slide the corners."
 TutorialCopy.RoundUnlockSeconds = 5
 -- Seconds after the lights, so the line lands on the round it belongs to rather than on the GO beat.
 -- Said at the START of the round and not on the picker: the picker is the tail of the round BEFORE,

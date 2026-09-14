@@ -10,6 +10,7 @@ local Karts = require(script.Parent.Util:WaitForChild("Karts"))
 local Scope = require(script.Parent.Util:WaitForChild("Scope"))
 local Assets = require(script.Parent.Util:WaitForChild("Assets"))
 local Effects = require(script.Parent.Util:WaitForChild("Effects"))
+local KartDamage = require(script.Parent.Util:WaitForChild("KartDamage"))
 local Threat = require(script.Parent.Util:WaitForChild("Threat"))
 local MatchScene = require(script.Parent.Parent:WaitForChild("MatchScene"))
 local ActionFeed = require(script.Parent.Parent:WaitForChild("ActionFeed"))
@@ -21,6 +22,7 @@ local CONFIG = {
 	LaunchRadius = 28,
 	LaunchOutSpeed = 65,
 	LaunchUpSpeed = 58,
+	CollapseDamage = 35, -- kart HP, to everyone still in LaunchRadius when it collapses
 	HoleBehindStuds = 12,
 	HoleLiftStuds = 2,
 	-- Distortion ramps by the AFFECTED kart's distance to the throat, not the camera —
@@ -263,6 +265,7 @@ return Runtime.compile({
 				local flat = Vector3.new(away.X, 0, away.Z)
 				local dir = if flat.Magnitude > 1e-3 then flat.Unit else Vector3.new(1, 0, 0)
 				Effects.fling(opp.kart, dir, play.LaunchOutSpeed, play.LaunchUpSpeed)
+				KartDamage.hit(opp.kart, CONFIG.CollapseDamage, dir)
 			end
 		end)
 	end,

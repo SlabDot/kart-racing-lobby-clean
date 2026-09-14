@@ -1,6 +1,6 @@
 --@title: FootballService
 --[[@description:
-	Hidden kart football on the lobby's "Football (TEST)" pitch, off unless FootballConfig.Enabled.
+	Kart football on the FootBallMap stadium, off unless FootballConfig.Enabled.
 	/football [1|2] parks you on that team's pads in your own kart; the ball is kicked by the normal
 	knock-prop path, and a ball over the line scores for the other team, credited to whoever touched
 	it last (own goals included). First to FootballConfig.ScoreToWin wins, then the score wipes and a
@@ -39,6 +39,9 @@ local TEAM_ATTR = "FootballTeam" -- also read by the client (AbilitySwitchPanel 
 local HIGHLIGHT_NAME = "FootballTeamTint"
 local JOIN_DEBOUNCE = 1.5 -- anyone can type /football, so respawns are rate-limited
 local PAINT_INTERVAL = 1
+-- The stadium is ~2100 studs from the lobby, so none of it is resident when someone joins: seat a kart
+-- on a floor that has not arrived yet and it falls through (docs/streaming.md).
+local PREFETCH_TIMEOUT = 4
 
 local FootballService = {}
 
@@ -51,6 +54,8 @@ local facing: { Vector3 } = {} -- team i's driving direction (toward the goal it
 local roster: { [Player]: number } = {}
 local lastJoin: { [Player]: number } = {}
 local savedLoadout: { [Player]: { string } } = {}
+-- The pitch's Jump handed out only so the locked slot fires; taken back on the way out, or it stays owned for good.
+local grantedLocked: { [Player]: boolean } = {}
 local goalsBy: { [number]: number } = {}
 local scores = { 0, 0 }
 local matchOver = false
@@ -138,6 +143,7 @@ local function lockLoadout(player: Player)
 		local copy = table.clone(owned)
 		table.insert(copy, locked)
 		DataService:Set(player, "OwnedAbilities", copy)
+		grantedLocked[player] = true
 	end
 
 	-- Only the locked slot is written; every OTHER slot is left exactly as the player had it, and the
@@ -165,8 +171,19 @@ end
 local function restoreLoadout(player: Player)
 	local saved = savedLoadout[player]
 	savedLoadout[player] = nil
+	local granted = grantedLocked[player]
+	grantedLocked[player] = nil
 	if not DataService:GetProfile(player) then
 		return -- profile already released (leaving the game); nothing to write to
+	end
+	if granted then
+		local owned = DataService:Get(player, "OwnedAbilities")
+		local at = if type(owned) == "table" then table.find(owned, FootballConfig.LockedAbility) else nil
+		if at then
+			local copy = table.clone(owned)
+			table.remove(copy, at)
+			DataService:Set(player, "OwnedAbilities", copy)
+		end
 	end
 	if saved and #saved > 0 then
 		DataService:Set(player, "EquippedAbilities", saved)
@@ -358,6 +375,51 @@ local function onGoal(conceded: number)
 end
 
 
+-- HOLD the pitch, don't only ask for it once: a RequestStreamAroundAsync is a one-shot that expires,
+-- and the join still has a kart spawn to run after it (same reason as TrainingService.holdArea).
+local pitchFocus: { [Player]: BasePart } = {}
+
+local function holdPitch(player: Player)
+	local anchor = ball
+	if pitchFocus[player] or not anchor then
+		return
+	end
+	local ok = pcall(function()
+		player:AddReplicationFocus(anchor)
+	end)
+	if ok then
+		pitchFocus[player] = anchor
+	end
+end
+
+local function releasePitch(player: Player)
+	local anchor = pitchFocus[player]
+	if not anchor then
+		return
+	end
+	pitchFocus[player] = nil
+	pcall(function()
+		player:RemoveReplicationFocus(anchor)
+	end)
+end
+
+-- False only if they left; a TIMEOUT still lets them on, since a client that never finishes streaming
+-- cannot be held at the door forever.
+local function awaitPitch(player: Player, at: Vector3): boolean
+	local done = false
+	task.spawn(function()
+		pcall(function()
+			player:RequestStreamAroundAsync(at, PREFETCH_TIMEOUT)
+		end)
+		done = true
+	end)
+	local deadline = os.clock() + PREFETCH_TIMEOUT
+	while not done and os.clock() < deadline do
+		task.wait(0.05)
+	end
+	return player.Parent ~= nil
+end
+
 local function drop(player: Player)
 	if not roster[player] then
 		return
@@ -369,6 +431,7 @@ local function drop(player: Player)
 	end
 	roster[player] = nil
 	player:SetAttribute(TEAM_ATTR, nil)
+	releasePitch(player)
 	restoreLoadout(player)
 	-- A team switch drops and re-joins, so the roster passes through empty. Without this the
 	-- score would wipe every time an admin moved the last player across.
@@ -413,8 +476,19 @@ function FootballService.join(player: Player, team: number?): (boolean, string)
 	local previous = roster[player]
 	roster[player] = index
 	local floor = spawnCFrame(index)
+	if floor then
+		holdPitch(player)
+		if not awaitPitch(player, floor.Position) then
+			roster[player] = previous
+			releasePitch(player)
+			return false, "left while the pitch was loading"
+		end
+		-- Re-pick: the wait above is seconds long, and a pad free when it started may not be now.
+		floor = spawnCFrame(index) or floor
+	end
 	if not floor or not KartService:SpawnFor(player, nil, floor) then
 		roster[player] = previous
+		releasePitch(player)
 		return false, "couldn't spawn your kart"
 	end
 

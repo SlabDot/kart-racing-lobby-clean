@@ -48,6 +48,7 @@ local PerfMode = Import("PerfMode")
 local Loop = Import("Loop")
 local RemoteKartNet = require(script.Parent:WaitForChild("RemoteKartNet"))
 local RemoteContactProvider = require(script.Parent:WaitForChild("RemoteContactProvider"))
+local ContactNudge = require(script.Parent:WaitForChild("ContactNudge"))
 local getLocalFocusPosition = require(script.Parent:WaitForChild("RemoteKartView_FocusPosition"))
 local KartPoseCache = require(script.Parent:WaitForChild("KartPoseCache"))
 
@@ -539,7 +540,7 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 		-- rub-vs-bump gate in the commonest case in a race: running 250 behind someone doing 240 is a
 		-- 10 studs/s closing speed -- a rub, full speed kept -- but measured against a stationary kart
 		-- it reads 250 and lands as a bump. Publishing the interpolated pose and the driver's real
-		-- velocity makes the closing speed true, which is what KartBumpMinClosing was tuned against.
+		-- velocity makes the closing speed true, which is what Tuning.KartImpactClosing is tuned against.
 		--
 		-- Through KartPoseCache rather than five SetAttribute calls: this is client-local data going to
 		-- one client consumer, so it never needed to be on the instance at all. The server's Snap*
@@ -711,7 +712,7 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 
 		-- Publish the untilted target pose for ChassisTilt (the single writer, Camera-1
 		-- after this) -- no Body.CFrame write here, so the welded assembly moves once/frame.
-		renderBasePose = CFrame.new(renderPos) * CFrame.fromOrientation(0, renderYaw, 0)
+		renderBasePose = CFrame.new(renderPos + ContactNudge.take(kartModel, dt)) * CFrame.fromOrientation(0, renderYaw, 0)
 
 		-- Hitbox viz (H key) is own-kart-only; remote/bot karts never show it.
 

@@ -195,25 +195,6 @@ function ChatAnnounce.kartWon(winner: Player, loser: Player, skinName: string, r
 	})
 end
 
--- MATCH NEWS, said only to the people it happened to. Not the same feed as a pull: nothing here is
--- luck, so there is no rarity, no tier colour and no global hop. A race is only news to the racers
--- and the people watching it. One amber for every line, so a system line is told apart from a
--- player's chat at a glance rather than by reading it.
-local SYSTEM_COLOR = Color3.fromRGB(255, 196, 84)
-
--- `body` is plain text and is escaped whole: these lines carry player names, and none of them wants
--- markup of its own.
-function ChatAnnounce.system(recipients: { Player }, body: string)
-	local text = `<font color="#{SYSTEM_COLOR:ToHex()}"><b>[SYSTEM]</b> {escape(body)}</font>`
-	if previewTo then
-		Network:FireClient(REMOTE, previewTo, text)
-		return
-	end
-	for _, player in recipients do
-		Network:FireClient(REMOTE, player, text)
-	end
-end
-
 -- Aim everything `fn` announces at ONE screen (/testchat). Same composer, same colours, same
 -- [Server] / [Global] tag -- only the delivery changes, so looking at the wording can't spam a live
 -- server. Nothing inside may yield: the redirect is a plain upvalue, not per-thread state.

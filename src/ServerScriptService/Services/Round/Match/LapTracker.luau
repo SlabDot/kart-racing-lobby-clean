@@ -207,11 +207,11 @@ end
 -- AI is decided before it starts. send: scoped fan-out.
 export type BotRacer = { ownerId: number, name: string }
 
-function LapTracker.new(mapName: string, gameLogic: Instance?, lapPart: BasePart?, players: { Player }, send: (string, any) -> (), bots: { BotRacer }?)
+function LapTracker.new(mapName: string, gameLogic: Instance?, lapPart: BasePart?, players: { Player }, send: (string, any) -> (), bots: { BotRacer }?, lateFade: boolean?)
 	local self = {}
 
 	local mapConfig = MapConfig.Get(mapName)
-	local catchup = Catchup.new() -- per-match: a shared band has every concurrent match wiping the others' state
+	local catchup = Catchup.new(lateFade) -- per-match: a shared band has every concurrent match wiping the others' state
 	local racers: { [number]: RacerState } = {} -- keyed by userId (negative = a bot)
 	local checkpoints: { Vector3 } = {}
 	local nodePath: RoadPath.Path? = nil

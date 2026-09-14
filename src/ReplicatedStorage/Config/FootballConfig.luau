@@ -1,9 +1,9 @@
 --!strict
 --@title: FootballConfig
 --[[@description:
-	The hidden football pitch in the lobby (Workspace."Football (TEST)"). Off by default: flip
-	Enabled to true to make /football work. Everything else here is either tuning or the naming
-	contract with the place file — the pitch is world content, so it is found by name, not synced.
+	The football stadium (Workspace.FootBallMap). Flip Enabled to false to switch /football off.
+	Everything else here is either tuning or the naming contract with the place file — the pitch is
+	world content, so it is found by name, not synced. The markers live under FootBallMap/Gameplay.
 
 	A team DEFENDS its own goal and scores in the other one. Spawn pads live in Spawns/<anything>;
 	each folder is matched to the team whose net it sits nearest, so renaming them can't break it.
@@ -13,12 +13,14 @@ local FootballConfig = {}
 
 FootballConfig.Enabled = false
 
-FootballConfig.RootName = "Football (TEST)"
+FootballConfig.RootName = "FootBallMap"
 -- NOT "BallsToBounce": that prefix is what BounceBallService claims, and this ball is server-owned
 -- instead (see FootballBall). Renaming it is what keeps the two systems off each other.
 FootballConfig.BallName = "FootballBall"
 FootballConfig.SpawnsFolderName = "Spawns"
-FootballConfig.ScoreboardName = "DISPLAY" -- the board model; the panel facing the pitch gets the GUI
+-- A FOLDER of flat screen parts gets the board repeated on each; a lone part gets it once. The
+-- stadium's jumbotron is a cylinder, and a SurfaceGui cannot curve around one.
+FootballConfig.ScoreboardName = "Jumbotron"
 
 FootballConfig.Teams = table.freeze({
 	table.freeze({ name = "TEAM 1", goal = "Gol1", color = Color3.fromRGB(70, 145, 255) }),

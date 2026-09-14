@@ -124,7 +124,7 @@ local function fireRocket(center: Vector3, i: number, skipUid: number)
 
 			-- AoE fling with radial falloff — identical shape to doBomb.
 			for _, p in Players:GetPlayers() do
-				-- A ranked racer is not in this: the blast is the admin's, the lap is theirs.
+				-- A ranked or first-race racer is not in this: the blast is the admin's, the lap is theirs.
 				if p.UserId == skipUid or Import("RankGuard").protects(p) then continue end
 				local kart = Karts.findByOwner(p.UserId)
 				local pos = Karts.getPos(kart)

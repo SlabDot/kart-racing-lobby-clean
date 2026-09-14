@@ -14,6 +14,10 @@
 	                          path adds bots, so a lone accepter can never restart anything)
 	  * nobody accepted    -> everyone to the lobby, silently
 
+	A match nobody accepted then gets ONE more offer, in the lobby: the roster is standing in the hub
+	together anyway, so LobbyHUD.Replay carries the same vote for 45s and relaunches once everyone
+	still there has pressed it. It closes the moment fewer than two of them remain.
+
 	Deliberately NOT a re-queue. A rematch is "these people, again", and the pad stations run modes
 	(1v1v1) that the Play menu's MatchModes list has no row for, so a trip back through the queues
 	could not express half the matches this server runs. Relaunching also sidesteps the queue's
@@ -22,7 +26,8 @@
 
 	Remotes:
 		RematchVote   (C->S)  { want: boolean }
-		RematchStatus (S->C)  { active, count, total, mine }  -- active=false ends the session
+		RematchStatus (S->C)  { active, count, total, mine, lobby }  -- active=false ends the session
+		                      lobby=true is the post-match LobbyHUD.Replay offer, not the win screen
 		                      on the closing packet, the accepters also get
 		                      outcome = "relaunch" | "requeue" (what their press turned into)
 ]]
@@ -45,6 +50,13 @@ local RematchService = {}
 -- beat puts the kart where the pivot is about to be.
 local RELAUNCH_DELAY = 2
 
+-- THE SAME OFFER, MOVED TO THE LOBBY. A match nobody accepted on the win screen leaves its roster
+-- standing in the hub together, so the button follows them there (LobbyHUD.Replay) for a window.
+-- Long enough to walk back and read it; short enough that a reserved server's idle return -- which
+-- waits on `pending` -- is not held open by a lobby that has stopped caring.
+local LOBBY_WINDOW = 45
+local LOBBY_POLL = 2
+
 type Session = {
 	id: string,
 	userIds: { number },
@@ -54,6 +66,8 @@ type Session = {
 	bots: number?,
 	botTeamIds: { string }?,
 	votes: { [number]: boolean },
+	lobby: boolean?, -- the post-match lobby offer rather than the win screen's
+	deadline: number?,
 }
 
 -- Matches whose rematch was accepted and is on its way (the RELAUNCH_DELAY window plus the launch
@@ -88,7 +102,9 @@ local function present(session: Session): { Player }
 	local out: { Player } = {}
 	for _, uid in session.userIds do
 		local p = isHere(uid)
-		if p then
+		-- In the lobby window a member who has since queued or taken another match is GONE from the
+		-- count, not a press the rest of the party waits on.
+		if p and (not session.lobby or claimable(p)) then
 			table.insert(out, p)
 		end
 	end
@@ -112,6 +128,7 @@ local function sendStatus(session: Session, p: Player, count: number, total: num
 		count = count,
 		total = total,
 		mine = session.votes[p.UserId] == true,
+		lobby = session.lobby == true,
 	})
 end
 
@@ -251,6 +268,113 @@ local function requeue(session: Session, players: { Player }): boolean
 	return ok
 end
 
+local function finishLobby(session: Session, coming: { [number]: boolean }?)
+	if sessions[session.id] ~= session then
+		return
+	end
+	sessions[session.id] = nil
+	for _, uid in session.userIds do
+		if sessionOf[uid] == session.id then
+			sessionOf[uid] = nil
+		end
+	end
+	-- Straight off the roster, not through present(): someone who queued out of the window is filtered
+	-- from the count but still has the button on their screen waiting to be told it is over.
+	for _, uid in session.userIds do
+		local p = isHere(uid)
+		if p then
+			Network:FireClient("RematchStatus", p, {
+				active = false,
+				lobby = true,
+				outcome = if coming and coming[uid] then "relaunch" else nil,
+			})
+		end
+	end
+end
+
+-- The lobby offer settles only when EVERYONE still standing has pressed it. There is no teardown beat
+-- to resolve it at the way the win screen has, and going on the first two accepters would drop the
+-- pair still reaching for the button.
+local function startLobby(session: Session): boolean
+	local players, teams = accepted(session)
+	if #players < 2 or not viable(session, teams) then
+		return false
+	end
+	local coming: { [number]: boolean } = {}
+	for _, p in players do
+		coming[p.UserId] = true
+	end
+	finishLobby(session, coming)
+	relaunching[session.id] = true
+	relaunch(session, players, teams)
+	relaunching[session.id] = nil
+	return true
+end
+
+local function watchLobby(session: Session)
+	task.spawn(function()
+		local shown = #present(session)
+		while sessions[session.id] == session do
+			task.wait(LOBBY_POLL)
+			if sessions[session.id] ~= session then
+				return
+			end
+			local count, total = tally(session)
+			-- A party of one has nothing to replay, so the button goes rather than sitting at 1/1.
+			if total < 2 or os.clock() >= (session.deadline or 0) then
+				finishLobby(session, nil)
+				return
+			end
+			if count == total then
+				startLobby(session)
+				return
+			end
+			-- A leaver lowers the total on everyone else's button, and nothing else in the window
+			-- notices them going: a vote already broadcasts itself.
+			if total ~= shown then
+				shown = total
+				broadcast(session)
+			end
+		end
+	end)
+end
+
+-- Nobody took the win screen's offer and the match is gone: the roster is about to be standing in the
+-- lobby together, so make the same offer there. Opened a beat late so teardown has landed everyone and
+-- `claimable` reads their lobby state rather than the match they are still being pivoted out of.
+local function openLobby(old: Session)
+	task.delay(RELAUNCH_DELAY, function()
+		if sessions[old.id] then
+			return
+		end
+		local session: Session = {
+			id = old.id,
+			userIds = old.userIds,
+			modeId = old.modeId,
+			teamSize = old.teamSize,
+			teams = old.teams,
+			bots = old.bots,
+			botTeamIds = old.botTeamIds,
+			votes = {},
+			lobby = true,
+			deadline = os.clock() + LOBBY_WINDOW,
+		}
+		local here = present(session)
+		if #here < 2 then
+			return
+		end
+		local roster: { number } = {}
+		for _, p in here do
+			table.insert(roster, p.UserId)
+			sessionOf[p.UserId] = session.id
+		end
+		session.userIds = roster
+		sessions[session.id] = session
+		broadcast(session)
+		watchLobby(session)
+	end)
+end
+
 -- Called by MatchManager as it starts a match, with the party it launched.
 function RematchService.open(matchId: string, players: { Player }, opts: {
 	modeId: string?,
@@ -345,6 +469,7 @@ function RematchService.close(matchId: string)
 	end
 
 	if not going then
+		openLobby(session)
 		return
 	end
 	relaunching[matchId] = true
@@ -367,7 +492,15 @@ end
 -- Is a rematch actually coming? True from the moment a finished match is found to have takers
 -- until the race they asked for has been launched or requeued.
 function RematchService.pending(): boolean
-	return next(relaunching) ~= nil
+	if next(relaunching) ~= nil then
+		return true
+	end
+	for _, session in sessions do
+		if session.lobby then
+			return true
+		end
+	end
+	return false
 end
 
 local function onVote(player: Player, payload: any)
@@ -383,6 +516,12 @@ local function onVote(player: Player, payload: any)
 	end
 	session.votes[player.UserId] = if want then true else nil
 	broadcast(session)
+	if session.lobby then
+		local count, total = tally(session)
+		if total >= 2 and count == total then
+			startLobby(session)
+		end
+	end
 end
 
 function RematchService:Init()

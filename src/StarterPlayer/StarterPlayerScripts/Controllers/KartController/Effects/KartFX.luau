@@ -41,6 +41,7 @@ local MOVING_SPEED = 5
 local FORWARD_ON_FRAC = 0.78
 local FORWARD_OFF_FRAC = 0.69
 local DEFAULT_SLIP_CAP = math.rad(74)
+local TIER_UP_BURST = 14 -- particles per emitter popped the moment a drift reaches a new tier
 
 export type Handle = {
 	detach: () -> (),
@@ -200,8 +201,14 @@ function KartFX.attach(
 		-- Tier swap while staying in Drifting (no target change).
 		if target == "Drifting" and active == "Drifting" and tier ~= activeTier then
 			if activeDrift then setOn(activeDrift, false) end
-			activeDrift = listForTier(tier)
-			setOn(activeDrift, true)
+			local tierList = listForTier(tier)
+			activeDrift = tierList
+			setOn(tierList, true)
+			if tier > activeTier then
+				for _, e in tierList do
+					if e:IsA("ParticleEmitter") then e:Emit(TIER_UP_BURST) end
+				end
+			end
 			activeTier = tier
 			if LOG_FX then Log.printf("[FX] tier -> %d", tier) end
 		end

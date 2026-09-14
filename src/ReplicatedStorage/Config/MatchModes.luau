@@ -41,16 +41,8 @@ MatchModes.List = {
 	{ id = "1v1", label = "1v1", teamSize = 1, teamCount = 2, duration = 120, bestOf = 3 },
 	{ id = "1v1v1", label = "1v1v1", teamSize = 1, teamCount = 3, duration = 150, bestOf = 3 },
 	{ id = "2v2", label = "2v2", teamSize = 2, teamCount = 2, duration = 150, bestOf = 3 },
-	-- The tutorial. A 2v2 whose AI is held tightest to the player (Config/BotConfig.Profiles.beginners):
-	-- a teammate runs just ahead as a line to follow, opponents sit just behind as answerable pressure.
-	-- SHORTER than the 2v2 it copies: a first race has three ability lessons to land and then wants to
-	-- be over, not to keep going once it has taught what it came to teach.
-	-- 105, well under the 2v2's 150. The lesson sequence is budgeted against this clock
-	-- (TutorialService.validateConfig sums it and warns) and now needs ~60s of it, plus the bomb's lap
-	-- gate (TutorialConfig.afterLap + LapWaitCeiling). What is left over is the race being a race --
-	-- shorten this before shortening a beat, and never below what validateConfig will take.
-	-- TEACHES IN ROUND ONE ONLY, and the budget above is per-round for that reason. The coach carries
-	-- its own cursor, so a later round re-fires nothing: it is the series the lesson was for.
+	-- The tutorial: a 2v2 whose AI is held tightest to the player (BotConfig.Profiles.beginners). One
+	-- ability lesson per round, budgeted against this clock by TutorialService.validateConfig.
 	{ id = "beginners", label = "Beginners", teamSize = 2, teamCount = 2, duration = 105, bestOf = 3, playAllRounds = true, hidden = true },
 	{ id = "3v3", label = "3v3", teamSize = 3, teamCount = 2, duration = 180, bestOf = 3 },
 	{ id = "4v4", label = "4v4", teamSize = 4, teamCount = 2, duration = 210, bestOf = 3 },

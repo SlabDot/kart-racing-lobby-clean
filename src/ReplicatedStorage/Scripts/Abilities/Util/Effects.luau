@@ -16,6 +16,7 @@ local RunService = game:GetService("RunService")
 local Shared = ReplicatedStorage:WaitForChild("Scripts")
 local Kart = Shared:WaitForChild("Kart")
 local MathUtil = require(Kart:WaitForChild("Util"):WaitForChild("MathUtil"))
+local TopSpeed = require(Kart:WaitForChild("TopSpeed"))
 
 local Karts = require(script.Parent:WaitForChild("Karts"))
 
@@ -91,9 +92,9 @@ local LEVITATE_MAX_CLIMB = 35
 -- in well under a second, so the ability was a guaranteed multi-second stop with no counterplay --
 -- the single most oppressive thing in the kit. Now momentum only trickles away and speed is capped
 -- to a fraction of the victim's own top speed, so being abducted costs you position, not the race.
-local LEVITATE_VEL_DAMP = 0.985
-local LEVITATE_AIRVEL_DAMP = 0.97
-local LEVITATE_DRIVE_CAP = 0.45 -- fraction of the victim's BaseTopSpeed allowed while beamed
+local LEVITATE_VEL_DAMP = 0.99 -- per tick, and only above the cap, so the slowdown eases in
+local LEVITATE_AIRVEL_DAMP = 0.99
+local LEVITATE_DRIVE_CAP = 0.7 -- fraction of the victim's BaseTopSpeed allowed while beamed
 -- The hold is AIRBORNE, and airborne a kart only answers throttle/steering when `airControl` is set --
 -- so capping state.velocity (the GROUND scalar, frozen the moment the wheels leave) capped nothing the
 -- victim could feel, and the damp above bled the carried momentum to a standstill. Granting air control
@@ -498,13 +499,10 @@ register({
 		-- Poor traction, not zero: momentum trickles off and speed is capped to a fraction of this
 		-- kart's OWN top speed (same proportional rule as Disco, so a slow kart isn't punished harder
 		-- than a Default). The victim keeps throttle and steering the whole time.
-		if typeof(state.velocity) == "number" then
-			state.velocity = state.velocity * LEVITATE_VEL_DAMP
-			if typeof(stats.BaseTopSpeed) == "number" then
-				local cap = stats.BaseTopSpeed * LEVITATE_DRIVE_CAP
-				if state.velocity > cap then
-					state.velocity = cap
-				end
+		if typeof(state.velocity) == "number" and typeof(stats.BaseTopSpeed) == "number" then
+			local cap = stats.BaseTopSpeed * LEVITATE_DRIVE_CAP
+			if state.velocity > cap then
+				state.velocity = math.max(cap, state.velocity * LEVITATE_VEL_DAMP)
 			end
 		end
 		-- Air control on a MAX rule so a bigger window (a Jump caught mid-flight) still owns the feel.
@@ -628,6 +626,35 @@ register({
 		-- A FRACTION of the victim's own top speed, so a slow kart and a fast one are throttled by the
 		-- same proportion (same rule as Disco and Levitate).
 		local cap = stats.BaseTopSpeed * math.max(factor, 0)
+		if state.velocity > cap then
+			state.velocity = cap
+		end
+	end,
+})
+
+-- DRAIN: SpeedCap measured against what the kart can do RIGHT NOW (boost, sustain, draft included),
+-- eased in and out, so a kart at full pace or on nitro loses the same share instead of hitting a wall.
+local DRAIN_IN_SECONDS = 0.5
+local DRAIN_OUT_SECONDS = 0.8
+register({
+	name = "Drain",
+	order = 45,
+	attrs = { "Effect_Drain_Factor", "Effect_Drain_Start", "Effect_Drain_Until" },
+	apply = function(state: any, kartModel: Model, stats: any)
+		local factor = kartModel:GetAttribute("Effect_Drain_Factor")
+		local start = kartModel:GetAttribute("Effect_Drain_Start")
+		local until_ = kartModel:GetAttribute("Effect_Drain_Until")
+		if typeof(factor) ~= "number" or typeof(start) ~= "number" or typeof(until_) ~= "number" then return end
+		local t = now()
+		if t > until_ then
+			Effects.clear(kartModel, "Drain")
+			return
+		end
+		local envelope = math.min((t - start) / DRAIN_IN_SECONDS, (until_ - t) / DRAIN_OUT_SECONDS, 1)
+		if envelope <= 0 then return end
+		local live = TopSpeed.live(state, stats)
+		if live <= 0 then return end
+		local cap = live * (1 - (1 - math.clamp(factor, 0, 1)) * envelope)
 		if state.velocity > cap then
 			state.velocity = cap
 		end
@@ -882,6 +909,77 @@ register({
 	end,
 })
 
+-- DAZE (a roll): hands off the wheel, and a speed ceiling easing from From down to From x Keep across the
+-- window, so the kart coasts on through its tumble instead of braking to a stop the way Stun does.
+register({
+	name = "Daze",
+	order = 71,
+	attrs = { "Effect_Daze_Start", "Effect_Daze_Until", "Effect_Daze_From", "Effect_Daze_Keep" },
+	apply = function(state: any, kartModel: Model, _stats: any)
+		local start = kartModel:GetAttribute("Effect_Daze_Start")
+		local until_ = kartModel:GetAttribute("Effect_Daze_Until")
+		local from = kartModel:GetAttribute("Effect_Daze_From")
+		local keep = kartModel:GetAttribute("Effect_Daze_Keep")
+		if typeof(start) ~= "number" or typeof(until_) ~= "number" or typeof(from) ~= "number"
+			or typeof(keep) ~= "number" then
+			return
+		end
+		local t = now()
+		if t > until_ then
+			Effects.clear(kartModel, "Daze")
+			return
+		end
+		local share = math.clamp((t - start) / math.max(until_ - start, 1e-3), 0, 1)
+		local cap = from * (1 - (1 - keep) * share)
+		if typeof(state.velocity) == "number" and state.velocity > cap then
+			state.velocity = cap
+		end
+		if typeof(state.input) == "table" then
+			state.input.throttle = true
+			state.input.steer = 0
+			state.input.brake = false
+			state.input.drift = false
+		end
+	end,
+})
+
+-- SHOVE (a kart hit): an eased sideways offset handed to the kart's own contact solve, so walls sweep it; steering
+-- is dulled while it lands. A stamp first seen after its window is dropped rather than snapped in late.
+local SHOVE_STEER_KEEP = 0.6
+
+register({
+	name = "Shove",
+	order = 73,
+	attrs = { "Effect_Shove_Offset", "Effect_Shove_Start", "Effect_Shove_Until" },
+	apply = function(state: any, kartModel: Model, _stats: any)
+		local offset = kartModel:GetAttribute("Effect_Shove_Offset")
+		local start = kartModel:GetAttribute("Effect_Shove_Start")
+		local until_ = kartModel:GetAttribute("Effect_Shove_Until")
+		if typeof(offset) ~= "Vector3" or typeof(start) ~= "number" or typeof(until_) ~= "number" then
+			return
+		end
+		local t = now()
+		if state.shoveStamp ~= start then
+			state.shoveStamp, state.shoveApplied = start, 0
+			if t > until_ then
+				state.shoveApplied = 1
+			end
+		end
+		local share = math.clamp((t - start) / math.max(until_ - start, 1e-3), 0, 1)
+		local eased = 1 - (1 - share) * (1 - share)
+		local delta = eased - (state.shoveApplied or 0)
+		if delta > 0 then
+			state.shoveApplied = eased
+			state.shoveCarry = (state.shoveCarry or Vector3.zero) + offset * delta
+		end
+		if t > until_ then
+			Effects.clear(kartModel, "Shove")
+		elseif typeof(state.steerSmoothed) == "number" then
+			state.steerSmoothed = state.steerSmoothed * SHOVE_STEER_KEEP
+		end
+	end,
+})
+
 -- STUN: suppress driver control for a window. Halves forward velocity each tick
 -- (glides to a stop over ~3-5 ticks, floored at 0 so it never reverses a forward
 -- kart) and zeroes state.input throttle/steer so the driver can't fight the brake.
@@ -1131,6 +1229,15 @@ function Effects.speedCap(kart: Model, factor: number, durationSec: number)
 	kart:SetAttribute("Effect_SpeedCap_Until", now() + durationSec)
 end
 
+-- Take `1 - factor` of the kart's live top speed for the window, eased in and out (the Drain kind).
+function Effects.drain(kart: Model, factor: number, durationSec: number)
+	if isImmune(kart) then return end
+	local t = now()
+	kart:SetAttribute("Effect_Drain_Factor", factor)
+	kart:SetAttribute("Effect_Drain_Start", t)
+	kart:SetAttribute("Effect_Drain_Until", t + durationSec)
+end
+
 export type SlipOpts = {
 	steer: number?, -- driver's steering authority, 0..1 (0.55 = the wheel is over half as sharp)
 	wander: number?, -- peak weave, rad/sec
@@ -1273,6 +1380,24 @@ end
 function Effects.stun(kart: Model, durationSec: number)
 	if isImmune(kart) then return end
 	kart:SetAttribute("Effect_Stun_Until", now() + durationSec)
+end
+
+-- Hands off and coasting down to `keep` of `fromSpeed` (a roll). Not immunity-gated: the roll already was.
+function Effects.daze(kart: Model, durationSec: number, keep: number, fromSpeed: number)
+	local start = now()
+	kart:SetAttribute("Effect_Daze_From", fromSpeed)
+	kart:SetAttribute("Effect_Daze_Keep", keep)
+	kart:SetAttribute("Effect_Daze_Start", start)
+	kart:SetAttribute("Effect_Daze_Until", start + durationSec)
+end
+
+-- A kart hit's sideways shove (KartHealthService): `offset` studs, landed over `seconds`.
+function Effects.shove(kart: Model, offset: Vector3, seconds: number)
+	if isImmune(kart) then return end
+	local start = now()
+	kart:SetAttribute("Effect_Shove_Offset", offset)
+	kart:SetAttribute("Effect_Shove_Start", start)
+	kart:SetAttribute("Effect_Shove_Until", start + seconds)
 end
 
 -- Disable a kart's brakes for a window (CutTheBrakes). The victim's

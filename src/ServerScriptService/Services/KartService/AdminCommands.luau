@@ -3500,6 +3500,13 @@ local function cmdDisco(_deps: Deps, player: Player, args: { string })
 end
 
 local HELP: { { title: string, lines: { string } } } = {
+	{ title = "KART HP", lines = {
+		"/kh                            status: switch, where HP counts, your kart's HP",
+		"/kh on|off                     the whole HP system, live (KartHealthConfig.Enabled)",
+		"/kh anywhere [on|off]          HP also counts in the lobby + training: test on the dummies",
+		"/kh hp <n> | hit <dmg> | heal | wreck | roll [1-5]   [player|all]",
+		"/kh roll <1-5>                 1 Tumble · 2 Cartwheel · 3 Pinball · 4 Helicopter · 5 Pancake",
+	} },
 	{ title = "GRANT", lines = {
 		"/give <volts|item|kart|ability|paint|kartskin|abilityskin|pass|all> <id> [qty] [player]",
 		"/take <same args>              hand it back: same kinds, same ids, in reverse",
@@ -3817,6 +3824,7 @@ end
 
 handlers = {
 	help = cmdHelp,
+	kh = function(...) return require(script.Parent.KartHealthCommands).kh(...) end,
 	spectate = cmdSpectate,
 	spec = cmdSpectate,
 	code = cmdCode,
@@ -4143,14 +4151,15 @@ local function runForEveryone(deps: Deps, caller: Player, cmd: string, handler: 
 	local reply = Reply.detach(thread)
 
 	broadcasting = true
-	-- An everyone-word does not refuse over one ranked racer: it applies to everyone it may and names
+	-- An everyone-word does not refuse over one protected racer: it applies to everyone it may and names
 	-- who it left out (Round/Ranked/RankGuard).
 	local RankGuard = Import("RankGuard")
 	local immune = RankGuard.Commands[cmd] == true
 	local done, failed, spared = 0, 0, {}
 	for _, target in Players:GetPlayers() do
-		if immune and RankGuard.protects(target) then
-			table.insert(spared, target.Name)
+		local protected = if immune then RankGuard.reason(target) else nil
+		if protected then
+			table.insert(spared, `{target.Name} ({protected})`)
 			continue
 		end
 		local copy = table.clone(args)
@@ -4182,8 +4191,8 @@ local function runHere(deps: Deps, caller: Player, cmd: string, handler: Handler
 		runForEveryone(deps, caller, cmd, handler, args, everyoneAt)
 		return
 	end
-	-- RANKED IS IMMUNE. Checked here rather than in each handler: this is the one place every command
-	-- passes through with both its name and its arguments still intact.
+	-- RANKED AND A FIRST RACE ARE IMMUNE. Checked here rather than in each handler: this is the one
+	-- place every command passes through with both its name and its arguments still intact.
 	local blocked = Import("RankGuard").blocksCommand(caller, cmd, args)
 	if blocked then
 		warn(string.format("%s /%s refused — %s", tag(caller), cmd, blocked))

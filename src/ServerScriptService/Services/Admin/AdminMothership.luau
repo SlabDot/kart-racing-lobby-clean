@@ -326,7 +326,7 @@ local function abductEveryone()
 	local RankGuard = Import("RankGuard")
 	for _, p in Players:GetPlayers() do
 		if RankGuard.protects(p) then
-			continue -- ranked is immune to the toys; being beamed off the track is the whole race
+			continue -- ranked and a first race are immune; being beamed off the track is the whole race
 		end
 		local kart = Karts.findByOwner(p.UserId)
 		if kart then

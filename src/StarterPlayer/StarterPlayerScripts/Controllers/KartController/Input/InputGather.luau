@@ -20,6 +20,7 @@ local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local Types = Import("Scripts/Kart/Types")
 local RuntimeToggles = require(script.Parent:WaitForChild("RuntimeToggles"))
 local Keybinds = Import("Keybinds")
+local InputMode = Import("InputMode")
 local DebugFlags = Import("Scripts/Kart/Util/DebugFlags")
 local Zones = Import("Scripts/Zones")
 local Log = Import("Scripts/Log")
@@ -56,6 +57,9 @@ InputGather.touch = {
 -- full second of phantom throttle is the thing that reads as the brake being ignored.
 local TOUCH_THROTTLE_GRACE = 0.25
 local touchThrottleUntil = 0
+
+-- A client-side driver (the post-wreck auto-drive): returns the input to sim, or nil to hand back to the keys.
+InputGather.autopilot = nil :: (() -> Types.Input?)?
 
 -- The left stick STEERS AND NOTHING ELSE, which is how every console racer does it -- the triggers are
 -- the pedals. It cannot be a Keybind (a thumbstick is an axis; Keybinds.isDown answers about buttons),
@@ -274,6 +278,13 @@ function InputGather.snapshot(): Types.Input
 			slow = true,
 		}
 	end
+	local autopilot = InputGather.autopilot
+	if autopilot then
+		local driven = autopilot()
+		if driven then
+			return driven
+		end
+	end
 	-- Every action is POLLED, never event-latched: cheap keyboards / focus-loss can drop an
 	-- InputEnded and strand a key true forever, and with shift-lock the Shift press arrives
 	-- gameProcessed=true, so an event-driven drift would never fire for those players.
@@ -331,6 +342,7 @@ function InputGather.snapshot(): Types.Input
 		steer = steer,
 		throttle = throttle,
 		throttleAmount = throttleAmount,
+		keyboardSteer = InputMode.isKeyboard(),
 		brake = brake,
 		drift = drift,
 		slow = slow,

@@ -18,13 +18,19 @@ export type Handle = {
 	detach: () -> (),
 }
 
--- Impact loudness ramp: closing speed (studs/s) -> 0..1. SOFT sits just above the
--- rub-vs-bump gate (Tuning.KartBumpMinClosing) so a paint-trade is a faint tick, and
--- only a near-top-speed ram hits full volume.
-local SOFT_IMPACT = 16
-local HARD_IMPACT = 90
-local MIN_VOLUME = 0.25
-local MAX_VOLUME = 1.6
+-- Impact loudness ramp: closing speed (studs/s) -> 0..1. SOFT matches Tuning.KartImpactClosing, so a
+-- paint-trade is a faint tick and only a near-top-speed ram hits full volume.
+local SOFT_IMPACT = 25
+local HARD_IMPACT = 120
+local MIN_VOLUME = 0.08
+local MAX_VOLUME = 0.6
+-- Over 1 keeps ordinary bumps near MIN_VOLUME; only a real ram climbs toward MAX_VOLUME.
+local VOLUME_CURVE = 1.8
+-- Someone else's collision is ambience, not feedback: quieter, and it fades out sooner.
+local REMOTE_VOLUME_SCALE = 0.5
+local OWN_ROLLOFF_MIN = 30
+local REMOTE_ROLLOFF_MIN = 12
+local COOLDOWN_S = 1.5
 
 local function intensity(impactSpeed: number?): number
 	local v = impactSpeed or 0
@@ -105,14 +111,11 @@ function CollisionFX.attach(kartModel: Model): Handle
 	end
 	sound.Name = "_collisionSfx"
 	sound.RollOffMaxDistance = 200
-	-- Was 8, so an impact on the kart UNDER you attenuated to ~0.3 at chase-cam range.
-	-- Full out to 30 (own kart + a rival alongside), then away — impacts still read as distant.
-	sound.RollOffMinDistance = 30
+	local own = kartModel:GetAttribute("OwnerUserId") == game:GetService("Players").LocalPlayer.UserId
+	sound.RollOffMinDistance = if own then OWN_ROLLOFF_MIN else REMOTE_ROLLOFF_MIN
+	local volumeScale = if own then 1 else REMOTE_VOLUME_SCALE
 	sound.Parent = body
 
-	-- Throttle so aggressive bumping reads as one encounter instead of stacking
-	-- bursts/thuds into a continuous mess.
-	local COOLDOWN_S = 1.2
 	local lastTriggered = 0
 
 	local function trigger(impactSpeed: number?)
@@ -143,7 +146,7 @@ function CollisionFX.attach(kartModel: Model): Handle
 		local t = intensity(impactSpeed)
 		sparks:Emit(math.floor(10 + 30 * t))
 		smoke:Emit(math.floor(4 + 11 * t))
-		sound.Volume = MIN_VOLUME + (MAX_VOLUME - MIN_VOLUME) * t
+		sound.Volume = (MIN_VOLUME + (MAX_VOLUME - MIN_VOLUME) * t ^ VOLUME_CURVE) * volumeScale
 		sound:Play()
 		if logOn() then
 			Log.printf(

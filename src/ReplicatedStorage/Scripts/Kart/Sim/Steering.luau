@@ -12,6 +12,10 @@
 
 local Types = require(script.Parent.Parent.Types)
 local KartConfigs = require(script.Parent.Parent.Config.KartConfigs)
+local LiveAttr = require(script.Parent.Parent.Util.LiveAttr)
+
+-- Over every kart's authored yaw rates, bots included; Kart_SteerRateMul tunes it live.
+local STEER_RATE_MUL = 1.25
 
 local Steering = {}
 
@@ -27,7 +31,7 @@ function Steering.yawRateMagAt(speed: number, stats: KartConfigs.Stats): number
 	local k = t ^ stats.SteerCurveExp
 	local base = stats.LowSpeedYawRate + (stats.HighSpeedYawRate - stats.LowSpeedYawRate) * k
 	local rampGate = clamp01(absSpeed / stats.YawRateRampSpeed)
-	return base * rampGate
+	return base * rampGate * LiveAttr.num("Kart_SteerRateMul", STEER_RATE_MUL)
 end
 
 function Steering.computeYawRate(state: Types.KartState, input: Types.Input, stats: KartConfigs.Stats, ignoreReverse: boolean?): number

@@ -17,6 +17,7 @@ local InputGather = require(script:WaitForChild("Input"):WaitForChild("InputGath
 local DebugHUD = require(script:WaitForChild("Debug"):WaitForChild("DebugHUD"))
 local ClockDebug = require(script:WaitForChild("Debug"):WaitForChild("ClockDebug"))
 local StreamDebug = require(script:WaitForChild("Debug"):WaitForChild("StreamDebug"))
+local ContactDebug = require(script:WaitForChild("Debug"):WaitForChild("ContactDebug"))
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local AbilityHUD = Import("AbilityHUD")
 local AbilityFX = Import("AbilityFX")
@@ -348,6 +349,7 @@ function KartController:Init()
 	StreamDebug.start(function(model)
 		return byModel[model] ~= nil
 	end)
+	ContactDebug.start()
 	AbilityFX.start() -- spectator ability VFX; independent of any authored ability HUD frame
 	HitVignette.start() -- screen-edge tint while a hostile effect rides your own kart
 	AbilityHUD.attach() -- authored cards + dev panel where that frame ships (no-op under the InGameHUD)

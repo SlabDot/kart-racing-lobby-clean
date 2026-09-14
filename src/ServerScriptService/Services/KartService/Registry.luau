@@ -40,6 +40,11 @@ function KartRegistry.instByModel(model: Instance): any?
 	return byModel[model]
 end
 
+-- Every live kart, keyed by Model. Read-only: register/unregister own it.
+function KartRegistry.all(): { [Instance]: any }
+	return byModel
+end
+
 -- Live authoritative world position (the pose stream / bot sim keeps inst.state current).
 function KartRegistry.positionByUserId(userId: number): Vector3?
 	local inst = byUserId[userId]
@@ -211,7 +216,7 @@ end
 -- mismatch is what billed an honest racer -- catch-up band + sustain boost + a full coin stack, all
 -- legal, all at once -- as a speed hack. Both ceilings are derived from the kart's OWN stats instead,
 -- so a new kart or a retuned bonus can't silently fall outside them.
-local CATCHUP_MAX_BONUS = 45 -- Round/Catchup MAX_TOP_SPEED_BONUS
+local CATCHUP_MAX_BONUS = require(game:GetService("ServerScriptService").Services.Round.Catchup).MAX_BONUS
 local ABILITY_BOOST_MAX = 52 -- Abilities/NitroBoost BOOST_MAGNITUDE; boosts take the max, never stack
 local SURFACE_SPEED_MULT_MAX = 1 -- the only multipliers shipped are 1 (road) and 0.55 (off-road)
 -- Physics slop: integration differs slightly between the driver's sim and our model of it, and being
@@ -231,7 +236,9 @@ local function honestSustained(userId: number): number
 	local inst = byUserId[userId]
 	local stats = inst and inst.stats
 	local sustain = if stats and typeof(stats.SustainBoostMagnitude) == "number" then stats.SustainBoostMagnitude else 0
-	return (baseTopSpeed(userId) + sustain + CATCHUP_MAX_BONUS)
+	-- A slipstream can be held the length of a straight, so it counts as sustained.
+	local draft = if stats then math.max(stats.DraftMaxBonus or 0, stats.DraftSlingshotBonus or 0) else 0
+	return (baseTopSpeed(userId) + sustain + draft + CATCHUP_MAX_BONUS)
 		* coinFactorMax(stats)
 		* SURFACE_SPEED_MULT_MAX
 		* HONEST_SLOP

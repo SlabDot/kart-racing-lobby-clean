@@ -1,8 +1,8 @@
 --@title: FootballDisplay
---[[@description: The football scoreboard, on the DISPLAY board beside the pitch — team panels with
-	live score and player avatars, plus a status strip carrying the last thing that happened. Built in
-	code on the board panel that faces the pitch; an authored SurfaceGui named "FootballScoreboard"
-	anywhere under the pitch wins instead, as long as it carries labels named Score1/Score2/Status.
+--[[@description: The football scoreboard — team panels with live score and player avatars, plus a
+	status strip carrying the last thing that happened. Built in code on every screen part under the
+	ScoreboardName rig (the stadium's jumbotron is a cylinder, so it takes four flat faces); an
+	authored SurfaceGui named "FootballScoreboard" carrying Score1/Score2/Status labels wins instead.
 	Filled from FootballService. ]]
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -25,8 +25,9 @@ export type State = {
 	status: string,
 }
 
-local labels: { [string]: TextLabel } = {}
-local avatarRows: { Frame } = {}
+type Board = { score1: TextLabel?, score2: TextLabel?, status: TextLabel?, rows: { Frame } }
+
+local boards: { Board } = {}
 
 
 local function grab(gui: Instance, name: string): TextLabel?
@@ -145,7 +146,7 @@ local function faceToward(part: BasePart, target: Vector3): Enum.NormalId
 	return best
 end
 
-local function build(part: BasePart, pitch: Vector3)
+local function build(part: BasePart, face: Enum.NormalId): Board
 	local existing = part:FindFirstChild(GUI_NAME)
 	if existing then
 		existing:Destroy()
@@ -153,7 +154,7 @@ local function build(part: BasePart, pitch: Vector3)
 
 	local sg = Instance.new("SurfaceGui")
 	sg.Name = GUI_NAME
-	sg.Face = faceToward(part, pitch)
+	sg.Face = face
 	sg.SizingMode = Enum.SurfaceGuiSizingMode.PixelsPerStud
 	sg.PixelsPerStud = PPS
 	sg.LightInfluence = 0
@@ -242,21 +243,39 @@ local function build(part: BasePart, pitch: Vector3)
 	status.Position = UDim2.fromScale(0.03, 0.2)
 	status.Text = ""
 
-	labels = { Score1 = score1, Score2 = score2, Status = status }
-	avatarRows = { row1, row2 }
+	return { score1 = score1, score2 = score2, status = status, rows = { row1, row2 } }
 end
 
 
 function FootballDisplay.build(root: Instance, pitch: Vector3)
-	table.clear(labels)
-	table.clear(avatarRows)
+	table.clear(boards)
 
 	local authored = root:FindFirstChild(GUI_NAME, true)
 	if authored and authored:IsA("SurfaceGui") then
-		labels.Score1 = grab(authored, "Score1")
-		labels.Score2 = grab(authored, "Score2")
-		labels.Status = grab(authored, "Status")
-		if labels.Score1 and labels.Score2 then
+		local score1, score2 = grab(authored, "Score1"), grab(authored, "Score2")
+		if score1 and score2 then
+			table.insert(boards, { score1 = score1, score2 = score2, status = grab(authored, "Status"), rows = {} })
+			return
+		end
+	end
+
+	-- A folder of screens is the jumbotron: each face is authored pointing away from the drum, so the
+	-- board goes on its Front rather than on whichever side happens to look at the pitch.
+	local rig = root:FindFirstChild(FootballConfig.ScoreboardName, true)
+	if rig and not rig:IsA("BasePart") then
+		local screens: { BasePart } = {}
+		for _, d in rig:GetChildren() do
+			if d:IsA("BasePart") then
+				table.insert(screens, d)
+			end
+		end
+		table.sort(screens, function(a, b)
+			return a.Name < b.Name
+		end)
+		if #screens > 0 then
+			for _, screen in screens do
+				table.insert(boards, build(screen, Enum.NormalId.Front))
+			end
 			return
 		end
 	end
@@ -266,7 +285,7 @@ function FootballDisplay.build(root: Instance, pitch: Vector3)
 		warn(`[FootballDisplay] no {FootballConfig.ScoreboardName} board under {root.Name}`)
 		return
 	end
-	build(part, pitch)
+	table.insert(boards, build(part, faceToward(part, pitch)))
 end
 
 local function fillAvatars(row: Frame, userIds: { number })
@@ -291,17 +310,19 @@ local function fillAvatars(row: Frame, userIds: { number })
 end
 
 function FootballDisplay.apply(state: State)
-	if labels.Score1 then
-		labels.Score1.Text = tostring(state.scores[1] or 0)
-	end
-	if labels.Score2 then
-		labels.Score2.Text = tostring(state.scores[2] or 0)
-	end
-	if labels.Status then
-		labels.Status.Text = state.status
-	end
-	for i, row in avatarRows do
-		fillAvatars(row, state.teams[i] or {})
+	for _, board in boards do
+		if board.score1 then
+			board.score1.Text = tostring(state.scores[1] or 0)
+		end
+		if board.score2 then
+			board.score2.Text = tostring(state.scores[2] or 0)
+		end
+		if board.status then
+			board.status.Text = state.status
+		end
+		for i, row in board.rows do
+			fillAvatars(row, state.teams[i] or {})
+		end
 	end
 end
 

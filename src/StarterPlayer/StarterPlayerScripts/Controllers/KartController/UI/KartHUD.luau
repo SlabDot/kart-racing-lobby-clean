@@ -25,6 +25,7 @@ local UI = Import("UI")
 local Log = Import("Scripts/Log")
 local NitroFlames = Import("NitroFlames")
 local TopSpeed = require(game:GetService("ReplicatedStorage").Scripts.Kart.TopSpeed)
+local Tuning = require(game:GetService("ReplicatedStorage").Scripts.Kart.Config.Tuning)
 local DriftBoost = require(script.Parent.DriftBoost)
 
 local KartHUD = {}
@@ -576,7 +577,9 @@ function KartHUD.attach(state: any, stats: any): Handle
 		-- a subscription per attach would outlive every kart it was made for.
 		refresh()
 		local speed = math.abs(state.velocity or 0)
-		local shownStuds = math.floor(speed + 0.5)
+		-- Undo the hidden speed scales: the number is the SENSATION of speed, and the whole point of slowing the
+		-- kart is that the player should not be able to tell from the dial.
+		local shownStuds = math.floor(speed / Tuning.shownSpeedScale() + 0.5)
 		if shownStuds ~= shownSpeed then
 			shownSpeed = shownStuds
 			speedLabel.Text = tostring(shownStuds) -- tostring allocates too; only on a real change

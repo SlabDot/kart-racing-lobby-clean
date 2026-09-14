@@ -24,7 +24,7 @@ local Shared = ReplicatedStorage.Scripts
 local Network = require(Shared.Network)
 local MatchLayer = require(Shared.MatchLayer)
 local MatchScene = require(Shared.MatchScene)
-local KartPlacement = require(Shared.Kart.Util.KartPlacement)
+local KartRegistry = require(game:GetService("ServerScriptService").Services.KartService.Registry)
 local RateLimit = require(Shared.RateLimit)
 local MatchModes = require(ReplicatedStorage.Config.MatchModes)
 local TutorialConfig = require(ReplicatedStorage.Config.TutorialConfig)
@@ -280,21 +280,34 @@ function SpectateService.followPlayer(watcher: Player, target: Player): (boolean
 	-- under the camera; and MatchStreaming owns ReplicationFocus for anyone perceiving a match layer
 	-- and clears it on every reconcile, so a follow that outlives one would go quietly blind.
 	task.spawn(function()
+		local anchor: Part? = nil
 		while following[watcher] == target and target.Parent and watcher.Parent
 			and not MatchLayer.isMatch(watcher:GetAttribute(MatchLayer.KART_ATTR)) do
 			local root = target.Character and target.Character:FindFirstChild("HumanoidRootPart")
 			-- HOLD, don't blind. A target claimed by a match has their body stowed for the whole race
 			-- (PlayerRider), and `nil` here does not mean "no focus" -- it means "stream around the
 			-- WATCHER's own root", i.e. the follow silently starts loading the wrong end of the map.
-			-- Their kart's honest position is the answer while they have no body; failing that, whatever
-			-- we were already pointed at beats pointing somewhere known to be wrong.
+			-- Their kart's sim position is the answer while they have no body (its Body never moves on the
+			-- server); failing that, whatever we were already pointed at beats somewhere known to be wrong.
 			if root and root:IsA("BasePart") then
 				watcher.ReplicationFocus = root :: BasePart
 			else
-				local kart = MatchScene.findByOwner(target.UserId)
-				local body = if kart then KartPlacement.bodyOf(kart) else nil
-				if body then
-					watcher.ReplicationFocus = body
+				local at = KartRegistry.positionByUserId(target.UserId)
+				if at then
+					if not anchor then
+						local part = Instance.new("Part")
+						part.Name = `_Follow_{watcher.UserId}`
+						part.Anchored = true
+						part.CanCollide = false
+						part.CanQuery = false
+						part.CanTouch = false
+						part.Transparency = 1
+						part.Size = Vector3.one
+						part.Parent = workspace
+						anchor = part
+					end
+					(anchor :: Part).CFrame = CFrame.new(at)
+					watcher.ReplicationFocus = anchor
 				end
 			end
 			task.wait(FOLLOW_REFRESH)
@@ -302,6 +315,9 @@ function SpectateService.followPlayer(watcher: Player, target: Player): (boolean
 		if following[watcher] == target then
 			following[watcher] = nil
 			watcher.ReplicationFocus = nil
+		end
+		if anchor then
+			anchor:Destroy()
 		end
 	end)
 	return true, string.format("following %s (%s)", target.DisplayName,

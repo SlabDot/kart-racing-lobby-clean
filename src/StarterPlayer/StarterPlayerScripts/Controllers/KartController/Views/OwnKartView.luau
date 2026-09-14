@@ -66,6 +66,7 @@ local BoostAudio = Import("BoostAudio")
 local KartHUD = Import("KartHUD")
 local CollisionFX = Import("CollisionFX")
 local RubFX = Import("RubFX")
+local SlipstreamFX = Import("SlipstreamFX")
 local KartFace = Import("KartFace")
 local KartFumes = Import("KartFumes")
 local TankSlam = Import("TankSlam")
@@ -232,6 +233,8 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 		isClient = true,
 		preTickContacts = contactProvider.preTickContacts,
 		getKartContact = contactProvider.getKartContact,
+		onContactPush = contactProvider.onContactPush,
+		nearbyKarts = contactProvider.preTickNearby,
 	}
 	contactProvider.onFiltersChanged(function()
 		world.rcParams = contactProvider.makeRaycastParams()
@@ -264,6 +267,7 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 	-- without this it resolves as nil global and indexing .trigger errors.
 	local collisionFxHandle: CollisionFX.Handle? = nil
 	local rubFxHandle: RubFX.Handle? = nil
+	local slipstreamFxHandle: SlipstreamFX.Handle? = nil
 	local faceHandle: KartFace.Handle? = nil
 
 	local lastImpactAt = 0
@@ -355,11 +359,8 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 			-- Kart-vs-kart collision burst.
 			if collisionFxHandle then collisionFxHandle.trigger(state.collisionImpactSpeed) end
 			if faceHandle then faceHandle.hit() end
-			-- pendingImpulse is this tick's accumulated bump (Integrator clears it at the START of
-			-- the next one), so it's still the real push direction here.
-			local push = state.pendingImpulse
-			impactReaction(state.collisionImpactSpeed,
-				if push.Magnitude > 1e-3 then push else -travelDir())
+			local push = state.collisionPushDir
+			impactReaction(state.collisionImpactSpeed, if push then push else -travelDir())
 			if workspace:GetAttribute("Kart_CollisionLog") == true then
 				Log.print("[CollisionFX] KART HIT → trigger()")
 			end
@@ -367,6 +368,9 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 		-- Soft contact: a held scrape rather than a hit, so it is driven every tick (including the
 		-- ticks with no contact, which is what releases it) instead of on an edge.
 		if rubFxHandle then rubFxHandle.set(state.rubIntensity or 0) end
+		if slipstreamFxHandle then
+			slipstreamFxHandle.set(state.draftTow or 0, (state.draftCharge or 0) >= 1, state.draftSlingshotAt, state.draftCut == true)
+		end
 		-- Latch a collision landing on any tick so the throttle below can't drop it.
 		if state.collidedThisTick == true then
 			collidedPending = true
@@ -434,7 +438,11 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 		state.yaw = if typeof(snapYaw) == "number" then snapYaw else bodyYaw
 		local yaw = state.yaw
 		state.velDirAngle = yaw
-		state.velocity = 0
+		-- A wreck respawn hands the kart back already moving; every other snap stamps zero.
+		local snapVel = kartModel:GetAttribute("SnapVelocity")
+		state.velocity = if typeof(snapVel) == "Vector3"
+			then math.max(0, snapVel.Z * math.sin(yaw) - snapVel.X * math.cos(yaw))
+			else 0
 		state.verticalVel = 0
 		state.airHorizontalVel = nil
 		-- A Jump skin's pending re-bounces must not survive the warp and fire on an unrelated landing.
@@ -444,6 +452,7 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 		state.onGround = false
 		state.drift = false
 		state.driftDir = 0
+		state.driftYawDir = 0
 		state.driftCharge = 0
 		state.driftTier = 0
 		state.prevDriftInput = false
@@ -461,6 +470,9 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 		state.wallBounceCooldown = 0
 		state.sustainTimer = 0
 		state.sustainBonus = 0
+		state.draftCharge = 0
+		state.draftBonus = 0
+		state.draftPeak = 0
 		-- Re-seed the sim-suspension spring at the warped pose so it doesn't spring.
 		state.chassisY = state.position.Y
 		state.chassisYVel = 0
@@ -824,6 +836,12 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 	local speedHudHandle = KartHUD.attach(state, stats)
 	collisionFxHandle = CollisionFX.attach(kartModel)
 	rubFxHandle = RubFX.attach(kartModel)
+	slipstreamFxHandle = SlipstreamFX.attach(kartModel)
+	viewTrove:Add(function()
+		if slipstreamFxHandle then
+			slipstreamFxHandle.detach()
+		end
+	end)
 	faceHandle = KartFace.attach(kartModel, state)
 	local abilityHandle = AbilityClient.attach(state)
 	KartCamera.start(kartModel, state, stats)

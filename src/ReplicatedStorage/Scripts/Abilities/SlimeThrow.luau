@@ -209,7 +209,7 @@ local function drawSlimeOverlay(dur: number, look: typeof(BASE_LOOK))
 	local wash = Instance.new("Frame")
 	wash.Size = UDim2.fromScale(1, 1)
 	wash.BackgroundColor3 = look.Main
-	wash.BackgroundTransparency = 0.22
+	wash.BackgroundTransparency = 0.5
 	wash.BorderSizePixel = 0
 	wash.ZIndex = 1
 	wash.Parent = gui
@@ -220,6 +220,7 @@ local function drawSlimeOverlay(dur: number, look: typeof(BASE_LOOK))
 	local function slimeGob(size: number, x: number, y: number, zIndex: number): ImageLabel
 		local img = Instance.new("ImageLabel")
 		img.BackgroundTransparency = 1
+		img.ImageTransparency = 0.5
 		img.Image = look.Image
 		img.ImageColor3 = if look.Art
 			then Color3.new(1, 1, 1):Lerp(Color3.new(0.7, 0.7, 0.7), rng:NextNumber(0, 0.4)) -- brightness-only shade; keep the art's own hue
@@ -237,7 +238,7 @@ local function drawSlimeOverlay(dur: number, look: typeof(BASE_LOOK))
 	-- Impact splat: pops onto the lens, then oozes down the screen and fades.
 	local splat = slimeGob(0, 0.5, 0.44, 3)
 	TweenService:Create(splat, TweenInfo.new(0.16, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {
-		Size = UDim2.fromScale(rng:NextNumber(0.85, 1.0), rng:NextNumber(0.85, 1.0)),
+		Size = UDim2.fromScale(rng:NextNumber(0.65, 0.78), rng:NextNumber(0.65, 0.78)),
 	}):Play()
 	task.delay(0.16, function()
 		if not splat.Parent then return end
@@ -249,7 +250,7 @@ local function drawSlimeOverlay(dur: number, look: typeof(BASE_LOOK))
 
 	-- Gobs that slide down the screen (staggered, elongating into drips) and fade off-bottom.
 	for _ = 1, 6 do
-		local sz = rng:NextNumber(0.2, 0.42)
+		local sz = rng:NextNumber(0.15, 0.32)
 		local x = rng:NextNumber(0.08, 0.92)
 		local gob = slimeGob(sz, x, rng:NextNumber(-0.1, 0.3), 2)
 		local fall = rng:NextNumber(dur * 0.6, dur)

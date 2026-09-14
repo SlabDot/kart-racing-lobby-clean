@@ -15,6 +15,7 @@ export type Input = {
 	steer: number,
 	throttle: boolean,
 	throttleAmount: number?, -- 0..1 share of top speed an analog stick asks for; nil = full
+	keyboardSteer: boolean?, -- steering from keys: the Integrator eases it at the keyboard attack/release rates
 	brake: boolean,
 	drift: boolean,
 	-- Space = brake with PRIORITY over throttle: held, eases to 0 and holds (no
@@ -40,6 +41,13 @@ export type KartState = {
 	-- alignment; driftTier (0..4) reflects the crossed charge threshold. A clean
 	-- release with driftTier > 0 fires a boost via the max-rule.
 	driftDir: number,
+	-- driftDir EASED toward its new side, and the only thing the yaw rate reads. A flip inverts
+	-- driftDir in one tick, so the raw sign swung the yaw rate across its whole range in a single
+	-- frame; crossing through zero instead runs the kart briefly straight, the way letting go of one
+	-- slide and catching the other does. Snapped to 0 when the drift ends, so exits are unchanged.
+	driftYawDir: number,
+	-- The steer blend on the drift turn rate, eased so a key press swings the arc instead of snapping it. Nil off-drift.
+	driftBlend: number?,
 	driftCharge: number,
 	driftTier: number,
 	-- Last tick's input.drift, captured to detect rising/falling edge.
@@ -112,6 +120,10 @@ export type KartState = {
 	revCharge: number,
 	pendingImpulse: Vector3,
 	pendingSeparation: Vector3,
+	-- A kart hit's shove (Effects Shove), carried into the next contact solve; pendingSeparation is reset each tick.
+	shoveCarry: Vector3?,
+	shoveStamp: number?,
+	shoveApplied: number?,
 	collidedThisTick: boolean,
 	-- Closing speed (studs/s) of the hardest kart-vs-kart contact this tick. Drives
 	-- FX loudness so a paint-trade isn't as loud as a full-speed ram.
@@ -119,6 +131,10 @@ export type KartState = {
 	-- 0..1 loudness of a SOFT contact (a rub down someone's flank), separate from
 	-- collisionImpactSpeed: a rub sustains for seconds and drives a held scrape, not a one-shot thud.
 	rubIntensity: number?,
+	-- The last kart hit's outward normal: the impact reaction's shove direction.
+	collisionPushDir: Vector3?,
+	-- Open contact episodes by the other kart's probe (KartContact): a hit fires once per episode.
+	contactEpisodes: { [BasePart]: { lastTouch: number } }?,
 	verticalVel: number,
 	airHorizontalVel: Vector3?,
 	-- The kart's true 3D along-surface velocity, recomputed each grounded tick (= velocity * the
@@ -157,6 +173,17 @@ export type KartState = {
 	-- CatchupBonus kart attribute: scaled by the gap to the leader AND by how far down the order you
 	-- are. Never negative -- 0 out in front.
 	catchupBonus: number,
+	-- Slipstream (Sim/Step/Slipstream): pocket charge 0..1, the top speed it pays, whether we sit in one.
+	draftCharge: number?,
+	draftBonus: number?,
+	draftPeak: number?,
+	draftActive: boolean?,
+	draftGrace: number?,
+	draftTow: number?,
+	draftSlingshotAt: number?,
+	-- The kart whose pocket charged the draft (KartContactInfo.source), and whether drawing level with it cut the bonus.
+	draftSource: any?,
+	draftCut: boolean?,
 	-- Same rubber-band, on acceleration: fraction added to BaseAccel (mirrored from CatchupAccel),
 	-- so a trailing racer also RECOVERS speed faster, not just carries a higher cap. 0 out in front.
 	catchupAccel: number,
@@ -343,6 +370,8 @@ export type KartState = {
 
 export type KartContactInfo = {
 	position: Vector3,
+	-- Where the kart is DRAWN; `position` may be led toward the present for contact (Kart_ContactLead).
+	drawnPosition: Vector3?,
 	yaw: number,
 	velocity: Vector3,
 	mass: number,
@@ -353,6 +382,10 @@ export type KartContactInfo = {
 	-- True if this (other) kart is mid battering-ram (Drift+Nitro): the kart we're
 	-- resolving FOR gets flung + stunned instead of a normal bump.
 	ramming: boolean?,
+	-- Stable identity across ticks (probe on the client, bot inst on the server): what Slipstream tracks.
+	source: any?,
+	-- On the resolving kart's team (never in FFA): Slipstream tows at DraftAllyShare behind it.
+	ally: boolean?,
 }
 
 export type Snapshot = {

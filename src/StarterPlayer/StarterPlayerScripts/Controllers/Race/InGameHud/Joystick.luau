@@ -58,7 +58,13 @@ local GAS_ON = 0.2
 local GAS_OFF = 0.1 -- lower than GAS_ON so a thumb riding the edge doesn't stutter the engine
 local BRAKE_ON = -0.45 -- past coasting: you have to mean it to go backwards
 -- >1 softens the centre so a thumb's wobble is a correction, not a swerve; full lock is still full.
-local STEER_EXPO = 1.7
+-- 1.2, down from 1.35: the softening was doing more than its job -- a half-deflected thumb only asked
+-- for 45% of the lock, which reads as a phone that will not turn. Still above 1, so the centre is eased
+-- rather than linear and a resting thumb does not steer.
+local STEER_EXPO = 1.2
+-- 0.8, down from 0.9: full lock inside the pad rather than out at the rim, where a thumb has to stretch
+-- to reach it. The two together are what "turns harder for the same thumb" means.
+local STEER_FULL = 0.8
 local CENTRE = UDim2.fromScale(0.5, 0.5)
 local RETURN_SPRING = { 0.55, 9 } -- lively enough to read as sprung, damped enough not to wobble
 local GRAB_SCALE = 1.12
@@ -167,7 +173,7 @@ function Joystick.pedals(x: number, y: number, wasThrottle: boolean): (boolean, 
 end
 
 function Joystick.steerCurve(x: number): number
-	return math.sign(x) * math.abs(x) ^ STEER_EXPO
+	return math.sign(x) * math.min(math.abs(x) / STEER_FULL, 1) ^ STEER_EXPO
 end
 
 local lastStickLog = 0

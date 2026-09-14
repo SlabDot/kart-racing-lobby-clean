@@ -8,6 +8,7 @@
 
 local MatchLayer = require(script.Parent.Parent.Parent:WaitForChild("MatchLayer"))
 local Zones = require(script.Parent.Parent.Parent:WaitForChild("Zones"))
+local KartHealthConfig = require(script.Parent.Parent.Parent.Parent:WaitForChild("Config"):WaitForChild("KartHealthConfig"))
 
 local CastGate = {}
 
@@ -29,6 +30,9 @@ function CastGate.blocked(player: Player, kart: Instance?): string?
 	-- the server's to unlock, and answering the press here would only hide it.
 	if kart and kart:GetAttribute("Parked") == true then
 		return "parked"
+	end
+	if kart and KartHealthConfig.wreckCastBlocked(kart, workspace:GetServerTimeNow()) then
+		return "wrecked"
 	end
 	return nil
 end

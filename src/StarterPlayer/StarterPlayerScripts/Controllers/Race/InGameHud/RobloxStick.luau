@@ -82,9 +82,10 @@ end
 
 function RobloxStick.setActive(on: boolean, pedals: boolean?)
 	twoAxis = on and pedals == true
-	-- The thumb never leaves the stick here either, so the button pad's lift-off grace would only delay
-	-- every slow-down (see InputGather.TOUCH_THROTTLE_GRACE).
-	InputGather.touch.stickPedals = twoAxis
+	-- Only while on: TouchControls stands this stick down right after the authored one sets the flag.
+	if on then
+		InputGather.touch.stickPedals = twoAxis
+	end
 	if on == (conn ~= nil) then
 		return
 	end

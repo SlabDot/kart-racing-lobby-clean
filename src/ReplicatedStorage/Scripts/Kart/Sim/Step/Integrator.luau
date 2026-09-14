@@ -31,6 +31,8 @@ local Integrator = {}
 -- GroundedStep / AirborneStep, sharing constants via KartStepShared).
 local forwardFromYaw = MathUtil.forwardFromYaw
 local STEER_RESPONSE_RATE = KartStepShared.STEER_RESPONSE_RATE
+local KEY_STEER_ATTACK = KartStepShared.KEY_STEER_ATTACK
+local KEY_STEER_RELEASE = KartStepShared.KEY_STEER_RELEASE
 local WALL_RIDE_TAG = KartStepShared.WALL_RIDE_TAG
 local WALL_RIDE_GRACE_TICKS = KartStepShared.WALL_RIDE_GRACE_TICKS
 local groundDebugEnabled = KartStepShared.groundDebugEnabled
@@ -260,14 +262,25 @@ function Integrator.step(
 	-- counter-steer out of), rate-limited so the onset isn't an instant snap. Raw
 	-- input.steer stays as-is for drift-lock, side-FX, and the camera peek.
 	do
-		local steerDelta = input.steer - state.steerSmoothed
-		local maxStep = STEER_RESPONSE_RATE * dt
+		local current = state.steerSmoothed
+		local rate = STEER_RESPONSE_RATE
+		if input.keyboardSteer then
+			-- Reversing a key starts the new turn from centre instead of unwinding the old one first.
+			if input.steer * current < 0 then
+				current = 0
+			end
+			rate = if math.abs(input.steer) > math.abs(current)
+				then LiveAttr.num("Kart_KeySteerAttack", KEY_STEER_ATTACK)
+				else LiveAttr.num("Kart_KeySteerRelease", KEY_STEER_RELEASE)
+		end
+		local steerDelta = input.steer - current
+		local maxStep = rate * dt
 		if steerDelta > maxStep then
 			steerDelta = maxStep
 		elseif steerDelta < -maxStep then
 			steerDelta = -maxStep
 		end
-		state.steerSmoothed = state.steerSmoothed + steerDelta
+		state.steerSmoothed = current + steerDelta
 	end
 
 	-- Wall-ride entry (grounded -> cling): driving into a tagged wall fast enough

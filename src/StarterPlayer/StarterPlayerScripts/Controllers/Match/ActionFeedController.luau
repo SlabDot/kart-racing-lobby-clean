@@ -78,6 +78,10 @@ type Slot = {
 }
 
 local WHITE = Color3.new(1, 1, 1)
+-- A wreck has no ability behind it: a fixed red plate, the bomb's icon, and Mythic only for the red flash.
+local WRECK_RED = Color3.fromRGB(235, 45, 45)
+local WRECK_RARITY = "Mythic"
+local WRECK_ICON_FROM = "TNTDrop"
 
 local slots: { Slot } = {}
 local queue: { Line } = {}
@@ -143,6 +147,17 @@ local function paint(slot: Slot, line: Line): string
 		then ActionFeed.castVerb(line.abilityId, line.skinId) or (skin and skin.Name) or (cfg and cfg.Name) or line.abilityId
 		else ActionFeed.verb(line.abilityId, line.skinId)
 	row.Action1.Text = string.upper(verb)
+
+	if ActionFeed.isWreck(line.abilityId) then
+		RarityPaint.ramp(slot.band, nil, { accent = WRECK_RED, keepAngle = true })
+		row.BackgroundColor3 = WHITE
+		RarityText.tint(row.Action1, WRECK_RED)
+		local bomb = AbilityConfigs.get(WRECK_ICON_FROM)
+		local wreckIcon = row.Action1.ItemIcon
+		wreckIcon.Image = if bomb and bomb.Image then bomb.Image else ""
+		paintMissing(wreckIcon, wreckIcon.Image)
+		return WRECK_RARITY
+	end
 
 	-- The line wears the tier of what was actually cast — a skin carries its own, which is why this
 	-- asks AbilitySkinConfig rather than the ability's shop tier. The BAND takes the same tier ramp the

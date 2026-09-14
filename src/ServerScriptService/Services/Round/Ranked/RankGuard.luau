@@ -6,6 +6,9 @@
 	rocket rain, freeze/launch/scramble, the round controls, the lot. Written into the design doc as
 	"in ranked e admin abuse ul disabled".
 
+	A FIRST RACE carries the same immunity. The tutorial is a scripted lesson with one shot at teaching
+	the game, and a toy landing in it rewrites the race the coaching is narrating.
+
 	Immunity is the PLAYER'S, not the command's: the same /freeze that is a joke in the lobby is a lost
 	race in ranked, and the admin is not always aware which of the two they are pointed at. Every
 	refusal says who it spared and why, so a command that quietly did less than asked cannot read as a
@@ -17,6 +20,7 @@
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local RankConfig = require(ReplicatedStorage.Config.RankConfig)
+local TutorialConfig = require(ReplicatedStorage.Config.TutorialConfig)
 local Import = require(script:FindFirstAncestor("Services").Import)
 
 local RankGuard = {}
@@ -30,11 +34,23 @@ local function matchOf(player: Player): any?
 	return if ok then match else nil
 end
 
--- Is this player inside a live RANKED match? False for the lobby, training, a casual race and a
--- ranked player who has already been released to the win screen.
-function RankGuard.protects(player: Player): boolean
+-- WHY this player is off limits, or nil. False for the lobby, training, a casual race and a ranked
+-- player who has already been released to the win screen.
+function RankGuard.reason(player: Player): string?
 	local match = matchOf(player)
-	return match ~= nil and RankConfig.isRanked(match.modeId)
+	if match and RankConfig.isRanked(match.modeId) then
+		return "ranked"
+	end
+	-- The player's own attribute, not the match's mode: it goes up before the match exists, which is
+	-- where the lobby-side toys (a forced loadout, the Disco Party) would otherwise reach them.
+	if Import("TutorialService").protects(player) then
+		return "first race"
+	end
+	return nil
+end
+
+function RankGuard.protects(player: Player): boolean
+	return RankGuard.reason(player) ~= nil
 end
 
 -- Split a roster into who an admin action may act on and the names it must leave alone.
@@ -42,8 +58,9 @@ function RankGuard.split(players: { Player }): ({ Player }, { string })
 	local allowed: { Player } = {}
 	local spared: { string } = {}
 	for _, p in players do
-		if RankGuard.protects(p) then
-			table.insert(spared, p.Name)
+		local why = RankGuard.reason(p)
+		if why then
+			table.insert(spared, `{p.Name} ({why})`)
 		else
 			table.insert(allowed, p)
 		end
@@ -58,8 +75,9 @@ function RankGuard.splitIds(userIds: { number }): ({ number }, { string })
 	local spared: { string } = {}
 	for _, uid in userIds do
 		local p = Players:GetPlayerByUserId(uid)
-		if p and RankGuard.protects(p) then
-			table.insert(spared, p.Name)
+		local why = p and RankGuard.reason(p)
+		if why then
+			table.insert(spared, `{(p :: Player).Name} ({why})`)
 		else
 			table.insert(allowed, uid)
 		end
@@ -74,14 +92,23 @@ function RankGuard.line(spared: { string }): string?
 		return nil
 	end
 	if #spared == 1 then
-		return string.format("%s is in a ranked match — skipped (ranked is immune to admin commands)", spared[1])
+		return string.format("%s — skipped; ranked races and first races are immune to admin commands", spared[1])
 	end
-	return string.format("%d player(s) in ranked matches were skipped: %s", #spared, table.concat(spared, ", "))
+	return string.format("%d player(s) skipped: %s", #spared, table.concat(spared, ", "))
 end
 
--- Is this match object a ranked one? For the round controls, which hold a match rather than a player.
-function RankGuard.matchRanked(match: any): boolean
-	return type(match) == "table" and RankConfig.isRanked(match.modeId)
+-- Why this match is off limits, or nil. For the round controls, which hold a match rather than a player.
+function RankGuard.matchReason(match: any): string?
+	if type(match) ~= "table" then
+		return nil
+	end
+	if RankConfig.isRanked(match.modeId) then
+		return "a RANKED match"
+	end
+	if match.modeId == TutorialConfig.ModeId then
+		return "a FIRST RACE"
+	end
+	return nil
 end
 
 -- CHAT COMMANDS THAT REACH A RACE. Everything that moves a kart, changes a loadout, drops something on

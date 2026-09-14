@@ -59,13 +59,10 @@ local CONFIG = {
 	AllyDurSec = 6,
 	AllyBoostMag = 20,
 
-	-- Enemy branch: a speed CAP at this fraction of the victim's own top speed, NOT Effects.slow --
-	-- that one re-multiplies velocity every tick, so it compounds against the integrator and parks
-	-- the victim near a standstill however gentle the number looks. This is undodgeable (no
-	-- projectile to swerve, no trap to read), so it should cost a place, not the race: you stay in
-	-- the pack, you just can't pull away.
-	EnemyDurSec = 4,
-	EnemySpeedCapFactor = 0.8,
+	-- Enemy branch: drains the victim to this share of its LIVE top speed (Effects.drain), never a flat
+	-- cap; it is undodgeable, so it costs a place, not the race.
+	EnemyDurSec = 3,
+	EnemyDrainFactor = 0.9,
 
 	-- FALLBACK placement studs for karts without a mount attachment (Karts.getMount wins).
 	MagnetForwardStuds = 4.0,
@@ -224,7 +221,7 @@ function MagnetRig.onServerActivated(ownerId: number, ctx: any?)
 		else
 			-- Enemy front/left/right (CanActivate filtered out behind). A FORCED victim skips that
 			-- filter with the rest of CanActivate, so a forced magnet can drag from any angle.
-			Effects.speedCap(target, CONFIG.EnemySpeedCapFactor, CONFIG.EnemyDurSec)
+			Effects.drain(target, CONFIG.EnemyDrainFactor, CONFIG.EnemyDurSec)
 			Effects.noCollide(activator, CONFIG.EnemyDurSec)
 			Effects.noCollide(target, CONFIG.EnemyDurSec)
 			-- The magnet applies its debuff straight through Effects rather than Runtime.applyEffect,

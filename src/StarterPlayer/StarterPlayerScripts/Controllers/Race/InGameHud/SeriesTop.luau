@@ -8,10 +8,8 @@
 	A SPECTATOR is served the same plate from the scene folder instead: mid-match phase packets are
 	participant-only, so a watcher would otherwise have no series at all to draw.
 
-	The row is ONE ICON PER RACER, dealt from the authored prefabs Team1/Team2/Team3 -- the prefab is
-	the SIDE'S COLOUR, so three racers on side 1 are three Team1 icons. Colour is the side and not the
-	viewer: team 1 is blue, team 2 red, team 3 yellow, on every screen in the match. The two score
-	labels are named for the first two of those and carry them.
+	Main carries two authored columns, PlayersBlue / PlayersRed, of PlayerHolder slots filled in standings
+	order; the viewer's side is always the blue one. A third side has no column and is not drawn.
 	IT NEVER WRITES GEOMETRY: size, position and shape stay in Studio (docs/responsive-ui).
 ]]
 
@@ -29,14 +27,12 @@ local SeriesTop = {}
 
 local player = Players.LocalPlayer
 
--- One dealt icon: whose it is, which prefab it came from (so a racer who changes side is re-dealt
--- rather than re-tinted), and the labels to write.
-type Icon = {
+-- One authored PlayerHolder, bound once at mount.
+type Seat = {
 	node: GuiObject,
-	sideId: number,
 	place: TextLabel?,
-	laps: TextLabel?,
 	avatar: ImageLabel?,
+	disconnected: GuiObject?,
 }
 
 local root: GuiObject? = nil
@@ -44,20 +40,17 @@ local ruleLabel: TextLabel? = nil
 local clockLabel: TextLabel? = nil
 local blueLabel: TextLabel? = nil
 local redLabel: TextLabel? = nil
--- The authored prefab per side, and the icons dealt from them keyed by racer. A prefab is never shown
--- itself -- it is the template the row is cut from.
-local templates: { [number]: GuiObject } = {}
-local row: GuiObject? = nil
-local icons: { [number]: Icon } = {}
+local blueLaps: TextLabel? = nil
+local redLaps: TextLabel? = nil
+-- Display side (1 = blue column, 2 = red column) -> its slots, top to bottom.
+local seats: { [number]: { Seat } } = {}
 
 -- The live series, as the last phase packet described it. nil = this match is not one.
 local series: any = nil
 local lapGoal: number? = nil
 local phase: string? = nil
--- The round just decided, from THIS client's side: "won", "lost" or "draw". Held on the clock label
--- through the break and cleared by the next phase, which is the countdown to the round after it.
-local verdict: string? = nil
-local clockBase: Color3? = nil
+-- The viewer's own side, re-read once per paint (see displaySide).
+local mineSide: number? = nil
 -- What each score label READ last, so a point that lands can be told from a repaint of the same
 -- number. -1 rather than 0: the first paint of a 0-0 plate is not a point being scored.
 local shown = { -1, -1 }
@@ -65,14 +58,6 @@ local shown = { -1, -1 }
 -- Blue and red are sides 1 and 2 (yellow is 3, and has no score label of its own): the colour lives in
 -- the authored prefab, so nothing here tints anything -- this is only which side each label counts.
 local BLUE_SIDE, RED_SIDE = 1, 2
-
-local VERDICT_WORD = { won = "ROUND WON", lost = "ROUND LOST", draw = "ROUND DRAW" }
-local VERDICT_COLOR = {
-	won = Color3.fromRGB(120, 235, 140),
-	lost = Color3.fromRGB(255, 96, 96),
-	draw = Color3.fromRGB(235, 235, 235),
-}
-local VERDICT_PUNCH = 1.35
 
 local GOLD = Color3.fromRGB(255, 214, 92)
 local SCORE_PUNCH = 1.55
@@ -128,6 +113,25 @@ local function mySideId(): number?
 	return if kart then tonumber(kart:GetAttribute("SideId")) else nil
 end
 
+-- Re-read once per paint rather than per racer: the row repaints four times a second and this walks
+-- the karts folder to find one kart.
+local function refreshMine()
+	mineSide = mySideId()
+end
+
+-- YOU ARE ALWAYS BLUE: side ids are absolute on the wire, so a player dealt side 2 -- by queue order, a
+-- pad, or a rematch renumbering -- wore the enemy's colour on their own plate. A swap with side 1, which
+-- is its own inverse, so one function maps a prefab to a side and a score label back to one.
+local function displaySide(side: number?): number?
+	if side == nil or mineSide == nil or mineSide == 1 then
+		return side
+	end
+	if side == mineSide then
+		return 1
+	end
+	return if side == 1 then mineSide else side
+end
+
 local function winsFor(sideId: number): number
 	for _, row in (if series then series.wins else nil) or {} do
 		if row.teamId == sideId then
@@ -141,13 +145,24 @@ end
 -- round clock once they go out. Read off the SCENE -- the instants Match stamps there -- rather than
 -- off a remote, so it is a clock you JOIN (a watcher tuning in on "2" sees 2, not 3) and one code path
 -- serves a racer and a spectator alike.
-local function paintClock()
-	-- THE VERDICT OUTRANKS THE CLOCK. Between rounds there is nothing left to count -- the karts are
-	-- parked and the next countdown has not started -- so the label carries the one thing worth saying.
-	if verdict then
-		setText(clockLabel, VERDICT_WORD[verdict] or "")
-		return
+-- One side a single point from taking the match (Rivals' match point).
+local function racePoint(): boolean
+	if not series or series.over then
+		return false
 	end
+	local needed = tonumber(series.needed) or 0
+	for _, row in series.wins or {} do
+		if needed > 1 and (tonumber(row.wins) or 0) >= needed - 1 then
+			return true
+		end
+	end
+	return false
+end
+
+local RACE_POINT_TEXT = "RACE POINT!"
+
+-- The 3-2-1, then the round clock; between rounds it says RACE POINT when a side is one round away.
+local function paintClock()
 	local scene = MatchScene.scene(MatchLayer.viewLayer(player))
 	if not scene then
 		return
@@ -159,6 +174,10 @@ local function paintClock()
 			setText(clockLabel, if n > 0 then tostring(n) else "GO!")
 			return
 		end
+	end
+	if phase ~= Enums.Phase.Racing and racePoint() then
+		setText(clockLabel, RACE_POINT_TEXT)
+		return
 	end
 	local endsAt = scene:GetAttribute("RaceEndsAt")
 	if type(endsAt) == "number" then
@@ -176,7 +195,9 @@ local function paintRule()
 	if ruleLabel then
 		ruleLabel.Visible = phase ~= Enums.Phase.Racing and phase ~= Enums.Phase.PostRace
 	end
-	if lapGoal then
+	if racePoint() then
+		setText(ruleLabel, RACE_POINT_TEXT)
+	elseif lapGoal then
 		setText(ruleLabel, `First to {lapGoal} {LapDisplay.word(lapGoal)} gets 1 point!`)
 	else
 		setText(ruleLabel, "Most laps when time is up gets 1 point!")
@@ -184,7 +205,9 @@ local function paintRule()
 end
 
 local function paintPoints()
-	local blue, red = winsFor(BLUE_SIDE), winsFor(RED_SIDE)
+	refreshMine()
+	-- The two labels are fixed art, so BLUE counts whichever absolute side the viewer's own is.
+	local blue, red = winsFor(displaySide(BLUE_SIDE) or BLUE_SIDE), winsFor(displaySide(RED_SIDE) or RED_SIDE)
 	setText(blueLabel, tostring(blue))
 	setText(redLabel, tostring(red))
 	-- A RISE only, never a fall: the plate is repainted from scratch on every deal-in, and a side's
@@ -198,86 +221,88 @@ local function paintPoints()
 	shown[1], shown[2] = blue, red
 end
 
--- Deal one racer their icon, cut from THEIR SIDE's prefab. Pooled on the owner id: the row repaints
--- four times a second, and rebuilding it each time would churn a dozen instances a second.
-local function iconFor(ownerId: number, sideId: number): Icon?
-	local have = icons[ownerId]
-	if have and have.sideId == sideId and have.node.Parent then
-		return have
+local function setVisible(node: GuiObject?, on: boolean)
+	if node and node.Visible ~= on then
+		node.Visible = on
 	end
-	if have then
-		have.node:Destroy() -- their side changed: a re-tint would be a lie, so re-deal from the right one
-		icons[ownerId] = nil
-	end
-	local template = templates[sideId]
-	if not (template and row) then
-		return nil
-	end
-	local node = template:Clone()
-	node.Name = "Racer_" .. tostring(ownerId)
-	node.Visible = true
-	node.Parent = row
-	local icon: Icon = {
-		node = node,
-		sideId = sideId,
-		place = node:FindFirstChild("Place") :: TextLabel?,
-		laps = node:FindFirstChild("Laps") :: TextLabel?,
-		-- Recursive: the headshot sits inside the authored `Face` holder, which carries its ring and mask.
-		avatar = node:FindFirstChild("Avatar", true) :: ImageLabel?,
-	}
-	icons[ownerId] = icon
-	return icon
 end
 
--- THE FIELD, ONE ICON PER RACER. Read off the karts rather than off a broadcast: LapTracker stamps
--- Place and Lap on every kart in the match (the same source the spectate board reads), so one code
--- path serves a racer and a watcher, and an icon is right the moment an attribute replicates.
+local function headshot(kart: Instance): string
+	-- avatarIdFor, not the owner id: an AI racer owns a negative one and wears its persona's face (docs/bots).
+	local avatarId = DisplayName.avatarIdFor(kart)
+	return if avatarId > 0 then `rbxthumb://type=AvatarHeadShot&id={avatarId}&w=150&h=150` else ""
+end
+
+-- THE FIELD, off the karts: LapTracker stamps Place on every kart, so a racer and a watcher read one source.
 local function paintSeats()
-	if next(templates) == nil or not row then
+	if not (seats[1] or seats[2]) then
 		return
 	end
-	local seen: { [number]: boolean } = {}
+	local bySide: { [number]: { { place: number, kart: Instance, ownerId: number } } } = { {}, {} }
 	local karts = MatchScene.kartsFolder(MatchLayer.viewLayer(player))
 	for _, kart in (if karts then karts:GetChildren() else {}) do
 		if not kart:IsA("Model") then
 			continue
 		end
-		-- SideId, not TeamId: the tag is collapsed to "FFA" for any all-singleton roster (a 1v1 is one),
-		-- so it cannot tell side 1 from side 2 in exactly the mode this row is drawn for.
-		local sideId = tonumber(kart:GetAttribute("SideId"))
+		-- SideId, not TeamId: TeamId is collapsed to "FFA" for any all-singleton roster, a 1v1 included.
+		local sideId = displaySide(tonumber(kart:GetAttribute("SideId")))
 		local ownerId = tonumber(kart:GetAttribute("OwnerUserId"))
-		if not (sideId and ownerId) then
-			continue -- an FFA grid has no sides, and a kart with no owner has nobody to deal to
-		end
-		local icon = iconFor(ownerId, sideId)
-		if not icon then
-			continue
-		end
-		seen[ownerId] = true
-		local place = tonumber(kart:GetAttribute("Place"))
-		icon.node.LayoutOrder = place or 99 -- the row reads in the standings' order
-		setText(icon.place, if place then "#" .. tostring(place) else "")
-		-- "1 Lap" / "2 Laps", never a bare number: the icon carries a place badge right beside it, and two
-		-- unlabelled numbers on one card read as a score.
-		local laps = LapDisplay.count(kart:GetAttribute("Lap"))
-		setText(icon.laps, `{laps} {LapDisplay.word(laps)}`)
-		if icon.avatar then
-			-- avatarIdFor, not the owner id: an AI racer owns a negative one and wears the face of the
-			-- account its persona was built from (docs/bots).
-			local avatarId = DisplayName.avatarIdFor(kart)
-			icon.avatar.Image = if avatarId > 0
-				then "rbxthumb://type=AvatarHeadShot&id=" .. tostring(avatarId) .. "&w=150&h=150"
-				else ""
+		local list = sideId and bySide[sideId]
+		if list and ownerId then
+			table.insert(list, { place = tonumber(kart:GetAttribute("Place")) or 99, kart = kart, ownerId = ownerId })
 		end
 	end
-	-- Whoever is no longer on the grid loses their icon. A kart is destroyed on every death and every
-	-- round, so this is also what stops a rebuilt grid dealing the field twice.
-	for ownerId, icon in icons do
-		if not seen[ownerId] then
-			icon.node:Destroy()
-			icons[ownerId] = nil
+	-- Each side's laps THIS round: what the round is won on when the clock runs out.
+	for sideId = 1, 2 do
+		local label = if sideId == 1 then blueLaps else redLaps
+		local laps = 0
+		for _, entry in bySide[sideId] do
+			laps += LapDisplay.count(entry.kart:GetAttribute("Lap"))
+		end
+		setText(label, `{laps} {LapDisplay.word(laps)}`)
+	end
+	for sideId, slots in seats do
+		local list = bySide[sideId] or {}
+		table.sort(list, function(a, b)
+			return a.place < b.place
+		end)
+		for i, seat in slots do
+			local entry = list[i]
+			setVisible(seat.node, entry ~= nil)
+			if entry then
+				setText(seat.place, if entry.place < 99 then `#{entry.place}` else "")
+				local image = headshot(entry.kart)
+				if seat.avatar and seat.avatar.Image ~= image then
+					seat.avatar.Image = image
+				end
+				-- A kart outlives its driver leaving; bots own negative ids and never read as gone.
+				local gone = entry.ownerId > 0 and Players:GetPlayerByUserId(entry.ownerId) == nil
+				setVisible(seat.disconnected, gone)
+				setVisible(seat.place, not gone)
+			end
 		end
 	end
+end
+
+local function bindColumn(column: Instance?): { Seat }
+	local slots: { Seat } = {}
+	local children: { Instance } = if column then column:GetChildren() else {}
+	for _, node in children do
+		if node.Name == "PlayerHolder" and node:IsA("GuiObject") then
+			table.insert(slots, {
+				node = node,
+				place = node:FindFirstChild("Placement") :: TextLabel?,
+				avatar = node:FindFirstChild("Avatar") :: ImageLabel?,
+				disconnected = node:FindFirstChild("Disconnected") :: GuiObject?,
+			})
+		end
+	end
+	-- Every slot shares one name, so the list layout would order them arbitrarily without this.
+	for i, seat in slots do
+		seat.node.LayoutOrder = i
+		seat.node.Visible = false
+	end
+	return slots
 end
 
 function SeriesTop.mount(find: (string) -> Instance?)
@@ -292,17 +317,15 @@ function SeriesTop.mount(find: (string) -> Instance?)
 		clockLabel = main:FindFirstChild("Countdown") :: TextLabel?
 		blueLabel = main:FindFirstChild("PointsBlue") :: TextLabel?
 		redLabel = main:FindFirstChild("PointsRed") :: TextLabel?
+		blueLaps = main:FindFirstChild("LapsBlue") :: TextLabel?
+		redLaps = main:FindFirstChild("LapsRed") :: TextLabel?
+		seats[1] = bindColumn(main:FindFirstChild("PlayersBlue"))
+		seats[2] = bindColumn(main:FindFirstChild("PlayersRed"))
 	end
-	local holder = frame:FindFirstChild("Players")
-	row = if holder and holder:IsA("GuiObject") then holder else nil
-	for _, art in (if holder then holder:GetChildren() else {}) do
-		local sideId = tonumber(art.Name:match("^Team(%d+)$"))
-		if sideId and art:IsA("GuiObject") then
-			templates[sideId] = art
-			-- Authored lit, with placeholder text in it. A prefab is never shown itself: every icon on
-			-- screen is a clone of one.
-			art.Visible = false
-		end
+	-- The retired one-icon-per-racer row, still in the art.
+	local oldRow = frame:FindFirstChild("Players")
+	if oldRow and oldRow:IsA("GuiObject") then
+		oldRow.Visible = false
 	end
 end
 
@@ -328,12 +351,11 @@ function SeriesTop.wanted(): boolean
 	return SeriesTop.active() and ON_SCREEN_PHASES[phase] == true
 end
 
--- Every icon this plate dealt, handed back. Called when the match stops being a series -- otherwise a
--- racer who never returns leaves their clone parented under the row for the session.
-local function clearIcons()
-	for ownerId, icon in icons do
-		icon.node:Destroy()
-		icons[ownerId] = nil
+local function clearSeats()
+	for _, slots in seats do
+		for _, seat in slots do
+			setVisible(seat.node, false)
+		end
 	end
 end
 
@@ -351,7 +373,7 @@ local function syncFromScene()
 	if not (scene and rounds and rounds > 1) then
 		if series then
 			series = nil
-			clearIcons()
+			clearSeats()
 		end
 		return
 	end
@@ -377,21 +399,12 @@ end
 function SeriesTop.onPhase(payload: any)
 	local data = if type(payload) == "table" then payload.data else nil
 	phase = if type(payload) == "table" then payload.phase else nil
-	-- The verdict belongs to the break between two rounds, and this packet ends it -- the next round's
-	-- countdown is about to take the label back.
-	if verdict then
-		verdict = nil
-		if clockLabel and clockBase then
-			UIAnim.reseat(clockLabel, "TextColor3")
-			clockLabel.TextColor3 = clockBase
-		end
-	end
 	series = if type(data) == "table" then data.series else nil
 	lapGoal = tonumber(if type(data) == "table" then data.lapGoal else nil) or lapGoal
 	if not series then
 		lapGoal = nil
 		shown[1], shown[2] = -1, -1
-		clearIcons() -- the match is over, or was never a series: nothing of ours stays parented
+		clearSeats()
 		return
 	end
 	paintRule()
@@ -406,20 +419,6 @@ function SeriesTop.onScore(payload: any)
 	end
 	series = payload
 	SeriesTop.repaint()
-
-	-- Whose round it was, said from this client's side. A round nobody took is a draw rather than a
-	-- loss: it costs neither of them a point.
-	local mine = mySideId()
-	local winner = tonumber(payload.roundWinner)
-	verdict = if winner == nil then "draw" elseif mine ~= nil and winner == mine then "won" else "lost"
-	if clockLabel then
-		if clockBase == nil then
-			clockBase = clockLabel.TextColor3 -- the authored colour, to hand back at the next countdown
-		end
-		clockLabel.TextColor3 = VERDICT_COLOR[verdict] or clockLabel.TextColor3
-		UIAnim.punch(clockLabel, VERDICT_PUNCH)
-	end
-	paintClock()
 end
 
 function SeriesTop.repaint()

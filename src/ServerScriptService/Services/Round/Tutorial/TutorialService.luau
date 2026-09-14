@@ -13,6 +13,7 @@ local Network = require(Shared.Network)
 local MatchLayer = require(Shared.MatchLayer)
 local RoadPath = require(Shared.RoadPath)
 local TutorialConfig = require(ReplicatedStorage.Config.TutorialConfig)
+local KartHealthConfig = require(ReplicatedStorage.Config.KartHealthConfig)
 local LobbyGuideConfig = require(ReplicatedStorage.Config.LobbyGuideConfig)
 local RateLimit = require(Shared.RateLimit)
 local Log = require(ReplicatedStorage.Scripts.Log)
@@ -73,6 +74,13 @@ type Coach = {
 	taught: number,
 	saidObjective: boolean?,
 	driftLocked: boolean?,
+	-- Road-node distance driven in the drift round (lapShareDriven), and the latch once it frees drift.
+	driftRound: number?,
+	driftDriven: number?,
+	driftPathIdx: number?,
+	driftPathProg: number?,
+	driftFreed: boolean?,
+	driftUnlockSaid: boolean?,
 	-- The round whose unlock line has been said, so a re-entered Selection cannot repeat it.
 	unlockSaid: number?,
 	nextLessonAt: number?,
@@ -588,6 +596,34 @@ local function dropRoadPath(player: Player, kart: Model): any
 	return path
 end
 
+-- Share of a lap driven this round, summed along RoadNodes: reversing gives ground back, and a step over a
+-- quarter lap in one poll is a respawn, not driving. A map with no road chain reads as a full lap.
+local function lapShareDriven(coach: Coach, kart: Model, round: number): number
+	if coach.driftRound ~= round then
+		coach.driftRound, coach.driftDriven, coach.driftPathIdx, coach.driftPathProg = round, 0, nil, nil
+	end
+	local path = dropRoadPath(coach.player, kart)
+	if not path then
+		return 1
+	end
+	local st = KartRegistry.stateByModel(kart)
+	local pos = st and st.position
+	local n = #path.positions
+	if typeof(pos) ~= "Vector3" or n < 2 then
+		return (coach.driftDriven or 0) / math.max(n, 1)
+	end
+	local idx = RoadPath.track(path, pos, coach.driftPathIdx or 0, 6)
+	local prog = RoadPath.progress(path, pos, idx)
+	if coach.driftPathProg and coach.roundStartedAt then
+		local step = RoadPath.loopDelta(prog, coach.driftPathProg, n)
+		if math.abs(step) < n * 0.25 then
+			coach.driftDriven = (coach.driftDriven or 0) + step
+		end
+	end
+	coach.driftPathIdx, coach.driftPathProg = idx, prog
+	return (coach.driftDriven or 0) / n
+end
+
 local function dropPlaced(coach: Coach, lesson: any): boolean
 	local own = matchKartOf(coach.player)
 	local st = own and KartRegistry.stateByModel(own)
@@ -1016,6 +1052,12 @@ end
 -- one buried in a rock both need the same two things, and speed is a fact the server already has off
 -- the pose stream, where "off the road" would be a new query that can disagree with the sim.
 
+-- Immune to the admin toybox, as ranked is (RankGuard.protects): a first race is a scripted lesson.
+-- The ATTRIBUTE, not the match's mode -- it goes up before the match exists, so a mode lookup is blind.
+function TutorialService.protects(player: Player): boolean
+	return player:GetAttribute(IN_TUTORIAL_ATTR) == true
+end
+
 -- The same answer off the PLAYER, for the window where there is no kart yet: Selection runs before the
 -- grid is built, and the ability picker is decided there.
 function TutorialService.roundFor(player: Player): number
@@ -1100,7 +1142,8 @@ local function applyWithheld(coach: Coach, kart: Instance)
 end
 
 local function runStuck(coach: Coach, kart: Instance, st: any)
-	if not coach.raceStarted or kart:GetAttribute("Parked") == true then
+	if not coach.raceStarted or kart:GetAttribute("Parked") == true
+		or KartHealthConfig.recentlyKnocked(kart, workspace:GetServerTimeNow()) then
 		coach.stoppedSince = nil
 		return
 	end
@@ -1395,7 +1438,18 @@ local function poll(coach: Coach)
 	-- Written on the KART and re-asserted EVERY poll, not just on a round change: every round is a new
 	-- model and so is every wipeout, and an unstamped kart reads as "drift is yours" to the sim
 	-- (Kart/Sim/Tick), the legend and the touch pad until this lands.
-	local driftLocked = round < (TutorialConfig.DriftFromRound or 1)
+	local driftRound = TutorialConfig.DriftFromRound or 1
+	local driftLocked = round < driftRound
+		or (round == driftRound and not coach.driftFreed
+			and lapShareDriven(coach, kart :: Model, round) < (TutorialConfig.DriftFromLapShare or 0))
+	if round >= driftRound and not driftLocked then
+		coach.driftFreed = true
+	end
+	if coach.driftLocked and not driftLocked and not coach.driftUnlockSaid then
+		coach.driftUnlockSaid = true
+		Network:FireClient("TutorialCue", player, { kind = "text", text = TutorialConfig.Text.DriftUnlock,
+			duration = TutorialConfig.Text.RoundUnlockSeconds })
+	end
 	if (kart:GetAttribute(TutorialConfig.DRIFT_LOCK_ATTR) == true) ~= driftLocked then
 		kart:SetAttribute(TutorialConfig.DRIFT_LOCK_ATTR, if driftLocked then true else nil)
 	end
@@ -1584,6 +1638,8 @@ function TutorialService.coach(player: Player)
 	}
 	coaches[player] = coach
 	player:SetAttribute(IN_TUTORIAL_ATTR, true)
+	-- Now, not at GO: Selection and the grid read the rack, and a saved one would put Jump in slot 1 until then.
+	Import("AbilityService").normalizeLoadout(player)
 	Analytics.funnel(player, "Tutorial", "Arrived")
 	auditJoin(player)
 

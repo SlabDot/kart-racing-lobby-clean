@@ -345,6 +345,11 @@ local function onRematchStatus(payload: any)
 		local say = if payload.outcome == "relaunch" then Notice.ok else Notice.fail
 		say(outcome, { icon = IconConfig.FLAG })
 	end
+	-- The same remote carries the lobby's Replay offer (ReplayButtonController). Its counts are not
+	-- this bar's, and writing them here leaves the win screen labelled for a vote it is not showing.
+	if payload.lobby then
+		return
+	end
 	local was = session.count
 	session.active = payload.active == true
 	session.count = tonumber(payload.count) or 0

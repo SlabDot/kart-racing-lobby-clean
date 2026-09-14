@@ -29,6 +29,7 @@ local Zones = require(ReplicatedStorage.Scripts.Zones)
 local StockShopConfig = require(ReplicatedStorage.Config.StockShopConfig)
 local PlayerConns = require(script:FindFirstAncestor("Services").Core.PlayerConns)
 local Karts = require(ReplicatedStorage.Scripts.Abilities.Util.Karts)
+local KartHealthConfig = require(ReplicatedStorage.Config.KartHealthConfig)
 local ActionFeed = require(ReplicatedStorage.Scripts.ActionFeed)
 local KartRegistry = require(ServerScriptService.Services.KartService.Registry)
 
@@ -432,7 +433,8 @@ end
 
 -- Routine gates fire on ordinary presses, so they only speak under Kart_AbilityLog; every other
 -- reason is a real "why can't I cast" and always logs. Rate-limited per player+reason.
-local ROUTINE_REFUSAL: { [string]: boolean } = { cooldown = true, ["no-target"] = true, parked = true, ["race-over"] = true }
+local ROUTINE_REFUSAL: { [string]: boolean } = { cooldown = true, ["no-target"] = true, parked = true, ["race-over"] = true,
+	wrecked = true }
 local REFUSAL_LOG_GAP = 2
 local lastRefusal: { [string]: number } = {}
 
@@ -485,6 +487,10 @@ function AbilityService.tryActivate(player: Player, abilityId: string, act: any?
 		else
 			return refuse(player, abilityId, "parked", 0)
 		end
+	end
+	-- CastGate refuses the same window client-side, so a press during a wreck is never predicted.
+	if ownKart and KartHealthConfig.wreckCastBlocked(ownKart, workspace:GetServerTimeNow()) then
+		return refuse(player, abilityId, "wrecked", 0)
 	end
 	if not DataService:GetProfile(player) then
 		return refuse(player, abilityId, "no-profile", 0)
@@ -781,6 +787,11 @@ function AbilityService.normalizeLoadout(player: Player): ({ string }, { { lost:
 	end
 	local current = DataService:Get(player, "EquippedAbilities")
 	current = if type(current) == "table" then current else {}
+	-- A saved rack (Jump in slot 1) would skip the lessons: round 1 only opens slot 1, and it must be Nitro.
+	local inTutorial = player:GetAttribute("InTutorial") == true
+	if inTutorial then
+		current = table.clone(TutorialConfig.RecommendedAbilities)
+	end
 
 	-- What may FILL a hole: owned, alive, never admin-only. An already-equipped admin-only ability is
 	-- preserved below; it is just never handed out as filler.
@@ -812,7 +823,8 @@ function AbilityService.normalizeLoadout(player: Player): ({ string }, { { lost:
 		end
 	end
 	for _, id in reachable do
-		if castableId(id) and not AbilityService.isBanned(player, id) then
+		if castableId(id) and not AbilityService.isBanned(player, id)
+			and (not inTutorial or table.find(TutorialConfig.AllowedAbilities, id)) then
 			ownsIt[id] = true
 			if not AbilityConfigs.isAdminOnly(id) and not table.find(pool, id) then
 				table.insert(pool, id)
@@ -1110,6 +1122,23 @@ function AbilityService:Start()
 	for _, player in Players:GetPlayers() do
 		watchZone(player)
 	end
+
+	-- Every kart model a player gets, whoever built it: a rebuild through KartService:SpawnFor (training,
+	-- a wreck respawned in place) carried no slot mirror, so the bar read ready over a running cooldown.
+	local function stampNewKart(model: Model)
+		local uid = model:GetAttribute("OwnerUserId")
+		local player = if typeof(uid) == "number" then Players:GetPlayerByUserId(uid) else nil
+		if player and model.Parent then
+			AbilityService.stampLoadout(player, model)
+		end
+	end
+	MatchScene.observeKarts(function(model: Model)
+		task.defer(stampNewKart, model)
+		-- Destroying the kart disconnects this; OwnerUserId can land after the model is parented.
+		model:GetAttributeChangedSignal("OwnerUserId"):Connect(function()
+			stampNewKart(model)
+		end)
+	end, function() end)
 
 	-- Catch-up: profiles that finished loading before this service started.
 	for _, player in Players:GetPlayers() do

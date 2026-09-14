@@ -40,10 +40,11 @@ function TopSpeed.live(state: any, stats: any): number
 	end
 	local sustain = (state and state.sustainBonus) or 0
 	local catchup = (state and state.catchupBonus) or 0
+	local draft = (state and state.draftBonus) or 0
 	local coinBonus = (type(stats) == "table" and tonumber(stats.CoinTopSpeedBonusPerCoin)) or 0
 	local coinFactor = 1 + ((state and state.coins) or 0) * coinBonus
 	local surface = (state and state.surfaceSpeedMult) or 1
-	return (base + boost + drift + sustain + catchup) * coinFactor * surface
+	return (base + boost + drift + sustain + catchup + draft) * coinFactor * surface
 end
 
 return TopSpeed

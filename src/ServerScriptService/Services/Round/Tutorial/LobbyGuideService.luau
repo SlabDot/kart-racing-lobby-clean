@@ -828,21 +828,14 @@ local BEAT_MEANING: { [string]: string } = {
 	race = "wore the spray, left without racing it",
 }
 
--- A leave mid-beat is the drop-off the funnel cannot tell from a player who stayed and ignored the
--- arrow. Shaped like TutorialService.auditLeave on purpose, including the split: the Log line carries
--- WHO and HOW LONG, and the warn/error row beside it carries NEITHER, because the log view collapses
--- identical messages into one row with a count -- which is the only way to read "how many quit at the
--- shelf" off a live server. Anything per-player makes every line unique and the tally is gone.
+-- A leave mid-beat is the drop-off the funnel cannot tell from a player who stayed and ignored the arrow.
+-- The tally lives in Analytics (LEFT_EVENT by beat), not the error log, where it buried real faults.
 local function logAbandon(guide: Guide)
 	local beat = guide.step or "starting"
 	local where = BEAT_MEANING[beat] or beat
 	Log.printf("[LobbyGuide] LEAVE %s | %s | %ds into the beats", guide.player.Name, where,
 		math.floor(os.clock() - guide.startedAt))
 	Analytics.custom(guide.player, LEFT_EVENT, 1, { beat })
-	-- warn for BOTH: the tally is the point, and raising the abandon as an `error` only ranked a
-	-- funnel report above every real fault in the log view.
-	warn(string.format("[LobbyGuide] %s | %s",
-		if guide.met.merchant then "LEFT" else "ABANDONED", where))
 end
 
 function LobbyGuideService.stateOf(player: Player): (string?, boolean)

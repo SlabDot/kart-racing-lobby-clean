@@ -820,9 +820,10 @@ function VotingController:Start()
 			local token = {}
 			missingGridToken = token
 			task.delay(GRID_MISSING_GRACE, function()
-				if missingGridToken == token and not isOpen then
-					warn(string.format("[Voting] phase is Voting but no grid opened in %.0fs (booting=%s)"
-						.. " — OpenVote never landed", GRID_MISSING_GRACE, tostring(BootGate.isActive())))
+				-- Not under the boot screen: the post-boot phase replay is what opens the grid there.
+				if missingGridToken == token and not isOpen and not BootGate.isActive() then
+					warn(string.format("[Voting] phase is Voting but no grid opened in %.0fs — OpenVote never landed",
+						GRID_MISSING_GRACE))
 				end
 			end)
 		else

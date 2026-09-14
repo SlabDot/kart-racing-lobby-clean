@@ -53,7 +53,6 @@ local FlagMarshal = Import("FlagMarshal")
 local PodiumShowcase = Import("PodiumShowcase")
 local ShowcasePrep = Import("ShowcasePrep")
 local MatchLog = Import("MatchLog")
-local ChatAnnounce = Import("ChatAnnounce")
 local HubRemotes = Import("HubRemotes")
 local VoteSession = Import("VoteSession")
 local Series = Import("Series")
@@ -94,9 +93,6 @@ local HOME_ASSERT_DELAY = 8
 
 -- Must be a kart with a MODEL ("Default" is a stat preset with none). Mirrors Lifecycle/Spawn.
 local FALLBACK_KART = "Kart5"
-
--- Below this a broken streak is nobody else's business; at it, the loss is the story of the race.
-local STREAK_NEWS_MIN = 15
 
 local BOT_VOTE_WARMUP = 4
 local PREFETCH_TIMEOUT = 6
@@ -368,8 +364,7 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 	local function onWinScreen(): boolean
 		return self.phase == Enums.Phase.PostRace and (series == nil or series.over())
 	end
-	-- Laps that END a race early, when the mode asks for one. No mode does today: a series round is its
-	-- full clock and goes to whoever leads at the buzzer, and every other mode has always been timed.
+	-- Laps that END a round early, when a mode asks for one. None does: a round runs its clock and goes to the most laps.
 	local lapGoal: number? = mode and mode.lapGoal
 
 	-- Each racer's start-pad floor, for the on-death respawn (so a fall/death isn't a DNF).
@@ -500,55 +495,9 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 		end
 	end
 
-	-- Match news to the racers and their watchers only, under the same stillOurs guard send() carries.
-	local function say(body: string, racersOnly: boolean?)
-		local to = {}
-		for _, p in members() do
-			if stillOurs(p) then
-				table.insert(to, p)
-			end
-		end
-		if not racersOnly then
-			for _, p in watchers() do
-				table.insert(to, p)
-			end
-		end
-		ChatAnnounce.system(to, body)
-	end
-
 	local function racerName(entry: any): string
 		local p = Players:GetPlayerByUserId(entry.userId)
 		return if p then p.DisplayName else (botUsers[entry.userId] or entry.user or "A racer")
-	end
-
-	-- A side is named after whoever on it finished highest, and a bot off its persona (its only name
-	-- channel).
-	local function topWinner(results: { any }): (any?, number)
-		local top, winners = nil, 0
-		for _, entry in results do
-			if entry.won then
-				top = top or entry
-				winners += 1
-			end
-		end
-		return top, winners
-	end
-
-	-- Filled by payout, said by announceResult: the line only reads once the race has been called.
-	local streaksEnded: { { name: string, streak: number } } = {}
-
-	local function announceResult(results: { any })
-		local top, winners = topWinner(results)
-		if not top then
-			say("Race over. Nobody scored a lap.", true)
-			return
-		end
-		local name = racerName(top)
-		say(if winners > 1 then `Race over. {name}'s team wins!` else `Race over. {name} wins!`, true)
-		for _, ended in streaksEnded do
-			say(`{name} ended {ended.name}'s {ended.streak} win streak!`)
-		end
-		table.clear(streaksEnded)
 	end
 
 	-- FIND-only, never MatchScene.scene(): that is create-or-get, and teardown phases Intermission
@@ -987,7 +936,10 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			model:SetAttribute("LapGoal", lapGoal)
 			KartService:SetLockedForRound(model, true)
 			-- Lazy require: AbilityService pulls in Round.LapService.
-			Import("AbilityService").stampLoadout(p, model)
+			local AbilityService = Import("AbilityService")
+			-- Repaired before the stamp, or the grid shows the saved rack until GO swaps it (a tutorial's forced one).
+			AbilityService.normalizeLoadout(p)
+			AbilityService.stampLoadout(p, model)
 		end
 		lastSpawnKart[p.UserId] = kartId
 		-- Captured at the grid, not at payout, so a post-race unequip can't dodge losing the stake.
@@ -1581,9 +1533,6 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 				local parked = tonumber(DataService:Get(p, "LostStreak")) or 0
 				DataService:Set(p, "LostStreak", math.max(parked, wiped))
 				DataService:Set(p, "WinStreak", 0)
-				if wiped >= STREAK_NEWS_MIN then
-					table.insert(streaksEnded, { name = p.DisplayName, streak = wiped })
-				end
 			end
 			DataService:Increment(p, if ranked then "RankedMatches" else "NormalMatches", 1)
 			-- A FIRST RACE'S RESULT. Nothing else sees it: the tutorial's own funnel tracks how far they
@@ -1767,7 +1716,6 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			return false
 		end
 		dead = true
-		say("Not enough racers left. The match has been called off.")
 		-- warn, not event: a match ending itself is never routine, and Log is muted where it matters.
 		MatchLog.warn(id, "called off during %s — %d player(s), %d racer(s) on track (grid spawned=%s)",
 			where, #members(), racersOnTrack(), tostring(gridSpawned))
@@ -1925,21 +1873,8 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 		if not series then
 			return
 		end
-		local topName: string? = nil
 		for _, entry in roundResults do
 			entry.won = roundTeam ~= nil and teamOf[entry.userId] == roundTeam
-			if entry.won and not topName then
-				topName = racerName(entry)
-			end
-		end
-		local score = series.scoreLine(teamIds())
-		if topName then
-			say(`Round {roundJust} to {topName}. Series {score}.`, true)
-		else
-			say(`Round {roundJust} settled nothing. Series {score}.`, true)
-		end
-		if roundTeam and series.winsFor(roundTeam) == series.needed - 1 and topName then
-			say(`{topName} takes the match with one more.`, true)
 		end
 		-- NOT A PHASE. PostRace here told every client the race was over, so the whole in-game HUD
 		-- retracted -- ability bar, boards and the series plate with them -- and the point landed on an
@@ -2135,7 +2070,6 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 				if teamOf[p.UserId] == nil or onWinScreen() then
 					return
 				end
-				say(`{p.DisplayName} left the match.`)
 				if self.keepStreak then
 					return
 				end
@@ -2332,6 +2266,7 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 						-- anchor until their kart becomes one, so taking it away any earlier leaves them with neither
 						-- for the whole of that vote -- 12s of holding on nothing but Match's grid focus. Both votes
 						-- run after the phase packet either way, which is the claim stowing had to wait for.
+						forEachPlayerAsync(members(), "awaitAvatar", PlayerRider.AVATAR_WAIT + 1, PlayerRider.awaitAvatar)
 						stowMembers()
 						-- Populate the grid NOW so players watch their karts (locked, collision-off) while they pick.
 						spawnGrid()
@@ -2526,7 +2461,8 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 				for _, bd in BotDriver.roster(id) do
 					table.insert(botRacers, { ownerId = bd.ownerId, name = bd.name })
 				end
-				lap = LapTracker.new(winner, mapHandle.gameLogic(), mapHandle.getLapDetection(), racers, send, botRacers)
+				lap = LapTracker.new(winner, mapHandle.gameLogic(), mapHandle.getLapDetection(), racers, send, botRacers,
+					modeId ~= TutorialConfig.ModeId)
 				sprintMap = lap.isSprint()
 				-- Pace the AI field off the same standings the scoreboard shows (BotGovernor): bots ease
 				-- off when they pull away and press when they drop back, so the race stays a race. The
@@ -2650,9 +2586,6 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 						-- A WALKOVER, not a result: every rival side has gone quiet, so the survivors take
 						-- the match whatever the lap board says.
 						walkoverTeam = lastSideStanding()
-						if walkoverTeam then
-							say("Every other side left the race. The win goes to whoever stayed.")
-						end
 						break
 					end
 					if sprintWinnerId then
@@ -2815,7 +2748,6 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			end
 
 			payout(results, forcedTeam)
-			announceResult(results)
 			settleDuel(results)
 			phase(Enums.Phase.PostRace, RoundConfig.PostRaceTime, { mapName = self.mapName }, true)
 
@@ -2831,6 +2763,13 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			-- and the authored WinPanel draws its banner over them, THEN its stat cards. No markers
 			-- (or nobody scored) skips straight to the cards.
 			local showcase = PodiumShowcase.build(results, MatchScene.kartsFolder(id), mapHandle.gameLogic(), RoundConfig.ShowcaseTime)
+			-- Held from here so it streams in under the banners: a racer who stopped short of the podium
+			-- is streaming wherever their kart stands (LongHallway's podium is 14k studs from its grid).
+			local showcaseMarkers = if showcase then mapHandle.gameLogic() and mapHandle.gameLogic():FindFirstChild("Showcase") else nil
+			local podiumFocus = showcaseMarkers and showcaseMarkers:FindFirstChildWhichIsA("BasePart", true)
+			if podiumFocus then
+				setStreamFocus(podiumFocus)
+			end
 
 			-- Sent per racer, never broadcast: this is "did YOU win". Spectators get nothing (they lost
 			-- nothing), and the bot rows resolve to no Player through their negative owner ids.

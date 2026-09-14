@@ -14,6 +14,7 @@ local Traps = require(script.Parent.Util:WaitForChild("Traps"))
 local Targeting = require(script.Parent.Util:WaitForChild("Targeting"))
 local Threat = require(script.Parent.Util:WaitForChild("Threat"))
 local Effects = require(script.Parent.Util:WaitForChild("Effects"))
+local KartDamage = require(script.Parent.Util:WaitForChild("KartDamage"))
 local HandProp = require(script.Parent.Util:WaitForChild("HandProp"))
 local DriverActionConfig = require(ReplicatedStorage:WaitForChild("Config"):WaitForChild("DriverActionConfig"))
 local MatchScene = require(script.Parent.Parent:WaitForChild("MatchScene"))
@@ -22,6 +23,8 @@ local ActionFeed = require(script.Parent.Parent:WaitForChild("ActionFeed"))
 local ABILITY_ID = "TNTDrop"
 local ACTION = "OverhandThrow"
 local CONFIG = {
+	-- Kart HP at the centre of the blast; the rim of the radius takes 35% of it.
+	BlastDamage = 40,
 	LaunchAheadStuds = 5,
 	LaunchUpStuds = 3,
 	-- RELATIVE throw speed: how much faster than the KART the crate leaves the hand. The kart's own
@@ -91,7 +94,7 @@ local CONFIG = {
 	-- A CEILING, not a brake. Effects.slow multiplies velocity every tick, so it compounds against
 	-- the integrator and parks a driving kart whatever the factor reads as -- the bomb landed as a
 	-- full stop. A cap costs the victim pace and the place, never the race.
-	BlastCapFactor = 0.6,
+	BlastCapFactor = 0.75,
 	BlastCapSeconds = 1.5,
 	-- DRIFT COMBO, PAID BY THE BAR. The blast throws bomblets across the road a beat later, ONE PER
 	-- DRIFT TIER held at the press: a flick of a slide buys one, a fully charged drift buys three and
@@ -223,7 +226,7 @@ end
 
 -- Called from the SERVER blast: Effects.* stamp attributes on the victim kart, and those replicate to
 -- every sim -- the bot's, which the server runs, and each human's own.
-local function blastKart(kart: Model, detonationPos: Vector3, power: number)
+local function blastKart(kart: Model, detonationPos: Vector3, power: number, falloff: number?)
 	local body = Karts.getBody(kart)
 	if not body then return end
 	local away = (Karts.getPos(kart) or body.Position) - detonationPos
@@ -236,6 +239,7 @@ local function blastKart(kart: Model, detonationPos: Vector3, power: number)
 	-- A bomblet nudges; it does not land. The cap eases back toward 1 with its power rather than
 	-- stacking a full parent-strength ceiling three more times across the road.
 	Effects.speedCap(kart, 1 - (1 - CONFIG.BlastCapFactor) * power * keep, CONFIG.BlastCapSeconds * power * keep)
+	KartDamage.hit(kart, CONFIG.BlastDamage * power * keep * (falloff or 1), flat)
 end
 
 -- Kart forward is body-local -X (-RightVector); LookVector is its SIDE. Flattened, so a throw off a
@@ -635,8 +639,9 @@ local function serverBlast(ownerId: number, at: Vector3, direct: Model?, radius:
 	end
 	for _, opp in Karts.opponents(ownerId) do
 		if not opp.body.Parent or done[opp.kart] then continue end
-		if (opp.pos - at).Magnitude <= radius then
-			blastKart(opp.kart, at, power)
+		local dist = (opp.pos - at).Magnitude
+		if dist <= radius then
+			blastKart(opp.kart, at, power, 1 - 0.65 * math.clamp(dist / radius, 0, 1))
 			ActionFeed.report(ownerId, opp.ownerId, ABILITY_ID)
 		end
 	end

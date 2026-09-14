@@ -134,6 +134,7 @@ export type PerKart = {
 	DriftExitAlignTime: number,
 	DriftFlipSteerThreshold: number,
 	DriftFlipHoldTime: number,
+	DriftFlipEaseTime: number,
 	-- Studs/sec added to the cap while the powerslide is active, so a drifted corner
 	-- beats the same corner taken straight instead of only paying out on release.
 	-- The per-tier term rewards holding the slide.
@@ -152,10 +153,9 @@ export type PerKart = {
 	DriftSteerInwardMul: number,
 	DriftSteerNeutralMul: number,
 	DriftSteerOutwardMul: number,
-	-- Charge rate (units/sec) when inward/neutral above DriftMinSpeed; outward earns
-	-- DriftChargeOutwardScale * rate so straightening doesn't farm tiers.
+	-- Charge rate (units/sec) at full inward steer; straight earns DriftChargeNeutralScale of it.
 	DriftChargeRate: number,
-	DriftChargeOutwardScale: number,
+	DriftChargeNeutralScale: number,
 	-- Thresholds for tiers 1/2/3; crossing latches the tier, releasing fires its boost.
 	DriftTier1Charge: number,
 	DriftTier2Charge: number,
@@ -313,6 +313,17 @@ local OrderList: { string } = {}
 -- Named here rather than flagged in the config files: every kart is a `table.clone` of Default, so a
 -- field on Default would be inherited by the whole roster and hide all of it.
 local PRESET_IDS: { [string]: boolean } = { Default = true }
+
+-- Every stat measured in studs/s or studs/s². Vertical ones (DriftHopSpeed, gravity), the yaw rates and BaseAccel
+-- stay out: the kart covers less GROUND, it does not turn, launch or jump in slow motion.
+local TRAVEL_SCALED = table.freeze({
+	"BaseTopSpeed", "BrakeAccel", "RollingFriction", "ReverseTopSpeed", "OverspeedDecay",
+	"DriftMinSpeed", "DriftTopSpeedBonus", "DriftTopSpeedBonusPerTier",
+	"DriftReleaseBoost1Magnitude", "DriftReleaseBoost2Magnitude",
+	"DriftReleaseBoost3Magnitude", "DriftReleaseBoost4Magnitude",
+	"SustainBoostMagnitude", "SustainBoostRampUpRate", "SustainBoostRampDownRate",
+	"YawRateRampSpeed",
+})
 
 local function tryLoad(child: ModuleScript)
 	local ok, result = pcall(require, child)
@@ -481,6 +492,24 @@ function KartConfigs.resolveForModel(kartId: string, model: Model): Stats
 				(out :: any)[key] = value
 			end
 		end
+	end
+	-- Applied LAST, after the skin's Play block, so every route into these numbers is scaled once.
+	-- Everything downstream (sim, camera, HUD, bots, anticheat) resolves through here, so none of
+	-- them can disagree about how fast the kart is meant to be going.
+	local travel = Tuning.travelScale()
+	if travel ~= 1 then
+		for _, key in TRAVEL_SCALED do
+			local v = (out :: any)[key]
+			if type(v) == "number" then
+				(out :: any)[key] = v * travel
+			end
+		end
+		-- The wheels must keep spinning at the speed the player is SHOWN, not the one they travel at.
+		out.WheelSpinScale = (out.WheelSpinScale or 1) / travel
+	end
+	local top = Tuning.topSpeedScale()
+	if top ~= 1 then
+		out.BaseTopSpeed = out.BaseTopSpeed * top
 	end
 	return table.freeze(out) :: any
 end

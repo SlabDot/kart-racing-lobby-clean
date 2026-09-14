@@ -219,8 +219,10 @@ local function applyTo(player: Player): (boolean, string?)
 	-- A forced loadout is the sharpest of the admin toys and this one outlives the press: it lands on
 	-- joiners for the length of the window. A ranked racer is skipped rather than queued -- and skipped
 	-- for good, since the window is checked again the next time they are handled.
-	if Import("RankGuard").protects(player) then
-		return false, "ranked"
+	-- A first race is spared by the same guard, and this is the door the Disco Party comes through too.
+	local protected = Import("RankGuard").reason(player)
+	if protected then
+		return false, protected
 	end
 	local kartOk, why = true, nil :: string?
 	if live.kart then

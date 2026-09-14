@@ -24,14 +24,44 @@ local MatchLayer = require(Shared:WaitForChild("MatchLayer"))
 local MatchScene = require(Shared:WaitForChild("MatchScene"))
 local Karts = require(Shared:WaitForChild("Abilities"):WaitForChild("Util"):WaitForChild("Karts"))
 local KartPoseCache = require(script.Parent:WaitForChild("KartPoseCache"))
+local RemoteKartNet = require(script.Parent:WaitForChild("RemoteKartNet"))
+local LiveAttr = require(Kart:WaitForChild("Util"):WaitForChild("LiveAttr"))
+local ContactNudge = require(script.Parent:WaitForChild("ContactNudge"))
+local KartHealthConfig = require(ReplicatedStorage:WaitForChild("Config"):WaitForChild("KartHealthConfig"))
 local BotRiderController = require(script:FindFirstAncestor("Controllers").Shared.Import)("BotRiderController")
+local KartRollController = require(script:FindFirstAncestor("Controllers").Shared.Import)("KartRollController")
 local Log = require(Shared:WaitForChild("Log"))
+local Network = require(Shared:WaitForChild("Network"))
 
 local KART_BODY_TAG = "Kart"
 
+-- Only a moving kart is led, and never turned far: a crawl or a spin would lead a phantom.
+local LEAD_MIN_SPEED = 5
+local LEAD_MAX_YAW = math.rad(20)
+local PING_SAMPLE_SECONDS = 0.5
+local halfRtt = 0
+local pingSampledAt = -math.huge
+
+-- KartHealthService rewinds the kart we hit by this, so the server judges it where our screen drew it.
+local VIEW_DELAY_STEP = 0.01
+local sentViewDelay = -1
+
+local function reportViewDelay(delay: number)
+	if math.abs(delay - sentViewDelay) < VIEW_DELAY_STEP then
+		return
+	end
+	local remote = Network.findEvent(KartHealthConfig.ViewDelayRemote)
+	if remote then
+		sentViewDelay = delay
+		remote:FireServer(delay)
+	end
+end
+
 export type Provider = {
 	preTickContacts: { BasePart },
+	preTickNearby: { Types.KartContactInfo },
 	getKartContact: (probe: BasePart) -> Types.KartContactInfo?,
+	onContactPush: (probe: BasePart, dirX: number, dirZ: number, closing: number, share: number) -> (),
 	captureContacts: (ownState: Types.KartState) -> (),
 	makeRaycastParams: () -> RaycastParams,
 	makeOverlapParams: () -> OverlapParams,
@@ -98,6 +128,19 @@ end
 
 local RemoteContactProvider = {}
 
+export type DebugView = {
+	kartModel: Model,
+	stats: KartConfigs.Stats,
+	nearby: { Types.KartContactInfo },
+	ownState: () -> Types.KartState?,
+}
+local debugView: DebugView? = nil
+
+--- The own kart's live contact picture, for Debug/ContactDebug.
+function RemoteContactProvider.debugView(): DebugView?
+	return debugView
+end
+
 --- Everything a kart's world probes must see THROUGH: every other kart, the locally drawn riders and
 --- our own character. Karts are found by TAG, not by folder — they live in per-match scenes, so
 --- anything walking Workspace.Karts sees an empty folder for the whole race and every ground ray then
@@ -147,6 +190,8 @@ function RemoteContactProvider.new(opts: Options): Provider
 
 	local preTickInfoByProbe: { [BasePart]: Types.KartContactInfo } = {}
 	local preTickOwnContacts: { BasePart } = {}
+	-- Every neighbour in range this tick, touching or not: the slipstream looks for a pocket in it.
+	local preTickNearby: { Types.KartContactInfo } = {}
 	local octree = ModuleUtils.Octree.new()
 	local nodes: { [BasePart]: any } = {}
 	local modelByProbe: { [BasePart]: Model } = {}
@@ -248,9 +293,27 @@ function RemoteContactProvider.new(opts: Options): Provider
 
 	RemoteContactProvider.onExclusionsChanged(trove, notifyFiltersChanged)
 
+	local lastOwnState: Types.KartState? = nil
+	local view: DebugView = {
+		kartModel = kartModel,
+		stats = stats,
+		nearby = preTickNearby,
+		ownState = function()
+			return lastOwnState
+		end,
+	}
+	debugView = view
+	trove:Add(function()
+		if debugView == view then
+			debugView = nil
+		end
+	end)
+
 	local function captureContacts(ownState: Types.KartState)
+		lastOwnState = ownState
 		table.clear(preTickInfoByProbe)
 		table.clear(preTickOwnContacts)
+		table.clear(preTickNearby)
 		local ownCosY = math.cos(ownState.yaw)
 		local ownSinY = math.sin(ownState.yaw)
 		local ownFwdX, ownFwdZ = -ownCosY, ownSinY
@@ -281,7 +344,8 @@ function RemoteContactProvider.new(opts: Options): Provider
 		local ownHalfL = stats.KartHalfLength * ownSize
 		local ownHalfW = stats.KartHalfWidth * ownSize
 		local broadMargin = 1.0 + math.abs(ownState.velocity) * stats.FixedDt
-		local queryRadius = math.sqrt(ownHalfL * ownHalfL + ownHalfW * ownHalfW) + broadMargin + 96
+		-- Sized for the slipstream pocket, not for contact, which only needs the hulls.
+		local queryRadius = math.sqrt(ownHalfL * ownHalfL + ownHalfW * ownHalfW) + broadMargin + stats.DraftRange
 		local candidates = octree:RadiusSearch(contactQueryPosition(Vector3.new(ownCenterX, 0, ownCenterZ)), queryRadius)
 		-- No-collide pairs skip the custom contact resolver (the CollisionGroup path
 		-- handles physics-engine collision separately; both pipelines must opt out).
@@ -292,6 +356,25 @@ function RemoteContactProvider.new(opts: Options): Provider
 		-- either side's contact "not grounded" while lifted; KartContact's grounded gate then skips it.
 		local ownLevUntil = kartModel:GetAttribute("Effect_Levitate_Until")
 		local ownLevitating = typeof(ownLevUntil) == "number" and nowClock <= ownLevUntil
+		local ownHidden = kartModel:GetAttribute("NoContactUntil")
+		if typeof(ownHidden) == "number" and nowClock <= ownHidden then
+			return
+		end
+		-- Others are drawn in the past and resolve against our past; leading the contact pose meets near the present.
+		local sampleClock = os.clock()
+		if sampleClock - pingSampledAt >= PING_SAMPLE_SECONDS then
+			pingSampledAt = sampleClock
+			local localPlayer = Players.LocalPlayer
+			local ok, ping = pcall(localPlayer.GetNetworkPing, localPlayer)
+			halfRtt = if ok and typeof(ping) == "number" then ping * 0.5 else 0
+			reportViewDelay(RemoteKartNet.renderDelay())
+		end
+		local lead = 0
+		if LiveAttr.bool("Kart_ContactLead", true) then
+			lead = math.clamp(RemoteKartNet.renderDelay() + halfRtt, 0, stats.KartContactLeadMax)
+		end
+		-- A ghosted kart (KartGhostService) still drafts and is still drafted, so it stays in preTickNearby.
+		local ownGhosted = kartModel:GetAttribute("Ghosted") == true
 		for _, probe in candidates do
 			local model = modelByProbe[probe]
 			local body = bodyByProbe[probe]
@@ -305,6 +388,11 @@ function RemoteContactProvider.new(opts: Options): Provider
 			end
 			-- Held on the start line (countdown) — don't push off it, or a packed grid jitters.
 			if model:GetAttribute("Parked") == true then
+				continue
+			end
+			-- KartHealthConfig.NoContactAttr: a rolling or wrecked kart passes through every contact path.
+			local hiddenUntil = model:GetAttribute("NoContactUntil")
+			if (typeof(hiddenUntil) == "number" and nowClock <= hiddenUntil) or KartRollController.isRolling(model) then
 				continue
 			end
 			if ownNoColActive then
@@ -336,7 +424,13 @@ function RemoteContactProvider.new(opts: Options): Provider
 			local rLevUntil = model:GetAttribute("Effect_Levitate_Until")
 			local rLevitating = typeof(rLevUntil) == "number" and nowClock <= rLevUntil
 			local rVelocity = if snapPos then snapVel else Vector3.zero
-			local curr = if snapPos then snapPos + rVelocity * dtSinceSnap else body.Position
+			local drawn = if snapPos then snapPos + rVelocity * dtSinceSnap else body.Position
+			local curr = drawn
+			-- A stale pose (snapPos nil) is never led.
+			if lead > 0 and snapPos and rVelocity.Magnitude >= LEAD_MIN_SPEED then
+				curr = drawn + rVelocity * lead
+				rYaw -= math.clamp(snapYawRate * lead, -LEAD_MAX_YAW, LEAD_MAX_YAW)
+			end
 			-- Contact resolves flat in XZ (dx/dz below discard Y), so a kart hovering overhead shares the
 			-- footprint of one driving underneath. Gate on real box overlap in Y: anything lifted clear —
 			-- balloon, jump, dive, fling, fly — stops bumping, while karts level with each other (side by
@@ -346,7 +440,9 @@ function RemoteContactProvider.new(opts: Options): Provider
 			local vOverlap = vGap <= (stats.KartHalfHeight * ownSize + rSizeY * 0.5) * vScale
 
 			preTickInfoByProbe[probe] = {
+				source = probe,
 				position = curr,
+				drawnPosition = drawn,
 				yaw = rYaw,
 				velocity = rVelocity,
 				-- Live scale feeds mass too: a giant remote wins the separation split against us
@@ -361,7 +457,12 @@ function RemoteContactProvider.new(opts: Options): Provider
 				-- Server-stamped window (AbilityService.grantRamWindow), on the shared server clock. This
 				-- decides whether WE get flung, so it can't come from the rammer's own client.
 				ramming = (tonumber(model:GetAttribute("RamUntil")) or 0) > workspace:GetServerTimeNow(),
+				ally = Karts.areAllies(kartModel, model),
 			}
+			table.insert(preTickNearby, preTickInfoByProbe[probe])
+			if ownGhosted or model:GetAttribute("Ghosted") == true then
+				continue
+			end
 			local rOffset = MathUtil.yawRotate(rCenterLocal, rYaw)
 			local dx = (curr.X + rOffset.X) - ownCenterX
 			local dz = (curr.Z + rOffset.Z) - ownCenterZ
@@ -402,6 +503,48 @@ function RemoteContactProvider.new(opts: Options): Provider
 		return preTickInfoByProbe[probe]
 	end
 
+	-- Once per contact episode (KartContact). The tip is the health system's, so it follows its switch and thresholds.
+	local function onContactPush(probe: BasePart, dirX: number, dirZ: number, closing: number, share: number)
+		local model = modelByProbe[probe]
+		if not model then
+			return
+		end
+		ContactNudge.begin(model, dirX, dirZ, closing, share)
+		if not KartHealthConfig.enabled() or model:GetAttribute(KartHealthConfig.ActiveAttr) ~= true
+			or Karts.areAllies(kartModel, model) then
+			return
+		end
+		local strength = math.clamp((closing - KartHealthConfig.TiltMinClosing)
+			/ (KartHealthConfig.TiltFullClosing - KartHealthConfig.TiltMinClosing), 0, 1)
+		local amount = strength * share
+		if amount >= KartHealthConfig.TiltMinAmount then
+			ContactNudge.tip(model, Vector3.new(dirX, 0, dirZ), amount)
+		end
+		local own = lastOwnState
+		local info = preTickInfoByProbe[probe]
+		if not own or not info or kartModel:GetAttribute(KartHealthConfig.ActiveAttr) ~= true or Karts.isImmune(model) then
+			return
+		end
+		-- Same flank-only knock KartHealthService.knock stamps, drawn now instead of a round trip late.
+		if closing >= KartHealthConfig.TiltMinClosing then
+			local fx, fz = -math.cos(info.yaw), math.sin(info.yaw)
+			local along = dirX * fx + dirZ * fz
+			local lx, lz = dirX - fx * along, dirZ - fz * along
+			local lateral = math.sqrt(lx * lx + lz * lz)
+			local studs = KartHealthConfig.knockStuds(closing, share)
+			if lateral > 1e-3 and studs >= KartHealthConfig.KnockMinStuds then
+				ContactNudge.knock(model, lx / lateral * studs, lz / lateral * studs, KartHealthConfig.KnockSeconds)
+			end
+		end
+		-- Same rule and inputs as KartHealthService.impactRoll, so the server's stamp confirms what we already show.
+		local vx, vz = -math.cos(own.velDirAngle) * own.velocity, math.sin(own.velDirAngle) * own.velocity
+		local drove = math.min(vx * dirX + vz * dirZ, closing)
+		local side = math.abs(dirX * math.sin(info.yaw) + dirZ * math.cos(info.yaw))
+		if KartHealthConfig.rollsOnImpact(math.sqrt(vx * vx + vz * vz), drove, side) then
+			KartRollController.predict(model, info.velocity, info.yaw, Vector3.new(dirX, 0, dirZ), Vector3.new(vx, 0, vz))
+		end
+	end
+
 	local function onFiltersChanged(cb: () -> ()): () -> ()
 		filterListeners[cb] = true
 		return function() filterListeners[cb] = nil end
@@ -413,7 +556,9 @@ function RemoteContactProvider.new(opts: Options): Provider
 
 	return {
 		preTickContacts = preTickOwnContacts,
+		preTickNearby = preTickNearby,
 		getKartContact = getKartContact,
+		onContactPush = onContactPush,
 		captureContacts = captureContacts,
 		makeRaycastParams = makeRaycastParams,
 		makeOverlapParams = makeOverlapParams,

@@ -40,6 +40,7 @@ local ROWS: { Row } = {
 	-- the ability you saw, not the fact that you're slower.
 	{ attr = "Effect_Slow_Until", color = Color3.fromRGB(90, 195, 255), weight = 0.7 },
 	{ attr = "Effect_SpeedCap_Until", color = Color3.fromRGB(255, 200, 45), weight = 0.75 },
+	{ attr = "Effect_Drain_Until", color = Color3.fromRGB(255, 200, 45), weight = 0.75 },
 	{ attr = "Effect_Slip_Until", color = Color3.fromRGB(110, 220, 90), weight = 0.6 },
 	{ attr = "Effect_Pull_Until", color = Color3.fromRGB(255, 90, 90), weight = 0.85 },
 	{ attr = "Effect_Stun_Until", color = Color3.fromRGB(255, 65, 65), weight = 1 },
