@@ -160,6 +160,8 @@ local function racePoint(): boolean
 end
 
 local RACE_POINT_TEXT = "RACE POINT!"
+local OVERTIME_TEXT = "OVERTIME!"
+local inOvertime = false
 
 -- The 3-2-1, then the round clock; between rounds it says RACE POINT when a side is one round away.
 local function paintClock()
@@ -179,10 +181,18 @@ local function paintClock()
 		setText(clockLabel, RACE_POINT_TEXT)
 		return
 	end
+	local ot = phase == Enums.Phase.Racing and scene:GetAttribute("Overtime") == true
+	if ot ~= inOvertime then
+		inOvertime = ot
+		if ot and clockLabel then
+			UIAnim.punch(clockLabel, 1.5)
+		end
+	end
 	local endsAt = scene:GetAttribute("RaceEndsAt")
 	if type(endsAt) == "number" then
 		local left = math.max(0, math.ceil(endsAt - workspace:GetServerTimeNow()))
-		setText(clockLabel, string.format("%02d:%02d", left // 60, left % 60))
+		-- Alternates instead of sharing the line: the label is TextScaled and narrow, so both at once is unreadable.
+		setText(clockLabel, if ot and left > 0 and left % 4 >= 2 then OVERTIME_TEXT else string.format("%02d:%02d", left // 60, left % 60))
 	end
 end
 
@@ -435,9 +445,18 @@ end
 -- tick that calls this -- it walks the karts folder, which is what per-frame code may not do.
 local SEAT_PERIOD = 0.25
 local lastSeatWalk = 0
+local onWantedChanged: (() -> ())? = nil
+
+function SeriesTop.onWantedChanged(fn: () -> ())
+	onWantedChanged = fn
+end
 
 function SeriesTop.tick()
+	local wasWanted, wasActive = SeriesTop.wanted(), SeriesTop.active()
 	syncFromScene()
+	if onWantedChanged and (SeriesTop.wanted() ~= wasWanted or SeriesTop.active() ~= wasActive) then
+		onWantedChanged()
+	end
 	if not series then
 		return
 	end

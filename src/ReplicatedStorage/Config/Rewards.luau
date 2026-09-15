@@ -90,6 +90,9 @@ local Rewards = {
 	-- Volts per kart level gained. Reward is Volts-only for now (more reward types later).
 	KartXPPerMatch = 50,
 	KartXPWin = 50,
+	-- Per place gained on a NEW best place this round (retaking a lost place pays nothing), capped per match.
+	KartXPOvertake = 15,
+	KartXPOvertakeMax = 90,
 	-- Volts per kart level, MULTIPLIED BY THE LEVEL REACHED (level 4 pays 4x this). A flat rate made
 	-- rotating karts pay better than sticking with one: every fresh kart restarts on the cheap end of
 	-- the XP curve, so a farmer collected first levels over and over.

@@ -21,7 +21,6 @@ local KartDamage = require(ReplicatedStorage.Scripts.Abilities.Util.KartDamage)
 local RoadPath = require(ReplicatedStorage.Scripts.RoadPath)
 local WallClassify = require(ReplicatedStorage.Scripts.Kart.Sim.Wall.WallClassify)
 local Network = require(ReplicatedStorage.Scripts.Network)
-local RateLimit = require(ReplicatedStorage.Scripts.RateLimit)
 local ActionFeed = require(ReplicatedStorage.Scripts.ActionFeed)
 local KartRegistry = require(ServerScriptService.Services.KartService.Registry)
 -- By path: KartService is a folder, and Import indexes by module name.
@@ -32,17 +31,12 @@ local BotDriver = Import("BotDriver")
 
 local KartHealthService = {}
 
--- Wide enough for a victim rewound CONTACT_REWIND_MAX behind at top speed.
-local BROAD_STUDS = 60
+local BROAD_STUDS = 40
 -- The hitbox is KartHitboxScale of the bodywork, so this slop still sits inside what both clients draw touching.
 local CONTACT_SLOP = 0.75
 -- A human's pose is one network trip old; carry it forward, capped so a lagging client can't ram from nowhere.
 local MAX_LEAD_SECONDS = 0.1
 local MAX_POSE_AGE = 0.5
--- The most a client's claimed render delay may rewind a victim (RemoteKartNet draws 50-350 ms back).
-local CONTACT_REWIND_MAX = 0.35
-local VIEW_DELAY_RATE = 4
-local viewDelays: { [number]: number } = {}
 local LAYER_RECHECK_SECONDS = 5
 -- A "not live yet" answer is re-read fast: cached for 5s it left the start of round 1 with no damage at all.
 local NOT_LIVE_RECHECK_SECONDS = 0.5
@@ -138,8 +132,8 @@ local function flatVelocity(state: any): (number, number)
 	return -math.cos(a) * v, math.sin(a) * v
 end
 
-local function extent(state: any, stats: any, nx: number, nz: number, yawAt: number?): number
-	local yaw = yawAt or state.yaw or 0
+local function extent(state: any, stats: any, nx: number, nz: number): number
+	local yaw = state.yaw or 0
 	local fx, fz = -math.cos(yaw), math.sin(yaw)
 	local scale = if typeof(state.hitboxScale) == "number" then state.hitboxScale else 1
 	local along = math.abs(nx * fx + nz * fz)
@@ -453,22 +447,7 @@ local function release(ep: Episode, clock: number)
 	end
 end
 
-local function rewindOn(): boolean
-	return workspace:GetAttribute("Kart_ContactRewind") ~= false
-end
-
--- Hull separation (negative = overlapping) and the a->b normal; yaw nil means the live state's.
-local function hullGap(sa: any, statsA: any, pa: Vector3, yawA: number?, sb: any, statsB: any, pb: Vector3, yawB: number?): (number, number, number)
-	local dx, dz = pb.X - pa.X, pb.Z - pa.Z
-	local dist = math.sqrt(dx * dx + dz * dz)
-	if dist < 1e-3 then
-		return math.huge, 0, 0
-	end
-	local nx, nz = dx / dist, dz / dist
-	return dist - (extent(sa, statsA, nx, nz, yawA) + extent(sb, statsB, nx, nz, yawB)), nx, nz
-end
-
-local function resolvePair(a: Model, b: Model, clock: number, now: number)
+local function resolvePair(a: Model, b: Model, clock: number)
 	local instA, instB = KartRegistry.instByModel(a), KartRegistry.instByModel(b)
 	if not instA or not instB then
 		return
@@ -487,33 +466,9 @@ local function resolvePair(a: Model, b: Model, clock: number, now: number)
 	end
 	local sa, sb = instA.state, instB.state
 	local statsA, statsB = instA.stats, instB.stats
-	local gap, nx, nz = hullGap(sa, statsA, pa, nil, sb, statsB, pb, nil)
-	-- Each driver sees the other kart in the past: a hit also counts where that driver's screen drew it.
-	if rewindOn() then
-		local delayA = viewDelays[instA.ownerUserId or 0]
-		if delayA then
-			local rb, ryb = KartRegistry.poseAt(b, now - delayA)
-			if rb then
-				local g, x, z = hullGap(sa, statsA, pa, nil, sb, statsB, rb, ryb)
-				if g < gap then
-					gap, nx, nz = g, x, z
-				end
-			end
-		end
-		local delayB = viewDelays[instB.ownerUserId or 0]
-		if delayB then
-			local ra, rya = KartRegistry.poseAt(a, now - delayB)
-			if ra then
-				local g, x, z = hullGap(sa, statsA, ra, rya, sb, statsB, pb, nil)
-				if g < gap then
-					gap, nx, nz = g, x, z
-				end
-			end
-		end
-	end
-	if gap == math.huge then
-		return
-	end
+	local dist = math.sqrt(distSq)
+	local nx, nz = dx / dist, dz / dist
+	local reach = extent(sa, statsA, nx, nz) + extent(sb, statsB, nx, nz)
 	local vGap = math.abs((pb.Y + statsB.KartCenter.Y) - (pa.Y + statsA.KartCenter.Y))
 	local level = vGap <= (statsA.KartHalfHeight + statsB.KartHalfHeight) * (statsA.KartHitboxScale or 1)
 
@@ -523,15 +478,15 @@ local function resolvePair(a: Model, b: Model, clock: number, now: number)
 	local pushB = -(bvx * nx + bvz * nz)
 	local closing = pushA + pushB
 
-	if not (level and gap <= CONTACT_SLOP) then
-		if level and gap <= Config.PairApproachStuds then
+	if not (level and dist <= reach + CONTACT_SLOP) then
+		if level and dist <= reach + Config.PairApproachStuds then
 			ep = ep or episodeOf(a, b, clock)
 		end
 		if ep then
 			ep.seenAt = clock
 			if not ep.touching then
 				ep.approach = closing
-			elseif gap > Config.PairReleaseMargin or not level then
+			elseif dist > reach + Config.PairReleaseMargin or not level then
 				release(ep, clock)
 			else
 				ep.apartSince = nil
@@ -722,7 +677,7 @@ local function step(dt: number)
 		end
 		for i = 1, #bucket - 1 do
 			for j = i + 1, #bucket do
-				resolvePair(bucket[i], bucket[j], clock, now)
+				resolvePair(bucket[i], bucket[j], clock)
 			end
 		end
 	end
@@ -839,10 +794,6 @@ function KartHealthService.running(): boolean
 	return heartbeat ~= nil
 end
 
-function KartHealthService.viewDelayOf(userId: number): number?
-	return if rewindOn() then viewDelays[userId] else nil
-end
-
 --- Every kart the last step tested for contact, at the pose it was judged on (humans carried forward).
 function KartHealthService.eachContactPose(fn: (Model, string, Vector3, any) -> ())
 	if not heartbeat then
@@ -861,7 +812,6 @@ end
 
 function KartHealthService:Init()
 	Network.getRemoteEvent(Config.HitFeedbackRemote)
-	Network.getRemoteEvent(Config.ViewDelayRemote)
 end
 
 function KartHealthService:Start()
@@ -871,17 +821,6 @@ function KartHealthService:Start()
 		end
 	end)
 	MatchScene.observeKarts(track, untrack)
-	local viewDelayLimit = RateLimit.New(VIEW_DELAY_RATE)
-	Network.OnServerEvent(Config.ViewDelayRemote):Connect(function(player: Player, delay: unknown)
-		if typeof(delay) ~= "number" or delay ~= delay or not viewDelayLimit:CheckRate(player) then
-			return
-		end
-		viewDelays[player.UserId] = math.clamp(delay, 0, CONTACT_REWIND_MAX)
-	end)
-	Players.PlayerRemoving:Connect(function(player)
-		viewDelays[player.UserId] = nil
-		viewDelayLimit:CleanSource(player)
-	end)
 	workspace:GetAttributeChangedSignal(Config.Attr):Connect(refresh)
 	refresh()
 end

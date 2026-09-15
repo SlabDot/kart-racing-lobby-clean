@@ -592,7 +592,7 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 		local now = os.clock()
 		-- The whole netcode half of this bind is one call now: RemoteKartNet turns the packet stream
 		-- into a drawn pose. Everything below is cosmetic and local -- tilt, ground, FX, the driver pin.
-		local p = netHandle.step(dt)
+		local p = netHandle.step(dt, getLocalFocusPosition())
 		if p then
 			renderPos, renderYaw = p.pos, p.yaw
 			latestVel, latestVertVel, latestAirVel = p.speed, p.vertVel, p.airVel

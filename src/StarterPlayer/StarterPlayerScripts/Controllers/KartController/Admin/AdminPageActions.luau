@@ -220,20 +220,23 @@ function AdminPageActions.build(section: Frame, ctx: AdminKit.Ctx, group: string
 		-- plus a world outline, and setting it server-side would do that in everyone's console. The
 		-- admin's own client is also the only one running the sim for their kart, so it is the only
 		-- one that can answer "what did I just hit" anyway.
-		local collideCard: GuiObject? = nil
-		local function paintCollide()
-			if not collideCard then
-				return
+		local function localToggle(label: string, attr: string, onStatus: string)
+			local node: GuiObject? = nil
+			local function paint()
+				if node then
+					StateArt.toggle(node, Workspace:GetAttribute(attr) == true, "Selected", "Unselected")
+				end
 			end
-			StateArt.toggle(collideCard, Workspace:GetAttribute(HitLog.FLAG_ATTR) == true, "Selected", "Unselected")
+			node = card(label, function()
+				local on = Workspace:GetAttribute(attr) ~= true
+				Workspace:SetAttribute(attr, on)
+				paint()
+				ctx.status(if on then onStatus else label .. " OFF")
+			end)
+			paint()
 		end
-		collideCard = card("Collision Debug", function()
-			local on = Workspace:GetAttribute(HitLog.FLAG_ATTR) ~= true
-			Workspace:SetAttribute(HitLog.FLAG_ATTR, on)
-			paintCollide()
-			ctx.status(if on then "Collision debug ON: console + red outline" else "Collision debug OFF")
-		end)
-		paintCollide()
+		localToggle("Collision Debug", HitLog.FLAG_ATTR, "Collision debug ON: console + red outline")
+		localToggle("Contact Debug", "Kart_ContactDebug", "Contact debug ON: green drawn, yellow we collide, red server, blue you")
 
 		for _, id in kartTemplateIds() do
 			local cfg = KartConfigs.descriptorOf(id)

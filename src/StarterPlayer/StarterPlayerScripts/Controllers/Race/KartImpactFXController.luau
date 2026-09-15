@@ -338,24 +338,32 @@ function KartImpactFXController.infernoPop(pos: Vector3, own: boolean)
 	emitAt(sparks, pos, if PerfMode.on() then 12 else 30)
 end
 
+local function newFlash(): Highlight
+	local h = Instance.new("Highlight")
+	h.Name = "_HitFlash"
+	h.FillColor = FLASH_COLOR
+	h.OutlineColor = Color3.new(1, 1, 1)
+	h.FillTransparency = 1
+	h.OutlineTransparency = 1
+	h.DepthMode = Enum.HighlightDepthMode.Occluded
+	h.Enabled = false
+	return h
+end
+
 local function flashKart(kart: Model)
-	if #flashes == 0 then
-		for i = 1, FLASH_POOL do
-			local h = Instance.new("Highlight")
-			h.Name = "_HitFlash"
-			h.FillColor = FLASH_COLOR
-			h.OutlineColor = Color3.new(1, 1, 1)
-			h.FillTransparency = 1
-			h.OutlineTransparency = 1
-			h.DepthMode = Enum.HighlightDepthMode.Occluded
-			h.Enabled = false
-			flashes[i] = h
-		end
-	end
-	local h = flashes[nextFlash]
+	local slot = nextFlash
 	nextFlash = nextFlash % FLASH_POOL + 1
+	local h = flashes[slot] or newFlash()
+	local parent = MatchScene.localVfxParent()
+	-- The VFX folder is torn down with its match and takes the pooled flash with it; a destroyed one can't be re-parented.
+	if not pcall(function()
+		h.Parent = parent
+	end) then
+		h = newFlash()
+		h.Parent = parent
+	end
+	flashes[slot] = h
 	h.Adornee = kart
-	h.Parent = MatchScene.localVfxParent()
 	h.FillTransparency = 0.25
 	h.OutlineTransparency = 0.2
 	h.Enabled = true

@@ -31,6 +31,10 @@ export type World = {
 	ImpulseMagnitudeCap: number,
 	MaxSeparationPush: number,
 	KartContactRelaxTau: number,
+	KartContactHardTau: number,
+	KartContactSlop: number,
+	KartContactRestitution: number,
+	KartBounceMaxGain: number,
 	KartContactVelTau: number,
 	KartContactSelfShare: number,
 	KartContactReleaseSeconds: number,
@@ -158,17 +162,23 @@ local World: World = {
 	WallScrapePerSec = 1.2, -- full-press scrape bleeds ~70% of speed per second; a 20 deg graze ~7%
 	ImpulseMagnitudeCap = 3000,
 	MaxSeparationPush = 2.5,
-	-- KART-VS-KART CONTACT (Sim/Step/KartContact): relaxed, never impulsive, because each client resolves
-	-- only itself against a neighbour it draws a round trip late.
+	-- KART-VS-KART CONTACT (Sim/Step/KartContact): each client resolves only itself against a neighbour it draws late.
 	-- Seconds to relax an overlap away; a one-tick snap re-overlaps the late-drawn neighbour and jitters.
 	KartContactRelaxTau = 0.08,
+	-- Overlap deeper than KartContactSlop relaxes on this faster tau, so a hard hit never sits inside the other kart.
+	KartContactHardTau = 0.03,
+	KartContactSlop = 0.5,
+	-- A touch's first tick removes closing × mass share × (1 + this) at once: the bounce you feel.
+	KartContactRestitution = 0.35,
+	-- Speed a bounce may ADD (being rear-ended); higher lets a teammate bump-boost you.
+	KartBounceMaxGain = 8,
 	-- Seconds to remove the closing speed. Normal part only, so sliding along someone keeps your pace.
 	KartContactVelTau = 0.035,
 	-- Least share of an overlap each client removes itself; the other side's share arrives late.
 	KartContactSelfShare = 0.7,
 	-- Apart this long before a touch is over, so a held lean is one hit, not one per hull breath.
 	KartContactReleaseSeconds = 0.25,
-	-- Ceiling on how far toward the present another kart's contact pose is led (render delay + half RTT).
+	-- Ceiling on leading another kart's contact pose by its own drawn delay.
 	KartContactLeadMax = 0.15,
 	-- Ceiling on what contact may move you in a second, so being squeezed between two karts leans you out.
 	KartSlidePushPerSec = 220,
@@ -177,7 +187,7 @@ local World: World = {
 	-- Sideways shove: studs/s of displacement per studs/s the OTHER kart drove in with.
 	KartShoveGain = 3.6,
 	-- A touch that begins closing faster than this is a HIT (thud, sparks, camera punch), once per episode.
-	KartImpactClosing = 25,
+	KartImpactClosing = 16,
 	-- SLIPSTREAM (Sim/Step/Slipstream). The pocket: from DraftMinGap to DraftRange studs ahead, DraftWidth
 	-- half-wide at the other kart's tail and DraftSpread wider per stud further back.
 	DraftRange = 280,

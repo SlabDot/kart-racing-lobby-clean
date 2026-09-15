@@ -31,8 +31,6 @@ local COLOR_CONTACT = Color3.fromRGB(255, 210, 60)
 local COLOR_GHOST = Color3.fromRGB(150, 150, 150)
 local COLOR_SERVER = Color3.fromRGB(255, 70, 70)
 local COLOR_OWN = Color3.fromRGB(80, 160, 255)
-local COLOR_REWIND = Color3.fromRGB(200, 90, 255)
-
 local gui: ScreenGui? = nil
 local readout: TextLabel? = nil
 local folder: Folder? = nil
@@ -48,9 +46,6 @@ local remoteFound = true
 local serverRows: { any } = {}
 local serverByModel: { [Model]: Vector3 } = {}
 local serverPoseAge: { [Model]: number } = {}
-local serverRewound: { any } = {}
-local rewoundByModel: { [Model]: Vector3 } = {}
-local serverDelay = 0
 local serverAt = -math.huge
 local serverStamp = 0
 local serverRunning = false
@@ -236,11 +231,10 @@ local function frame()
 	local fresh = clock - serverAt < SERVER_STALE
 	table.clear(serverByModel)
 	table.clear(serverPoseAge)
-	table.clear(rewoundByModel)
 	if fresh then
 		-- Carried forward by the packet's age, or the box shows the overlay's own download lag.
 		local age = math.clamp(workspace:GetServerTimeNow() - serverStamp, 0, SERVER_STALE)
-		for i, row in serverRows do
+		for _, row in serverRows do
 			local model = row[1]
 			if typeof(model) ~= "Instance" or not model.Parent then
 				continue
@@ -249,15 +243,7 @@ local function frame()
 			serverByModel[model :: Model] = pos
 			serverPoseAge[model :: Model] = row[9]
 			box("server", model :: Model, CFrame.new(pos) * CFrame.Angles(0, row[3], 0),
-				Vector3.new(row[4] * 2 + serverSlop, row[6] * 2, row[5] * 2 + serverSlop), COLOR_SERVER)
-			local back = serverRewound[i]
-			if back then
-				local bp = back[1] + Vector3.new(row[7] * age, 0, row[8] * age)
-				rewoundByModel[model :: Model] = bp
-				box("rewind", model :: Model, CFrame.new(bp) * CFrame.Angles(0, back[2], 0),
-					Vector3.new(row[4] * 2 + serverSlop, row[6] * 2, row[5] * 2 + serverSlop), COLOR_REWIND)
-			end
-		end
+				Vector3.new(row[4] * 2 + serverSlop, row[6] * 2, row[5] * 2 + serverSlop), COLOR_SERVER)		end
 	end
 	sweep()
 
@@ -266,7 +252,7 @@ local function frame()
 		return
 	end
 	readoutAt = clock
-	local lines = { "green drawn  yellow we collide  red server  purple server at your view  blue you" }
+	local lines = { "green drawn   yellow we collide   red server   blue you" }
 	if nearest then
 		table.insert(lines, string.format("nearest %s, %.0f studs", nearest.Name, nearestDist))
 		table.insert(lines, string.format("  we collide %.1f studs off its body", flatDistance(nearestContact, nearestDrawn)))
@@ -275,11 +261,6 @@ local function frame()
 			then string.format("  server collides %.1f studs off its body (pose %d ms old)",
 				flatDistance(sp, nearestDrawn), (serverPoseAge[nearest] or 0) * 1000)
 			else "  server: not judging this kart")
-		local rp = rewoundByModel[nearest]
-		if rp then
-			table.insert(lines, string.format("  server at your view (-%d ms) %.1f studs off its body",
-				serverDelay * 1000, flatDistance(rp, nearestDrawn)))
-		end
 	else
 		table.insert(lines, "no kart in contact range")
 	end
@@ -326,12 +307,11 @@ local function sync()
 end
 
 function ContactDebug.start()
-	Network.onClient(REMOTE, function(stamp: number, running: boolean, slop: number, rows: { any }, rewound: { any }, delay: number)
+	Network.onClient(REMOTE, function(stamp: number, running: boolean, slop: number, rows: { any })
 		if not render then
 			return
 		end
 		serverStamp, serverRunning, serverSlop, serverRows = stamp, running, slop, rows
-		serverRewound, serverDelay = rewound, delay
 		serverAt = os.clock()
 	end)
 	sync()

@@ -74,6 +74,12 @@ local SILENT_STALE = MAX_LAG + MAX_EXTRAP
 -- ...and the distance bound the decay's asymptote used to provide. Sits under ERROR_SMOOTH_MAX so the
 -- invariant holds: the worst correction a coast can generate is always absorbable, never snapped.
 local MAX_COAST_DIST = 40
+-- Rivals near you draw at the present, where contact resolves; far ones keep the smoother buffered past.
+local NEAR_LEAD_FULL = 40
+local NEAR_LEAD_NONE = 120
+local NEAR_LEAD_MAX = 0.15 -- matches Tuning.KartContactLeadMax
+local NEAR_LEAD_MAX_YAW = math.rad(20)
+local NEAR_LEAD_TAU = 0.2
 
 -- ── staleness estimator ───────────────────────────────────────────────────────────────────────
 local STALE_WINDOW = 128      -- samples; per frame per kart, so ~1-2 s
@@ -196,6 +202,7 @@ local SNAP_DIST_ATTR = "Kart_SnapDistance"
 -- just a support call. LogVerbose additionally arms every OTHER kart flag at once and would bury this
 -- under per-tick pose spam, which is the specific thing docs warn about.
 local NETLOG_ATTR = "Kart_NetLog"
+local NEAR_LEAD_ATTR = "Kart_NearLead" -- false = near rivals draw buffered like far ones
 
 export type Snapshot = {
 	t: number,
@@ -219,7 +226,7 @@ export type Pose = {
 }
 
 export type Handle = {
-	step: (dt: number) -> Pose,
+	step: (dt: number, focus: Vector3?) -> Pose,
 	detach: () -> (),
 }
 
@@ -307,6 +314,7 @@ local pinnedLead: number? = nil
 local pinnedWarp: number? = nil
 local correctionMode = "smooth"
 local debugOn = false
+local nearLeadOn = true
 
 function RemoteKartNet.lag(): number
 	return sharedLag
@@ -327,6 +335,12 @@ function RemoteKartNet.renderDelay(): number
 	return worst
 end
 
+-- How far behind THIS owner's kart is drawn. Contact leads by it: renderDelay() is the grid's worst.
+local delayByOwner: { [number]: number } = {}
+function RemoteKartNet.delayFor(ownerUserId: number): number
+	return delayByOwner[ownerUserId] or 0
+end
+
 -- Rolling record of everything that made a kart move in a way the player might notice. Counters for
 -- the overlay, plus the last few lines for "what just happened".
 export type Event = { at: number, kind: string, owner: number, detail: string }
@@ -345,6 +359,9 @@ local PINS: { [string]: () -> () } = {
 	end,
 	[NETLOG_ATTR] = function()
 		netLog = workspace:GetAttribute(NETLOG_ATTR) == true
+	end,
+	[NEAR_LEAD_ATTR] = function()
+		nearLeadOn = workspace:GetAttribute(NEAR_LEAD_ATTR) ~= false
 	end,
 	[LAG_ATTR] = function()
 		local v = workspace:GetAttribute(LAG_ATTR)
@@ -415,6 +432,7 @@ local function releaseDriver()
 	RunService:UnbindFromRenderStep("KartNetLag")
 	table.clear(liveStale)
 	table.clear(liveDelay)
+	table.clear(delayByOwner)
 	table.clear(stats)
 end
 
@@ -526,6 +544,7 @@ function RemoteKartNet.attach(poseSlot: number, ownerUserId: number, origin: Vec
 	local renderYaw = spawnYaw
 	local renderVel: Vector3? = nil
 	local errorOffset = Vector3.zero
+	local drawnLead = 0
 
 	local tier, drifting, onGround, boosting = 0, false, true, false
 
@@ -617,7 +636,7 @@ function RemoteKartNet.attach(poseSlot: number, ownerUserId: number, origin: Vec
 		tier = 0, drift = false, onGround = true, boost = false,
 	}
 
-	local function step(dt: number): Pose
+	local function step(dt: number, focus: Vector3?): Pose
 		local serverNow = epochNow()
 		local newest = snapshots[#snapshots]
 		if serverNow == nil or newest == nil then
@@ -795,6 +814,23 @@ function RemoteKartNet.attach(poseSlot: number, ownerUserId: number, origin: Vec
 			newPos += errorOffset
 		end
 
+		-- On the drawn offset, not the timebase: distance moves far faster than the warp band can follow.
+		local leadTarget = 0
+		if nearLeadOn and focus then
+			local near = 1 - math.clamp(((newPos - focus).Magnitude - NEAR_LEAD_FULL) / (NEAR_LEAD_NONE - NEAR_LEAD_FULL), 0, 1)
+			leadTarget = math.min(liveDelay[id], NEAR_LEAD_MAX) * near
+		end
+		drawnLead += (leadTarget - drawnLead) * (1 - math.exp(-dt / NEAR_LEAD_TAU))
+		if drawnLead > 1e-3 and renderVel then
+			local disp = (renderVel :: Vector3) * drawnLead
+			if disp.Magnitude > MAX_COAST_DIST then
+				disp = disp.Unit * MAX_COAST_DIST
+			end
+			newPos += disp
+			newYaw += math.clamp((smoothYawRate or 0) * drawnLead, -NEAR_LEAD_MAX_YAW, NEAR_LEAD_MAX_YAW)
+		end
+		delayByOwner[ownerUserId] = math.max(liveDelay[id] - drawnLead, 0)
+
 		-- Reset the smoothing state when we actually SNAPPED, rather than on an independent distance
 		-- test. Those two disagreed once the absorb ceiling could reach 400: an absorbed correction
 		-- keeps the drawn pose continuous (that is the whole point) but still moved it further than
@@ -845,6 +881,7 @@ function RemoteKartNet.attach(poseSlot: number, ownerUserId: number, origin: Vec
 		end
 		liveStale[id] = nil
 		liveDelay[id] = nil
+		delayByOwner[ownerUserId] = nil
 		stats[ownerUserId] = nil
 		lastPoseAt[ownerUserId] = nil
 		releaseDriver()

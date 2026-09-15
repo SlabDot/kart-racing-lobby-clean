@@ -11,7 +11,8 @@
 		ROUND WON / ROUND LOST — the same remote on a series round break, the lesser pair of the above
 		OVERTIME         — RaceOvertime, when the buzzer finds the leaders tied on laps
 		+1 LAP           — LapUpdated, on the local player's own lap (not during sudden death)
-		ROLLED! / KNOCKOUT! — KartHitFeedback, a TextLabel on the same pop motion, for the attacker
+		HIT! / ROLLED! / KNOCKOUT! — KartHitFeedback, on the authored MatchTop.Placement, for the attacker
+		OVERTAKE! +N XP  — KartOvertake, on the same label, when the server pays a new best place
 		-N HP            — damageTaken, called by KartImpactFXController when your own kart is hit
 	/banner <kind> plays any of them on demand. ]]
 
@@ -106,10 +107,10 @@ local SPRING_UP = TweenInfo.new(POP_IN, Enum.EasingStyle.Back, Enum.EasingDirect
 local LIFT_OUT = TweenInfo.new(POP_OUT, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
 local POP_FADE_IN = TweenInfo.new(POP_IN * 0.35)
 
--- Hit popups: the +1 LAP pop on a TextLabel, below the lap's band so the two never land on each other.
+-- The damage-taken pop: the +1 LAP motion on a TextLabel.
 local HIT_TEXT_HOLD = 0.6
-local HIT_TEXT_Y = 0.62
-local HIT_TEXT_X_MIN, HIT_TEXT_X_MAX = 0.3, 0.7
+-- Longer than a damage pop so the XP line under the word gets read.
+local PLACE_HOLD = 0.9
 -- Damage you take sits low and centred, just above the KartHUD speed stack.
 local TAKEN_TEXT_Y = 0.8
 local HIT_TEXT_SIZE = UDim2.fromScale(0.24, 0.052)
@@ -135,6 +136,7 @@ end
 local DAMAGE_GRADIENT = vertical(Color3.fromRGB(255, 125, 115), Color3.fromRGB(255, 35, 30), Color3.fromRGB(190, 0, 0))
 local ROLL_GRADIENT = vertical(Color3.fromRGB(255, 235, 170), Color3.fromRGB(255, 150, 20), Color3.fromRGB(235, 90, 0))
 local KNOCKOUT_GRADIENT = vertical(Color3.fromRGB(245, 200, 255), Color3.fromRGB(190, 60, 255), Color3.fromRGB(110, 0, 200))
+local OVERTAKE_GRADIENT = vertical(Color3.fromRGB(205, 255, 215), Color3.fromRGB(60, 230, 110), Color3.fromRGB(0, 165, 70))
 
 local root: GuiObject? = nil
 local word: ImageLabel? = nil
@@ -150,15 +152,27 @@ local overtime = false
 
 type Popup = { holder: Frame, label: TextLabel, stroke: UIStroke, gradient: UIGradient, scale: UIScale,
 	gen: number, kind: string?, amount: number, shownAt: number, home: UDim2 }
-local dealtPop: Popup? = nil
 local takenPop: Popup? = nil
 local lastBigPopAt = -math.huge
+
+type Placement = { label: TextLabel, xp: TextLabel?, stroke: UIStroke?, xpStroke: UIStroke?, gradient: UIGradient,
+	scale: UIScale, rotation: number, gen: number, kind: string?, xpTotal: number, shownAt: number }
+local placement: Placement? = nil
 
 local function hidePop(pop: Popup?)
 	if pop then
 		pop.gen += 1
 		pop.kind = nil
 		pop.holder.Visible = false
+	end
+end
+
+local function hidePlacement()
+	local pl = placement
+	if pl then
+		pl.gen += 1
+		pl.kind = nil
+		pl.label.Visible = false
 	end
 end
 
@@ -197,7 +211,7 @@ local function hide()
 	if root then
 		root.Visible = false
 	end
-	hidePop(dealtPop)
+	hidePlacement()
 	hidePop(takenPop)
 end
 
@@ -579,10 +593,6 @@ local function play(kind: string)
 	})
 end
 
-local function randomPopX(): number
-	return HIT_TEXT_X_MIN + math.random() * (HIT_TEXT_X_MAX - HIT_TEXT_X_MIN)
-end
-
 local function weightOf(amount: number): number
 	return math.clamp(amount / HIT_FULL_DAMAGE, 0, 1)
 end
@@ -671,15 +681,104 @@ local function addDamage(pop: Popup?, prefix: string, suffix: string, amount: nu
 	showPop(pop, `{prefix}{math.round(amount)} {suffix}`, DAMAGE_GRADIENT, weightOf(amount), "damage", x, y)
 end
 
+local function fadePlacement(pl: Placement, info: TweenInfo?, alpha: number)
+	for _, text in { pl.label, pl.xp } do
+		if info then UIAnim.tween(text, info, { TextTransparency = alpha }) else text.TextTransparency = alpha end
+	end
+	for _, stroke in { pl.stroke, pl.xpStroke } do
+		if info then UIAnim.tween(stroke, info, { Transparency = alpha }) else stroke.Transparency = alpha end
+	end
+end
+
+-- Animates scale, tilt and fade only: the authored Position is the designer's, never written.
+local function showPlacement(text: string, gradient: ColorSequence, kind: string, xp: number, weight: number)
+	local pl = placement
+	if not pl then
+		return
+	end
+	local clock = os.clock()
+	local combine = pl.kind == kind and clock - pl.shownAt < POP_IN + PLACE_HOLD
+	pl.gen += 1
+	local gen = pl.gen
+	pl.kind, pl.shownAt = kind, clock
+	pl.xpTotal = if combine then pl.xpTotal + xp else xp
+	pl.label.Text = text
+	pl.gradient.Color = gradient
+	if pl.xp then
+		pl.xp.Visible = pl.xpTotal > 0
+		pl.xp.Text = `+{pl.xpTotal} XP`
+	end
+	pl.label.Visible = true
+	pl.label.Rotation = pl.rotation + (if math.random() < 0.5 then -1 else 1) * HIT_TILT * (0.4 + 0.6 * weight)
+	TweenService:Create(pl.label, TILT_SETTLE, { Rotation = pl.rotation }):Play()
+	if combine then
+		pl.scale.Scale = COMBINE_PUNCH
+		fadePlacement(pl, nil, 0)
+	else
+		pl.scale.Scale = POP_START_SCALE
+		fadePlacement(pl, nil, 1)
+		fadePlacement(pl, POP_FADE_IN, 0)
+	end
+	UIAnim.tween(pl.scale, SPRING_UP, { Scale = 1 + HIT_MAX_GROW * weight })
+	task.delay(POP_IN + PLACE_HOLD, function()
+		if pl.gen ~= gen or not pl.label.Parent then
+			return
+		end
+		UIAnim.tween(pl.scale, LIFT_OUT, { Scale = POP_EXIT_SCALE })
+		fadePlacement(pl, LIFT_OUT, 1)
+		task.delay(POP_OUT, function()
+			if pl.gen == gen then
+				pl.label.Visible = false
+				pl.kind = nil
+			end
+		end)
+	end)
+end
+
 local function onHitFeedback(kind: any, amount: any)
 	local clock = os.clock()
 	if kind == "wreck" or kind == "roll" then
 		lastBigPopAt = clock
-		if dealtPop then
-			showPop(dealtPop, if kind == "wreck" then "KNOCKOUT!" else "ROLLED!",
-				if kind == "wreck" then KNOCKOUT_GRADIENT else ROLL_GRADIENT, 1, kind, randomPopX(), HIT_TEXT_Y)
-		end
+		showPlacement(if kind == "wreck" then "KNOCKOUT!" else "ROLLED!",
+			if kind == "wreck" then KNOCKOUT_GRADIENT else ROLL_GRADIENT, kind, 0, 1)
+	elseif kind == "hit" and clock - lastBigPopAt >= POP_IN + PLACE_HOLD then
+		showPlacement("HIT!", DAMAGE_GRADIENT, kind, 0, weightOf(tonumber(amount) or 0))
 	end
+end
+
+local function onOvertake(payload: any)
+	if type(payload) == "table" then
+		showPlacement("OVERTAKE!", OVERTAKE_GRADIENT, "overtake", math.max(tonumber(payload.xp) or 0, 0), 0.5)
+	end
+end
+
+local function bindPlacement()
+	local top = UI.wait("MatchTop", 15)
+	local label = top and top:FindFirstChild("Placement")
+	if not (label and label:IsA("TextLabel")) then
+		warn("[RaceBanner] MatchTop.Placement missing: overtake and hit words disabled")
+		return
+	end
+	local xp = label:FindFirstChild("Xp")
+	local xpLabel = if xp and xp:IsA("TextLabel") then xp else nil
+	local gradient = label:FindFirstChildWhichIsA("UIGradient")
+	if not gradient then
+		gradient = Instance.new("UIGradient")
+		gradient.Rotation = 90
+		gradient.Parent = label
+	end
+	local scale = label:FindFirstChildWhichIsA("UIScale")
+	if not scale then
+		scale = Instance.new("UIScale")
+		scale.Parent = label
+	end
+	placement = {
+		label = label, xp = xpLabel, stroke = label:FindFirstChildWhichIsA("UIStroke"),
+		xpStroke = xpLabel and xpLabel:FindFirstChildWhichIsA("UIStroke"), gradient = gradient, scale = scale,
+		rotation = label.Rotation, gen = 0, kind = nil, xpTotal = 0, shownAt = -math.huge,
+	}
+	-- Authored visible as a preview; left up, it sat on screen all race.
+	hidePlacement()
 end
 
 local function buildPopup(parent: Instance, name: string): Popup
@@ -761,7 +860,9 @@ function RaceBannerController:Start()
 	Network.onClient("ShowBanner", onShowBanner)
 	Network.onClient("LapUpdated", onLapUpdated)
 	Network.onClient(KartHealthConfig.HitFeedbackRemote, onHitFeedback)
+	Network.onClient("KartOvertake", onOvertake)
 	Network.onClient("RoundPhase", hide)
+	task.spawn(bindPlacement)
 
 	task.spawn(function()
 		root = UI.wait("RaceBanner", 15) :: GuiObject?
@@ -784,7 +885,6 @@ function RaceBannerController:Start()
 		-- The authored rest pose is the target every reveal springs back to, so it's captured once
 		-- rather than written into the code.
 		-- A sibling of the banner, not a child: the banner hides its own frame, and a hit popup outlives that.
-		dealtPop = buildPopup(root.Parent or root, "HitPopup")
 		takenPop = buildPopup(root.Parent or root, "DamageTakenPopup")
 		wordHome = word.Position
 		if line then

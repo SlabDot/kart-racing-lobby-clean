@@ -160,10 +160,10 @@ TutorialConfig.WithholdUntilLesson = 2 -- the Shield lesson, i.e. once AnswerAbi
 -- true = the player's side takes that round; a round with no entry is raced honestly.
 TutorialConfig.RoundResults = { true, false, true }
 
--- Sudden death is held back for the last round, so a tie-break is a NEW thing met on the round that
--- decides the match rather than noise during the one that teaches steering. Rounds below this run
--- their clock out and the standings stand.
-TutorialConfig.OvertimeFromRound = 3
+-- Sudden death from this round on. Rounds below it run their clock out and the standings stand.
+TutorialConfig.OvertimeFromRound = 1
+-- Sudden death at every buzzer, tied or not; only the side RoundResults hands the round to can take its lap.
+TutorialConfig.OvertimeEveryRound = true
 
 -- DRIFT IS WITHHELD until this round, and inside it until the player has driven this share of the lap
 -- (measured along RoadNodes). Server-set on the kart and mirrored into the sim (Kart/Sim/Tick); the

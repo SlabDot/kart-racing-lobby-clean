@@ -177,10 +177,24 @@ local adminWarnShown: boolean? = nil
 -- ONE OWNER for the lap counter's visibility, because two things hide it and they overlap: sudden
 -- death shows OVERTIME in the same slot, and every phase before Racing has no lap to show yet.
 -- Writing Visible from either alone is how one of them turns it back on over the other.
-local function applyLapVisible()
+local function applyReadoutVisible()
+	-- Neither readout shows under the series plate: it carries both sides' laps and its own clock.
+	local plate = SeriesTop.active()
 	if lapLabel then
-		-- ...and never under the series plate, which says the same thing for both sides at once.
-		lapLabel.Visible = not overtimeShown and not preRace and not SeriesTop.active()
+		local on = not overtimeShown and not preRace and not plate
+		if lapLabel.Visible ~= on then
+			lapLabel.Visible = on
+		end
+	end
+	if timerLabel and timerLabel.Visible == plate then
+		timerLabel.Visible = not plate
+	end
+	-- Under the plate, overtime is the plate's to say (SeriesTop.paintClock).
+	if overtimeLabel then
+		local on = overtimeShown == true and not plate
+		if overtimeLabel.Visible ~= on then
+			overtimeLabel.Visible = on
+		end
 	end
 end
 
@@ -214,19 +228,16 @@ local function showOvertime(on: boolean)
 		return
 	end
 	overtimeShown = on
-	applyLapVisible()
+	applyReadoutVisible()
 	-- The clock borrows the OVERTIME word's own gradient for the duration, so the pair reads as one
 	-- readout instead of a red word above a grey timer.
 	local gradient = if on and overtimeGradient then overtimeGradient.Color else TIMER_FLAT
 	if timerGradient then
 		timerGradient.Color = gradient
 	end
-	if overtimeLabel then
-		overtimeLabel.Visible = on
-		if on then
-			UIAnim.punch(overtimeLabel, 1.4)
-			swing(overtimeLabel, -CLOCK_TILT * 1.6, CLOCK_PRESET)
-		end
+	if overtimeLabel and overtimeLabel.Visible then
+		UIAnim.punch(overtimeLabel, 1.4)
+		swing(overtimeLabel, -CLOCK_TILT * 1.6, CLOCK_PRESET)
 	end
 end
 
@@ -240,9 +251,6 @@ local function heatColor(heat: number): Color3
 end
 
 local function paintClock(seconds: number)
-	if timerLabel then
-		timerLabel.Visible = not SeriesTop.active() -- the plate carries the round clock instead
-	end
 	setText(timerLabel, fmtClock(seconds))
 	local warnAt = RoundConfig.WarningEffectStartingTime
 	local urgent = seconds <= warnAt
@@ -294,6 +302,7 @@ end
 
 local function renderClock()
 	showAdminWarning(adminWarnWindow() and rankedNow())
+	applyReadoutVisible()
 	-- Plainly, with none of paintClock's urgency beats: a selection timer running out is not the race
 	-- ending, and a HUD that flashes red at someone reading ability cards is telling them the wrong
 	-- thing. Ahead of the spectate branch because there is no RaceEndsAt to read yet either.
@@ -704,6 +713,10 @@ function RaceInfo.seriesActive(): boolean
 	return SeriesTop.active()
 end
 
+function RaceInfo.onSeriesWantedChanged(fn: () -> ())
+	SeriesTop.onWantedChanged(fn)
+end
+
 function RaceInfo.reset()
 	showOvertime(overtime)
 	SeriesTop.repaint() -- the plate is one of the sections this resets, points and faces included
@@ -722,7 +735,7 @@ function RaceInfo.reset()
 	end
 	lastShownSecond = nil
 	urgentArmed = false
-	applyLapVisible()
+	applyReadoutVisible()
 	if (phase == Enums.Phase.Racing and racingStartedAt) or preRace then
 		renderClock()
 	else

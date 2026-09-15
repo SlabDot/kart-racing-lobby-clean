@@ -2,7 +2,7 @@
 --@title: KartGhostConfig
 --[[@description:
 	Situational ghosting (KartGhostService): a kart in a state where contact only griefs or desyncs collides
-	with nobody and draws translucent. Shared so the client's contact skip and the visual read the same names.
+	with nobody. It still draws solid. Shared so the client's contact skip reads the same names.
 ]]
 
 local KartGhostConfig = {}

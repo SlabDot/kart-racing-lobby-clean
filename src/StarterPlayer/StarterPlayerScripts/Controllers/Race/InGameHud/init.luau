@@ -781,6 +781,8 @@ function InGameHud:Init()
 	-- A context flip is an input to hudActive too, and the end screen's restore pass can put a section
 	-- back after we retired it — so re-assert whenever UI re-applies rather than only on our own signals.
 	UI.onChanged(refreshAll)
+	-- A spectator's series comes off the scene on a poll, not a RoundPhase, so nothing else re-deals the plate.
+	RaceInfo.onSeriesWantedChanged(refreshAll)
 	PlayerState.Changed:Connect(function()
 		-- Drop the phase on the way out of a race, so re-entering can't briefly inherit the last one.
 		if not PlayerState.isKarting() then

@@ -59,7 +59,6 @@ local LOCK_SETTLE_UP = 8
 -- see on nearby karts. Map the driver's clock onto ours with an offset ratcheted down to the
 -- least-delayed packet seen (the latency floor), leaking back up only fast enough to track clock drift.
 local POSE_CLOCK_LEAK = 0.002
-local POSE_CLOCK_FALL = 0.02
 local POSE_CLOCK_RESYNC = 1
 -- The mapped time also can't predate arrival by more than the batch DTime field (u8 ms) can encode --
 -- and the budget is age PLUS however long the pose then waits for a flush, which 0.25 did not leave
@@ -71,26 +70,35 @@ local POSE_CLOCK_RESYNC = 1
 -- INVARIANT: POSE_CLOCK_MAX_AGE + (1 / lowest Kart_PoseHz) must stay under 0.255.
 -- 0.2 leaves headroom down to a 20 Hz flush.
 local POSE_CLOCK_MAX_AGE = 0.2
+-- The offset floor still holds the client->server trip, which stamps a pose at ARRIVAL; take half the RTT back out.
+local UPLINK_REFRESH = 1
 
-local function poseSampleTime(inst: any, sendTime: number, nowServer: number): number
+local function poseSampleTime(inst: any, player: Player, sendTime: number, nowServer: number): number
 	if sendTime ~= sendTime then return nowServer end
 	local offset = nowServer - sendTime
 	local est = inst.poseClockOffset
-	if est == nil or math.abs(offset - est) > POSE_CLOCK_RESYNC then
+	-- Falls instantly: the first packets of a spawn are the slow ones, and a slewed fall took 5-10 s to shed them.
+	if est == nil or offset < est or offset - est > POSE_CLOCK_RESYNC then
 		est = offset
 	else
-		-- Slew-limited BOTH ways. The down side used to be an instant ratchet to any new minimum, and
-		-- that is not a harmless bias here: sampleT is what the spectator reconstructs its render clock
-		-- from, and a downward step can stamp a pose EARLIER than the one before it -- which the client
-		-- then silently discards as out-of-order (RemoteKartView's lastSendTime gate). So one unusually
-		-- quick packet could drop the poses after it, starving the buffer and dropping every spectator
-		-- onto the prediction coast. Falling 10x faster than it leaks keeps the floor-seeking bias.
 		local elapsed = math.max(nowServer - (inst.poseClockAt or nowServer), 0)
-		est = math.clamp(offset, est - POSE_CLOCK_FALL * elapsed, est + POSE_CLOCK_LEAK * elapsed)
+		est = math.min(offset, est + POSE_CLOCK_LEAK * elapsed)
 	end
 	inst.poseClockOffset = est
 	inst.poseClockAt = nowServer
-	return math.clamp(sendTime + est, nowServer - POSE_CLOCK_MAX_AGE, nowServer)
+	if nowServer - (inst.uplinkReadAt or -math.huge) >= UPLINK_REFRESH then
+		inst.uplinkReadAt = nowServer
+		inst.uplinkTrip = player:GetNetworkPing() * 0.5
+	end
+	local t = sendTime + est - inst.uplinkTrip
+	-- Clients drop a stamp not newer than the last, so a falling estimate compresses stamps rather than reordering them.
+	local lastT, lastSend = inst.poseSampleLast, inst.poseSendLast
+	if lastT and lastSend and sendTime > lastSend then
+		t = math.max(t, lastT + (sendTime - lastSend) * 0.5)
+	end
+	t = math.clamp(t, nowServer - POSE_CLOCK_MAX_AGE, nowServer)
+	inst.poseSampleLast, inst.poseSendLast = t, sendTime
+	return t
 end
 
 -- Debug / rollback gates read on the pose hot path. At 50 drivers x 30Hz these were ~7 workspace
@@ -273,7 +281,7 @@ function Network.attach(ctx: Context)
 		end
 		-- Once per packet: poseSampleTime ratchets inst.poseClockOffset, so calling it twice would
 		-- advance the estimator twice. Feeds BOTH the rewind history and the rebroadcast stamp.
-		local sampleT = poseSampleTime(inst, data.SendTime, workspace:GetServerTimeNow())
+		local sampleT = poseSampleTime(inst, player, data.SendTime, workspace:GetServerTimeNow())
 		KartRegistry.recordPose(inst, sampleT, position, yaw)
 		inst.state.position = position
 		inst.state.yaw = yaw

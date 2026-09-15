@@ -55,8 +55,6 @@ local function send(dt: number)
 			-math.cos(heading) * speed,
 			math.sin(heading) * speed,
 			if poseAt then now - poseAt else 0,
-			inst.ownerUserId or 0,
-			stats.KartCenter.Y,
 		})
 	end)
 	local running = KartHealthService.running()
@@ -68,17 +66,7 @@ local function send(dt: number)
 				table.move(list, 1, #list, #rows + 1, rows)
 			end
 		end
-		-- Arrays with holes do not survive a remote, so a kart with no rewind slot sends false.
-		local rewound: { any } = {}
-		local delay = KartHealthService.viewDelayOf(player.UserId)
-		for i, row in rows do
-			local pos, yaw = nil, nil
-			if delay and row[10] ~= player.UserId then
-				pos, yaw = KartRegistry.poseAt(row[1], now - delay)
-			end
-			rewound[i] = if pos then { pos + Vector3.new(0, row[11], 0) :: any, yaw or 0 } else false
-		end
-		Network:FireClient(REMOTE, player, now, running, KartHealthService.CONTACT_SLOP, rows, rewound, delay or 0)
+		Network:FireClient(REMOTE, player, now, running, KartHealthService.CONTACT_SLOP, rows)
 	end
 end
 

@@ -31,31 +31,12 @@ local KartHealthConfig = require(ReplicatedStorage:WaitForChild("Config"):WaitFo
 local BotRiderController = require(script:FindFirstAncestor("Controllers").Shared.Import)("BotRiderController")
 local KartRollController = require(script:FindFirstAncestor("Controllers").Shared.Import)("KartRollController")
 local Log = require(Shared:WaitForChild("Log"))
-local Network = require(Shared:WaitForChild("Network"))
 
 local KART_BODY_TAG = "Kart"
 
 -- Only a moving kart is led, and never turned far: a crawl or a spin would lead a phantom.
 local LEAD_MIN_SPEED = 5
 local LEAD_MAX_YAW = math.rad(20)
-local PING_SAMPLE_SECONDS = 0.5
-local halfRtt = 0
-local pingSampledAt = -math.huge
-
--- KartHealthService rewinds the kart we hit by this, so the server judges it where our screen drew it.
-local VIEW_DELAY_STEP = 0.01
-local sentViewDelay = -1
-
-local function reportViewDelay(delay: number)
-	if math.abs(delay - sentViewDelay) < VIEW_DELAY_STEP then
-		return
-	end
-	local remote = Network.findEvent(KartHealthConfig.ViewDelayRemote)
-	if remote then
-		sentViewDelay = delay
-		remote:FireServer(delay)
-	end
-end
 
 export type Provider = {
 	preTickContacts: { BasePart },
@@ -360,19 +341,8 @@ function RemoteContactProvider.new(opts: Options): Provider
 		if typeof(ownHidden) == "number" and nowClock <= ownHidden then
 			return
 		end
-		-- Others are drawn in the past and resolve against our past; leading the contact pose meets near the present.
-		local sampleClock = os.clock()
-		if sampleClock - pingSampledAt >= PING_SAMPLE_SECONDS then
-			pingSampledAt = sampleClock
-			local localPlayer = Players.LocalPlayer
-			local ok, ping = pcall(localPlayer.GetNetworkPing, localPlayer)
-			halfRtt = if ok and typeof(ping) == "number" then ping * 0.5 else 0
-			reportViewDelay(RemoteKartNet.renderDelay())
-		end
-		local lead = 0
-		if LiveAttr.bool("Kart_ContactLead", true) then
-			lead = math.clamp(RemoteKartNet.renderDelay() + halfRtt, 0, stats.KartContactLeadMax)
-		end
+		-- Others are drawn in the past; leading each by its own drawn delay meets the server's pose.
+		local leadOn = LiveAttr.bool("Kart_ContactLead", true)
 		-- A ghosted kart (KartGhostService) still drafts and is still drafted, so it stays in preTickNearby.
 		local ownGhosted = kartModel:GetAttribute("Ghosted") == true
 		for _, probe in candidates do
@@ -427,6 +397,10 @@ function RemoteContactProvider.new(opts: Options): Provider
 			local drawn = if snapPos then snapPos + rVelocity * dtSinceSnap else body.Position
 			local curr = drawn
 			-- A stale pose (snapPos nil) is never led.
+			local owner = model:GetAttribute("OwnerUserId")
+			local lead = if leadOn and typeof(owner) == "number"
+				then math.min(RemoteKartNet.delayFor(owner), stats.KartContactLeadMax)
+				else 0
 			if lead > 0 and snapPos and rVelocity.Magnitude >= LEAD_MIN_SPEED then
 				curr = drawn + rVelocity * lead
 				rYaw -= math.clamp(snapYawRate * lead, -LEAD_MAX_YAW, LEAD_MAX_YAW)

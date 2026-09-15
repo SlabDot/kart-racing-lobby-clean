@@ -27,7 +27,7 @@ OznConfig.AnyMapAttr = "OznAnyMap"
 -- THE TELEGRAPH IS THE GAME. A bomb is announced on the road this long before it lands, as a ring
 -- that closes on the impact point -- under about a second there is nothing to dodge and it reads as
 -- the sky picking on you, over two the field simply drives around a marker.
-OznConfig.FallSeconds = 1.7
+OznConfig.FallSeconds = 1.35
 -- Fraction of the fall at which the marker COMMITS: the ring snaps from the ship's purple to red and
 -- stops shrinking. Everything before it is "something is coming", everything after is "move".
 OznConfig.CommitAt = 0.72
@@ -36,17 +36,17 @@ OznConfig.CommitAt = 0.72
 -- whole session (see start), not just the bombing.
 OznConfig.OpenDelay = 0 -- RaceEventConfig.Plan owns when this takes its turn
 -- ...and a beat more after it opens before the first bomb, so the ships are seen arriving first.
-OznConfig.FirstDropDelay = 6
+OznConfig.FirstDropDelay = 3
 -- How often a ship that HAS somebody bombs them. A ship with nobody locked never bombs at all.
 -- THE RAID HAS A SHAPE, and these are its two ends. The director walks an intensity from 0 to 1 and
 -- back (RaceEventDirector), and everything about how hard it is bombing is read between these: at the
 -- bottom it is a ship or two lobbing the occasional one, at the top the sky is falling. A flat rate is
 -- what it had before, and a flat rate has no peak -- it is a texture you drive through hoping, and
 -- nothing about it is ever the loudest moment of the race.
-OznConfig.DropInterval = NumberRange.new(4.5, 7.0) -- easing in, and easing out
-OznConfig.DropIntervalPeak = NumberRange.new(1.6, 2.6) -- ...and everything it has
-OznConfig.MaxLiveLow = 3
-OznConfig.MaxLive = 8
+OznConfig.DropInterval = NumberRange.new(3.0, 5.0) -- easing in, and easing out
+OznConfig.DropIntervalPeak = NumberRange.new(1.0, 1.7) -- ...and everything it has
+OznConfig.MaxLiveLow = 4
+OznConfig.MaxLive = 10
 OznConfig.SalvoChanceLow = 0.1 -- bombs in the air at once, whatever the interval asks for
 -- A kart the raid just caught is left alone for this long. Nothing in a kart game is worse than being
 -- bombed while still tumbling from the last one: the second hit is not difficulty, it is a player who
@@ -66,7 +66,7 @@ OznConfig.SalvoGapSeconds = 0.22
 -- swerve or a boost. Aim short and a fast kart is never in danger, which is most of what makes a
 -- hazard read as set dressing. Clamped at both ends: a stopped kart still gets one ahead of it, and a
 -- kart on a nitro is not bombed half a lap away.
-OznConfig.LeadSeconds = 1.7 -- read: FallSeconds. Kept separate so the aim can be pulled short.
+OznConfig.LeadSeconds = 1.35 -- read: FallSeconds. Kept separate so the aim can be pulled short.
 OznConfig.LeadBias = 1.12
 OznConfig.LeadMin = 40
 OznConfig.LeadMax = 360
@@ -79,7 +79,7 @@ OznConfig.Spread = 14
 OznConfig.MaxLateral = 55
 -- A beat between a ship locking on and its first bomb: long enough to see it turn and come, short
 -- enough that it is a threat rather than an escort.
-OznConfig.LockDelay = 0.7
+OznConfig.LockDelay = 0.4
 
 -- ABDUCTION. The thing a flying saucer is FOR, and the raid shipped without it: a ship that has caught
 -- you and is close enough overhead drops its beam on the kart instead of a bomb, picks it up, holds it,
@@ -93,22 +93,18 @@ OznConfig.GrabRange = 95 -- studs, flat, from ship to kart
 OznConfig.GrabWindUp = 0.8 -- the beam is on you this long first, which is the only warning there is
 OznConfig.GrabLift = 40
 OznConfig.GrabSeconds = 2.5 -- ...and then it drops you, which is most of the cost
-OznConfig.GrabCooldown = 18 -- per ship
+OznConfig.GrabCooldown = 12 -- per ship
 OznConfig.GrabVictimCooldown = 30 -- per kart, because being repeatedly picked up is not driving
-OznConfig.GrabLine = "ABDUCTED"
-OznConfig.GrabBlurb = "It has you."
 OznConfig.GrabColor = Color3.fromRGB(150, 255, 190)
 OznConfig.GrabBeamWidth = 14
 
--- The blast. Deliberately SMALLER than the explosive barrel's: a raid is many little bombs, not one
--- big one, and a 34-stud circle on a 60-stud road is a hit you were not offered a way out of. Small
--- enough to thread, often enough that threading is the whole drive.
-OznConfig.BlastRadius = 20
-OznConfig.FlingOut = 40
-OznConfig.FlingUp = 46
-OznConfig.TumbleRate = math.rad(540)
-OznConfig.TumbleSeconds = 0.85
-OznConfig.StunSeconds = 0.35
+-- Wide enough to catch a pack; damage falls off from Damage at the centre to DamageEdge at the rim.
+OznConfig.BlastRadius = 32
+-- Under KartHealthConfig.RollDamage (65), so a bomb costs HP and a small shove, never a roll.
+OznConfig.Damage = 30
+OznConfig.DamageEdge = 12
+OznConfig.BumpStuds = 4
+OznConfig.BumpSeconds = 0.25
 
 -- THE FLEET HUNTS. A saucer shadows one kart at a time, hanging ahead of it, and re-picks on a timer;
 -- the ship that drops a bomb slides over the impact point while it falls, so what is above you and
@@ -120,23 +116,23 @@ OznConfig.SaucerScale = 1.6
 -- comes near one gets LOCKED: that ship turns and chases, and it is the only thing that bombs you.
 -- Get far enough away for long enough and it loses you -- which is the whole game the raid is asking
 -- you to play, and it is why patrol pace is well under a racing kart's.
-OznConfig.PatrolSpeed = 76
-OznConfig.ChaseSpeed = 132 -- under a boosted kart, near a cruising one: you outrun it by driving well
+OznConfig.PatrolSpeed = 110
+OznConfig.ChaseSpeed = 165 -- under a boosted kart, near a cruising one: you outrun it by driving well
 OznConfig.AggroRadius = 240
 OznConfig.EscapeRadius = 340
 OznConfig.EscapeSeconds = 2.2 -- ...held outside that for this long, and it gives up
-OznConfig.LockCooldown = 7 -- and it will not re-take the same kart for this long
+OznConfig.LockCooldown = 4 -- and it will not re-take the same kart for this long
 OznConfig.HeightJitter = 30 -- studs either way, so four ships are not one flat ceiling
 OznConfig.LateralWander = 40 -- studs off the racing line a patrolling ship drifts
-OznConfig.WanderSeconds = 11
+OznConfig.WanderSeconds = 7
 
 -- The fleet is SERVER-OWNED, because where a ship is decides who it bombs; the clients are sent its
 -- position a few times a second and smooth between. Cheap: four ships is a handful of numbers.
 OznConfig.ShipTickHz = 15
 OznConfig.ShipSendHz = 7
 OznConfig.ShipLerpTau = 0.12
-OznConfig.RetargetSeconds = NumberRange.new(4, 9)
-OznConfig.SpinSeconds = 6
+OznConfig.RetargetSeconds = NumberRange.new(3, 6)
+OznConfig.SpinSeconds = 4
 -- Stop drawing a saucer past this; a bomb is always drawn, since one landing off-screen is the one
 -- about to matter.
 OznConfig.SaucerRange = 2600
@@ -153,16 +149,6 @@ OznConfig.BeamWidthGrow = 2.2 -- multiple of the width it swells to at the impac
 OznConfig.BeamTransparency = 0.55
 OznConfig.MarkColor = Color3.fromRGB(180, 90, 255) -- the ring while the ship is still aiming
 OznConfig.CommitColor = Color3.fromRGB(255, 60, 45) -- ...and once it is committed
--- WHAT IT SAYS WHEN IT OPENS, and the one line a driver gets when a ship takes them. Kept to the
--- notification rules: no id, no em dash, and short enough to read at racing speed (docs/notifications).
-OznConfig.Title = "OZN INVASION"
-OznConfig.Blurb = "They are dropping bombs. Keep moving."
-OznConfig.LockedLine = "LOCKED ON"
-OznConfig.LockedBlurb = "One has you. Lose it."
-OznConfig.ClearLine = "CLEAR"
-OznConfig.ClearBlurb = "You lost it."
-OznConfig.BannerSeconds = 4
-OznConfig.LockSeconds = 2.5
 
 OznConfig.LightRange = 60
 OznConfig.MaxLights = 3 -- Roblox draws few of these; the nearest bombs get them

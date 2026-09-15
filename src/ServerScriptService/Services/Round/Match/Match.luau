@@ -249,6 +249,7 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 	local lapCredit: { [number]: number } = {}
 	-- Never reset between rounds: the payout's lap gate is for the match, not its last round.
 	local matchLaps: { [number]: number } = {}
+	local overtakeXp: { [number]: number } = {}
 	-- Point-to-point map: a run only banks at the far end, so a field that never gets there earns no
 	-- lap credit at all. Read by scoredWinnerTeam.
 	local sprintMap = false
@@ -358,6 +359,33 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 	local series = if MatchModes.rounds(mode) > 1 then Series.new(modeId) else nil
 	local function roundNo(): number
 		return if series then series.round else 1
+	end
+
+	-- The side TutorialConfig.RoundResults hands `round` to, given the player's own side; nil = raced honestly.
+	local function scriptedTeamFor(round: number, mine: number): number?
+		local want = (TutorialConfig.RoundResults or {})[round]
+		if want == nil then
+			return nil
+		end
+		if want then
+			return mine
+		end
+		for ti in teamRoster do
+			if ti ~= mine then
+				return ti
+			end
+		end
+		return nil
+	end
+
+	-- A resumed tutorial banks the rounds already played as scripted, so it still ends the way the script does.
+	local resumer = players[1]
+	if series and modeId == TutorialConfig.ModeId and resumer and teamOf[resumer.UserId] then
+		local startRound = Import("TutorialService").resumeRound(resumer)
+		for _ = 2, math.min(startRound, series.rounds) do
+			series.credit(scriptedTeamFor(series.round, teamOf[resumer.UserId]))
+			series.round += 1
+		end
 	end
 	-- PostRace is the win screen only once the series is done: leaving a ROUND result is still walking
 	-- out of a live match.
@@ -1421,10 +1449,6 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 		if modeId ~= TutorialConfig.ModeId then
 			return nil
 		end
-		local want = (TutorialConfig.RoundResults or {})[roundNo()]
-		if want == nil then
-			return nil
-		end
 		local mine: number? = nil
 		for _, entry in results do
 			if teamOf[entry.userId] and Players:GetPlayerByUserId(entry.userId) then
@@ -1432,19 +1456,7 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 				break
 			end
 		end
-		if not mine then
-			return nil
-		end
-		if want then
-			return mine
-		end
-		-- A scripted LOSS still needs a winner, and it must not be their own side.
-		for ti in teamRoster do
-			if ti ~= mine then
-				return ti
-			end
-		end
-		return nil
+		return if mine then scriptedTeamFor(roundNo(), mine) else nil
 	end
 
 	-- Sudden death is a lesson of its own, so the tutorial keeps it for the round that decides the match.
@@ -1453,6 +1465,17 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			return true
 		end
 		return roundNo() >= (TutorialConfig.OvertimeFromRound or 1)
+	end
+
+	local function tutorialForcedContenders(results: { any }): { number }?
+		if modeId ~= TutorialConfig.ModeId or not TutorialConfig.OvertimeEveryRound then
+			return nil
+		end
+		local all = {}
+		for _, entry in results do
+			table.insert(all, entry.userId)
+		end
+		return if #all >= 2 then all else nil
 	end
 
 	local function payout(results: { any }, forcedTeam: number?)
@@ -1689,7 +1712,7 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			local kartId = DataService:Get(p, "EquippedKart")
 			if type(kartId) == "string" and kartId ~= "" then
 				DataService:Increment(p, { "KartPlays", kartId }, 1)
-				local kl = KartProgress.accrue(DataService, p, kartId, won, budget)
+				local kl = KartProgress.accrue(DataService, p, kartId, won, budget, overtakeXp[entry.userId])
 				if kl then
 					entry.kartXp = kl.xpGain
 					entry.kartLevel = kl.level
@@ -2472,6 +2495,27 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 						BotDriver.pace(id, standings)
 					end)
 				end
+				-- Only a NEW best place pays, so two karts swapping back and forth cannot farm each other.
+				local bestPlace: { [number]: number } = {}
+				lap.onStandings(function(standings)
+					for place, row in standings do
+						local userId = row.userId
+						local best = bestPlace[userId]
+						bestPlace[userId] = math.min(best or place, place)
+						if not best or place >= best or userId <= 0 then
+							continue
+						end
+						local p = Players:GetPlayerByUserId(userId)
+						if not p or not stillOurs(p) then
+							continue
+						end
+						local paid = overtakeXp[userId] or 0
+						local xp = math.max(math.min((best - place) * (Rewards.KartXPOvertake or 0),
+							(Rewards.KartXPOvertakeMax or 0) - paid), 0)
+						overtakeXp[userId] = paid + xp
+						Network:FireClient("KartOvertake", p, { place = place, xp = xp })
+					end
+				end)
 				if duo then
 					duo.startWatch()
 				end
@@ -2617,14 +2661,18 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 				-- A round with a goal is decided the moment someone reaches it, so there is nothing to break.
 				local contenders = if devEnded or sprintWinnerId or goalWinnerId or not overtimeAllowed()
 					then nil
-					else overtimeContenders(lap.results(), isFFA, teamOf, lapCredit)
+					else overtimeContenders(lap.results(), isFFA, teamOf, lapCredit) or tutorialForcedContenders(lap.results())
 				-- A series breaks its ties on a shorter clock: the rounds either side of a level one are
 				-- what actually settle the match.
 				local overtimeDuration = if series then RoundConfig.SeriesOvertimeDuration else RoundConfig.OvertimeDuration
 				if contenders and #members() > 0 then
+					-- A scripted round stays scripted: only the side it is handed to can take the sudden-death lap.
+					local scriptTeam = tutorialRoundTeam(lap.results())
 					local isContender: { [number]: boolean } = {}
 					for _, userId in contenders do
-						isContender[userId] = true
+						if scriptTeam == nil or teamOf[userId] == scriptTeam then
+							isContender[userId] = true
+						end
 					end
 					lap.onLap(function(userId: number)
 						if overtimeWinnerId == nil and isContender[userId] then
@@ -2657,7 +2705,7 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 					-- field easing off to decide it between themselves is just a slow lap to watch.
 					local humanContender = false
 					for _, userId in contenders do
-						if userId > 0 then
+						if userId > 0 and isContender[userId] then
 							humanContender = true
 							break
 						end

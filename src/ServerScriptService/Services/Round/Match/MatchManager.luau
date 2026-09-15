@@ -474,7 +474,7 @@ function MatchManager:Init()
 			"RacePositions", "RacerFinished", "LapRejected",
 			-- Sudden death, and the full-screen VICTORY / DEFEAT / OVERTIME / +1 LAP banners. Both are
 			-- fired late in a match (or never), and RaceBannerController connects them at startup.
-			"RaceOvertime", "ShowBanner",
+			"RaceOvertime", "ShowBanner", "KartOvertake",
 			-- Victory podium cinematic: the client WinnerShowcaseController + WinStatsController attach
 			-- OnClientEvent listeners at startup; pre-create it here (RoundService:Init, which normally
 			-- makes it, is disabled in the lobby) so their WaitForChild doesn't infinite-yield in Start.

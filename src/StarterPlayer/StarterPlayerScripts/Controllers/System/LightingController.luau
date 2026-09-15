@@ -22,6 +22,8 @@ local Network = require(Shared:WaitForChild("Network"))
 local Enums = require(Shared:WaitForChild("Enums"))
 local MapConfig = require(ReplicatedStorage:WaitForChild("Config"):WaitForChild("MapConfig"))
 local Zones = require(Shared:WaitForChild("Zones"))
+local MatchLayer = require(Shared:WaitForChild("MatchLayer"))
+local MatchScene = require(Shared:WaitForChild("MatchScene"))
 local PlayerState = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("PlayerState"))
 local PerfMode = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("PerfMode"))
 local InputMode = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("InputMode"))
@@ -341,6 +343,14 @@ local function isCruising(): boolean
 	return Players.LocalPlayer:GetAttribute(Zones.CRUISE_ATTR) == true
 end
 
+-- The scene's Map attribute is replicated state, so a missed or cleared phase packet cannot lose the map.
+local function activeMapName(): string?
+	local layer = MatchLayer.perceivedLayer(Players.LocalPlayer)
+	local scene = if MatchLayer.isMatch(layer) then MatchScene.scene(layer) else nil
+	local map = scene and scene:GetAttribute("Map")
+	return if typeof(map) == "string" and map ~= "" then map else currentMapName
+end
+
 local function resolve(): string
 	-- The showroom is the same room whichever door you came through, so it gets the same light. Opened
 	-- from training this used to fall through to OnKart: the arena look on the podium, and the garage's
@@ -351,8 +361,9 @@ local function resolve(): string
 	if (PlayerState.isLobby() or isCruising()) and not matchActive and not spectateActive then
 		return lobbyPreset()
 	end
-	if currentMapName and presets then
-		local cfg = MapConfig.Get(currentMapName)
+	local mapName = activeMapName()
+	if mapName and presets then
+		local cfg = MapConfig.Get(mapName)
 		local preset = cfg and cfg.LightingPreset
 		if preset and presets:FindFirstChild(preset) then
 			return preset

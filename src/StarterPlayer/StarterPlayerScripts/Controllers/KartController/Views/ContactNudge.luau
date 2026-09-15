@@ -11,10 +11,10 @@ local ChassisTilt = Import("ChassisTilt")
 
 local ContactNudge = {}
 
-local STUDS_PER_CLOSING = 0.04
-local MAX_STUDS = 2.5
+local STUDS_PER_CLOSING = 0.06
+local MAX_STUDS = 3.5
 -- Eased in, never a jump: the offset rises over RISE_TAU and fades over DECAY_TAU (~the reply's travel time).
-local RISE_TAU = 0.05
+local RISE_TAU = 0.035
 local DECAY_TAU = 0.3
 local LIFETIME = 1.2
 -- A server tilt stamp for a kart we already tipped locally is the same shove arriving late.

@@ -75,6 +75,8 @@ local EXCLUSIVE = {
 		LoadingScreen = true,
 		Scoreboard = true,
 		ScoreboardSolo = true,
+		-- MatchTop's unit: the lap/timer block and the series plate both live under it.
+		Inset = true,
 		RaceInfoHud = true,
 		MiniLeaderboard = true,
 		AbilityBar = true,

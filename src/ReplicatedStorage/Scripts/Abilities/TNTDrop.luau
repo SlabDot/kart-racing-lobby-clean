@@ -23,8 +23,8 @@ local ActionFeed = require(script.Parent.Parent:WaitForChild("ActionFeed"))
 local ABILITY_ID = "TNTDrop"
 local ACTION = "OverhandThrow"
 local CONFIG = {
-	-- Kart HP at the centre of the blast; the rim of the radius takes 35% of it.
-	BlastDamage = 40,
+	-- Kart HP at the centre of the blast; the rim of the radius takes 35% of it. Under RollDamage (65).
+	BlastDamage = 60,
 	LaunchAheadStuds = 5,
 	LaunchUpStuds = 3,
 	-- RELATIVE throw speed: how much faster than the KART the crate leaves the hand. The kart's own
@@ -86,16 +86,9 @@ local CONFIG = {
 	ExplosionPeakStuds = 54,
 	BoomColor = Color3.fromRGB(255, 140, 30),
 	BoomCore = Color3.fromRGB(255, 90, 30),
-	-- A POP, NOT A LAUNCH. The blast lifts the kart off the road and drops the pace for a moment; it
-	-- never spins the heading. Any rotation at all costs the victim their line for the whole landing,
-	-- which read as far more punishing than the hit was worth.
-	BlastFlingOutStudsSec = 16,
-	BlastFlingUpStudsSec = 34,
-	-- A CEILING, not a brake. Effects.slow multiplies velocity every tick, so it compounds against
-	-- the integrator and parks a driving kart whatever the factor reads as -- the bomb landed as a
-	-- full stop. A cap costs the victim pace and the place, never the race.
-	BlastCapFactor = 0.75,
-	BlastCapSeconds = 1.5,
+	-- Damage plus a small sideways shove, scaled with the damage; no lift, spin or slow.
+	BlastBumpStuds = 4,
+	BlastBumpSeconds = 0.25,
 	-- DRIFT COMBO, PAID BY THE BAR. The blast throws bomblets across the road a beat later, ONE PER
 	-- DRIFT TIER held at the press: a flick of a slide buys one, a fully charged drift buys three and
 	-- denies the width of the track. Tier 0 -- sliding with nothing on the bar -- is a plain bomb, so
@@ -235,11 +228,9 @@ local function blastKart(kart: Model, detonationPos: Vector3, power: number, fal
 	-- Direct Effects calls skip Runtime.applyEffect, so the victim's Toughness is applied here.
 	local toughness = kart:GetAttribute("Toughness")
 	local keep = if typeof(toughness) == "number" and toughness > 0 then 1 - math.clamp(toughness, 0, 0.9) else 1
-	Effects.fling(kart, flat, CONFIG.BlastFlingOutStudsSec * power * keep, CONFIG.BlastFlingUpStudsSec * power * keep)
-	-- A bomblet nudges; it does not land. The cap eases back toward 1 with its power rather than
-	-- stacking a full parent-strength ceiling three more times across the road.
-	Effects.speedCap(kart, 1 - (1 - CONFIG.BlastCapFactor) * power * keep, CONFIG.BlastCapSeconds * power * keep)
-	KartDamage.hit(kart, CONFIG.BlastDamage * power * keep * (falloff or 1), flat)
+	local scale = power * keep * (falloff or 1)
+	KartDamage.hit(kart, CONFIG.BlastDamage * scale, flat)
+	Effects.shove(kart, flat.Unit * CONFIG.BlastBumpStuds * scale, CONFIG.BlastBumpSeconds)
 end
 
 -- Kart forward is body-local -X (-RightVector); LookVector is its SIDE. Flattened, so a throw off a

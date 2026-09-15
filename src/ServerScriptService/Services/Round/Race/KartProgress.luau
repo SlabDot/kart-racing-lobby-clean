@@ -24,11 +24,12 @@ export type Result = { xpGain: number, level: number, xp: number, levelsGained: 
 --
 -- `budget` is what is left of the race's Volt ceiling (Rewards.MaxVoltsPerRace) once everything else
 -- has been paid; the LEVEL still lands, only its drop is trimmed. Absent = no ceiling.
-function KartProgress.accrue(DataService: any, player: Player, kartId: string, won: boolean, budget: number?): Result?
+-- `bonus` is kart XP the race already earned (overtakes).
+function KartProgress.accrue(DataService: any, player: Player, kartId: string, won: boolean, budget: number?, bonus: number?): Result?
 	if type(kartId) ~= "string" or kartId == "" then
 		return nil
 	end
-	local xpGain = Rewards.KartXPPerMatch or 0
+	local xpGain = (Rewards.KartXPPerMatch or 0) + (bonus or 0)
 	if won then
 		xpGain += Rewards.KartXPWin or 0
 	end

@@ -29,8 +29,6 @@ KartHealthConfig.HitDirAttr = "HitDir"
 KartHealthConfig.HitAmountAttr = "HitAmount"
 -- Server -> the attacking player only: (kind "hit" | "roll" | "wreck", damage dealt). RaceBannerController pops it.
 KartHealthConfig.HitFeedbackRemote = "KartHitFeedback"
--- Client -> server: the driver's render delay, so a hit is also judged where their screen drew the victim.
-KartHealthConfig.ViewDelayRemote = "KartViewDelay"
 KartHealthConfig.HitFeedbackGapSeconds = 0.4
 
 KartHealthConfig.SmokeBelow = 78

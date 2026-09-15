@@ -20,7 +20,7 @@ export type Handle = {
 
 -- Impact loudness ramp: closing speed (studs/s) -> 0..1. SOFT matches Tuning.KartImpactClosing, so a
 -- paint-trade is a faint tick and only a near-top-speed ram hits full volume.
-local SOFT_IMPACT = 25
+local SOFT_IMPACT = 16
 local HARD_IMPACT = 120
 local MIN_VOLUME = 0.08
 local MAX_VOLUME = 0.6

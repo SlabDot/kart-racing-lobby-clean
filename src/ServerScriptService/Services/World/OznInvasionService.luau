@@ -28,6 +28,7 @@ local MatchScene = require(ReplicatedStorage.Scripts.MatchScene)
 local RoadPath = require(ReplicatedStorage.Scripts.RoadPath)
 local Network = require(ReplicatedStorage.Scripts.Network)
 local Effects = require(ReplicatedStorage.Scripts.Abilities.Util.Effects)
+local KartDamage = require(ReplicatedStorage.Scripts.Abilities.Util.KartDamage)
 local Log = require(ReplicatedStorage.Scripts.Log)
 local KartRegistry = require(ServerScriptService.Services.KartService.Registry)
 local PlayerConns = require(script:FindFirstAncestor("Services").Core.PlayerConns)
@@ -219,9 +220,10 @@ local function detonate(session: Session, bomb: Bomb)
 		if away.Magnitude < 1e-3 then
 			away = Vector3.xAxis
 		end
-		Effects.fling(kart.model, away, Config.FlingOut, Config.FlingUp)
-		Effects.tumble(kart.model, Config.TumbleRate, Config.TumbleSeconds)
-		Effects.stun(kart.model, Config.StunSeconds)
+		away = away.Unit
+		local reach = math.clamp((kart.pos - bomb.pos).Magnitude / Config.BlastRadius, 0, 1)
+		KartDamage.hit(kart.model, Config.Damage + (Config.DamageEdge - Config.Damage) * reach, away)
+		Effects.shove(kart.model, away * Config.BumpStuds, Config.BumpSeconds)
 		session.hitAt[kart.uid] = os.clock()
 		caught = caught or kart.uid == bomb.target
 	end

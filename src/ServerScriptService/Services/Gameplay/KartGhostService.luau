@@ -131,7 +131,10 @@ local function evaluate(dt: number)
 	for model, w in watches do
 		local layer = MatchLayer.kartLayer(model)
 		local inst = KartRegistry.instByModel(model)
-		if not inst or not inst.state or not (MatchLayer.isMatch(layer) or anywhere) then
+		local scene = model.Parent and model.Parent.Parent
+		-- PostRace freezes clients (no poses = "stale") and the podium teleports karts (= "respawn").
+		local postRace = scene ~= nil and scene:GetAttribute("Phase") == Enums.Phase.PostRace
+		if postRace or not inst or not inst.state or not (MatchLayer.isMatch(layer) or anywhere) then
 			w.lastPos, w.respawnUntil, w.wrongFor = nil, nil, 0
 			setGhost(model, nil)
 			continue

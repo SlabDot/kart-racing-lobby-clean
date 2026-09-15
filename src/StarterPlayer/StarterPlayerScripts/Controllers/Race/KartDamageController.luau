@@ -38,6 +38,8 @@ local JOLT_FULL_DAMAGE = 40
 local CHUNK_HOLD = 0.35
 local CHUNK_DRAIN = TweenInfo.new(0.3, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
 local BAR_PUNCH = 1.15
+local CAMERA_VIEW_ATTR = "Setting_CameraView"
+local FIRST_PERSON_BAR_LIFT = 3
 
 type View = {
 	gui: BillboardGui?,
@@ -191,6 +193,17 @@ local function applyBand(kart: Model, view: View, band: number)
 	end
 end
 
+local function placeBar(kart: Model, view: View)
+	local gui, tpl = view.gui, barTemplate()
+	if not gui or not tpl then
+		return
+	end
+	local lifted = kart:GetAttribute("OwnerUserId") == localPlayer.UserId
+		and localPlayer:GetAttribute(CAMERA_VIEW_ATTR) == "first"
+	gui.StudsOffsetWorldSpace = tpl.StudsOffsetWorldSpace
+		+ (if lifted then Vector3.new(0, FIRST_PERSON_BAR_LIFT, 0) else Vector3.zero)
+end
+
 local function ensureBar(kart: Model, view: View): GuiObject?
 	local gui = view.gui
 	local anchor = MatchScene.bodyOf(kart)
@@ -236,6 +249,7 @@ local function ensureBar(kart: Model, view: View): GuiObject?
 		chunk.Parent = healthbar
 		view.chunk = chunk
 	end
+	placeBar(kart, view)
 	bar.Parent = playerGui
 	return view.fill
 end
@@ -347,6 +361,11 @@ function KartDamageController:Init() end
 
 function KartDamageController:Start()
 	MatchScene.observeKarts(watch, unwatch)
+	localPlayer:GetAttributeChangedSignal(CAMERA_VIEW_ATTR):Connect(function()
+		for kart, view in views do
+			placeBar(kart, view)
+		end
+	end)
 end
 
 return KartDamageController

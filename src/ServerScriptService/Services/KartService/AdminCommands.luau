@@ -339,6 +339,7 @@ local function cmdTutorial(_deps: Deps, player: Player, args: { string })
 		local DataService = Import("DataService")
 		DataService:Set(player, { "Tutorial", "Done" }, false)
 		DataService:Set(player, { "Tutorial", "Completed" }, false)
+		DataService:Set(player, { "Tutorial", "ResumeRound" }, 0)
 		-- The lobby beats gate on their OWN flag, so a tutorial reset has to clear that too.
 		Import("LobbyGuideService").reset(player)
 		print(string.format("%s /tutorial reset — the next join will offer the race and the beats", tag(player)))

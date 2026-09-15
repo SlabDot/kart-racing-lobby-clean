@@ -20,9 +20,8 @@ local BoulderRunConfig = {}
 BoulderRunConfig.Remote = "BoulderRun"
 BoulderRunConfig.Attr = "BoulderRun"
 BoulderRunConfig.AnyMapAttr = "BoulderAnyMap"
--- ON, like the raid: a hard race gets the sky hunting it AND a rock rolling up behind it. They are
--- staggered by their own opening delays rather than by a rule, so the race has a beginning.
-BoulderRunConfig.Enabled = true
+-- Off: hard races run the OZN raid alone for now (RaceEventConfig.Plan has no boulder act either).
+BoulderRunConfig.Enabled = false
 BoulderRunConfig.HardOnly = true
 
 BoulderRunConfig.Title = "BOULDER RUN"

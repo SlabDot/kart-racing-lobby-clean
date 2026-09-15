@@ -48,10 +48,8 @@ local Maps = {
 		ImageId = "rbxassetid://80869904062340",
 		Obstacles = true,
 		MinLapTime = 10,
-		-- 5 to 10 minutes depending on the mode's own clock (120 to 240), against Desert's 2 to 4. Six
-		-- laps rather than three, so the race is decided out on the track instead of by the whistle.
-		DurationScale = 2.6,
-		LapGoal = 6,
+		DurationScale = 1.25,
+		LapGoal = 4,
 	},
 	Studs = {
 		DisplayName = "Studs",

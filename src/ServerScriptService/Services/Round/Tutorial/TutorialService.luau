@@ -48,6 +48,8 @@ local SIM_ATTR = "Kart_ForceTutorialPlace"
 local RETURN_REMOTE = "TutorialReturn"
 local PROFILE_KEY = "Tutorial"
 local PROFILE_WAIT = 20
+-- The series round a quitter comes back to (the one after the round they left in); 0 = no resume.
+local RESUME_FIELD = "ResumeRound"
 -- Covers only the two PlayerAdded handlers running in either order, so it can stay short.
 local PLAN_WAIT = 3
 -- Must never outlive the hold being re-applied to the other two slots: a hung lesson keeps them locked.
@@ -72,6 +74,8 @@ type Coach = {
 	sawParkedRound: boolean?,
 	lesson: number,
 	taught: number,
+	startRound: number,
+	resulted: boolean?,
 	saidObjective: boolean?,
 	driftLocked: boolean?,
 	-- Road-node distance driven in the drift round (lapShareDriven), and the latch once it frees drift.
@@ -1408,6 +1412,28 @@ local function watchStall(coach: Coach)
 	task.spawn(error, string.format("[Tutorial] STALLED | %s: stuck here, still in the server", a.step), 0)
 end
 
+local function tutorialRounds(): number
+	return MatchModes.rounds(MatchModes.byId(TutorialConfig.ModeId))
+end
+
+--- The round this player's tutorial starts on: 1, or the round after the one they quit in.
+function TutorialService.resumeRound(player: Player): number
+	local n = tonumber(profile(player, RESUME_FIELD)) or 0
+	return if n >= 2 and n <= tutorialRounds() then math.floor(n) else 1
+end
+
+-- Quit before the result: they come back to the next round, and quitting in the last round finishes it on the next join.
+local function saveLeftRound(coach: Coach)
+	local player = coach.player
+	if coach.resulted or workspace:GetAttribute(SIM_ATTR) == true or not DataService:GetProfile(player)
+		or profile(player, "Completed") == true then
+		return
+	end
+	local resume = (coach.round or (coach.startRound - 1)) + 1
+	setProfile(player, RESUME_FIELD, resume)
+	Log.printf("[Tutorial] %s left in round %d -> resumes at round %d", who(player), resume - 1, resume)
+end
+
 local function poll(coach: Coach)
 	local player = coach.player
 	watchPhase(coach)
@@ -1418,7 +1444,11 @@ local function poll(coach: Coach)
 		-- rebuilt, and they serve the recovery cooldown with no kart at all. What actually releases
 		-- them is Match clearing their layer at teardown, so ask that instead.
 		if coach.sawKart and not MatchLayer.isMatch(player:GetAttribute(MatchLayer.KART_ATTR)) then
-			TutorialService.complete(player)
+			if coach.resulted or (coach.round or 0) >= tutorialRounds() then
+				TutorialService.complete(player)
+			else
+				saveLeftRound(coach)
+			end
 			coach.stop = true
 		end
 		return
@@ -1620,13 +1650,23 @@ function TutorialService.coach(player: Player)
 	if coaches[player] then
 		return
 	end
+	local startRound = TutorialService.resumeRound(player)
+	-- Lessons belong to rounds, so a resumed run starts on the first lesson of the round it resumes at.
+	local firstLesson = #TutorialConfig.Lessons + 1
+	for index, lesson in TutorialConfig.Lessons do
+		if (lesson.round or 1) >= startRound then
+			firstLesson = index
+			break
+		end
+	end
 	local coach: Coach = {
 		player = player,
 		fired = {},
 		firedAt = {},
 		done = {},
-		lesson = 1,
+		lesson = firstLesson,
 		taught = 0,
+		startRound = startRound,
 		staged = false,
 		cued = false,
 		lastLap = 0,
@@ -1651,6 +1691,10 @@ function TutorialService.coach(player: Player)
 			end
 			task.wait(TutorialConfig.PollInterval)
 		end
+		-- A relaunch replaces the coach; a stale loop ending late must not strip the new run's flag (its rack reverts).
+		if coaches[player] ~= coach then
+			return
+		end
 		coaches[player] = nil
 		if player.Parent == Players then
 			player:SetAttribute(IN_TUTORIAL_ATTR, nil)
@@ -1663,6 +1707,10 @@ end
 -- deliberately has no step for this -- a result is not a gate, and an optional step reports 100%
 -- through it (see docs/analytics.md).
 function TutorialService.recordResult(player: Player, won: boolean, position: number?)
+	local coach = coaches[player]
+	if coach then
+		coach.resulted = true
+	end
 	if not DataService:GetProfile(player) then
 		return
 	end
@@ -1683,6 +1731,7 @@ function TutorialService.complete(player: Player)
 		return
 	end
 	setProfile(player, "Completed", true)
+	setProfile(player, RESUME_FIELD, 0)
 	-- Only for a race that ran HERE: complete() also fires for a player the hub is merely marking off,
 	-- and there is no audit to time that against.
 	local a = audits[player]
@@ -1763,13 +1812,23 @@ function TutorialService.launch(player: Player, simulate: boolean?): boolean
 	-- `/tutorial` and the Studio walk-through skip the offer and enter here at step 2, where no session
 	-- exists and every step from Launched on is dropped -- including in Studio, the only place the step
 	-- order can be read at all. A real first-timer already has one from `Offered`, so this is a no-op.
-	if not Analytics.sessionId(player, "Tutorial") then
+	-- A resumed run opens no session, so its steps drop instead of backfilling rounds played on another join.
+	local resumed = TutorialService.resumeRound(player) > 1
+	if resumed then
+		Analytics.custom(player, "TutorialResumed", TutorialService.resumeRound(player))
+	elseif not Analytics.sessionId(player, "Tutorial") then
 		Analytics.beginSession(player, "Tutorial")
 	end
 	Analytics.funnel(player, "Tutorial", "Launched")
 	-- Here rather than in coach(): the grid resolves the forced kart and the plain look off this
 	-- attribute (TutorialConfig.forcedKartFor), and MatchManager:Begin has the match thread running
 	-- before it returns, so setting it in the done callback is a race with the spawn.
+	-- A coach left over from an earlier run makes coach() a no-op, so this race would run uncoached.
+	local stale = coaches[player]
+	if stale then
+		stale.stop = true
+		coaches[player] = nil
+	end
 	player:SetAttribute(IN_TUTORIAL_ATTR, true)
 
 	-- An in-lobby match answers inside start(); a teleport's outcome only lands after the reserve
@@ -1835,6 +1894,15 @@ local function repairUnfinishedFirstRace(player: Player)
 	if profile(player, "Done") ~= true or profile(player, "Completed") == true then
 		return
 	end
+	local resume = tonumber(profile(player, RESUME_FIELD)) or 0
+	if resume > tutorialRounds() then
+		Log.printf("[Tutorial] %s left in the last round: finished, on to the lobby beats", who(player))
+		TutorialService.complete(player)
+		return
+	end
+	if resume >= 2 then
+		return -- offered again from that round
+	end
 	local races = tonumber(DataService:Get(player, "Races")) or 0
 	if races < 1 then
 		return
@@ -1866,6 +1934,7 @@ local function shouldOffer(player: Player): boolean
 		return false
 	end
 	return profile(player, "Done") ~= true
+		or (profile(player, "Completed") ~= true and TutorialService.resumeRound(player) > 1)
 end
 
 -- Did a tutorial party land on THIS server? Polled, not read once: the plan is filled by
@@ -1940,7 +2009,9 @@ local function onPlayer(player: Player)
 		if not shouldOffer(player) then
 			return
 		end
-		Analytics.funnel(player, "Tutorial", "Offered")
+		if TutorialService.resumeRound(player) <= 1 then
+			Analytics.funnel(player, "Tutorial", "Offered")
+		end
 		-- NEVER SHOW THEM THE LOBBY FIRST. The race takes this player over within seconds, so the boot
 		-- screen holds instead of lifting: TeleportPending for a reserve round-trip, MatchExpected for a
 		-- race hosted here. Both are read by ReplicatedFirst, which has no remotes to hear it on. Raised
@@ -2204,6 +2275,7 @@ function TutorialService:Start()
 	Players.PlayerRemoving:Connect(function(player)
 		local coach = coaches[player]
 		if coach then
+			saveLeftRound(coach)
 			coach.stop = true
 			coaches[player] = nil
 		end

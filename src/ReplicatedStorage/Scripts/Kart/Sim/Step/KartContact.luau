@@ -3,10 +3,9 @@
 -- Copyright (c) 2026 Catalinz9. All Rights Reserved. Part of the proprietary kart system -- unauthorized use prohibited. See LICENSE.
 --@title: KartContact
 --[[@description:
-	Kart-vs-kart contact, one model. Overlap relaxes away over KartContactRelaxTau, only the CLOSING normal
-	velocity is removed (tangential untouched, so sliding along someone costs nothing), a kart that steers in
-	shoves the other sideways, and each touch is an EPISODE whose hit fires once. The battering ram still
-	flings. Each client resolves only itself, off the same masses, so the pair agrees without talking.
+	Kart-vs-kart contact, one model. Each touch is an EPISODE: its first tick bounces the CLOSING normal
+	velocity away at once (tangential untouched), then overlap relaxes and a kart that steers in shoves the
+	other sideways. The battering ram still flings. Each client resolves only itself, off the same masses.
 ]]
 
 local CollectionService = game:GetService("CollectionService")
@@ -33,6 +32,9 @@ local RAM_MAX_SPEED_GAIN = 15
 local RAM_REFRACTORY = 1.2
 -- A held lean with no closing left still scrapes, by how deep the hulls sit in each other.
 local RUB_PER_STUD = 0.5
+
+local contactNx: { number } = {}
+local contactNz: { number } = {}
 
 local KartContact = {}
 
@@ -112,9 +114,11 @@ function KartContact.resolve(
 	local hbs = stats.KartHitboxScale or 1.0
 	local relax = 1 - math.exp(-dt / stats.KartContactRelaxTau)
 	local velRelax = 1 - math.exp(-dt / stats.KartContactVelTau)
+	local hardRelax = 1 - math.exp(-dt / stats.KartContactHardTau)
 	local ownOff = MathUtil.yawRotate(stats.KartCenter, state.yaw)
 
 	local sepX, sepZ, dvX, dvZ, rub = 0, 0, 0, 0, 0
+	local count, bounced = 0, false
 	for _, part in hits do
 		if iAmRamming or not CollectionService:HasTag(part, KART_PROBE_TAG) then continue end
 		local info = getKartContact(part)
@@ -158,11 +162,12 @@ function KartContact.resolve(
 
 		local massShare = info.mass / (selfMass + info.mass)
 		local episode = episodes[part]
+		local fresh = episode == nil and not grace and closing > 0
 		if episode then
 			episode.lastTouch = now
 		else
 			episodes[part] = { lastTouch = now }
-			if not grace and closing > 0 then
+			if fresh then
 				if closing >= stats.KartImpactClosing then
 					state.collidedThisTick = true
 					state.collisionImpactSpeed = math.max(state.collisionImpactSpeed or 0, closing)
@@ -180,12 +185,18 @@ function KartContact.resolve(
 		end
 
 		-- The other side's share of the overlap arrives a round trip late, so each client takes most of it.
-		local sep = math.min(pen, stats.MaxSeparationPush) * math.max(massShare, stats.KartContactSelfShare) * relax
+		local capped = math.min(pen, stats.MaxSeparationPush)
+		local soft = math.min(capped, stats.KartContactSlop)
+		local sep = (soft * relax + (capped - soft) * hardRelax) * math.max(massShare, stats.KartContactSelfShare)
 		sepX += nx * sep
 		sepZ += nz * sep
+		count += 1
+		contactNx[count], contactNz[count] = nx, nz
 		if grace then continue end
 		if closing > 0 then
-			local dv = closing * massShare * velRelax
+			-- Relaxing the opening hit over several ticks let the kart sink into the other before it pushed back.
+			local dv = closing * massShare * (if fresh then 1 + stats.KartContactRestitution else velRelax)
+			bounced = bounced or fresh
 			dvX += nx * dv
 			dvZ += nz * dv
 			-- Only what the OTHER kart drove in with shoves us, and only sideways: the pusher wins.
@@ -206,11 +217,30 @@ function KartContact.resolve(
 		end
 	end
 
+	-- Squeezed between karts: no push may drive us into another hull we touch, or the pair trade it back and forth.
+	if count > 1 then
+		for _ = 1, 2 do
+			for i = 1, count do
+				local nx, nz = contactNx[i], contactNz[i]
+				local intoSep = sepX * nx + sepZ * nz
+				if intoSep < 0 then
+					sepX -= nx * intoSep
+					sepZ -= nz * intoSep
+				end
+				local intoVel = dvX * nx + dvZ * nz
+				if intoVel < 0 then
+					dvX -= nx * intoVel
+					dvZ -= nz * intoVel
+				end
+			end
+		end
+	end
+
 	if rub > 0 then
 		state.rubIntensity = rub
 	end
 	if dvX ~= 0 or dvZ ~= 0 then
-		addVelocity(state, dvX, dvZ, false, nil)
+		addVelocity(state, dvX, dvZ, false, if bounced then stats.KartBounceMaxGain else nil)
 	end
 
 	state.pendingSeparation = state.pendingSeparation + Vector3.new(sepX, 0, sepZ)
