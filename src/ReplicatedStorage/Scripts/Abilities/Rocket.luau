@@ -16,6 +16,7 @@ return Runtime.compile({
 	Config = RocketLauncher.CONFIG,
 
 	OnActivated = RocketLauncher.onActivated,
+	OnServerActivated = RocketLauncher.onServerActivated,
 	
 	ShowPiece = {
 		build = function(kart: Model, kit: any): Instance?

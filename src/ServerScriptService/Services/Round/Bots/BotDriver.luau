@@ -234,6 +234,9 @@ type Bot = {
 	effectCount: number,
 	effectAttrs: { [string]: boolean },
 	effectConn: RBXScriptConnection?,
+	slipUntil: number?, -- Effect_Slip_Until, cached off effectConn
+	blindSteer: number,
+	blindReadAt: number,
 	spawnCF: CFrame?, -- start pose; the fallback when there is no track to put a fallen bot back on
 	-- Last pose sampled while grounded. The fall recovery searches the road path from HERE, not
 	-- from where the bot ended up, so a fling forward can't pay it the track it skipped.
@@ -287,6 +290,8 @@ local profileByLayer: { [string]: BotConfig.Profile } = {}
 -- The 0..1 rating (BotSkill) the tiers on this layer are drawn around. nil = roll them flat, which is
 -- what a bot-only sim and a pinned roster get.
 local skillByLayer: { [string]: number? } = {}
+-- BotSkill.strongKitUnlocked for this layer's humans; nil = no humans, so nothing is withheld.
+local strongByLayer: { [string]: boolean? } = {}
 -- Abilities the ranked ban vote took out of this layer's race. Applied when a bot is built rather
 -- than when it is rolled: its persona may have been reserved a whole map vote before the ban existed.
 local bansByLayer: { [string]: { string }? } = {}
@@ -516,7 +521,7 @@ local function addBot(layer: string, cf: CFrame, locked: boolean, teamId: string
 	local queued = reservedByLayer[layer]
 	local persona = if home == nil then (queued and table.remove(queued, 1)) else nil
 	if home == nil and not persona then
-		persona = BotPersona.roll(profile.tiers, profile.abilities, skillByLayer[layer])
+		persona = BotPersona.roll(profile.tiers, profile.abilities, skillByLayer[layer], strongByLayer[layer])
 	end
 	-- Spawn order within this layer (pad order): the pinned roster is indexed by it, and so is the lane.
 	local racerIndex = 0
@@ -693,6 +698,8 @@ local function addBot(layer: string, cf: CFrame, locked: boolean, teamId: string
 		slept = false,
 		effectCount = 0,
 		effectAttrs = {},
+		blindSteer = 0,
+		blindReadAt = 0,
 		spawnCF = cf,
 		home = home,
 	}
@@ -747,6 +754,10 @@ local function addBot(layer: string, cf: CFrame, locked: boolean, teamId: string
 		end
 		if string.sub(name, 1, 7) ~= "Effect_" then
 			return
+		end
+		if name == "Effect_Slip_Until" then
+			local v = inst.kartModel:GetAttribute(name)
+			bot.slipUntil = if typeof(v) == "number" then v else nil
 		end
 		local live = inst.kartModel:GetAttribute(name) ~= nil
 		if live == (bot.effectAttrs[name] == true) then
@@ -977,6 +988,26 @@ end
 -- Heartbeat in writeBot. A locked bot runs the sim with braked input so it ground-snaps and SITS on
 -- its pad like a held player (revving, so GO pays it a launch). A racing bot drives BotPilot's input;
 -- if it noses into a wall and stalls it briefly REVERSES to peel off — never a teleport.
+-- A pilot steers off the road path, not the screen, so without this the Slip weave is corrected before it shows.
+local function driveSlimed(b: Bot, input: any, state: any)
+	local now = workspace:GetServerTimeNow()
+	if now >= (b.slipUntil :: number) then
+		b.slipUntil = nil
+		return
+	end
+	local slimed = BotConfig.Slimed
+	if now >= b.blindReadAt then
+		b.blindReadAt = now + slimed.ReactionSeconds
+		b.blindSteer = input.steer
+	end
+	input.steer = b.blindSteer
+	local top = b.inst.stats.BaseTopSpeed
+	if typeof(top) == "number" and state.velocity > top * slimed.SpeedShare then
+		input.throttle = false
+		input.slow = true
+	end
+end
+
 local function stepBot(b: Bot)
 	local inst = b.inst
 	if not (inst.kartModel.Parent and inst.rootPart.Parent) then
@@ -1086,6 +1117,9 @@ local function stepBot(b: Bot)
 	else
 		input = BotPilot.step(mind, state, inst.stats, nodePathByLayer[b.layer], b.tick, b.locked, b.peers,
 			BotHazards.forLayer(b.layer, nodePathByLayer[b.layer]))
+		if b.slipUntil and not b.locked then
+			driveSlimed(b, input, state)
+		end
 	end
 
 	-- Kart-vs-kart contact, from the BOT's side. BotConfig.BotContact = "off" leaves the world without
@@ -1847,8 +1881,9 @@ end
 -- The rating the next grid on this layer is built for (Round/Bots/BotSkill). Set BEFORE the personas
 -- are rolled -- reserveGrid or spawnOnPads, whichever comes first -- because the tier is drawn around
 -- it at roll time and never revisited: a bot's skill is what it turned up with.
-function BotDriver.setSkill(layer: string, skill: number?)
+function BotDriver.setSkill(layer: string, skill: number?, strongKit: boolean?)
 	skillByLayer[layer] = skill
+	strongByLayer[layer] = strongKit
 end
 
 -- The abilities this layer's bots may not carry. A bot whose whole rack is banned simply races
@@ -1874,7 +1909,7 @@ function BotDriver.reserveGrid(layer: string, count: number, modeId: string?, sk
 		reservedByLayer[layer] = queued
 	end
 	for _ = #queued + 1, count do
-		table.insert(queued, BotPersona.roll(profile.tiers, profile.abilities, skill))
+		table.insert(queued, BotPersona.roll(profile.tiers, profile.abilities, skill, strongByLayer[layer]))
 	end
 	local out: { { user: string, display: string, userId: number? } } = {}
 	for _, persona in queued do
@@ -2329,6 +2364,7 @@ function BotDriver.clearLayer(layer: string)
 	mutedByLayer[layer] = nil
 	profileByLayer[layer] = nil
 	skillByLayer[layer] = nil
+	strongByLayer[layer] = nil
 	bansByLayer[layer] = nil
 	-- Personas reserved for a grid that never spawned (a match called off during the vote) hold an
 	-- account out of the identity pool until they are handed back.
@@ -2383,6 +2419,7 @@ function BotDriver.clearAll()
 	table.clear(mutedByLayer)
 	table.clear(profileByLayer)
 	table.clear(skillByLayer)
+	table.clear(strongByLayer)
 	table.clear(bansByLayer)
 	for _, queued in reservedByLayer do
 		for _, persona in queued do

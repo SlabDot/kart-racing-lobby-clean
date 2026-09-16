@@ -33,6 +33,16 @@ local INFERNO_FX_DIST = 450
 -- Damage at which a hit's sparks and ring reach full size.
 local FULL_HIT_DAMAGE = 40
 local SLAM_SOUND_DAMAGE = 20
+local SLAM_SOUND = "Car Slam"
+local PITCH_JITTER = 0.08
+-- Ability shoves have no sound of their own, so each plays the slam pitched to how heavy it reads.
+local KNOCK_SOUNDS: { [string]: { volume: number, pitch: number } } = {
+	Effect_Knockback_Until = { volume = 0.7, pitch = 0.85 },
+	Effect_Fling_Until = { volume = 0.85, pitch = 0.72 },
+	Effect_Shove_Until = { volume = 0.55, pitch = 0.95 },
+}
+-- A damaging hit and the knockback it carries arrive together: one thud, not two.
+local KNOCK_DEDUPE = 0.2
 -- The hit came from the side opposite HitDir (the push), about a half kart-width out.
 local CONTACT_OFFSET = 3
 -- A roll this client predicted and the server's stamp for it are one roll.
@@ -87,6 +97,7 @@ local overlay: ScreenGui? = nil
 local edges: { Frame } = {}
 local edgeAt = -math.huge
 local predictedAt: { [Model]: number } = setmetatable({}, { __mode = "k" }) :: any
+local soundedAt: { [Model]: number } = setmetatable({}, { __mode = "k" }) :: any
 local renderConn: RBXScriptConnection? = nil
 local flashes: { Highlight } = {}
 local nextFlash = 1
@@ -174,11 +185,14 @@ local function emitAt(pe: ParticleEmitter?, pos: Vector3, count: number)
 	end
 end
 
-local function soundAt(name: string, pos: Vector3, volume: number)
+local function soundAt(name: string, pos: Vector3, volume: number, pitch: number?)
 	local att = Instance.new("Attachment")
 	att.WorldPosition = pos
 	att.Parent = workspace.Terrain
-	SoundKit.play(name, att, volume)
+	local s = SoundKit.play(name, att, volume)
+	if s then
+		s.PlaybackSpeed = (pitch or 1) * (1 + (math.random() - 0.5) * PITCH_JITTER)
+	end
 	Debris:AddItem(att, 4)
 end
 
@@ -402,8 +416,26 @@ local function onHit(kart: Model)
 	end
 	VFX.burstRing(contact, SPARK_COLOR, 1, 4 + 9 * s, 0.28)
 	if amount >= SLAM_SOUND_DAMAGE then
-		soundAt("Car Slam", contact, 0.3 + 0.4 * s)
+		soundedAt[kart] = os.clock()
+		soundAt(SLAM_SOUND, contact, 0.3 + 0.4 * s)
 	end
+end
+
+local function onKnock(kart: Model, attr: string)
+	local until_ = kart:GetAttribute(attr)
+	if typeof(until_) ~= "number" or workspace:GetServerTimeNow() > until_ + STALE_SECONDS or not perceives(kart) then
+		return
+	end
+	if os.clock() - (soundedAt[kart] or -math.huge) < KNOCK_DEDUPE then
+		return
+	end
+	local body = MatchScene.bodyOf(kart)
+	if not body or cameraDistance(body.Position) > HIT_FX_DIST then
+		return
+	end
+	local cue = KNOCK_SOUNDS[attr]
+	soundedAt[kart] = os.clock()
+	soundAt(SLAM_SOUND, body.Position, cue.volume, cue.pitch)
 end
 
 local function onRoll(kart: Model)
@@ -420,6 +452,11 @@ local function watch(kart: Model)
 	Conns.instance(kart, kart:GetAttributeChangedSignal(Config.RollAttr):Connect(function()
 		onRoll(kart)
 	end))
+	for attr in KNOCK_SOUNDS do
+		Conns.instance(kart, kart:GetAttributeChangedSignal(attr):Connect(function()
+			onKnock(kart, attr)
+		end))
+	end
 end
 
 function KartImpactFXController:Init() end

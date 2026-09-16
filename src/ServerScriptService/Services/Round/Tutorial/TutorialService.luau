@@ -1773,7 +1773,7 @@ function TutorialService.leaveFirstRace(player: Player, queue: boolean)
 		-- them — that press is "show me the lobby", which is exactly what the beats are about.
 		--
 		-- BEFORE complete(), which hands straight over to the guide: skipping afterwards would start one
-		-- and stop it a moment later, spending the funnel's Returned step on a beat nobody saw.
+		-- and stop it a moment later, spending the funnel's first step on a beat nobody saw.
 		Import("LobbyGuideService").skip(player)
 	end
 	-- The first race is finished either way, and this is the last moment anyone can say so: on a
@@ -1937,6 +1937,26 @@ local function shouldOffer(player: Player): boolean
 		or (profile(player, "Completed") ~= true and TutorialService.resumeRound(player) > 1)
 end
 
+-- THE GARAGE AND THE SHELF COME FIRST, so the race waits on them (LobbyGuideConfig.beforeRace). The
+-- deadlines are what stop that being a lock: someone who ignores the arrows still gets their race, and
+-- an unknowable answer (no guide open yet) is only worth a few seconds.
+local PRE_RACE_WAIT = 300
+local PRE_RACE_UNKNOWN_WAIT = 15
+
+local function awaitPreRaceBeats(player: Player): boolean
+	local guide = Import("LobbyGuideService")
+	local deadline = os.clock() + PRE_RACE_WAIT
+	local unknownUntil = os.clock() + PRE_RACE_UNKNOWN_WAIT
+	while player.Parent == Players and os.clock() < deadline do
+		local done = guide.preRaceDone(player)
+		if done == true or (done == nil and os.clock() >= unknownUntil) then
+			return true
+		end
+		task.wait(1)
+	end
+	return player.Parent == Players
+end
+
 -- Did a tutorial party land on THIS server? Polled, not read once: the plan is filled by
 -- MatchService's own PlayerAdded handler and the two have no ordering between them. Only asked on a
 -- server that could have received one — on the hub there is no plan and no reason to wait for it.
@@ -2011,11 +2031,15 @@ local function onPlayer(player: Player)
 		end
 		if TutorialService.resumeRound(player) <= 1 then
 			Analytics.funnel(player, "Tutorial", "Offered")
+			-- A resumed run has already had its beats; only a genuine first join waits here.
+			if not awaitPreRaceBeats(player) or not shouldOffer(player) then
+				return
+			end
 		end
-		-- NEVER SHOW THEM THE LOBBY FIRST. The race takes this player over within seconds, so the boot
-		-- screen holds instead of lifting: TeleportPending for a reserve round-trip, MatchExpected for a
-		-- race hosted here. Both are read by ReplicatedFirst, which has no remotes to hear it on. Raised
-		-- BEFORE the launch, or the screen lifts onto the lobby in the gap.
+		-- THE BOOT SCREEN IS RAISED HERE, not on join: the beats above are walked in the lobby, so a hold
+		-- taken earlier would sit over the garage they are being sent to. TeleportPending for a reserve
+		-- round-trip, MatchExpected for a race hosted here. Both are read by ReplicatedFirst, which has no
+		-- remotes to hear it on. Raised BEFORE the launch, or the screen lifts onto the lobby in the gap.
 		local travelling = MatchLaunch.destination(nil, TutorialConfig.ModeId) ~= MatchLaunch.Lobby
 		if travelling then
 			MatchLaunch.markPending({ player }, true)

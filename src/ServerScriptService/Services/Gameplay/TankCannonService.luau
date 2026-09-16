@@ -18,6 +18,7 @@ local Network = require(Shared.Network)
 local RateLimit = require(Shared.RateLimit)
 local MatchLayer = require(Shared.MatchLayer)
 local Karts = require(Shared.Abilities.Util.Karts)
+local RocketLauncher = require(Shared.Abilities.Util.RocketLauncher)
 local TankCannonConfig = require(ReplicatedStorage.Config.TankCannonConfig)
 
 local TankCannonService = {}
@@ -38,6 +39,10 @@ local function broadcastShot(driverId: number, kart: Model, aimYaw: number)
 		if MatchLayer.hears(layer, MatchLayer.viewLayer(p)) then
 			Network:FireClient(TankCannonConfig.ShotRemote, p, { driverId = driverId, aimYaw = aimYaw })
 		end
+	end
+	local cf = Karts.getCFrame(kart)
+	if cf then
+		RocketLauncher.fireBotShot(driverId, -(cf * CFrame.Angles(0, aimYaw, 0)).RightVector, TankCannonConfig.Shell)
 	end
 end
 

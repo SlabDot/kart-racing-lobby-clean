@@ -92,7 +92,6 @@ local LEVITATE_MAX_CLIMB = 35
 -- in well under a second, so the ability was a guaranteed multi-second stop with no counterplay --
 -- the single most oppressive thing in the kit. Now momentum only trickles away and speed is capped
 -- to a fraction of the victim's own top speed, so being abducted costs you position, not the race.
-local LEVITATE_VEL_DAMP = 0.99 -- per tick, and only above the cap, so the slowdown eases in
 local LEVITATE_AIRVEL_DAMP = 0.99
 local LEVITATE_DRIVE_CAP = 0.7 -- fraction of the victim's BaseTopSpeed allowed while beamed
 -- The hold is AIRBORNE, and airborne a kart only answers throttle/steering when `airControl` is set --
@@ -493,18 +492,12 @@ register({
 		local newY = state.position.Y + (targetY - state.position.Y) * alpha
 		state.position = Vector3.new(state.position.X, newY, state.position.Z)
 		state.verticalVel = 0
+		-- Effects run after the tick, so clearing onGround here skips AirborneStep's takeoff seed.
+		if state.onGround and state.groundVel3D then
+			state.airHorizontalVel = Vector3.new(state.groundVel3D.X, 0, state.groundVel3D.Z)
+		end
 		state.onGround = false
 		state.justLeftGround = false
-
-		-- Poor traction, not zero: momentum trickles off and speed is capped to a fraction of this
-		-- kart's OWN top speed (same proportional rule as Disco, so a slow kart isn't punished harder
-		-- than a Default). The victim keeps throttle and steering the whole time.
-		if typeof(state.velocity) == "number" and typeof(stats.BaseTopSpeed) == "number" then
-			local cap = stats.BaseTopSpeed * LEVITATE_DRIVE_CAP
-			if state.velocity > cap then
-				state.velocity = math.max(cap, state.velocity * LEVITATE_VEL_DAMP)
-			end
-		end
 		-- Air control on a MAX rule so a bigger window (a Jump caught mid-flight) still owns the feel.
 		if (state.airControl or 0) < LEVITATE_AIR_CONTROL then
 			state.airControl = LEVITATE_AIR_CONTROL
@@ -527,6 +520,8 @@ register({
 		else
 			state.airHorizontalVel = horiz
 		end
+		-- The speedometer reads the ground scalar, which is otherwise frozen for the whole hold.
+		state.velocity = (state.airHorizontalVel :: Vector3).Magnitude
 
 		-- Lazy abduction drift + a follow-cam so the float reads clearly.
 		state.yaw = state.yaw + LEVITATE_SPIN_RAD * stats.FixedDt

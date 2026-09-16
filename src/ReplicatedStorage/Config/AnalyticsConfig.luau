@@ -102,27 +102,26 @@ AnalyticsConfig.Funnels = {
 	-- The cost is that the race-to-lobby drop is a join across two funnels rather than one ladder.
 	-- ONE STEP PER THING THE PLAYER DOES. `Merchant` and `Queue` -- the two arrows GOING UP -- were
 	-- steps here and reported 100.00% for the whole of their life, because neither is a gate: the guide
-	-- raises the merchant arrow in the same tick as `Returned`, and the queue arrow in the same tick as
-	-- `Bought`, so they could never differ from the step before them by a single player. The same trap
+	-- raises an arrow in the same tick as the step before it, so it can never differ from that step by a
+	-- single player. The same trap
 	-- as Tutorial's `AbilityUsed` below, one level worse: those were things the player could skip, these
 	-- were things the SERVER did. The guide's own beats are the only gates it has.
 	LobbyGuide = {
 		kind = "recurring",
 		steps = {
-			-- The race is over and they are standing in a lobby with a profile that finished it. This is
-			-- the JOIN between the two funnels: Tutorial ends at Finished on the match server, this
-			-- picks them up on the hub, and a drop between them is a player the race lost on the way
-			-- home (a failed return teleport) rather than one who ignored the arrow.
-			"Returned",
-			"Bought", -- they bought Mini Mode: they now own something they chose
-			"Queued", -- they queued; onboarding has handed off to the game loop
-			"Opened", -- the second race paid a wheel and they opened it: a spray they now own
-			"Wore", -- ...and put it on the kart. The reason to race a third time
+			-- THE ORDER IS LobbyGuideConfig.Steps, and has to stay that way: Roblox backfills every step
+			-- below the one reported, so a funnel listing them in another order invents beats.
+			-- The guide now opens BEFORE the first race, so step 1 is the lobby greeting a brand-new
+			-- profile rather than a returning one.
+			"Greeted",
+			"Wore", -- they put a spray on the kart: the first thing they own that they chose
 			-- ...and came back OUT of the garage. A real gate, unlike the arrows going up: the spray goes
 			-- on inside the garage, so nobody is here in the same tick as `Wore`, and a player who never
 			-- finds the X stalls in a panel the last arrow cannot be drawn behind.
 			"Left",
-			"Raced", -- ...and took it out. Onboarding is over: they are in the loop by their own hand
+			"Bought", -- they bought Mini Mode: an ability to take into the race that follows
+			"Opened", -- the first race paid a wheel and they opened it
+			"Queued", -- they queued; onboarding has handed off to the game loop
 		},
 	},
 

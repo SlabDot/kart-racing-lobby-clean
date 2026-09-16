@@ -37,21 +37,15 @@ LobbyGuideConfig.ShopItem = "MiniMode"
 -- 1 Volt short of the beat they are being pointed at, with the top-up already spent.
 LobbyGuideConfig.MinVolts = 100
 
--- The wheel the SECOND race pays (LevelRewardConfig[2]) and the one the third beat sends them to open.
--- Its drop is forced to a spray for this one open (LobbyGuideService.guaranteedSpray): the beat after
--- it points at the garage and asks them to wear the thing, and a rental or a skin they cannot see on
--- a kart leaves that beat pointing at nothing.
+-- The wheel the first race pays (LevelRewardConfig[2]) and the one the beat after it opens. Its drop
+-- is forced to a spray for that one open (LobbyGuideService.guaranteedSpray), so what the backpack
+-- pays is a second colour rather than a rental they cannot see on a kart.
 LobbyGuideConfig.WheelItem = "crate_basic"
 
--- HOW LONG THE WHEEL GETS TO FINISH OPENING. Owning the spray is true the instant the crate is
--- spent, which is while the reveal is still playing: the garage arrow used to go up over the card the
--- player is reading. So the beat after the wheel waits this long from the moment the spray lands.
-LobbyGuideConfig.WheelRevealDelay = 4
-
--- HOW LONG THE KART GETS THE SCREEN once the spray goes on. The last beat is the payoff -- it is the
+-- HOW LONG THE KART GETS THE SCREEN once the spray goes on. This beat is the payoff -- it is the
 -- first time the player changes something about their own kart -- and an arrow arriving on top of it
--- is onboarding talking over the thing it just spent four beats setting up. Nothing is pointed at for
--- this long; they are looking at the kart, which is the point.
+-- is onboarding talking over the thing it just built. Nothing is pointed at for this long; they are
+-- looking at the kart, which is the point.
 LobbyGuideConfig.SprayLookDelay = 5
 
 -- THE SPRAY THE BEAT FALLS BACK ON. The wheel is meant to pay one, and usually does -- but its
@@ -178,19 +172,62 @@ export type Step = {
 	-- the garage's own X. Same reason `sprays` is a boolean and not a node path -- there is one such
 	-- beat, and the button is found where the garage actually is.
 	garageExit: boolean?,
+	-- Owed BEFORE the first race rather than after it: TutorialService holds the launch until every one
+	-- of these is answered, and everything else carries an implicit gate on the race having happened.
+	beforeRace: boolean?,
 }
 
+-- THE KART COMES FIRST. A first-timer owns a kart and a starter spray before they have driven
+-- anything, so the opening beat is the one that makes the thing on the grid theirs -- then what it can
+-- SHOOT, and only then the race. The race used to be beat zero and everything here its tail, which
+-- taught the player to drive a car they had no stake in.
 LobbyGuideConfig.Steps = {
+	-- LobbyGuideService.ensureSprayToWear hands one over: pre-race there is no wheel to have paid it.
+	{
+		id = "spray",
+		ui = { screen = "BottomHotbar", node = "Garage" },
+		label = "Put a colour on your kart",
+		banner = "This one is yours. Give it a colour!",
+		sprays = true,
+		allowMenu = "Garage",
+		beforeRace = true,
+	},
+	-- THE WAY OUT. Gated on the kart having had the screen to itself for SprayLookDelay, so the arrow
+	-- arrives after the payoff rather than over it. Answered by the garage being shut, however they
+	-- shut it.
+	{
+		id = "leave",
+		garageExit = true,
+		label = "Close the garage",
+		banner = "Looking good. Head back out when you are done.",
+		allowMenu = "Garage",
+		needs = "look",
+		beforeRace = true,
+	},
 	-- Armin's stand. GroupRing is the floor ring that opens the shelf, so the beam lands on the spot
-	-- they have to physically stand in rather than on the mesh behind it.
+	-- they have to physically stand in rather than on the mesh behind it. The last beat before the
+	-- race, so the ability they just bought is one they get to fire in it.
 	{
 		id = "merchant",
 		landmark = "AbilityShop",
 		part = "GroupRing",
 		label = "Buy Mini Mode",
-		banner = "You unlocked a new ability. Go buy it!",
+		banner = "Abilities win races. Go pick one up!",
 		shopItem = LobbyGuideConfig.ShopItem,
 		allowMenu = "StockShop",
+		beforeRace = true,
+	},
+	-- ...and the first race happens HERE, launched by TutorialService once the three above are answered.
+	-- THE RACE PAYS A WHEEL. It points at the BACKPACK button; the controller walks the icon onto the
+	-- wheel's own tile and then its Open button once the panel is up.
+	{
+		id = "wheel",
+		ui = { screen = "BottomHotbar", node = "Backpack" },
+		label = "Open your wheel",
+		banner = "You won a wheel! Open it up.",
+		item = LobbyGuideConfig.WheelItem,
+		allowMenu = "Backpack",
+		needs = "wheel",
 	},
 	-- THE PLAY BUTTON, not a queue pad. The pads are a ~100-stud walk across the lobby to one of eight
 	-- stations, and the button beside them does the same thing from where the player is already
@@ -202,55 +239,9 @@ LobbyGuideConfig.Steps = {
 		id = "queue",
 		ui = { screen = "LobbyHUD", node = "Play" },
 		label = "Press Play to race",
+		banner = "Now go race it for real.",
 		allowMenu = "PlayMenu",
 		queueMode = LobbyGuideConfig.QueueMode,
-	},
-	-- THE SECOND RACE PAYS A WHEEL. Level 2 is the first level anybody reaches (the first race lands
-	-- half way to it on purpose, Match.payout), and it hands over a Basic Wheel -- so this beat can only
-	-- open once that race is over, which is what `needs` says. It points at the BACKPACK button; the
-	-- controller walks the icon onto the wheel's own tile and then its Open button once the panel is up.
-	{
-		id = "wheel",
-		ui = { screen = "BottomHotbar", node = "Backpack" },
-		label = "Open your wheel",
-		banner = "You won a wheel! Open it up.",
-		item = LobbyGuideConfig.WheelItem,
-		allowMenu = "Backpack",
-		needs = "wheel",
-	},
-	-- ...and the spray it paid is the reason for the next one. Wearing it is the first time the player
-	-- changes something about their own kart, and the kart they are looking at is the one they are about
-	-- to race -- which is the whole point of the beat after it.
-	{
-		id = "spray",
-		ui = { screen = "BottomHotbar", node = "Garage" },
-		label = "Wear your new spray",
-		banner = "That spray is yours. Put it on your kart!",
-		sprays = true,
-		allowMenu = "Garage",
-		needs = "spray",
-	},
-	-- THE WAY OUT. Gated on the kart having had the screen to itself for SprayLookDelay, so the arrow
-	-- arrives after the payoff rather than over it. PLAY is not drawn behind an open panel, so without
-	-- this beat a player who does not recognise the X sits in the garage with nothing pointing anywhere.
-	-- Answered by the garage being shut, however they shut it.
-	{
-		id = "leave",
-		garageExit = true,
-		label = "Close the garage",
-		banner = "Looking good. Head back out when you are done.",
-		allowMenu = "Garage",
-		needs = "look",
-	},
-	-- AND BACK OUT TO A RACE, which is the whole reason the spray was worth putting on.
-	{
-		id = "race",
-		ui = { screen = "LobbyHUD", node = "Play" },
-		label = "Race with your new look",
-		banner = "Now take it out for a race!",
-		allowMenu = "PlayMenu",
-		queueMode = LobbyGuideConfig.QueueMode,
-		needs = "look",
 	},
 } :: { Step }
 

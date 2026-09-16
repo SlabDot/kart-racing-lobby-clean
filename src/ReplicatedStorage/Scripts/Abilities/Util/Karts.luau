@@ -411,6 +411,11 @@ function Karts.mountCFrame(
 	return cf * (fallbackLocal or default)
 end
 
+-- Bots own negative synthetic ids (docs/bots.md). No client applies a hit to one, so the server has to.
+function Karts.isBot(ownerId: number): boolean
+	return ownerId < 0
+end
+
 -- Player whose UserId matches the kart's OwnerUserId. Nil if they've left.
 function Karts.getOwnerPlayer(kart: Model?): Player?
 	if not kart then return nil end

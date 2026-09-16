@@ -347,6 +347,7 @@ return Runtime.compile({
 		-- projVfx "Slime Start" rides the ball (launch burst + trail); hitVfx "Slime Squirt"
 		-- is the authored impact splat at the landing point — both from AbilityAssets/SlimeThrow/VFX.
 		{ prim = "projectile", on = "client",
+			bots = false, -- the server slip step above already lands on bots
 			delay = function(ctx) return launchDelayOn(ctx.casterKart) end,
 			awaitTarget = CONFIG.HoldSeconds,
 			ball = true, size = Vector3.new(1.8, 1.8, 1.8), color = SLIME_GREEN,

@@ -59,13 +59,13 @@ local Tips = require(script:WaitForChild("Tips"))
 -- ever printing it, and the last thing the player sees before the screen goes should be it completing.
 local PROGRESS_FINISH_SPEED = 120
 local PROGRESS_BANDS = {
-	{ ceiling = 25, rate = 0.9, done = function()
+	{ ceiling = 25, rate = 0.9, label = "Loading the world", done = function()
 		return game:IsLoaded()
 	end },
-	{ ceiling = 55, rate = 0.9, done = function()
+	{ ceiling = 55, rate = 0.9, label = "Loading your profile", done = function()
 		return plr:GetAttribute("DataReady") == true
 	end },
-	{ ceiling = 99, rate = 0.15, done = function()
+	{ ceiling = 99, rate = 0.15, label = "Starting up", done = function()
 		return plr:GetAttribute("ClientBootReady") == true
 	end },
 }
@@ -225,10 +225,10 @@ local function runLoadingText()
 			return
 		end
 		-- The first unfinished band caps the number; every finished one is a floor it can't fall below.
-		local floor, ceiling, rate = 0, 100, nil
+		local floor, ceiling, rate, stage = 0, 100, nil, "Loading"
 		for _, band in PROGRESS_BANDS do
 			if not band.done() then
-				ceiling, rate = band.ceiling, band.rate
+				ceiling, rate, stage = band.ceiling, band.rate, band.label
 				break
 			end
 			floor = band.ceiling
@@ -246,7 +246,7 @@ local function runLoadingText()
 			label.Text = status
 			return
 		end
-		label.Text = `Loading ({math.floor(shown)}%)`
+		label.Text = `{stage} ({math.floor(shown)}%)`
 	end)
 end
 

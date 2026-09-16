@@ -20,6 +20,7 @@ local Network = require(Shared.Network)
 local RateLimit = require(Shared.RateLimit)
 local MatchLayer = require(Shared.MatchLayer)
 local Karts = require(Shared.Abilities.Util.Karts)
+local RocketLauncher = require(Shared.Abilities.Util.RocketLauncher)
 local GunnerConfig = require(ReplicatedStorage.Config.GunnerConfig)
 local Import = require(script:FindFirstAncestor("Services").Import)
 local KartService = require(ServerScriptService.Services.KartService.Main)
@@ -362,6 +363,14 @@ local function broadcastShot(driverId: number, ride: Ride)
 		if MatchLayer.hears(layer, MatchLayer.viewLayer(p)) then
 			Network:FireClient(GunnerConfig.ShotRemote, p, payload)
 		end
+	end
+	-- Same aim math as GunnerAim.dirOf: yaw off the kart's flat rear, then pitch.
+	local cf = Karts.getCFrame(kart)
+	local back = if cf then Vector3.new(cf.RightVector.X, 0, cf.RightVector.Z) else Vector3.zero
+	if back.Magnitude > 1e-3 then
+		local horiz = CFrame.fromAxisAngle(Vector3.yAxis, ride.aimYaw):VectorToWorldSpace(back.Unit)
+		local dir = (horiz * math.cos(ride.aimPitch) + Vector3.yAxis * math.sin(ride.aimPitch)).Unit
+		RocketLauncher.fireBotShot(driverId, dir, GunnerConfig.Shot)
 	end
 end
 

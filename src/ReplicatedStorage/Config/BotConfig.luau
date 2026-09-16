@@ -213,6 +213,12 @@ BotConfig.Kits = {
 -- it turns a race into a series of pauses.
 BotConfig.KitDeny = { "BlackHole" }
 
+-- These rarities only reach a bot once EVERY human in the match holds `UnlockRank`, so new players never meet a UFO.
+BotConfig.StrongKit = {
+	Rarities = { Legendary = true, Mythic = true, Admin = true } :: { [string]: boolean },
+	UnlockRank = "GoldI",
+}
+
 -- Roles filled, in order. Slot 1 is the one a spectator's row shows first.
 BotConfig.KitRoles = { "boost", "assist", "fun" }
 
@@ -404,13 +410,14 @@ BotConfig.Profiles = {
 		abilities = {},
 		-- ~12 studs of free racing either side: inside it the pack is decided by driving, not the band.
 		deadzone = 0.003,
-		-- Full ease-off by ~117 studs clear: a clean human closes 100 studs in ~8 s, never in one straight.
-		full = 0.03,
+		-- Full ease-off by ~70 studs clear. At 117 a bot that got a clean start was still at most of its
+		-- pace while already out of sight, and kept extending.
+		full = 0.018,
 		-- Full chase ~47 studs back, so a dropped bot rejoins the pack before it's out of sight.
 		fullBehind = 0.012,
 		-- BotPilot.applyForm spends this across corner speed, line and mistakes, not top speed alone --
 		-- a bot that only lost speed on the straight then nailed the apex reads as scripted.
-		minForm = 0.78,
+		minForm = 0.66,
 		-- A chase that closes over a straight, never one that rockets past and is gone.
 		maxForm = 1.4,
 		-- Full swing in ~1.7s. Faster and the band is a surge you can watch.
@@ -455,10 +462,11 @@ BotConfig.Pressure = {
 -- One 0..1 rating per player, moved by where they finish (Round/Bots/BotSkill). It picks WHO IS ON THE
 -- GRID and nothing else: a bot chosen to fit the player still drives its own honest tier all race.
 BotConfig.Skill = {
-	-- Middle, not low-middle: at 0.40 a first grid drew mostly `casual` and read as scenery.
-	Default = 0.52,
-	-- Fraction of the gap to a race's result. ~3 races to cross half the scale.
-	Learn = 0.30,
+	-- Low on purpose: this is the rating a player's FIRST matchmade grid is drawn around, and a
+	-- newcomer meeting `solid` reads as a game that does not want them.
+	Default = 0.34,
+	-- Fraction of the gap to a race's result. ~7 races to cross half the scale.
+	Learn = 0.18,
 	-- Width of the draw, in Tier.level units: never three copies of one tier, never an `ace` for a beginner.
 	Spread = 0.28,
 	-- Weight a tier keeps however far it sits from the rating, so the field still has some shape.
@@ -467,17 +475,18 @@ BotConfig.Skill = {
 	Max = 1.0,
 	-- A streak accelerates the CLIMB rather than adding to a result (a win already scores 1.0). Losing
 	-- always falls at the base Learn.
-	StreakFrom = 1, -- wins in a row before the rating starts climbing faster
-	StreakLearn = 0.26, -- added to Learn per win past StreakFrom
-	LearnMax = 0.80, -- ceiling: even a long streak takes a couple of races to reach `elite`
+	StreakFrom = 3, -- wins in a row before the rating starts climbing faster
+	StreakLearn = 0.12, -- added to Learn per win past StreakFrom
+	LearnMax = 0.45, -- ceiling: even a long streak takes several races to reach `elite`
 	-- The same streak read again as a direct lift on THIS race's draw; never written down, and it
 	-- evaporates the moment the streak breaks.
-	StreakBumpFrom = 2,
-	StreakBump = 0.07,
-	StreakBumpMax = 0.28,
-	-- Only ever upward: a randomly easy race is a race nobody remembers.
-	SpikeChance = 0.22,
-	SpikeBoost = NumberRange.new(0.12, 0.34),
+	StreakBumpFrom = 3,
+	StreakBump = 0.05,
+	StreakBumpMax = 0.15,
+	-- Only ever upward: a randomly easy race is a race nobody remembers. Kept low because a spiked
+	-- grid lands on a beginner as often as on anyone, and early on it is indistinguishable from a bug.
+	SpikeChance = 0.12,
+	SpikeBoost = NumberRange.new(0.10, 0.22),
 }
 
 function BotConfig.profileFor(modeId: string?): Profile
@@ -582,6 +591,12 @@ BotConfig.Hazards = {
 	-- -- reversing clears a wall, but the aim that put it there drives it straight back onto a rock.
 	Shy = 9.0,
 	ShySeconds = 2.5,
+}
+
+-- Slime's bite on a human is the screen splat, which a pilot never sees, so a slimed bot is blinded here.
+BotConfig.Slimed = {
+	ReactionSeconds = 0.3, -- steering is only re-read this often, so corners come late and wide
+	SpeedShare = 0.7, -- lifts to this share of its own BaseTopSpeed
 }
 
 -- Only ever the BOT's side of a contact: a player's client resolves its own bumps against bot karts

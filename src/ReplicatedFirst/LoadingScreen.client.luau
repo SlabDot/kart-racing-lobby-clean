@@ -389,6 +389,17 @@ local function showArrival()
 	end
 end
 
+-- Names the post-100% wait on the screen; the host's own arrival text outranks it.
+local function showStage(text: string)
+	local arrival = player:GetAttribute(ARRIVAL_ATTR)
+	if type(arrival) == "string" and arrival ~= "" then
+		return
+	end
+	if loading:GetAttribute(STATUS_ATTR) ~= text then
+		loading:SetAttribute(STATUS_ATTR, text)
+	end
+end
+
 player:GetAttributeChangedSignal(ARRIVAL_ATTR):Connect(showArrival)
 showArrival()
 
@@ -591,6 +602,8 @@ local function bootLoop()
 	-- The failsafe moves with it, or asking for a 40s look would just trip the give-up at 30.
 	local extra = 0
 	local timedOut = false
+	local readyAt: number? = nil
+	local liftedOn = "skip"
 	while true do
 		lastTick = os.clock()
 		extra = math.max(extra, extraHold())
@@ -615,6 +628,9 @@ local function bootLoop()
 		-- Asked every poll, not once: it goes up while the screen is already open (the tutorial decides
 		-- after the profile lands) and comes down again if the launch fails.
 		local holdingForTeleport = teleportPending()
+		if holdingForTeleport then
+			showStage("Joining your match…")
+		end
 		-- The failsafe moves with the hold, or a teleport that is genuinely in flight trips the give-up
 		-- and drops the player into the lobby a moment before it takes them out of it.
 		if os.clock() >= start + FAILSAFE_SECONDS + extra + (if pendingSince then PENDING_HOLD else 0)
@@ -634,7 +650,9 @@ local function bootLoop()
 			-- wait on either above it would hold the ballot shut for its own first seconds. Not gated on
 			-- raceServer(): a first race hosted in the hub (MatchPlaceId 0) is the same arrival, and was
 			-- the one still shown as loading screen, lobby, then match.
+			readyAt = readyAt or os.clock()
 			if raceStarting() then
+				showStage("Waiting for the race…")
 				task.wait(0.1)
 				continue
 			end
@@ -645,12 +663,15 @@ local function bootLoop()
 				-- slow join lands in a grey void with a few props floating in it — the geometry does
 				-- catch up, but the player has already been shown the hole.
 				if groundReady() then
+					liftedOn = if groundAt then "ground" else "ready"
 					break
 				end
+				showStage("Loading the lobby…")
 				groundAt = groundAt or os.clock()
 				if os.clock() - (groundAt :: number) >= GROUND_HOLD then
 					warn("[LoadingScreen] opening onto a lobby that has not finished streaming"
 						.. ` (waited {GROUND_HOLD}s for ground under the character)`)
+					liftedOn = "ground-timeout"
 					break
 				end
 				task.wait(0.1)
@@ -660,23 +681,30 @@ local function bootLoop()
 			-- the phase — every tutorial), there is nothing left to wait for and the ballot is sitting
 			-- under this screen.
 			if raceWaitAt and not warmStarted then
+				liftedOn = "race-phase"
 				break
 			end
 			if mapWarm then
+				liftedOn = "map-warm"
 				break
 			end
 			-- Also asked here, not only on the attribute signal: the stamp and the RaceServer flag land
 			-- in whichever order the network gives them, and a stamp that arrived while RaceServer was
 			-- still nil would otherwise never be acted on.
+			showStage("Loading the track…")
 			tryWarm()
 			mapWaitAt = mapWaitAt or os.clock()
 			local waited = os.clock() - (mapWaitAt :: number)
 			if waited >= MAP_HOLD or (not warmStarted and waited >= GRID_WAIT) then
+				liftedOn = "map-timeout"
 				break
 			end
 		end
 		task.wait(0.1)
 	end
+	logPrint(string.format("[LoadingScreen] lifting on %s after %.1fs; %.1fs of that past the client being ready (teleportPending=%s)",
+		if timedOut then "failsafe" else liftedOn, os.clock() - start,
+		if readyAt then os.clock() - readyAt else 0, tostring(pendingSince ~= nil)))
 	if skipped then
 		logPrint(`[LoadingScreen] skipped by the player at {math.floor(os.clock() - start)}s `
 			.. `(boot={player:GetAttribute(BOOT_ATTR)})`)

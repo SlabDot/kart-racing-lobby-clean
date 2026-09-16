@@ -81,6 +81,7 @@ local TankCannonConfig = {
 		-- The shell pins instead of throttling, so it skips the rocket's speed cap — stacking a
 		-- second of ceiling behind the pin would extend the hit past the stop it is meant to be.
 		HitCapFactor = 1,
+		ReportsHitDamage = false,
 		-- The Rocket blast spins its victims; a shell does not. Being pinned AND spun reads as a
 		-- physics glitch rather than as a hit, so the tank keeps the stun (input loss, which is
 		-- the stop) and drops the tumble.

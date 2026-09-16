@@ -103,6 +103,22 @@ function BotSkill.forField(players: { Player }, modeId: string?): number?
 	return clamp(total / n + spike)
 end
 
+function BotSkill.strongKitUnlocked(players: { Player }): boolean
+	local tier = RankConfig.tierById(BotConfig.StrongKit.UnlockRank)
+	if not tier then
+		return true
+	end
+	for _, p in players do
+		local ok, trophies = pcall(function()
+			return Import("DataService"):Get(p, { "Ranked", "Trophies" })
+		end)
+		if not (ok and type(trophies) == "number" and trophies >= tier.min) then
+			return false
+		end
+	end
+	return true
+end
+
 -- How fast this race moves the rating. A run of wins climbs faster than the same wins spread out:
 -- three in a row means the grid has been beatable three times running, and waiting six races to react
 -- to that is six races of the player already knowing the answer. Only ever accelerates a RESULT ABOVE

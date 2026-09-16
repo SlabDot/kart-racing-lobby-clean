@@ -11,6 +11,7 @@ local RunService = game:GetService("RunService")
 local ServerScriptService = game:GetService("ServerScriptService")
 
 local Config = require(ReplicatedStorage.Config.KartGhostConfig)
+local Enums = require(ReplicatedStorage.Scripts.Enums)
 local HealthConfig = require(ReplicatedStorage.Config.KartHealthConfig)
 local MatchLayer = require(ReplicatedStorage.Scripts.MatchLayer)
 local MatchScene = require(ReplicatedStorage.Scripts.MatchScene)

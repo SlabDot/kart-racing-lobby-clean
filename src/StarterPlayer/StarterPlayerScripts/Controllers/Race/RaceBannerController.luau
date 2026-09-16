@@ -111,8 +111,8 @@ local POP_FADE_IN = TweenInfo.new(POP_IN * 0.35)
 local HIT_TEXT_HOLD = 0.6
 -- Longer than a damage pop so the XP line under the word gets read.
 local PLACE_HOLD = 0.9
--- Damage you take sits low and centred, just above the KartHUD speed stack.
-local TAKEN_TEXT_Y = 0.8
+-- Damage you take sits centred, well clear of the KartHUD speed stack and the ability bar below it.
+local TAKEN_TEXT_Y = 0.65
 local HIT_TEXT_SIZE = UDim2.fromScale(0.24, 0.052)
 -- Damage at which a popup is at its biggest; from HIT_SHAKE_DAMAGE it also rattles.
 local HIT_FULL_DAMAGE = 40
@@ -843,7 +843,7 @@ local function onShowBanner(payload: any)
 	play(kind)
 end
 
--- Your own kart took `amount` from anything (a kart, a wall, an ability): a -n HP pop low and centre.
+-- Your own kart took `amount` from anything (a kart, a wall, an ability): a -n HP pop, centred at TAKEN_TEXT_Y.
 function RaceBannerController.damageTaken(amount: number)
 	if amount >= 1 then
 		addDamage(takenPop, "-", "HP", amount, 0.5, TAKEN_TEXT_Y)

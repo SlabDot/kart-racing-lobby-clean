@@ -194,8 +194,11 @@ end
 -- are treated as candidates: an id that is misspelled, disabled, admin-only or on the deny list is
 -- dropped here rather than reaching a bot and failing at cast time, where the only symptom is a bot
 -- that mysteriously never uses its ability.
-local function castable(id: string, allowed: { string }?): boolean
+local function castable(id: string, allowed: { string }?, strong: boolean?): boolean
 	if table.find(BotConfig.KitDeny, id) then
+		return false
+	end
+	if strong == false and BotConfig.StrongKit.Rarities[AbilityShopConfig.rarityOf(id)] then
 		return false
 	end
 	if allowed and #allowed > 0 and not table.find(allowed, id) then
@@ -244,12 +247,13 @@ end
 -- One ability per role (BotConfig.KitRoles), so every bot can both keep up and do something to you.
 -- Order is the roles' order, which is also the order a spectator's ability row shows them in.
 -- `level` is the bot's own tier level: the better it drives, the better it is armed.
-function BotPersona.rollKit(allowed: { string }?, level: number?): { string }
+-- `strong` false withholds BotConfig.StrongKit rarities; nil (bot-only sim) allows them.
+function BotPersona.rollKit(allowed: { string }?, level: number?, strong: boolean?): { string }
 	local kit: { string } = {}
 	for _, role in BotConfig.KitRoles do
 		local candidates: { string } = {}
 		for _, id in BotConfig.Kits[role] or {} do
-			if castable(id, allowed) and not table.find(kit, id) then
+			if castable(id, allowed, strong) and not table.find(kit, id) then
 				table.insert(candidates, id)
 			end
 		end
@@ -263,6 +267,13 @@ function BotPersona.rollKit(allowed: { string }?, level: number?): { string }
 	-- Every role came up empty (a mode whose `abilities` list shares nothing with the kits). Fall back
 	-- to the old behaviour — one ability off the general roster — rather than a bot with none at all.
 	local selfCast, targeted = BotPersona.abilityPools(allowed)
+	for _, list in { selfCast, targeted } do
+		for i = #list, 1, -1 do
+			if not castable(list[i], allowed, strong) then
+				table.remove(list, i)
+			end
+		end
+	end
 	local pool = if #targeted > 0 and math.random() < 0.5 then targeted else selfCast
 	if #pool == 0 then
 		pool = if #selfCast > 0 then selfCast else targeted
@@ -315,7 +326,7 @@ end
 
 -- `tierPool` is the mode's allowed skill tiers (Config/BotConfig.Profiles); empty = all of them.
 -- `skill` is the rating of the humans this grid is for (BotSkill), which the tier is drawn around.
-function BotPersona.roll(tierPool: { string }?, abilityPool: { string }?, skill: number?): Persona
+function BotPersona.roll(tierPool: { string }?, abilityPool: { string }?, skill: number?, strong: boolean?): Persona
 	-- Rarely, this bot IS one of the owners: their account, their kart, their admin skin. It outranks
 	-- both the identity pool and the flat kart, and is the only bot allowed to wear a skin.
 	local cameo = if math.random() < BotConfig.OwnerChance then BotIdentity.takeOwner() else nil
@@ -343,7 +354,7 @@ function BotPersona.roll(tierPool: { string }?, abilityPool: { string }?, skill:
 	local outfit = if #BotConfig.Outfits > 0 then pick(BotConfig.Outfits) else nil
 	-- Tier first: it decides how well this bot drives AND how good its kit is allowed to be.
 	local tier = BotConfig.rollTier(tierPool, skill)
-	local kit = BotPersona.rollKit(abilityPool, tier.level)
+	local kit = BotPersona.rollKit(abilityPool, tier.level, strong)
 
 	return {
 		user = user,

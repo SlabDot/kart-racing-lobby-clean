@@ -22,15 +22,19 @@ export type Handle = {
 -- paint-trade is a faint tick and only a near-top-speed ram hits full volume.
 local SOFT_IMPACT = 16
 local HARD_IMPACT = 120
-local MIN_VOLUME = 0.08
-local MAX_VOLUME = 0.6
--- Over 1 keeps ordinary bumps near MIN_VOLUME; only a real ram climbs toward MAX_VOLUME.
-local VOLUME_CURVE = 1.8
+-- The floor is what an everyday bump sounds like; at 0.08 it read as no sound at all.
+local MIN_VOLUME = 0.3
+local MAX_VOLUME = 0.9
+local VOLUME_CURVE = 1
 -- Someone else's collision is ambience, not feedback: quieter, and it fades out sooner.
 local REMOTE_VOLUME_SCALE = 0.5
 local OWN_ROLLOFF_MIN = 30
 local REMOTE_ROLLOFF_MIN = 12
-local COOLDOWN_S = 1.5
+local COOLDOWN_S = 0.5
+-- Harder hits play deeper; the jitter keeps repeated bumps from sounding like one clip on loop.
+local PITCH_SOFT = 1.12
+local PITCH_HARD = 0.85
+local PITCH_JITTER = 0.08
 
 local function intensity(impactSpeed: number?): number
 	local v = impactSpeed or 0
@@ -147,6 +151,7 @@ function CollisionFX.attach(kartModel: Model): Handle
 		sparks:Emit(math.floor(10 + 30 * t))
 		smoke:Emit(math.floor(4 + 11 * t))
 		sound.Volume = (MIN_VOLUME + (MAX_VOLUME - MIN_VOLUME) * t ^ VOLUME_CURVE) * volumeScale
+		sound.PlaybackSpeed = (PITCH_SOFT + (PITCH_HARD - PITCH_SOFT) * t) * (1 + (math.random() - 0.5) * PITCH_JITTER)
 		sound:Play()
 		if logOn() then
 			Log.printf(

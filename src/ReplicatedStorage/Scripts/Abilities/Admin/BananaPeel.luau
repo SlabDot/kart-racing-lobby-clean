@@ -72,4 +72,19 @@ return {
 		})
 		Traps.lifetime(container, CONFIG.Lifetime)
 	end,
+	-- Bots only: a human is caught by their own client's watchPoint above.
+	OnServerActivated = function(ownerId: number)
+		local kart = Karts.findByOwner(ownerId)
+		local at = Traps.poseBehind(kart, CONFIG.BehindStuds, 1.5, "BananaPeel")
+		if not (kart and at) then return end
+		Traps.watchBots(ownerId, Karts.layer(kart), CONFIG.Lifetime, {
+			destroyOnHit = true,
+			test = Traps.pointTest(at.Position, CONFIG.TriggerRadius),
+			onHit = function(victim: Model)
+				Effects.tumble(victim, CONFIG.SpinRate, CONFIG.SpinSeconds)
+				Effects.brakesCut(victim, CONFIG.BrakesSeconds)
+				Effects.slow(victim, CONFIG.SlowFactor, CONFIG.SlowSeconds)
+			end,
+		})
+	end,
 }

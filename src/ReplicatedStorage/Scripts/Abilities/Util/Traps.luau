@@ -273,4 +273,115 @@ function Traps.tagAsKartProbe(inst: Instance)
 	end
 end
 
+-- Server twin of placementBehind: the server never moves a Body, so the mount's offset is carried onto the sim pose.
+function Traps.poseBehind(kart: Model?, behindStuds: number, downStuds: number?, abilityId: string?): CFrame?
+	local cf = Karts.getCFrame(kart)
+	if not (kart and cf) then return nil end
+	local down = Vector3.new(0, downStuds or 0, 0)
+	local mount = Karts.getMount(kart, abilityId or "", "back")
+	local body = Karts.getBody(kart)
+	if mount and body then
+		return cf * body.CFrame:ToObjectSpace(mount.WorldCFrame) - down
+	end
+	return CFrame.new(cf.Position + cf.RightVector * behindStuds) * cf.Rotation - down
+end
+
+-- Swept from last frame's position, so a bot at racing pace cannot step over a small trap between frames.
+function Traps.pointTest(point: Vector3, radius: number): (Vector3, Vector3) -> Vector3?
+	return function(pos: Vector3, prev: Vector3): Vector3?
+		return if Traps.distToSegment(point, prev, pos) <= radius then pos else nil
+	end
+end
+
+function Traps.segmentTest(a: Vector3, b: Vector3, radius: number): (Vector3, Vector3) -> Vector3?
+	return function(pos: Vector3, _prev: Vector3): Vector3?
+		return if Traps.distToSegment(pos, a, b) <= radius then Traps.closestOnSegment(pos, a, b) else nil
+	end
+end
+
+export type BotWatchOpts = {
+	test: (pos: Vector3, prev: Vector3) -> Vector3?,
+	onHit: (botKart: Model, hitPos: Vector3) -> (),
+	destroyOnHit: boolean?,
+	airDodgeStuds: number?,
+}
+
+type BotWatch = {
+	activatorId: number,
+	layer: string,
+	expires: number,
+	opts: BotWatchOpts,
+	hit: { [Model]: boolean },
+}
+
+local BOT_LIST_SECONDS = 0.5 -- bots join a grid rarely; their positions are still read every frame
+local botWatches: { BotWatch } = {}
+local botKarts: { Model } = {}
+local botListedAt = -math.huge
+local lastBotPos: { [Model]: Vector3 } = setmetatable({}, { __mode = "k" }) :: any
+local botConn: RBXScriptConnection? = nil
+
+local function stepBotWatches()
+	local now = os.clock()
+	if now - botListedAt >= BOT_LIST_SECONDS then
+		botListedAt = now
+		table.clear(botKarts)
+		for _, m in MatchScene.eachKart() do
+			local oid = m:GetAttribute("OwnerUserId")
+			if typeof(oid) == "number" and Karts.isBot(oid) then
+				table.insert(botKarts, m)
+			end
+		end
+	end
+	local i = 1
+	while i <= #botWatches do
+		local w = botWatches[i]
+		local live = now < w.expires
+		if live then
+			for _, kart in botKarts do
+				local pos = if w.hit[kart] or not kart.Parent then nil else Karts.getPos(kart)
+				local hitPos = pos and w.opts.test(pos, lastBotPos[kart] or pos)
+				if not hitPos or Karts.layer(kart) ~= w.layer or Karts.isFriendly(w.activatorId, kart)
+					or Karts.isImmune(kart)
+					or (w.opts.airDodgeStuds and Karts.airHeight(kart) > w.opts.airDodgeStuds) then
+					continue
+				end
+				w.hit[kart] = true
+				local ok, err = pcall(w.opts.onHit, kart, hitPos)
+				if not ok then
+					warn(`[Traps] bot hit errored: {err}`)
+				end
+				if w.opts.destroyOnHit then
+					live = false
+					break
+				end
+			end
+		end
+		if live then
+			i += 1
+		else
+			botWatches[i] = botWatches[#botWatches]
+			botWatches[#botWatches] = nil
+		end
+	end
+	for _, kart in botKarts do
+		lastBotPos[kart] = Karts.getPos(kart)
+	end
+	if #botWatches == 0 and botConn then
+		botConn:Disconnect()
+		botConn = nil
+	end
+end
+
+-- SERVER. A bot has no client to trip a trap for it, so the server watches bot karts against the same
+-- shape; humans stay on watchLocal, so nobody is hit twice.
+function Traps.watchBots(activatorId: number, layer: string, seconds: number, opts: BotWatchOpts)
+	table.insert(botWatches, { activatorId = activatorId, layer = layer, expires = os.clock() + seconds, opts = opts, hit = {} })
+	if not botConn then
+		table.clear(lastBotPos) -- a stale sample would sweep a bot across the map on the first frame
+		botListedAt = -math.huge
+		botConn = RunService.Heartbeat:Connect(stepBotWatches)
+	end
+end
+
 return Traps

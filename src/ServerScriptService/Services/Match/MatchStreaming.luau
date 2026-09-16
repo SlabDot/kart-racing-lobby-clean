@@ -147,7 +147,8 @@ local PlayerConns = require(script:FindFirstAncestor("Services").Core.PlayerConn
 -- Keyed, not one-per-layer: a bot-only layer gets a single part riding the field, while a racer whose
 -- rider is DRAWN gets one of their own riding their kart's sim position (their kart is parked, so
 -- there is no Body to focus). `at` is how each key re-answers "where is this now".
-type Focus = { part: BasePart, layer: string, at: () -> Vector3?, slow: boolean, owner: number? }
+type Focus = { part: BasePart, layer: string, at: () -> Vector3?, slow: boolean, owner: number?,
+	last: Vector3?, lastAt: number? }
 
 local focusParts: { [string]: Focus } = {}
 local focusMoverRunning = false
@@ -156,6 +157,28 @@ local focusMoverRunning = false
 -- radius; a layer focus is a whole field's centre and moves slowly, so it keeps its original ~1s.
 local FOCUS_TICK = 0.25
 local SLOW_EVERY = 4
+
+-- The focus sat ON the kart, so the track was requested at the moment we arrived on it. Lead it by the
+-- distance actually being travelled, capped to StreamingMinRadius so the kart stays in the 64-stud sphere.
+local LEAD_SECONDS = 1
+local LEAD_MAX = 64
+local JUMP_SPEED = 400
+
+local function leadPosition(entry: Focus, pos: Vector3, now: number): Vector3
+	local last, lastAt = entry.last, entry.lastAt
+	entry.last, entry.lastAt = pos, now
+	if not (last and lastAt) then
+		return pos
+	end
+	local step = pos - (last :: Vector3)
+	local dt = now - (lastAt :: number)
+	local dist = step.Magnitude
+	-- A rescue or grid teleport is not travel, and leading off one aims at nothing.
+	if dt <= 0 or dist < 0.1 or dist / dt > JUMP_SPEED then
+		return pos
+	end
+	return pos + step.Unit * math.min(dist / dt * LEAD_SECONDS, LEAD_MAX)
+end
 
 local function fieldPosition(layer: string, watched: number?): Vector3?
 	-- Lazy: BotDriver requires MatchStreaming (registerLayerModel), so requiring it at the top of
@@ -184,6 +207,8 @@ local function focusPart(key: string, layer: string, position: Vector3, at: () -
 		focusParts[key] = entry
 	end
 	entry.at = at
+	-- Re-seeded to a fresh anchor: the old sample is not a step, so take the lead from the next tick.
+	entry.last, entry.lastAt = nil, nil
 	entry.part.CFrame = CFrame.new(position)
 	return entry.part
 end
@@ -292,7 +317,7 @@ local function ensureFocusMover()
 					if not (entry.slow and tick % SLOW_EVERY ~= 0) then
 						local pos = entry.at()
 						if pos and entry.part.Parent then
-							entry.part.CFrame = CFrame.new(pos)
+							entry.part.CFrame = CFrame.new(leadPosition(entry, pos, os.clock()))
 						end
 					end
 				elseif not focusedBySomeone(entry.part) then

@@ -239,6 +239,18 @@ local function buildOilPatch(width: number, length: number, life: number): BaseP
 	return rig
 end
 
+local function foul(ownerId: number, victimKart: Model)
+	Effects.slip(victimKart, {
+		steer = CONFIG.SlipSteerFactor,
+		wander = CONFIG.SlipWanderRad,
+		cap = CONFIG.SlipSpeedCap,
+		duration = CONFIG.SlipSeconds,
+	})
+	Effects.brakesCut(victimKart, CONFIG.BrakesCutSeconds)
+	local victimId = victimKart:GetAttribute("OwnerUserId")
+	ActionFeed.report(ownerId, if type(victimId) == "number" then victimId else nil, ABILITY_ID)
+end
+
 local function spawnSlick(ownerId: number, a: Vector3, na: Vector3, b: Vector3, nb: Vector3)
 	local length = (b - a).Magnitude
 	local up = na + nb
@@ -266,32 +278,31 @@ local function spawnSlick(ownerId: number, a: Vector3, na: Vector3, b: Vector3, 
 			destroyOnHit = true,
 			airDodgeStuds = CONFIG.AirDodgeStuds,
 			onHit = function(victimKart)
-				Effects.slip(victimKart, {
-					steer = CONFIG.SlipSteerFactor,
-					wander = CONFIG.SlipWanderRad,
-					cap = CONFIG.SlipSpeedCap,
-					duration = CONFIG.SlipSeconds,
-				})
-				Effects.brakesCut(victimKart, CONFIG.BrakesCutSeconds)
+				foul(ownerId, victimKart)
 				local body = Karts.getBody(victimKart)
 				if body and os.clock() - lastSkidAt >= CONFIG.HitSoundCooldown then
 					lastSkidAt = os.clock()
 					Assets.playSound(ABILITY_ID, "Skid", body, CONFIG.HitVolume)
 				end
-				local victimId = victimKart:GetAttribute("OwnerUserId")
-				ActionFeed.report(ownerId, if type(victimId) == "number" then victimId else nil, ABILITY_ID)
 			end,
 		})
 	Traps.lifetime(container, CONFIG.SlickLifetimeSeconds)
 end
 
-local function leak(ownerId: number, kartModel: Model?)
-	local kart = kartModel or Karts.findByOwner(ownerId)
-	local body = Karts.getBody(kart)
-	if not (kart and body) then
-		Log.printf("[OilSpill] cast by %d but no kart/body on this client; nothing laid", ownerId)
-		return
-	end
+local function watchSlickForBots(ownerId: number, layer: string, a: Vector3, b: Vector3)
+	Traps.watchBots(ownerId, layer, CONFIG.SlickLifetimeSeconds, {
+		test = Traps.segmentTest(a, b, CONFIG.TripHalfWidthStuds),
+		destroyOnHit = true,
+		airDodgeStuds = CONFIG.AirDodgeStuds,
+		onHit = function(victimKart)
+			foul(ownerId, victimKart)
+		end,
+	})
+end
+
+-- `mountAt` is where the oil leaves the kart and `lay` what a finished segment becomes: the drawn slick
+-- on a client, a bot-only tripwire on the server.
+local function leak(ownerId: number, kart: Model, mountAt: () -> Vector3?, lay: (Vector3, Vector3, Vector3, Vector3) -> ())
 
 	-- Signed turn rate, measured off the kart's own heading between samples: nothing replicates it,
 	-- and the integrator's yaw is not reachable from here.
@@ -309,19 +320,18 @@ local function leak(ownerId: number, kartModel: Model?)
 
 	-- Where the oil hits the road right now, or nil with the kart airborne / over a void.
 	local function dropPoint(): (Vector3?, Vector3?)
-		local mount = Traps.placementBehind(body :: BasePart, CONFIG.LeakBehindStuds, 0, kart, ABILITY_ID)
+		local mount = mountAt()
+		if not mount then return nil, nil end
 		local speed = math.abs(Karts.getSpeed(kart))
 		local lead = math.min(CONFIG.DropForwardStuds + speed * CONFIG.DropLeadSeconds,
 			CONFIG.MaxDropForwardStuds)
 		lead = math.max(lead / (1 + math.abs(yawRate) * CONFIG.TurnLeadDamping), CONFIG.DropForwardStuds)
-		local pos, normal = groundAt(leadFrom(mount.Position, forwardOf(kart), lead, yawRate, speed))
+		local pos, normal = groundAt(leadFrom(mount, forwardOf(kart), lead, yawRate, speed))
 		if pos then return pos, normal end
 		-- The lead ran off the road (a corner, a crest, a jump): drop at the kart's own footprint
 		-- rather than skipping the sample, so a twisty section still gets oil.
-		return groundAt(mount.Position)
+		return groundAt(mount)
 	end
-
-	Assets.playSound(ABILITY_ID, "Spill", body :: BasePart, CONFIG.CastVolume)
 
 	task.spawn(function()
 		-- One frame, so the starter patch has a real turn rate to bend its lead by instead of
@@ -332,7 +342,7 @@ local function leak(ownerId: number, kartModel: Model?)
 		Log.printf("[OilSpill] cast by %d; ground under the drop point: %s", ownerId, tostring(anchor ~= nil))
 		if anchor and anchorNormal then
 			local half = forwardOf(kart) * (CONFIG.StarterStuds * 0.5)
-			spawnSlick(ownerId, anchor - half, anchorNormal, anchor + half, anchorNormal)
+			lay(anchor - half, anchorNormal, anchor + half, anchorNormal)
 		end
 
 		local laid = 0
@@ -340,7 +350,7 @@ local function leak(ownerId: number, kartModel: Model?)
 		local deadline = lastCut + CONFIG.LeakSeconds
 		while os.clock() < deadline and laid < CONFIG.MaxSegments do
 			task.wait(CONFIG.SampleSeconds)
-			if not (kart.Parent and body.Parent) then break end
+			if not kart.Parent then break end
 			trackYaw()
 			local pos, normal = dropPoint()
 			-- An airborne sample is SKIPPED, not a reset: at speed the kart is off the ground over
@@ -358,7 +368,7 @@ local function leak(ownerId: number, kartModel: Model?)
 				anchor, anchorNormal = pos, normal
 				lastCut = os.clock()
 			elseif due then
-				spawnSlick(ownerId, anchor, anchorNormal, pos, normal)
+				lay(anchor, anchorNormal, pos, normal)
 				laid += 1
 				anchor, anchorNormal = pos, normal
 				lastCut = os.clock()
@@ -366,11 +376,11 @@ local function leak(ownerId: number, kartModel: Model?)
 		end
 
 		-- Flush the tail, so the trail ends where the leak did rather than at the last whole segment.
-		if anchor and anchorNormal and laid < CONFIG.MaxSegments and kart.Parent and body.Parent then
+		if anchor and anchorNormal and laid < CONFIG.MaxSegments and kart.Parent then
 			local pos, normal = dropPoint()
 			local span = if pos then (pos - anchor).Magnitude else 0
 			if pos and normal and span >= CONFIG.MinSegmentStuds and span <= CONFIG.MaxSegmentStuds then
-				spawnSlick(ownerId, anchor, anchorNormal, pos, normal)
+				lay(anchor, anchorNormal, pos, normal)
 				laid += 1
 			end
 		end
@@ -415,6 +425,33 @@ return Runtime.compile({
 	end,
 
 	OnActivated = function(ownerId: number, _abilityId: string, kartModel: Model?)
-		leak(ownerId, kartModel)
+		local kart = kartModel or Karts.findByOwner(ownerId)
+		local body = Karts.getBody(kart)
+		if not (kart and body) then
+			Log.printf("[OilSpill] cast by %d but no kart/body on this client; nothing laid", ownerId)
+			return
+		end
+		local liveKart, liveBody = kart :: Model, body :: BasePart
+		Assets.playSound(ABILITY_ID, "Spill", liveBody, CONFIG.CastVolume)
+		leak(ownerId, liveKart, function(): Vector3?
+			return if liveBody.Parent
+				then Traps.placementBehind(liveBody, CONFIG.LeakBehindStuds, 0, liveKart, ABILITY_ID).Position
+				else nil
+		end, function(a, na, b, nb)
+			spawnSlick(ownerId, a, na, b, nb)
+		end)
+	end,
+
+	-- Bots only: a human crossing the oil is caught by their own client's watcher in spawnSlick.
+	OnServerActivated = function(ownerId: number)
+		local kart = Karts.findByOwner(ownerId)
+		if not kart then return end
+		local layer = Karts.layer(kart)
+		leak(ownerId, kart, function(): Vector3?
+			local cf = Traps.poseBehind(kart, CONFIG.LeakBehindStuds, 0, ABILITY_ID)
+			return if cf then cf.Position else nil
+		end, function(a, _na, b, _nb)
+			watchSlickForBots(ownerId, layer, a, b)
+		end)
 	end,
 })

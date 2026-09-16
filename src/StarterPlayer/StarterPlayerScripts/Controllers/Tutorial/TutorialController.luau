@@ -122,11 +122,8 @@ end
 -- reads beside its cap. An ability has no pedal to point at (the pulsing card is the button), so on
 -- that cue this is the whole prompt.
 --
--- The verb has to match the control the player actually has. In Stick Only there IS no gas button —
--- the joystick's Y axis is the pedal — so "TAP to move forward" points at a button that is not on the
--- screen, and steering is the stick's in every mode but arrows.
+-- The verb has to match the control the player actually has (TouchControls.inputFor).
 local STICK_LEAD: { [string]: string } = {
-	throttle = "PUSH THE STICK UP ",
 	brake = "PULL THE STICK DOWN ",
 	steerLeft = "TILT THE STICK ",
 	steerRight = "TILT THE STICK ",
@@ -140,7 +137,7 @@ local function touchLead(action: any): string
 	if input == "stick" then
 		return STICK_LEAD[action] or "USE THE STICK "
 	end
-	return "TAP "
+	return if action == "throttle" then "HOLD GAS " else "TAP "
 end
 
 local function showTouchWords(action: any, text: any, seconds: number): boolean

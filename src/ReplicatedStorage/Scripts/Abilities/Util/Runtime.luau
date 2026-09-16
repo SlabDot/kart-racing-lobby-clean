@@ -190,10 +190,11 @@ local function resolveVictims(ownerId: number, ctx: any, shape: string, range: n
 end
 
 -- PRIMITIVE REGISTRY  PRIM[name] = { surface, run = (ctx)->() }
-local PRIM: { [string]: { surface: string, run: (any) -> () } } = {}
+local PRIM: { [string]: { surface: string, run: (any) -> (), bots: ((any) -> ())? } } = {}
 
-function Runtime.registerPrim(name: string, surface: string, run: (any) -> ())
-	PRIM[name] = { surface = surface, run = run }
+-- `bots` is a client prim's server copy, landing only on bots: no client applies a hit to one.
+function Runtime.registerPrim(name: string, surface: string, run: (any) -> (), bots: ((any) -> ())?)
+	PRIM[name] = { surface = surface, run = run, bots = bots }
 end
 
 Runtime.registerPrim("effect", "server", function(ctx)
@@ -232,13 +233,12 @@ Runtime.registerPrim("apply", "driver", function(ctx)
 end)
 
 local runSteps -- fwd
-Runtime.registerPrim("sequence", "client", function(ctx)
+local function runSequence(ctx: any, surface: string, botsOnly: boolean?)
 	local step = ctx.step
-	local surface = step.on or "client"
 	if step.beats then
 		for _, beat in step.beats do
 			task.delay(math.max(0, beat.at or 0), function()
-				runSteps(beat.steps or {}, ctx, surface)
+				runSteps(beat.steps or {}, ctx, surface, botsOnly)
 			end)
 		end
 	end
@@ -246,10 +246,16 @@ Runtime.registerPrim("sequence", "client", function(ctx)
 		local count = step.count or 1
 		for i = 0, count - 1 do
 			task.delay(i * step.repeatEvery, function()
-				runSteps(step.steps, ctx, surface)
+				runSteps(step.steps, ctx, surface, botsOnly)
 			end)
 		end
 	end
+end
+
+Runtime.registerPrim("sequence", "client", function(ctx)
+	runSequence(ctx, ctx.step.on or "client")
+end, function(ctx)
+	runSequence(ctx, "server", true)
 end)
 
 -- trap (client): victim-authoritative — the LOCAL victim that drives through it applies
@@ -290,6 +296,21 @@ Runtime.registerPrim("trap", "client", function(ctx)
 		end,
 	})
 	Traps.lifetime(container, step.lifetime or 30)
+end, function(ctx)
+	local step = ctx.step
+	local kart = ctx.casterKart
+	local at = Traps.poseBehind(kart, step.behindStuds or 5, step.downStuds or 0, ctx.abilityId)
+	if not (kart and at and step.onHit) then return end
+	local point = at.Position
+	Traps.watchBots(ctx.ownerId, Karts.layer(kart), step.lifetime or 30, {
+		destroyOnHit = step.destroyOnHit ~= false,
+		test = Traps.pointTest(point, step.radius or 5),
+		onHit = function(victimKart, _hitPos)
+			local victim = { kart = victimKart, body = Karts.getBody(victimKart), pos = Karts.getPos(victimKart) or point, ownerId = victimKart:GetAttribute("OwnerUserId") }
+			local c2 = { ownerId = ctx.ownerId, abilityId = ctx.abilityId, origin = point, casterBody = ctx.casterBody }
+			for _, e in step.onHit do applyEffect(victim, e, c2) end
+		end,
+	})
 end)
 
 -- channel (client): sustained per-tick over a Scope. perTick(ctx, target, dt) receives
@@ -312,11 +333,31 @@ Runtime.registerPrim("channel", "client", function(ctx)
 	scope:CleanAfter(duration + 0.5)
 end)
 
--- projectile (client): spawn → integrate → detonate (victim-authoritative AoE).
-Runtime.registerPrim("projectile", "client", function(ctx)
+-- Where a shot leaves toward: the intercept on its target, else straight out the caster's nose.
+local function projectileDir(ctx: any, startPos: Vector3): Vector3
 	local step = ctx.step
-	local casterBody = ctx.casterBody
-	if not casterBody then return end
+	local target = ctx.victims[1]
+	-- Aim at where the target WILL be, not where it is: a kart crossing at racing speed clears the
+	-- blast radius during the shot's own flight time, so an unled shot trails behind it every time.
+	-- Homing corrects in flight and doesn't need the lead, but starting pointed at the intercept
+	-- costs it nothing. step.lead = false opts a deliberately dumb projectile out.
+	if target then
+		local live = Karts.getPos(target.kart) or target.pos
+		local aim = if step.lead == false
+			then live
+			else interceptPoint(startPos, live, kartVelocity(target.kart), step.speed or 90, step.accel or 0,
+				step.maxSpeed or math.huge)
+		return flatten(aim - startPos)
+	end
+	local cf = Karts.getCFrame(ctx.casterKart)
+	return if cf then flatten(-cf.RightVector) else Vector3.new(0, 0, 1)
+end
+
+-- The flight and hit test, shared by the drawn shot and the server's bot copy so the two differ only in
+-- where each machine sees the karts. `onMove` returning false stops the shot.
+local function flyProjectile(ctx: any, startPos: Vector3, dir: Vector3, onMove: ((CFrame) -> boolean)?,
+	onDetonate: (Vector3) -> ())
+	local step = ctx.step
 	-- `speed` is the LAUNCH speed and is integrated per frame. With step.accel the shot leaves slow
 	-- enough to read as thrown and still ends up outrunning a boosted kart, instead of having to pick
 	-- one or the other with a single constant.
@@ -325,23 +366,83 @@ Runtime.registerPrim("projectile", "client", function(ctx)
 	local maxSpeed = step.maxSpeed or math.huge
 	local homing = step.homing == true
 	local hitRadius = step.hitRadius or 6
+	local scope = ctx.scope or Scope.new()
+	local turn = math.rad(step.turnRateDeg or 140)
+	local maxFlight = step.maxFlightSec or 4
+	local pos = startPos
+	local flown = 0
+	local detonated = false
+	-- Where each candidate was at the END of last frame, so this frame's test knows how it moved.
+	local prevSeen: { [number]: Vector3 } = {}
 
-	local startPos = casterBody.Position + Vector3.new(0, 2, 0)
-	local target = ctx.victims[1]
-	-- Aim at where the target WILL be, not where it is: a kart crossing at racing speed clears the
-	-- blast radius during the shot's own flight time, so an unled shot trails behind it every time.
-	-- Homing corrects in flight and doesn't need the lead, but starting pointed at the intercept
-	-- costs it nothing. step.lead = false opts a deliberately dumb projectile out.
-	local aim: Vector3
-	if target then
-		local live = Karts.getPos(target.kart) or target.pos
-		aim = if step.lead == false
-			then live
-			else interceptPoint(startPos, live, kartVelocity(target.kart), speed, accel, maxSpeed)
-	else
-		aim = startPos - casterBody.CFrame.RightVector * 30
+	local function detonate(at: Vector3)
+		if detonated then return end
+		detonated = true
+		onDetonate(at)
 	end
-	local dir = flatten(aim - startPos)
+
+	scope:Connect(RunService.Heartbeat, function(dt)
+		if detonated then return end
+		flown += dt
+		local oldPos = pos
+		-- Trapezoid, not `newSpeed * dt`: under acceleration the end-of-frame speed overstates the
+		-- whole step, and that error compounds into the hit test and the scan radius.
+		local nextSpeed = if accel > 0 then math.min(speed + accel * dt, maxSpeed) else speed
+		local stepLen = (speed + nextSpeed) * 0.5 * dt
+		speed = nextSpeed
+		-- ONE opponent scan per frame drives both homing and the hit test. The scan has to cover the
+		-- whole swept segment plus how far a kart could have moved within it -- scanning only
+		-- hitRadius (what this did) meant a target closing faster than that radius per frame was
+		-- never even a candidate on the frame it was struck.
+		local scanRadius = if homing then 120 else (hitRadius + stepLen + MAX_TARGET_SPEED * dt)
+		local candidates = Karts.opponentsInRadius(oldPos, ctx.ownerId, scanRadius)
+
+		if homing then
+			local nearest, bestD = nil, math.huge
+			for _, opp in candidates do
+				local d = (opp.pos - oldPos).Magnitude
+				if d < bestD then nearest, bestD = opp, d end
+			end
+			if nearest then
+				local want = flatten(nearest.pos - oldPos)
+				dir = flatten(dir:Lerp(want, math.clamp(turn * dt, 0, 1)))
+			end
+		end
+		local newPos = oldPos + dir * stepLen
+		pos = newPos
+		if onMove and not onMove(CFrame.lookAt(newPos, newPos + dir)) then
+			detonated = true
+			return
+		end
+
+		-- Swept, against every candidate: at racing speed a head-on pair closes further in one frame
+		-- than the hit radius is wide, so testing where the projectile ENDED UP misses contacts that
+		-- happened mid-frame -- the shot passes clean through. Take the earliest contact, not the
+		-- kart that happens to be nearest at the end of the step.
+		local hitAt = math.huge
+		for _, opp in candidates do
+			local endPos = opp.pos
+			local wasAt = prevSeen[opp.ownerId] or endPos
+			prevSeen[opp.ownerId] = endPos
+			local t, dist = closestApproach(oldPos - wasAt, newPos - endPos)
+			if dist <= hitRadius and t < hitAt then hitAt = t end
+		end
+		if hitAt < math.huge then
+			detonate(oldPos:Lerp(newPos, hitAt))
+		elseif flown >= maxFlight then
+			detonate(newPos)
+		end
+	end)
+	scope:CleanAfter(maxFlight + 0.5)
+end
+
+-- projectile (client): spawn → integrate → detonate (victim-authoritative AoE).
+Runtime.registerPrim("projectile", "client", function(ctx)
+	local step = ctx.step
+	local casterBody = ctx.casterBody
+	if not casterBody then return end
+	local startPos = casterBody.Position + Vector3.new(0, 2, 0)
+	local dir = projectileDir(ctx, startPos)
 
 	-- A colour skin (no art of its own) recolours the shot: step.skin(skinId) -> { color, tint },
 	-- where `color` paints the ball + fallback burst and `tint` is a ramp applied to the authored
@@ -380,17 +481,12 @@ Runtime.registerPrim("projectile", "client", function(ctx)
 		end
 	end
 
-	local scope = ctx.scope or Scope.new()
-	local turn = math.rad(step.turnRateDeg or 140)
-	local maxFlight = step.maxFlightSec or 4
-	local flown = 0
-	local detonated = false
-	-- Where each candidate was at the END of last frame, so this frame's test knows how it moved.
-	local prevSeen: { [number]: Vector3 } = {}
-
-	local function detonate(pos: Vector3)
-		if detonated then return end
-		detonated = true
+	flyProjectile(ctx, startPos, dir, function(cf: CFrame): boolean
+		if not proj.Parent then return false end
+		proj.CFrame = cf
+		if projRig and projRig.Parent then projRig.CFrame = cf end
+		return true
+	end, function(pos: Vector3)
 		if step.onHit then
 			Traps.applyLocalAoE(ctx.ownerId, pos, step.blastRadius or 14, function(victimKart)
 				local vbody = Karts.getBody(victimKart)
@@ -416,62 +512,24 @@ Runtime.registerPrim("projectile", "client", function(ctx)
 			Debris:AddItem(projRig, 2)
 		end
 		if proj.Parent then proj:Destroy() end
-	end
-
-	scope:Connect(RunService.Heartbeat, function(dt)
-		if detonated or not proj.Parent then return end
-		flown += dt
-		local oldPos = proj.Position
-		-- Trapezoid, not `newSpeed * dt`: under acceleration the end-of-frame speed overstates the
-		-- whole step, and that error compounds into the hit test and the scan radius.
-		local nextSpeed = if accel > 0 then math.min(speed + accel * dt, maxSpeed) else speed
-		local stepLen = (speed + nextSpeed) * 0.5 * dt
-		speed = nextSpeed
-		-- ONE opponent scan per frame drives both homing and the hit test. The scan has to cover the
-		-- whole swept segment plus how far a kart could have moved within it -- scanning only
-		-- hitRadius (what this did) meant a target closing faster than that radius per frame was
-		-- never even a candidate on the frame it was struck.
-		local scanRadius = if homing then 120 else (hitRadius + stepLen + MAX_TARGET_SPEED * dt)
-		local candidates = Karts.opponentsInRadius(oldPos, ctx.ownerId, scanRadius)
-
-		if homing then
-			local nearest, bestD = nil, math.huge
-			for _, opp in candidates do
-				local d = (opp.pos - oldPos).Magnitude
-				if d < bestD then nearest, bestD = opp, d end
+	end)
+end, function(ctx)
+	local step = ctx.step
+	local from = Karts.getPos(ctx.casterKart)
+	if not (from and step.onHit) then return end
+	local startPos = from + Vector3.new(0, 2, 0)
+	flyProjectile(ctx, startPos, projectileDir(ctx, startPos), nil, function(pos: Vector3)
+		local c2 = { ownerId = ctx.ownerId, abilityId = ctx.abilityId, origin = pos, casterBody = ctx.casterBody }
+		for _, opp in Karts.opponentsInRadius(pos, ctx.ownerId, step.blastRadius or 14) do
+			if Karts.isBot(opp.ownerId) then
+				for _, e in step.onHit do applyEffect(opp, e, c2) end
 			end
-			if nearest then
-				local want = flatten(nearest.pos - oldPos)
-				dir = flatten(dir:Lerp(want, math.clamp(turn * dt, 0, 1)))
-			end
-		end
-		local newPos = oldPos + dir * stepLen
-		proj.CFrame = CFrame.lookAt(newPos, newPos + dir)
-		if projRig and projRig.Parent then projRig.CFrame = proj.CFrame end
-
-		-- Swept, against every candidate: at racing speed a head-on pair closes further in one frame
-		-- than the hit radius is wide, so testing where the projectile ENDED UP misses contacts that
-		-- happened mid-frame -- the shot passes clean through. Take the earliest contact, not the
-		-- kart that happens to be nearest at the end of the step.
-		local hitAt = math.huge
-		for _, opp in candidates do
-			local endPos = opp.pos
-			local wasAt = prevSeen[opp.ownerId] or endPos
-			prevSeen[opp.ownerId] = endPos
-			local t, dist = closestApproach(oldPos - wasAt, newPos - endPos)
-			if dist <= hitRadius and t < hitAt then hitAt = t end
-		end
-		if hitAt < math.huge then
-			detonate(oldPos:Lerp(newPos, hitAt))
-		elseif flown >= maxFlight then
-			detonate(newPos)
 		end
 	end)
-	scope:CleanAfter(maxFlight + 0.5)
 end)
 
 -- step running + surface dispatch
-function runSteps(steps: { any }, baseCtx: any, surface: string)
+function runSteps(steps: { any }, baseCtx: any, surface: string, botsOnly: boolean?)
 	for _, step in steps do
 		local spec = PRIM[step.prim]
 		if not spec then
@@ -479,7 +537,11 @@ function runSteps(steps: { any }, baseCtx: any, surface: string)
 			continue
 		end
 		local stepSurface = step.on or spec.surface
-		if stepSurface ~= surface then continue end
+		local run = spec.run
+		if botsOnly or stepSurface ~= surface then
+			if surface ~= "server" or stepSurface == "server" or not spec.bots or step.bots == false then continue end
+			run = spec.bots
+		end
 		if type(step.when) == "function" and not step.when(baseCtx.act) then continue end
 		local ctx = setmetatable({ step = step }, { __index = baseCtx })
 		-- ARM AND WAIT (step.awaitTarget = seconds). A "nearest" cast resolves its victims once, at
@@ -514,7 +576,7 @@ function runSteps(steps: { any }, baseCtx: any, surface: string)
 			end)
 		end
 		local function runOne()
-			local ok, err = pcall(spec.run, ctx)
+			local ok, err = pcall(run, ctx)
 			if not ok then warn(string.format("[Runtime] primitive %q errored: %s", tostring(step.prim), tostring(err))) end
 		end
 		-- Optional wind-up: a step.delay defers this step on its own surface (server or
@@ -536,6 +598,21 @@ function runSteps(steps: { any }, baseCtx: any, surface: string)
 			acquireThenRun(runOne)
 		end
 	end
+end
+
+local function mirrorsBots(step: any): boolean
+	local p = PRIM[step.prim]
+	if not (p and p.bots) or step.bots == false or (step.on or p.surface) == "server" then return false end
+	if step.prim ~= "sequence" then return true end
+	for _, s in (step.steps or {}) do
+		if mirrorsBots(s) then return true end
+	end
+	for _, beat in (step.beats or {}) do
+		for _, s in (beat.steps or {}) do
+			if mirrorsBots(s) then return true end
+		end
+	end
+	return false
 end
 
 local function selectSteps(spec: any, act: any): { any }
@@ -663,6 +740,7 @@ function Runtime.compile(spec: any): any
 		local function scan(steps)
 			for _, step in (steps or {}) do
 				if (step.on or (PRIM[step.prim] and PRIM[step.prim].surface)) == surface then return true end
+				if surface == "server" and mirrorsBots(step) then return true end
 			end
 			return false
 		end

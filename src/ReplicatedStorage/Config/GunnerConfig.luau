@@ -35,7 +35,7 @@ local GunnerConfig = {
 	BodyLeanFrac = 0.35,
 	-- Aim decides the lock: an enemy further off the crosshair than this isn't the one being shot at,
 	-- so the rocket flies straight down the sights instead of curving at whoever happens to be near.
-	Shot = { AimConeDeg = 25 },
+	Shot = { AimConeDeg = 25, ReportsHitDamage = false },
 
 	-- Over-the-shoulder rig, built in the aim frame (see GunnerAim): +Z is behind the gunner.
 	CamDist = 9.5,

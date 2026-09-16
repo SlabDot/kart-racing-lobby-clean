@@ -21,6 +21,7 @@ local KartDamage = require(ReplicatedStorage.Scripts.Abilities.Util.KartDamage)
 local RoadPath = require(ReplicatedStorage.Scripts.RoadPath)
 local WallClassify = require(ReplicatedStorage.Scripts.Kart.Sim.Wall.WallClassify)
 local Network = require(ReplicatedStorage.Scripts.Network)
+local RateLimit = require(ReplicatedStorage.Scripts.RateLimit)
 local ActionFeed = require(ReplicatedStorage.Scripts.ActionFeed)
 local KartRegistry = require(ServerScriptService.Services.KartService.Registry)
 -- By path: KartService is a folder, and Import indexes by module name.
@@ -812,6 +813,7 @@ end
 
 function KartHealthService:Init()
 	Network.getRemoteEvent(Config.HitFeedbackRemote)
+	Network.getRemoteEvent(Config.RocketHitRemote)
 end
 
 function KartHealthService:Start()
@@ -819,6 +821,20 @@ function KartHealthService:Start()
 		if heartbeat and kart:GetAttribute(Config.ActiveAttr) == true and not Karts.isImmune(kart) then
 			KartHealthService.hit(kart, Config.damageTaken(kart, amount), away)
 		end
+	end)
+	-- A client can only report its OWN kart, so the worst a forged report does is hurt the sender.
+	local rocketLimit = RateLimit.New(Config.RocketHitsPerSecond)
+	Network.OnServerEvent(Config.RocketHitRemote):Connect(function(player: Player)
+		if not rocketLimit:CheckRate(player) then
+			return
+		end
+		local kart = Karts.findByOwner(player.UserId)
+		if not kart then
+			return
+		end
+		local toughness = kart:GetAttribute("Toughness")
+		local keep = if typeof(toughness) == "number" and toughness > 0 then 1 - math.clamp(toughness, 0, 0.9) else 1
+		KartDamage.hit(kart, Config.RocketDamage * keep)
 	end)
 	MatchScene.observeKarts(track, untrack)
 	workspace:GetAttributeChangedSignal(Config.Attr):Connect(refresh)

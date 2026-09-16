@@ -214,7 +214,7 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 		-- been finishing lately, and every bot's tier is rolled around it. Difficulty is a grid chosen
 		-- before the lights rather than something the governor does to them mid-corner.
 		fieldSkill = BotSkill.forField(players, modeId)
-		BotDriver.setSkill(id, fieldSkill)
+		BotDriver.setSkill(id, fieldSkill, BotSkill.strongKitUnlocked(players))
 	end
 	local botTeamIndex: { number } = {}
 	-- HOW MANY BOTS EACH SIDE IS OWED, before any of them exists. Their owner ids are only handed out
@@ -387,6 +387,8 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			series.round += 1
 		end
 	end
+	-- Build-once work keys off this, not round 1: a resumed tutorial opens on round 2 with no grid built.
+	local openingRound = roundNo()
 	-- PostRace is the win screen only once the series is done: leaving a ROUND result is still walking
 	-- out of a live match.
 	local function onWinScreen(): boolean
@@ -2238,7 +2240,7 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			local racing = false
 
 			-- THE ROUND. One pass for an ordinary match, one per round of a series: everything a match
-			-- does ONCE is gated on roundNo() == 1 inside it (docs/series-mode.md).
+			-- does ONCE is gated on roundNo() == openingRound inside it (docs/series-mode.md).
 			while true do
 
 				-- SELECTION: clients open the ability loadout pick; equips persist live via the existing
@@ -2247,14 +2249,14 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 				-- member has locked in (SelectionReady) so nobody sits on "waiting for players".
 				-- A later round of a series only opens the picker when the mode asks for a re-pick, and gets
 				-- its own shorter clock when it does -- it is a re-pick, not a first choice.
-				local pickTime = if roundNo() == 1
+				local pickTime = if roundNo() == openingRound
 					then RoundConfig.SelectionTime
 					else (RoundConfig.SeriesReselectTime or RoundConfig.SelectionTime)
-				local wantSelection = pickTime > 0 and (roundNo() == 1 or RoundConfig.SeriesReselect)
+				local wantSelection = pickTime > 0 and (roundNo() == openingRound or RoundConfig.SeriesReselect)
 				if wantSelection then
 					-- A later round opens the same picker over a field that is already stowed, gridded and
 					-- streamed in -- so everything below that builds one runs on the first round only.
-					local firstRound = roundNo() == 1
+					local firstRound = roundNo() == openingRound
 					if firstRound then
 						setStreamFocus(gridFocus)
 					end
@@ -2343,12 +2345,12 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 						return -- the grid is up, but teardown despawns it; better than a countdown to nobody
 					end
 					resyncSelectionKarts() -- catch a last-instant swap before the grid locks in
-				elseif roundNo() > 1 and not prepareRound() then
+				elseif roundNo() > openingRound and not prepareRound() then
 					return -- no picker to hide the reset behind, but the field still has to be re-gridded
 				end
 
 				-- THE TRACK IS LOADED ONCE: a later round is already sitting in the arena it would load.
-				if roundNo() == 1 then
+				if roundNo() == openingRound then
 					phase(Enums.Phase.Loading, RoundConfig.LoadingTime, { mapName = winner, cameraCFrame = gridCamera, gridPos = gridPos })
 					-- Spawn here only on the dev fast-path (SelectionTime <= 0); otherwise the grid is already up.
 					if not gridSpawned then
@@ -2395,7 +2397,7 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 				-- THE FIRST START ONLY. He is a 4.5s ceremony -- walk out, stand, raise -- which is the right
 				-- price for the start of a match and far too much between two rounds of one, where the field
 				-- is already sitting on the grid waiting to go again.
-				local marshal = if roundNo() == 1 then FlagMarshal.begin(marshalNodes) else nil
+				local marshal = if roundNo() == openingRound then FlagMarshal.begin(marshalNodes) else nil
 				if marshal and not dev.rush then
 					marshal.awaitFlagUp(8)
 				end
@@ -2576,7 +2578,7 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 					end)
 				end
 				-- ONCE PER MATCH: the track allowance is per race, and re-seeding it pays a series three times.
-				if roundNo() == 1 then
+				if roundNo() == openingRound then
 					for _, racer in racers do
 						RaceVolts.beginRace(racer.UserId, modeId)
 					end
@@ -2586,7 +2588,7 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 				-- Recover mid-race deaths into a kart on the track (see respawnRacer). Bound ONCE and gated on
 				-- `racing`: a per-round connection would hand one death three karts by the third round.
 				racing = true
-				if roundNo() == 1 then
+				if roundNo() == openingRound then
 					for _, p in members() do
 						-- Not the gunners: a fresh character is re-seated by DuoMode's watch, not handed a kart.
 						if duo and duo.isShooter(p.UserId) then

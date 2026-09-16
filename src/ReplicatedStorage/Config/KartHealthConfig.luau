@@ -85,6 +85,10 @@ KartHealthConfig.CrashWreckSpeed = 150
 -- Explosive barrels: BarrelDamage at the centre, falling to BarrelEdgeShare of it at the blast edge.
 KartHealthConfig.BarrelDamage = 45
 KartHealthConfig.BarrelEdgeShare = 0.33
+-- Rocket ability blast. The rocket only exists on clients, so the victim reports its own hit and the server owns the amount.
+KartHealthConfig.RocketDamage = 45
+KartHealthConfig.RocketHitRemote = "RocketBlastHit"
+KartHealthConfig.RocketHitsPerSecond = 4
 
 -- Wreck to respawn. The own camera holds from the blast to the end of WreckAutoDriveSeconds: keep that under
 -- KartCamera's 5s STALE_HOLD, or it evicts the wreck camera mid-shot.

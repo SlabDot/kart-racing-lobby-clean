@@ -30,19 +30,12 @@ local AUTO = "auto"
 -- because that module already depends on this one (for the staff gate) and the panel has to paint the
 -- same value the module falls back to -- two copies of this policy would disagree the first time either
 -- was tuned.
--- The HARDWARE, not the live input mode: one keypress on a phone flips the mode, and an assist that
--- switches off mid-corner because you brushed a key is worse than no assist at all.
-local assisted = InputMode.isTouchDevice() or InputMode.isConsole()
 KartTuning.MobileDefaults = {
-	scheme = if assisted then "custom" else "off",
-	-- STRONG out of the box, not Full: it keeps a little authority through a full-lock thumb (floor
-	-- 0.15) without ever taking the corner off the player. Full is on the dropdown for anyone who
-	-- wants the kart held on the road outright.
-	-- OFF on desktop. The assist is a large system -- road-tangent correction, curvature
-	-- feed-forward, a precomputed racing line, a learned lane -- and its studs were sized off corner
-	-- SHAPE, never against a measured road width. On by default it was steering the kart during
-	-- every handling report. It stays one row away in Settings > Controls for anyone who wants it.
-	assist = if assisted then "strong" else "off",
+	-- OFF EVERYWHERE, phones included. Steering is the game; an assist holding the line by default is
+	-- playing it for them. What replaces it is the RESCUE in MobileAssist, which NavArrowController
+	-- arms only once the driver is demonstrably lost and drops again when they are not. Opting back in
+	-- is one row away for everybody: Settings > Controls, SteerAssist, off the same pref.
+	assist = "off",
 	-- TAME on touch, not Normal: the 74-degree slip angle that gives the drift its character on a
 	-- keyboard is unreadable through a thumb (see MobileAssist's TAME table, which halves the slide and
 	-- slows the re-grip). The button itself is the same one -- this only decides how the slide behaves.
@@ -198,17 +191,8 @@ KartTuning.ROWS = {
 
 	-- ADMIN MOBILE. The experimental touch scheme, read straight off these attributes by
 	-- Shared/MobileAssist -- no workspace knob and so no applyAll entry, the same way Atmosphere above
-	-- is the LightingController's. All three are independent: a stick can be swapped without touching
-	-- the drift, and the assist works on a keyboard too (which is how it gets read at a desk).
+	-- is the LightingController's.
 	{ kind = "header", inst = "HeaderMobile", title = "Admin Mobile" },
-	-- WHICH STICK answers the thumb. "Floating" is our authored one, grabbed anywhere in the lower-left
-	-- instead of only on the base; "Roblox" hands steering to the PlayerModule's own dynamic thumbstick.
-	{ kind = "dropdown", inst = "MobileScheme", pref = "MobileScheme", default = KartTuning.MobileDefaults.scheme,
-		title = "Touch stick", desc = "Which stick answers the thumb. Floating grabs anywhere lower left; Roblox uses the built in one", options = {
-		{ label = "Off - live pad", value = "off" },
-		{ label = "Floating stick", value = "custom" },
-		{ label = "Roblox stick", value = "roblox" },
-	} },
 	-- Steering assist MOVED to Settings > Controls (SettingsController, the SteerAssist row): it stopped
 	-- being a staff experiment when it stopped being touch-only. Same "MobileAssist" pref, so no
 	-- player's saved level is lost -- the attribute keeps its name and MobileAssist keeps reading it.

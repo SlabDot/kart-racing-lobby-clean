@@ -163,6 +163,15 @@ local PATH_REFRESH = 1
 -- way"), which stops being true the moment it stops being true — see tick.
 local ARROW_HOLD = 2
 
+-- ...and how long the STEERING RESCUE outlives it (MobileAssist.setRecovery). Longer than the arrow on
+-- purpose: an arrow is a direction you can take or leave, this one is holding the wheel, and handing a
+-- full-lock correction back the instant the diagnosis clears drops the driver mid-turn.
+local RESCUE_HOLD = 3
+-- WHICH REASONS ARE WORTH TAKING THE WHEEL FOR. `stalled` is the one that catches spinning on the spot
+-- and grinding along a wall. `stopped` is deliberately absent: the assist stands down under its own
+-- ASSIST_MIN_SPEED anyway, so arming it for a parked kart could only ever fight them pulling away.
+local RESCUE_REASONS = { wrongWay = true, stalled = true, offLine = true }
+
 local PULSE_TIME = 0.55
 local BRIGHT_FACTOR = 0.2 -- of the template's authored transparency, i.e. the opaque end of the pulse
 
@@ -361,6 +370,8 @@ local panelParked = false
 local forced: string? = nil
 -- os.clock() the arrow may stay up until, refreshed on every lost tick. 0 = nothing to show.
 local arrowsUntil = 0
+-- ...and the same for the steering rescue, which outlives the diagnosis by longer (RESCUE_HOLD).
+local rescueUntil = 0
 
 local container: Folder? = nil
 local pointer: Model? = nil
@@ -732,15 +743,19 @@ local function tick(dt: number)
 	end
 	if found then
 		arrowsUntil = os.clock() + ARROW_HOLD
+		if RESCUE_REASONS[found] then
+			rescueUntil = os.clock() + RESCUE_HOLD
+		end
 	end
+	-- EVERY TICK, not only on a change: the rescue outlives its reason, so the tick that has to drop it
+	-- is one where nothing changed. With the steering assist defaulted off this is the only help most
+	-- players ever get, and the wash and banner are what say why the wheel is fighting them.
+	MobileAssist.setRecovery(os.clock() < rescueUntil)
 	if found ~= reason then
 		navLog("[NavArrow] %s -> %s | speed=%.0f dot=%+.2f along=%+.0f latched=%s recovered=%.2f",
 			tostring(reason), tostring(found), probe.speed, probe.dot, probe.along,
 			tostring(wrongLatched), recoveredFor)
 		reason = found
-		-- The steer assist turns them around while the latch is up (near-full authority in the
-		-- tutorial); the wash and banner say why the wheel is fighting them.
-		MobileAssist.setRecovery(found == "wrongWay")
 		-- The panel wears the words of the reason that raised it, and shows for no other: `stopped` and
 		-- `stalled` stay wordless, because both WRONG WAY and OFF THE ROAD would misdescribe them. It
 		-- goes the instant its diagnosis does — it is a statement about the driver, and holding it
@@ -825,6 +840,7 @@ local function disarm()
 	wrongFor, wrongStuds, offLineFor, offSurfaceFor, stallFor, stillFor = 0, 0, 0, 0, 0, 0
 	wrongLatched, recoveredFor, wrongHeldFor = false, 0, 0
 	arrowsUntil = 0 -- or an arrow held at the buzzer rides into the next race's opening seconds
+	rescueUntil = 0
 	lastPos, prevS = nil, nil
 	path, pathFrom = nil, nil
 	cachedKart = nil

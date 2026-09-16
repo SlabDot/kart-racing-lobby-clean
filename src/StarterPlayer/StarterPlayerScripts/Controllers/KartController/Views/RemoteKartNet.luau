@@ -80,6 +80,8 @@ local NEAR_LEAD_NONE = 120
 local NEAR_LEAD_MAX = 0.15 -- matches Tuning.KartContactLeadMax
 local NEAR_LEAD_MAX_YAW = math.rad(20)
 local NEAR_LEAD_TAU = 0.2
+-- A parked kart's velocity is ground-snap noise (the grid burnout); leading it draws that noise as a shake.
+local NEAR_LEAD_MIN_SPEED = 5
 
 -- ── staleness estimator ───────────────────────────────────────────────────────────────────────
 local STALE_WINDOW = 128      -- samples; per frame per kart, so ~1-2 s
@@ -816,7 +818,8 @@ function RemoteKartNet.attach(poseSlot: number, ownerUserId: number, origin: Vec
 
 		-- On the drawn offset, not the timebase: distance moves far faster than the warp band can follow.
 		local leadTarget = 0
-		if nearLeadOn and focus then
+		local rv = renderVel or Vector3.zero
+		if nearLeadOn and focus and rv.X * rv.X + rv.Z * rv.Z >= NEAR_LEAD_MIN_SPEED * NEAR_LEAD_MIN_SPEED then
 			local near = 1 - math.clamp(((newPos - focus).Magnitude - NEAR_LEAD_FULL) / (NEAR_LEAD_NONE - NEAR_LEAD_FULL), 0, 1)
 			leadTarget = math.min(liveDelay[id], NEAR_LEAD_MAX) * near
 		end

@@ -39,16 +39,6 @@ local active = false -- this is the chosen steer mode right now
 local twoAxis = false
 local dragging: InputObject? = nil
 local mouseDrag = false -- PC testing: mouse has no persistent per-drag InputObject to match
--- Floating mode (MobileAssist scheme "custom"): the stick is grabbed anywhere in the lower-left of the
--- screen and jumps under the thumb, instead of the thumb having to find the authored base. `home` is
--- the authored spot it returns to on release, captured before we ever move it.
-local floating = false
-local grabZone: TextButton? = nil
-local home: { pos: UDim2, anchor: Vector2 }? = nil
--- Where this drag's centre IS, captured at touch-down. A floating grab moves the frame, and
--- AbsolutePosition only catches up at the next layout pass -- so reading the base mid-drag measured the
--- first move against the stick's OLD spot and threw a full-lock spike before it settled.
-local dragCentre: Vector2? = nil
 
 local DEADZONE = 0.06 -- ignore a sliver around centre so a resting thumb doesn't creep
 -- Gas is the stick's UP component only (Roblox's VehicleSeat mapping): full sideways steers and coasts.
@@ -120,28 +110,6 @@ local function recenter(instant: boolean?)
 	end
 	dragging = nil
 	mouseDrag = false
-	dragCentre = nil
-	if home and frame then
-		frame.Position = home.pos
-		frame.AnchorPoint = home.anchor
-	end
-end
-
--- Put the BASE's centre under `pos`. The base sits somewhere inside its wrapper, so the wrapper moves
--- by the base's own inset rather than to the touch point itself; without that the stick lands off to
--- one side by however far the art offsets it.
-local function floatTo(pos: Vector2)
-	local f = frame
-	local b = base
-	if not (f and b and home) then
-		return
-	end
-	local parent = f.Parent
-	-- A ScreenGui has no AbsolutePosition; only a GuiObject wrapper shifts the origin.
-	local origin = if parent and parent:IsA("GuiObject") then parent.AbsolutePosition else Vector2.zero
-	local inset = (b.AbsolutePosition + b.AbsoluteSize * 0.5) - f.AbsolutePosition
-	f.AnchorPoint = Vector2.zero
-	f.Position = UDim2.fromOffset(pos.X - origin.X - inset.X, pos.Y - origin.Y - inset.Y)
 end
 
 -- Taking hold: kill any in-flight return spring first, or it keeps writing Position underneath the
@@ -157,7 +125,7 @@ local function vec2(p: Vector3): Vector2
 	return Vector2.new(p.X, p.Y)
 end
 
--- (throttle, brake, throttleAmount). Shared with RobloxStick so both sticks drive identically.
+-- (throttle, brake, throttleAmount)
 function Joystick.pedals(x: number, y: number, wasThrottle: boolean): (boolean, boolean, number)
 	local mag = math.min(math.sqrt(x * x + y * y), 1)
 	if mag < PEDAL_ENGAGE then
@@ -181,7 +149,7 @@ local lastStickLog = 0
 local function updateFrom(pos: Vector2)
 	if not base then return end
 	-- SharedUI is IgnoreGuiInset, so AbsolutePosition and a touch's screen position share an origin.
-	local centre = dragCentre or (base.AbsolutePosition + base.AbsoluteSize * 0.5)
+	local centre = base.AbsolutePosition + base.AbsoluteSize * 0.5
 	local radius = math.max(1, base.AbsoluteSize.X * 0.5)
 	local offset = pos - centre
 	if not twoAxis then
@@ -189,11 +157,6 @@ local function updateFrom(pos: Vector2)
 	end
 	local len = offset.Magnitude
 	if len > radius then
-		-- A thumb past the rim drags a floating base along, else pulling back reads full until it is inside again.
-		if floating and dragCentre then
-			dragCentre = centre + offset * (1 - radius / len)
-			floatTo(dragCentre :: Vector2)
-		end
 		offset *= radius / len
 	end
 	local frac = offset.X / radius
@@ -207,9 +170,8 @@ local function updateFrom(pos: Vector2)
 	if DebugFlags.read("STICK_LOG") and os.clock() - lastStickLog >= 0.25 then
 		lastStickLog = os.clock()
 		local t = InputGather.touch
-		Log.printf("[Stick] thumb=%.0fpx radius=%.0fpx x=%.2f y=%.2f floating=%s followed=%s twoAxis=%s | gas=%s amount=%.2f brake=%s",
-			len, radius, frac, fracY, tostring(floating), tostring(floating and dragCentre ~= nil and len > radius),
-			tostring(twoAxis), tostring(t.throttle), t.throttleAmount, tostring(t.brake))
+		Log.printf("[Stick] thumb=%.0fpx radius=%.0fpx x=%.2f y=%.2f twoAxis=%s | gas=%s amount=%.2f brake=%s",
+			len, radius, frac, fracY, tostring(twoAxis), tostring(t.throttle), t.throttleAmount, tostring(t.brake))
 	end
 
 	if knob then
@@ -277,66 +239,7 @@ function Joystick.mount(ctx: any)
 			recenter()
 		end
 	end)
-	home = { pos = frame.Position, anchor = frame.AnchorPoint }
-
-	-- The catcher for floating mode. Lower-left quadrant only, and BELOW every authored control so the
-	-- ability bar, the gas pedal and the rest still win the touch that lands on them -- this only ever
-	-- picks up the road-facing empty space beside the stick.
-	--
-	-- ZIndex 0, not 1. Under Sibling behaviour a subtree sorts by its TOP-LEVEL ZIndex, so at 1 this tied
-	-- with the authored bottom-centre AbilityBar (also 1) and the tie broke on child order -- which this
-	-- zone wins by construction, being added at runtime. The zone reaches x=0.5 and the bar's first card
-	-- starts at x~0.37, so on a phone the leftmost ability was unpressable: every tap on it grabbed the
-	-- stick instead.
-	local zone = Instance.new("TextButton")
-	zone.Name = "StickGrabZone"
-	zone.AnchorPoint = Vector2.new(0, 1)
-	zone.Position = UDim2.fromScale(0, 1)
-	zone.Size = UDim2.fromScale(0.5, 0.62)
-	zone.BackgroundTransparency = 1
-	zone.Text = ""
-	zone.Active = false
-	zone.Visible = false
-	zone.ZIndex = 0
-	-- The SCREEN, not the joystick's wrapper: the size below is a fraction of the parent, and a wrapper
-	-- only as big as the stick would make the catch area the stick itself. Same ScreenGui, so its
-	-- coordinates and a touch position share an origin.
-	zone.Parent = frame:FindFirstAncestorWhichIsA("ScreenGui") or frame.Parent
-	grabZone = zone
-	zone.InputBegan:Connect(function(io)
-		if not (active and floating) or dragging or mouseDrag then
-			return
-		end
-		if io.UserInputType == Enum.UserInputType.Touch then
-			dragging = io
-		elseif io.UserInputType == Enum.UserInputType.MouseButton1 then
-			mouseDrag = true
-		else
-			return
-		end
-		local at = vec2(io.Position)
-		floatTo(at)
-		-- The touch point IS the centre for this drag (floatTo just put the base under it), so the very
-		-- next move reads correctly without waiting for the layout to settle.
-		dragCentre = at
-		grab()
-	end)
-
 	recenter(true)
-end
-
--- Floating grab, from TouchControls (MobileAssist scheme). Off restores the authored spot immediately
--- rather than at the next release, so a mode change never strands the stick mid-screen.
-function Joystick.setFloating(on: boolean)
-	floating = on
-	if grabZone then
-		grabZone.Visible = on
-		grabZone.Active = on
-	end
-	if not on and home and frame then
-		frame.Position = home.pos
-		frame.AnchorPoint = home.anchor
-	end
 end
 
 -- The widget itself, for anything that has to POINT at it rather than name a key (the tutorial on a

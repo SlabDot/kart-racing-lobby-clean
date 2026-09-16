@@ -1,10 +1,8 @@
 --!strict
 --@title: MobileAssist
 --[[@description:
-	The staff-only experimental touch scheme (Settings > Karts, the one staff-gated tab). Three
-	independent knobs, all read off Setting_* player attributes and all client-local: which STICK the
-	pad uses, whether steering is ASSISTED toward the map's racing line, and what DRIFT means on a
-	phone. Everything here only ever changes the local player's own kart -- the sim that owns it runs
+	The touch driving knobs, read off Setting_* player attributes and all client-local: whether
+	steering is ASSISTED toward the map's racing line, and what DRIFT means on a phone. Everything here only ever changes the local player's own kart -- the sim that owns it runs
 	on this client (OwnKartView), so a tuned stat table and a rewritten Input struct are the whole
 	mechanism; nothing is sent to the server.
 
@@ -27,7 +25,6 @@ local MobileAssist = {}
 
 local player = Players.LocalPlayer
 
-local SCHEME_ATTR = "Setting_MobileScheme"
 local ASSIST_ATTR = "Setting_MobileAssist"
 local DRIFT_ATTR = "Setting_MobileDrift"
 
@@ -54,11 +51,6 @@ local function pref(attr: string, default: string, everywhere: boolean?): string
 	end
 	local v = player:GetAttribute(attr)
 	return if type(v) == "string" then v else default
-end
-
--- "off" | "custom" (our floating stick) | "roblox" (the PlayerModule's own thumbstick)
-function MobileAssist.scheme(): string
-	return pref(SCHEME_ATTR, DEFAULTS.scheme)
 end
 
 -- "off" | "light" | "strong" | "full"
@@ -88,7 +80,7 @@ end
 
 function MobileAssist.changed(fn: () -> ()): RBXScriptConnection
 	return player.AttributeChanged:Connect(function(name)
-		if name == SCHEME_ATTR or name == ASSIST_ATTR or name == DRIFT_ATTR then
+		if name == ASSIST_ATTR or name == DRIFT_ATTR then
 			fn()
 		end
 	end)
@@ -162,8 +154,10 @@ local ASSIST: { [string]: { gain: number, floor: number } } = {
 	strong = { gain = 0.85, floor = 0.1 },
 	full = { gain = 1, floor = 0.45 },
 }
--- WRONG-WAY RECOVERY. Held down by NavArrowController while its wrongWay latch is up, on EVERY
--- device -- a lost keyboard player is just as lost, so the mobile gate deliberately does not apply.
+-- THE RESCUE, and with the assist defaulted off it is the only steering help most players ever meet.
+-- Held down by NavArrowController for as long as the driver is LOST -- pointing backwards, circling on
+-- the spot, off the road -- plus a hold past it, on EVERY device: a lost keyboard player is just as
+-- lost, so the mobile gate deliberately does not apply.
 -- The tangent it steers toward is the road's forward direction, so a kart pointing backwards carries
 -- a ~180-degree course error and the correction sits at full lock until they are round. The floor is
 -- what makes it a rescue rather than a suggestion: it keeps that much authority against a held
