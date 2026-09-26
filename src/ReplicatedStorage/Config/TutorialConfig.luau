@@ -43,6 +43,10 @@ TutorialConfig.BotTeamIds = { "T1", "T2", "T2" }
 
 TutorialConfig.AllowedAbilities = { "NitroBoost", "Shield", "TNTDrop" }
 
+-- The first ability pick, walked slot by slot: long enough that a first-timer equips all three
+-- themselves. It still ends the moment the third is locked in (SelectionReady).
+TutorialConfig.SelectionTime = 40
+
 -- Which card GridSelector.highlight points at per slot. Same order as Lessons, so the lessons walk
 -- the bar left to right.
 TutorialConfig.RecommendedAbilities = { "NitroBoost", "Shield", "TNTDrop" }
@@ -78,35 +82,29 @@ TutorialConfig.LessonHold = 30
 -- so what this draws there is the lesson's words alone.
 TutorialConfig.ShowSlotKeyCue = true
 
--- THE ORDER IS THE SCHEDULE: runLessons sequences on FirstLessonDelay / LessonGap / the player
--- answering. There is no per-lesson trigger.
--- ONE BEAT PER ROUND (`round`), because the tutorial is a best-of-three: round one is the player
--- learning to drive with nothing shooting at them, and each round after that adds one thing.
+-- THE ORDER IS THE SCHEDULE: runLessons sequences on FirstLessonDelay / LessonGap / `afterLap` / the
+-- player answering. One race; each lap after the first adds one thing.
 -- `slowMo` caps the player (Effects.speedCap, both ends) — the cap applies airborne too, so a hop
 -- taken inside it lands short.
 TutorialConfig.Lessons = {
-	-- The one ability that hits nobody, so it belongs in the round that is only about driving.
-	{ ability = "NitroBoost", text = TutorialCopy.Lessons.NitroBoost, round = 1 },
+	-- The one ability that hits nobody, so it goes first, while the field is still silent.
+	{ ability = "NitroBoost", text = TutorialCopy.Lessons.NitroBoost },
 
-	-- A lap before the first rocket: round two opened by firing at a player still finding the line.
-	{ ability = "Shield", text = TutorialCopy.Lessons.Shield, round = 2, afterLap = 1,
+	{ ability = "Shield", text = TutorialCopy.Lessons.Shield, afterLap = 1,
 		stageFrom = "T2", stageAbility = "Rocket",
 		stageRange = 170, stageMinRange = 60, stageCone = 0.85, stageNeedsSight = true,
 		stageAheadOptional = true, stageLeadBoost = 45, stageRepeat = 7,
 		slowMo = { factor = 0.3, seconds = 5 } },
 
 	-- T2 stationed just past the bomb's ~87-stud arc (0.023 laps ~ 90 studs); the boost does the overtake.
-	{ ability = "TNTDrop", text = TutorialCopy.Lessons.TNTDrop, round = 3, afterLap = 1,
+	{ ability = "TNTDrop", text = TutorialCopy.Lessons.TNTDrop, afterLap = 2,
 		gatherAhead = { team = "T2", gapLaps = 0.023, boost = 55, boostSeconds = 5 },
 		slowMo = { factor = 0.45, seconds = 4 } },
 } :: { {
 	ability: string, text: string?,
-	-- Which round of the series this beat belongs to; nil = the first. A lesson never opens before
-	-- its round, and the round boundary is what separates it from the one before.
-	round: number?,
 	-- Overrides LessonGap. Counted against the race-clock budget by TutorialService.validateConfig.
 	gap: number?,
-	-- Hold the lesson until this many laps, bounded by LapWaitCeiling.
+	-- Hold the lesson until this many laps, bounded by LapWaitCeiling per lap.
 	afterLap: number?,
 	-- stageAtPlayer = false for a threat that is DROPPED rather than aimed: naming a victim tells
 	-- forceActivate the owner is not the target, skipping the caster's own ram window and Apply.
@@ -153,41 +151,30 @@ TutorialConfig.WithheldBotAbilities = { "Magnetizer", "SlimeThrow" }
 TutorialConfig.BotBannedAbilities = { "BEWARE" }
 TutorialConfig.WithholdUntilLesson = 2 -- the Shield lesson, i.e. once AnswerAbility has been taught
 
--- THE SERIES IS SCRIPTED: win, lose, win. The LOSS is the point of it -- it is the round the shield
--- beat lands in, and losing one is how a first-timer learns a race can be taken back rather than that
--- they are simply good at this. They still take the match 2-1, so nothing here contradicts "a first
--- race cannot be lost" (docs/tutorial-design) -- it moves that promise from the round to the match.
--- true = the player's side takes that round; a round with no entry is raced honestly.
-TutorialConfig.RoundResults = { true, false, true }
+-- The race is scripted as a win: true = the player's side takes it (docs/tutorial-design).
+TutorialConfig.RoundResults = { true }
 
--- Sudden death from this round on. Rounds below it run their clock out and the standings stand.
 TutorialConfig.OvertimeFromRound = 1
--- Sudden death at every buzzer, tied or not; only the side RoundResults hands the round to can take its lap.
+-- Sudden death at the buzzer, tied or not; only the side RoundResults hands the race to can take its lap.
 TutorialConfig.OvertimeEveryRound = true
 
--- DRIFT IS WITHHELD until this round, and inside it until the player has driven this share of the lap
--- (measured along RoadNodes). Server-set on the kart and mirrored into the sim (Kart/Sim/Tick); the
--- client never decides it. DriftFromRound 1 with share 0 = never withheld.
-TutorialConfig.DriftFromRound = 2
-TutorialConfig.DriftFromLapShare = 0.5
+-- DRIFT IS WITHHELD until the player has driven this many laps (along RoadNodes), and for the whole
+-- race on touch. Server-set on the kart and mirrored into the sim (Kart/Sim/Tick).
+TutorialConfig.DriftFromRound = 1
+TutorialConfig.DriftFromLapShare = 1.5
 TutorialConfig.DRIFT_LOCK_ATTR = "DriftLocked"
-
--- ...ON EVERY DEVICE. Drift arrives in the same round whatever you are holding, so the tutorial teaches
--- one thing at one moment and a player who swaps device mid-race sees no change. Set true to withhold
--- it on TOUCH only, on the reasoning that a key is a key while the drift button is a thumb target
--- competing with the pedals; the rule below is the one place that decides either way.
-TutorialConfig.DriftWithheldOnTouchOnly = false
+-- The kart attribute's value once drift is freed everywhere but touch.
+TutorialConfig.DRIFT_LOCK_TOUCH = "touch"
 
 -- ONE OWNER OF THE RULE: the sim, the keybind legend and the touch pad all ask it. `stamped` is the
--- kart's DRIFT_LOCK_ATTR, `isTouch` the reader's own device.
-function TutorialConfig.driftWithheld(stamped: boolean, isTouch: boolean): boolean
-	return stamped and (isTouch or not TutorialConfig.DriftWithheldOnTouchOnly)
+-- kart's raw DRIFT_LOCK_ATTR, `isTouch` the reader's own device.
+function TutorialConfig.driftWithheld(stamped: any, isTouch: boolean): boolean
+	return stamped == true or (stamped == TutorialConfig.DRIFT_LOCK_TOUCH and isTouch)
 end
 
--- ROUND ONE IS SILENT. The withhold above is per-ability and still lets a bot fire something; this
--- stops the whole field casting (BotDriver.muteAbilities) until the round named here. A first-timer
--- who has not found the accelerator learns nothing from being hit, and reads it as the game cheating.
-TutorialConfig.BotsSilentUntilRound = 2
+-- The field casts nothing (BotDriver.muteAbilities) until this lesson opens: a first-timer who has not
+-- found the accelerator learns nothing from being hit, and reads it as the game cheating.
+TutorialConfig.BotsSilentUntilLesson = 2
 -- One name, so the withhold gate and the Reactions below can never disagree.
 TutorialConfig.AnswerAbility = "Shield"
 
@@ -218,15 +205,13 @@ TutorialConfig.StageTimeout = 9
 -- Breathing room between lessons; a lesson may name its own `gap`.
 TutorialConfig.LessonGap = 4
 
--- Budgeted against the race clock, not chosen for feel: three lessons at (LessonTimeout + LessonGap)
--- after FirstLessonDelay must fit inside MatchModes `beginners`.duration, and the STAGING WAIT counts
--- too — worst case 4 + 3 x 10 + (4 + 4 + 9) + 9 = 60s, plus LapWaitCeiling for the bomb's lap gate.
+-- Budgeted against the race clock by TutorialService.validateConfig, staging wait and lap gates included.
 TutorialConfig.LessonTimeout = 10
 -- Fallback ceiling for a lesson that names no stageRange. Studs.
 TutorialConfig.StageRange = 220
--- Ceiling on an `afterLap` gate, from the green light: a lap the player never completes would take the
--- two lessons behind it down. Not in validateConfig's sum, so raising it eats the same headroom.
-TutorialConfig.LapWaitCeiling = 28
+-- Seconds per `afterLap` lap, from the green light: a lap the player never completes must not take the
+-- lessons behind it down.
+TutorialConfig.LapWaitCeiling = 32
 
 TutorialConfig.FirstLessonDelay = 4
 

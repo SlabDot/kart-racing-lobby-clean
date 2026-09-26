@@ -63,6 +63,7 @@ local rewardSlot: GuiObject? = nil
 local rewardTitle: TextLabel? = nil
 
 local UNLOCK_AT = 0.62 -- after the celebration has peaked, before the card names the prize
+local CHAIN_GAP = 0.5 -- a teaser after a level card waits out the level card's exit
 local SLOT_LEAD = 0.26 -- after the card lands, before the prize drops into it
 -- Between two prizes LANDING. It used to be the gap after a burst, with a per-tier wait on top of it;
 -- with the empty socket gone it is the whole space a prize gets to be read in, so it carries that wait.
@@ -765,12 +766,24 @@ function WinLevelReveal.play(entry: any, at: number, live: Live, teaser: Teaser?
 			if rewardSlot then
 				UIAnim.punch(rewardSlot, 1.12) -- what the next one pays, nudged as the bar lands under it
 			end
-			-- The level wins where there is one: a card that named the shop over a level-up would be the
-			-- reveal talking across itself.
-			local card: (() -> ())? = if afterLv > beforeLv
-				then function() showLevelUp(afterLv, live) end
-				elseif teaser then function() showCard(teaser.title, teaser.tiles, live) end
-				else nil
+			-- The level goes first where there is one; a teaser follows it rather than talking across it.
+			local card: (() -> ())? = nil
+			if afterLv > beforeLv then
+				card = function()
+					showLevelUp(afterLv, live)
+					if teaser then
+						task.delay(levelUpHold(LevelRewardConfig.tilesFor(afterLv)) + CHAIN_GAP, function()
+							if live() then
+								showCard(teaser.title, teaser.tiles, live)
+							end
+						end)
+					end
+				end
+			elseif teaser then
+				card = function()
+					showCard(teaser.title, teaser.tiles, live)
+				end
+			end
 			Log.printf("[LevelUp] roll done at level %d: %s", afterLv,
 				if afterLv > beforeLv then "level card" elseif teaser then "teaser card" else "no card")
 			if card then
@@ -816,11 +829,15 @@ end
 function WinLevelReveal.time(entry: any, at: number, teaser: Teaser?): number
 	local beforeLv, beforeXp, afterLv, afterXp = levelEnds(entry)
 	local total = at + levelRollTime(beforeLv, beforeXp, afterLv, afterXp)
-	local prizes = if afterLv > beforeLv then LevelRewardConfig.tilesFor(afterLv)
-		elseif teaser then teaser.tiles
-		else {}
-	if #prizes > 0 then
-		total += UNLOCK_AT + levelUpHold(prizes)
+	local levelled = afterLv > beforeLv
+	if levelled or teaser then
+		total += UNLOCK_AT
+	end
+	if levelled then
+		total += levelUpHold(LevelRewardConfig.tilesFor(afterLv))
+	end
+	if teaser then
+		total += (if levelled then CHAIN_GAP else 0) + levelUpHold(teaser.tiles)
 	end
 	return total
 end

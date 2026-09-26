@@ -87,44 +87,22 @@ local heldBan: { payload: any, at: number }? = nil
 local slotAbilities: { string } = {} -- local mirror of EquippedAbilities
 local close: () -> () -- onPick dismisses the screen itself on lock-in
 
--- ONE NEW ABILITY PER ROUND IN A TUTORIAL: round 1 offers slot 1 alone, round 2 offers the one they
--- already have plus the next, and so on. Narrowing only -- the authored tab bar still caps the top end.
--- The server refuses an equip into any slot past this anyway (TutorialService.lockedSlots), so a tab
--- drawn here that it would decline reads as a pick that silently did not take.
--- The series round this picker is opening for, or nil when this is not a tutorial.
-local function tutorialRound(): number?
-	if Players.LocalPlayer:GetAttribute("InTutorial") ~= true then
-		return nil
-	end
-	local matchId = Players.LocalPlayer:GetAttribute("MatchId")
-	local scene = if MatchLayer.isMatch(matchId) then MatchScene.scene(matchId :: string) else nil
-	local round = scene and tonumber(scene:GetAttribute("SeriesRound"))
-	return math.max(if type(round) == "number" then math.floor(round) else 1, 1)
+local function inTutorial(): boolean
+	return Players.LocalPlayer:GetAttribute("InTutorial") == true
 end
 
-local function tutorialSlotCap(): number?
-	local round = tutorialRound()
-	return if round then math.clamp(round, 1, AbilitySlotConfig.DEFAULT_SLOTS) else nil
-end
+-- Random is noise while the whole collection fits in the slots: it can only reshuffle the same three.
+local RANDOM_MIN_OWNED = 4
 
--- What the grid may OFFER this round. Read off the LESSONS, because they are what actually hands an
--- ability over -- AllowedAbilities is the whole tutorial rack and says nothing about when. An ability
--- whose beat has not come round is not dimmed, it is absent: a first-timer shown a card they cannot
--- have spends the pick wondering why it will not take.
-local function tutorialOffer(round: number): { string }
-	local out: { string } = {}
-	for _, lesson in TutorialConfig.Lessons do
-		if (lesson.round or 1) <= round and not table.find(out, lesson.ability) then
-			table.insert(out, lesson.ability)
-		end
-	end
-	return out
+local function randomOffered(): boolean
+	local o = DataController:Get("OwnedAbilities")
+	return not inTutorial() and type(o) == "table" and #o >= RANDOM_MIN_OWNED
 end
 
 -- The authored tab bar caps how many slots this screen can edit; past that needs more authored
 -- tabs, not code.
 local function slotCount(): number
-	return math.min(AbilitySlotConfig.DEFAULT_SLOTS, GridSelector.slotCount(), tutorialSlotCap() or math.huge)
+	return math.min(AbilitySlotConfig.DEFAULT_SLOTS, GridSelector.slotCount())
 end
 
 -- ── equip remotes ─────────────────────────────────────────────────────────────
@@ -232,16 +210,11 @@ local function owned(): { string }
 			end
 		end
 	end
-	local round = tutorialRound()
-	if not round then
+	if not inTutorial() then
 		return list
 	end
-	local offer = tutorialOffer(round)
-	if #offer == 0 then
-		offer = TutorialConfig.AllowedAbilities -- a rack with no lessons behind it still has to be pickable
-	end
 	local out: { string } = {}
-	for _, id in offer do
+	for _, id in TutorialConfig.AllowedAbilities do
 		if table.find(list, id) then
 			table.insert(out, id)
 		end
@@ -492,12 +465,8 @@ local function present()
 		tabs = labels,
 		onTab = selectTab,
 		onSelect = onPick,
-		onShuffle = onShuffle,
+		onShuffle = if randomOffered() then onShuffle else nil,
 	})
-
-	-- AFTER open, which rebuilds the tab list. nil outside a tutorial, so this restores the full bar
-	-- as well as narrowing it.
-	GridSelector.setTabLimit(tutorialSlotCap())
 
 	-- Read the remaining time off endsAt rather than the original duration: any wait above has
 	-- already eaten into it, and showing the full duration here would start the clock on a lie.

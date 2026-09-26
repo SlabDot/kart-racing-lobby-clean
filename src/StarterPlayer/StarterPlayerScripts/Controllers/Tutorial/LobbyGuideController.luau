@@ -270,40 +270,17 @@ end
 -- Pointer is a SINGLETON shared with the ability picker and the tutorial's touch cues. Every icon this
 -- raises is taken down through its own stop(), so the pulse can never outlive the beat that asked for
 -- it; a system that took the icon over meanwhile re-points it on its own sweep.
--- THE WHEEL BEAT ENDS IN TWO PANELS, not one. The icon starts on the hotbar's Backpack button (the
--- step's own `ui` node), moves onto the wheel's tile once the grid is up, and onto the card's Open
--- button once the tile is clicked -- the same walk the shelf beat does from the ring to the card.
--- nil at any stage means "nothing better than the button", and the caller falls back to it.
---
--- Lazily required: both panels load well after this controller, and pulling the backpack into this
--- module's boot to point at it once is the wrong trade.
-local function itemNode(item: string): GuiObject?
-	local Detail = Import("ItemDetailController")
-	local onCard = Detail and Detail.actionNode(item)
-	if onCard then
-		return onCard
-	end
-	local Backpack = Import("BackpackController")
-	return Backpack and Backpack.tileFor(item)
-end
 
 -- Which strip the spray tiles were last brought into view for, so the guide scrolls once per visit
 -- rather than every recheck -- the player is allowed to scroll the strip themselves after that.
 local sprayShown: Instance? = nil
 
--- THE SPRAY BEAT IS TWO BUTTONS DEEP: the hotbar button, then the SPRAYS door inside the garage. It
--- stops there. Each stage is read off where the garage actually IS rather than off anything this file
--- was told, so a player who walks half of it themselves is picked up wherever they stopped.
+-- THE SPRAY BEAT: hotbar button -> SPRAYS door -> the guide spray's tile -> BUY -> the tile again to
+-- wear it. Each stage is read off where the garage actually IS, so a player who walks half of it
+-- themselves is picked up wherever they stopped.
 --
--- THE TILE ITSELF IS NEVER POINTED AT. An icon parked on one tile of a strip reads as "this exact
--- square is the answer" for a beat whose answer is really "put a colour on your kart" -- and it sat on
--- top of the art it was asking them to look at. The strip is SCROLLED to their spray instead, which
--- says the same thing without covering it.
---
--- AND IT STOPS THE MOMENT THE SPRAY GOES ON. No icon on the X yet: the kart they just painted is the
--- payoff, and an arrow over it is onboarding talking across the one moment it spent four beats
--- building. The way out is its own beat (`garageExit`), which the server holds back for SprayLookDelay
--- so it arrives after the look rather than over it.
+-- AND IT STOPS THE MOMENT THE SPRAY GOES ON. The kart they just painted is the payoff; the way out is
+-- its own beat (`garageExit`), held back for SprayLookDelay so it arrives after the look.
 local function sprayNode(): GuiObject?
 	local Showcase = Import("KartShowcaseController")
 	if not (Showcase and Showcase.IsOpen()) then
@@ -324,20 +301,29 @@ local function sprayNode(): GuiObject?
 		sprayShown = nil -- they left the strip; the next visit scrolls again
 		return S.railPaint
 	end
-	-- ON THE STRIP: no icon, just bring their spray into view. Scoped to the FOCUSED kart because that
-	-- is what the strip is listing -- a wheel spray is unlocked on one kart (docs/trading.md), and the
-	-- guide grants one on the equipped kart when the wheel did not (LobbyGuideService.ensureSprayToWear).
-	if sprayShown ~= S.kartScroll then
-		for _, tile in S.kartTiles do
-			local id = tile.paintId
-			if type(id) == "string" and id ~= "Default" and GarageData.ownsSkin(id, kartId) then
-				sprayShown = S.kartScroll
-				Import("GarageRefresh").scrollToTile(tile.btn or tile.slot)
-				break
-			end
+	local target = LobbyGuideConfig.GuideSpray
+	local tileNode: GuiObject? = nil
+	for _, tile in S.kartTiles do
+		if tile.paintId == target then
+			tileNode = tile.btn or tile.slot
+			break
 		end
 	end
-	return nil
+	if not tileNode then
+		return nil
+	end
+	if sprayShown ~= S.kartScroll then
+		sprayShown = S.kartScroll
+		Import("GarageRefresh").scrollToTile(tileNode)
+	end
+	-- Picked and still unowned: the BUY button. Owned or not yet picked: the tile (a tap picks it, a
+	-- tap on an owned one wears it).
+	if S.selectedSkin == target and not GarageData.ownsSkin(target, kartId) then
+		local buy = S.buyWidget
+		local hit = buy and buy.Visible and (buy:FindFirstChild("Main") or buy)
+		return if hit and hit:IsA("GuiObject") then hit else nil
+	end
+	return tileNode
 end
 
 -- ...AND THEN THE WAY OUT, once that look is over. The garage's own X, found where the garage is
@@ -384,7 +370,7 @@ local function updatePointer()
 	local item = shopItem
 	-- Spotlight the SHELF's card and nothing else: dimming the lobby around the PLAY button would put
 	-- a full-screen wash over a world the player can walk around in.
-	local inShelf = open and item ~= nil -- ...and true for the wheel's tile below, for the same reason
+	local inShelf = open and item ~= nil -- ...and true for the garage nodes below, for the same reason
 	-- The hold is exactly "the guided shelf is open and the thing is not bought yet". Both halves are
 	-- already computed here, so it can never disagree with what the icon is pointing at.
 	setLock(open and item ~= nil and not GarageData.owns("Abilities", item))
@@ -403,14 +389,8 @@ local function updatePointer()
 			node = StockShop.reveal(item)
 		end
 	end
-	-- An INVENTORY beat, which lives inside a panel of its own: the wheel's tile, then the Open button
-	-- on its card. Asked before the UI branch below, which is the same beat's hotbar button and only
-	-- right while nothing is open.
-	if not node and step and step.item then
-		node = itemNode(step.item :: string)
-		inShelf = inShelf or node ~= nil
-	end
-	-- ...and the garage beat, which is the same shape one panel deeper.
+	-- The garage beat, which lives inside a panel of its own. Asked before the UI branch below, which is
+	-- the same beat's hotbar button and only right while nothing is open.
 	if not node and step and step.sprays then
 		node = sprayNode()
 		inShelf = inShelf or node ~= nil

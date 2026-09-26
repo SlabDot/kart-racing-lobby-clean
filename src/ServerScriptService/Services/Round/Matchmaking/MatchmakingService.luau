@@ -62,6 +62,7 @@ local GlobalQueue = require(script.Parent.GlobalQueue)
 local SkillBand = require(script.Parent.SkillBand)
 local PartyService = Import("PartyService")
 local DataService = Import("DataService")
+local Analytics = Import("Analytics")
 
 local MatchmakingService = {}
 
@@ -454,6 +455,7 @@ local function startMatch(party: { number }, teams: { { number } }, mode: MatchM
 		local p = Players:GetPlayerByUserId(uid)
 		if p then
 			DataService:Increment(p, "MatchmadeRaces", 1)
+			Analytics.funnel(p, "Match", "QueueFull", { teamSize = mode.teamSize })
 		end
 	end
 	-- A ladder race sharing the lobby with everyone else is a result worth doubting, so it is said per
@@ -826,6 +828,10 @@ local function enqueue(roster: { number }, seen: { [number]: boolean }, channel:
 	for _, uid in roster do
 		setTicket(uid, { channel = channel, modeId = mode.id })
 		queuedSince[uid] = group.since
+		local p = Players:GetPlayerByUserId(uid)
+		if p then
+			Analytics.queued(p)
+		end
 	end
 	-- The other end of the LAUNCH line: what was asked for, and what the queue promised to do about it
 	-- if nobody else turns up. Without the fill deadline printed here, a launch 52s later has no
@@ -1062,6 +1068,7 @@ function onGlobalClaim(members, claim)
 		if p and p.Parent == Players then
 			table.insert(here, p)
 			DataService:Increment(p, "MatchmadeRaces", 1)
+			Analytics.funnel(p, "Match", "QueueFull", { teamSize = mode.teamSize })
 		end
 	end
 	if #here == 0 then

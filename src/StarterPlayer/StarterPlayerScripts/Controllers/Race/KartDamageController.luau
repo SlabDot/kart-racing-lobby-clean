@@ -1,9 +1,9 @@
 --!strict
 --@title: KartDamageController
 --[[@description:
-	What kart HP looks like: a bar over any damaged kart (the slice a hit took stays white, then drains), a chassis jolt on every hit, and a kart that
-	smokes, burns and sheds wheels as it drops, all mending as it regenerates. Reads KartHealthService's
-	stamps; local and cosmetic.
+	What kart HP looks like: a bar over any OTHER damaged kart (the slice a hit took stays white, then
+	drains), your own HP on the HUD (KartHUD's PlayerHealth), a chassis jolt on every hit, and a kart that
+	smokes, burns and sheds wheels as it drops. Reads KartHealthService's stamps; local and cosmetic.
 ]]
 
 local CollectionService = game:GetService("CollectionService")
@@ -29,6 +29,9 @@ local FIRE_TEXTURE = "rbxasset://textures/particles/fire_main.dds"
 local STALE_SECONDS = 1
 
 local BAR_TEMPLATE = "KartHealthBar"
+-- Your own HP, on the HUD: KartHUD > … > PlayerHealth with a `Bar` fill and a `Health` label (the
+-- billboard template's Healthbar shape). Missing, your own kart falls back to the billboard.
+local HUD_NODE = "PlayerHealth"
 local IMMUNE_ATTR = "Effect_Immune_Until"
 local MIN_SHIELD_SECONDS = 0.5
 
@@ -59,6 +62,40 @@ local localPlayer = Players.LocalPlayer
 local views: { [Model]: View } = {}
 local rng = Random.new()
 local warnedTemplate = false
+
+type Hud = { root: GuiObject, fill: GuiObject?, label: TextLabel? }
+local hud: Hud? = nil
+local warnedHud = false
+
+local function ownHud(): Hud?
+	if hud and hud.root.Parent then
+		return hud
+	end
+	hud = nil
+	local pg = localPlayer:FindFirstChildOfClass("PlayerGui")
+	local kartHud = pg and pg:FindFirstChild("KartHUD", true)
+	local root = kartHud and kartHud:FindFirstChild(HUD_NODE, true)
+	if not (root and root:IsA("GuiObject")) then
+		if kartHud and not warnedHud then
+			warnedHud = true
+			warn(`[KartDamageController] no KartHUD.{HUD_NODE} — your own HP falls back to the billboard`)
+		end
+		return nil
+	end
+	local fill = root:FindFirstChild("Bar", true)
+	local label = root:FindFirstChild("Health", true)
+	local bound: Hud = {
+		root = root,
+		fill = if fill and fill:IsA("GuiObject") then fill else nil,
+		label = if label and label:IsA("TextLabel") then label else nil,
+	}
+	hud = bound
+	return bound
+end
+
+local function isOwn(kart: Model): boolean
+	return kart:GetAttribute("OwnerUserId") == localPlayer.UserId
+end
 
 local function barTemplate(): BillboardGui?
 	local assets = ReplicatedStorage:FindFirstChild("Assets")
@@ -260,9 +297,13 @@ local function refresh(kart: Model)
 		return
 	end
 	local hp = kart:GetAttribute(Config.HPAttr)
+	local own = if isOwn(kart) then ownHud() else nil
 	if typeof(hp) ~= "number" or kart:GetAttribute(Config.ActiveAttr) ~= true or not perceives(kart) then
 		if view.gui then
 			view.gui.Enabled = false
+		end
+		if own and own.root.Visible then
+			own.root.Visible = false
 		end
 		if view.band ~= 0 then
 			applyBand(kart, view, 0)
@@ -270,6 +311,25 @@ local function refresh(kart: Model)
 		return
 	end
 	local frac = math.clamp(hp / Config.MaxHP, 0, 1)
+	-- Always up while HP counts, full included: it is a readout you glance at, not a damage alert.
+	if own then
+		if view.gui then
+			view.gui.Enabled = false
+		end
+		own.root.Visible = true
+		if own.fill then
+			own.fill.Size = UDim2.fromScale(frac, own.fill.Size.Y.Scale)
+		end
+		if own.label then
+			own.label.Text = `{math.ceil(hp)}/{Config.MaxHP}`
+		end
+		view.lastFrac = frac
+		local ownBand = bandOf(hp)
+		if ownBand ~= view.band then
+			applyBand(kart, view, ownBand)
+		end
+		return
+	end
 	local showBar = frac < 1 and frac > 0
 	local fill = if showBar then ensureBar(kart, view) else nil
 	if view.gui then
@@ -310,7 +370,10 @@ local function onHit(kart: Model)
 		ChassisTilt.jolt(kart, dir, math.clamp(amount / JOLT_FULL_DAMAGE, 0.2, 1))
 	end
 	local view = views[kart]
-	if view and view.shell and view.gui and view.gui.Enabled then
+	local own = if isOwn(kart) then ownHud() else nil
+	if own and own.root.Visible then
+		UIAnim.punch(own.root, BAR_PUNCH)
+	elseif view and view.shell and view.gui and view.gui.Enabled then
 		UIAnim.punch(view.shell, BAR_PUNCH)
 	end
 end

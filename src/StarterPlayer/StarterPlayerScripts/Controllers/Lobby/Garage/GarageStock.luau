@@ -15,6 +15,7 @@
 	the rotation brings it back. A free kart is never gated.
 ]]
 
+local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Shared = ReplicatedStorage.Scripts
@@ -23,6 +24,7 @@ local Network = require(Shared.Network)
 local KartShopConfig = require(Config.KartShopConfig)
 local StockShopConfig = require(Config.StockShopConfig)
 local HourlyShopConfig = require(Config.HourlyShopConfig)
+local LobbyGuideConfig = require(Config.LobbyGuideConfig)
 -- Lazy, like the GarageRefresh require below: GarageData reaches back into this module's neighbours.
 local Data = require(script.Parent:WaitForChild("GarageData"))
 local AbilityConfigs = require(Shared.Abilities)
@@ -95,6 +97,14 @@ end
 -- which destination the button has, and the Wheels shelf is always there. A wrong "yes" is a Volts
 -- price nothing is actually offering.
 function GarageStock.sprayOffer(skinId: string?): { volts: number }?
+	-- The onboarding spray beat sells its spray off-shelf (LobbyGuideService.sprayOffer agrees).
+	if skinId == LobbyGuideConfig.GuideSpray and Players.LocalPlayer:GetAttribute(LobbyGuideConfig.ATTR) == "spray" then
+		local skin = KartShopConfig.skinById(skinId)
+		local price = if skin then tonumber(skin.Price) or 0 else 0
+		if price > 0 then
+			return { volts = price }
+		end
+	end
 	if not (skinId and hourlyShelf and type(hourlyShelf.sprays) == "table") then
 		return nil
 	end

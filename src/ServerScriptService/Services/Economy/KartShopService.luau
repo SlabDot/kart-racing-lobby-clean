@@ -534,6 +534,7 @@ local function buySkin(player: Player, kartId: string, skinId: string)
 	-- the same shelf and shows "Buy Wheel" when there is no offer) -- this is the server agreeing, and
 	-- without it the remote sold every spray in the game at its tier price, all hour, every hour.
 	local offer = Import("HourlyShopService").offerFor(player, "Paints", skinId)
+		or Import("LobbyGuideService").sprayOffer(player, skinId)
 	if not offer then
 		return reply(player, "buySkin", false, skinId, "not-on-shelf")
 	end

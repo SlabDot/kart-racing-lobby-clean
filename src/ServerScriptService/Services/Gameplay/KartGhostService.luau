@@ -86,6 +86,10 @@ local function reasonFor(model: Model, inst: any, w: Watch, layer: string, clock
 		w.wrongFor = 0
 		return nil
 	end
+	local bumped = model:GetAttribute(HealthConfig.BumpGhostAttr)
+	if typeof(bumped) == "number" and workspace:GetServerTimeNow() < bumped then
+		return "bumped"
+	end
 	local rollEnds = model:GetAttribute(HealthConfig.RollEndsAttr)
 	if typeof(rollEnds) == "number" then
 		local sinceEnd = workspace:GetServerTimeNow() - rollEnds

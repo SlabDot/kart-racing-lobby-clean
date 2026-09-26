@@ -37,32 +37,19 @@ LobbyGuideConfig.ShopItem = "MiniMode"
 -- 1 Volt short of the beat they are being pointed at, with the top-up already spent.
 LobbyGuideConfig.MinVolts = 100
 
--- The wheel the first race pays (LevelRewardConfig[2]) and the one the beat after it opens. Its drop
--- is forced to a spray for that one open (LobbyGuideService.guaranteedSpray), so what the backpack
--- pays is a second colour rather than a rental they cannot see on a kart.
-LobbyGuideConfig.WheelItem = "crate_basic"
-
 -- HOW LONG THE KART GETS THE SCREEN once the spray goes on. This beat is the payoff -- it is the
 -- first time the player changes something about their own kart -- and an arrow arriving on top of it
 -- is onboarding talking over the thing it just built. Nothing is pointed at for this long; they are
 -- looking at the kart, which is the point.
 LobbyGuideConfig.SprayLookDelay = 5
 
--- THE SPRAY THE BEAT FALLS BACK ON. The wheel is meant to pay one, and usually does -- but its
--- guaranteed roll skips paints already owned and lands on ONE kart picked by weight, so a player can
--- reach the beat with nothing to wear on the kart the garage opens on. That used to leave the guide
--- standing on a beat nobody could answer, with every beat behind it gated on it.
---
--- A plain Common colour on purpose: it is the tier the starter set is priced at, so this owes nothing
--- and teaches the same thing a rare one would. Set it to nil to turn the fallback off -- the beat is
--- then PASSED when there is nothing to wear, never held.
-LobbyGuideConfig.StarterSpray = "Cobalt"
+-- The spray the second race unlocks and the garage beat sells (off-shelf, at its tier price, while the
+-- beat is live). A plain Common colour: cheap enough that the top-up is small.
+LobbyGuideConfig.GuideSpray = "Cobalt"
 
--- HOW MANY OFFERS MAY BE IGNORED. A beat is deferred rather than spent when the player gives it up
--- (PLAY AGAIN), leaves mid-guide, or reaches the game loop the long way round -- most first-timers never
--- saw the shelf at all because every one of those used to mark the guide walked. Deferring with no
--- ceiling is the other failure: an arrow that comes back on the tenth join is nagging somebody who has
--- already answered by not answering. Three is that line.
+-- HOW MANY OFFERS MAY BE IGNORED. A session that ends mid-guide leaves the beats owed, so they are
+-- offered again on the next join; an arrow that comes back on the tenth join is nagging somebody who
+-- has already answered by not answering. Three is that line.
 --
 -- IGNORED, not "joined". The run spans two races, so a session can end having done real work with half
 -- the beats still ahead of it -- and a counter that spent one per join would cut off the players who
@@ -123,8 +110,7 @@ LobbyGuideConfig.QueueMode = "2v2"
 LobbyGuideConfig.AutoQueue = false
 LobbyGuideConfig.AutoQueueDelay = 3
 
--- ...and what PLAY AGAIN on the first race's win screen queues. A separate knob from the beat above
--- because the two are different presses, even while they name the same mode.
+-- ...and what PLAY AGAIN on the first race's win screen queues. The beats wait out that race.
 LobbyGuideConfig.PlayAgainMode = "2v2"
 
 export type Step = {
@@ -153,81 +139,31 @@ export type Step = {
 	-- ...unless the beat answers that menu itself. Set here, `allowMenu` is INTERCEPTED rather than
 	-- allowed: the open is refused and this mode is queued instead, so the panel never appears.
 	queueMode: string?,
-	-- WHAT THE BEAT NEEDS BEFORE IT CAN BE ASKED FOR, named for LobbyGuideService.ready. A beat with a
-	-- gate is not skipped when the gate is shut -- the guide goes QUIET and waits, because the thing it
-	-- is waiting for arrives in a race ("you now hold a wheel", "you now own a spray"). Without it the
-	-- wheel beat would point a level-1 player at an empty backpack the moment they left their first
-	-- match.
+	-- WHAT THE BEAT NEEDS BEFORE IT CAN BE ASKED FOR, named for LobbyGuideService.ready. A shut gate
+	-- makes the guide go QUIET and wait rather than skip the beat. bought | raced | look
 	needs: string?,
-	-- The inventory item the beat is about, the way `shopItem` is the shelf item: while the backpack is
-	-- open the icon walks from the hotbar onto this item's tile rather than sitting on a button behind
-	-- the panel.
-	item: string?,
-	-- ...and the same for the garage's SPRAYS strip, which is two panels deep: the icon walks from the
-	-- hotbar button onto the SPRAYS door and then onto the spray itself, and stops there -- the kart
-	-- gets the screen after that. A boolean rather than a strip name because there is one such beat and
-	-- inventing a strip vocabulary for it would be a config nobody asked for.
+	-- The garage's SPRAYS strip: the icon walks hotbar -> SPRAYS door -> GuideSpray's tile -> BUY, and
+	-- stops once it is worn.
 	sprays: boolean?,
 	-- The way OUT of the garage, once the spray is on and the kart has had its look: the icon goes on
 	-- the garage's own X. Same reason `sprays` is a boolean and not a node path -- there is one such
 	-- beat, and the button is found where the garage actually is.
 	garageExit: boolean?,
-	-- Owed BEFORE the first race rather than after it: TutorialService holds the launch until every one
-	-- of these is answered, and everything else carries an implicit gate on the race having happened.
-	beforeRace: boolean?,
 }
 
--- THE KART COMES FIRST. A first-timer owns a kart and a starter spray before they have driven
--- anything, so the opening beat is the one that makes the thing on the grid theirs -- then what it can
--- SHOOT, and only then the race. The race used to be beat zero and everything here its tail, which
--- taught the player to drive a car they had no stake in.
+-- THE RACE COMES FIRST (TutorialService launches it on join); every beat here follows it. The first
+-- race's win screen unlocks Mini Mode, the second race's unlocks GuideSpray.
 LobbyGuideConfig.Steps = {
-	-- LobbyGuideService.ensureSprayToWear hands one over: pre-race there is no wheel to have paid it.
-	{
-		id = "spray",
-		ui = { screen = "BottomHotbar", node = "Garage" },
-		label = "Put a colour on your kart",
-		banner = "This one is yours. Give it a colour!",
-		sprays = true,
-		allowMenu = "Garage",
-		beforeRace = true,
-	},
-	-- THE WAY OUT. Gated on the kart having had the screen to itself for SprayLookDelay, so the arrow
-	-- arrives after the payoff rather than over it. Answered by the garage being shut, however they
-	-- shut it.
-	{
-		id = "leave",
-		garageExit = true,
-		label = "Close the garage",
-		banner = "Looking good. Head back out when you are done.",
-		allowMenu = "Garage",
-		needs = "look",
-		beforeRace = true,
-	},
 	-- Armin's stand. GroupRing is the floor ring that opens the shelf, so the beam lands on the spot
-	-- they have to physically stand in rather than on the mesh behind it. The last beat before the
-	-- race, so the ability they just bought is one they get to fire in it.
+	-- they have to physically stand in rather than on the mesh behind it.
 	{
 		id = "merchant",
 		landmark = "AbilityShop",
 		part = "GroupRing",
 		label = "Buy Mini Mode",
-		banner = "Abilities win races. Go pick one up!",
+		banner = "NEW ABILITY UNLOCKED! Go buy Mini Mode.",
 		shopItem = LobbyGuideConfig.ShopItem,
 		allowMenu = "StockShop",
-		beforeRace = true,
-	},
-	-- ...and the first race happens HERE, launched by TutorialService once the three above are answered.
-	-- THE RACE PAYS A WHEEL. It points at the BACKPACK button; the controller walks the icon onto the
-	-- wheel's own tile and then its Open button once the panel is up.
-	{
-		id = "wheel",
-		ui = { screen = "BottomHotbar", node = "Backpack" },
-		label = "Open your wheel",
-		banner = "You won a wheel! Open it up.",
-		item = LobbyGuideConfig.WheelItem,
-		allowMenu = "Backpack",
-		needs = "wheel",
 	},
 	-- THE PLAY BUTTON, not a queue pad. The pads are a ~100-stud walk across the lobby to one of eight
 	-- stations, and the button beside them does the same thing from where the player is already
@@ -239,9 +175,29 @@ LobbyGuideConfig.Steps = {
 		id = "queue",
 		ui = { screen = "LobbyHUD", node = "Play" },
 		label = "Press Play to race",
-		banner = "Now go race it for real.",
+		banner = "Try your new ability in a race!",
 		allowMenu = "PlayMenu",
 		queueMode = LobbyGuideConfig.QueueMode,
+		needs = "bought",
+	},
+	-- The race after the purchase unlocks the spray; this sells it and asks for it on the kart.
+	{
+		id = "spray",
+		ui = { screen = "BottomHotbar", node = "Garage" },
+		label = "Buy your new spray",
+		banner = "NEW SPRAY UNLOCKED! Buy it and put it on your kart.",
+		sprays = true,
+		allowMenu = "Garage",
+		needs = "raced",
+	},
+	-- THE WAY OUT, once the kart has had the screen to itself for SprayLookDelay.
+	{
+		id = "leave",
+		garageExit = true,
+		label = "Close the garage",
+		banner = "Looking good. Head back out when you are done.",
+		allowMenu = "Garage",
+		needs = "look",
 	},
 } :: { Step }
 

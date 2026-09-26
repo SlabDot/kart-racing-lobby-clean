@@ -32,6 +32,8 @@ KartGhostConfig.StalePoseSeconds = 0.6
 
 -- After a roll hands control back: untouchable this long, so the kart that just rolled can't be re-hit at once.
 KartGhostConfig.HitGhostSeconds = 1.5
+-- After any damaging kart hit: the victim is ghosted this long so the pair separates instead of sticking.
+KartGhostConfig.BumpGhostSeconds = 0.75
 
 function KartGhostConfig.enabled(): boolean
 	local attr = workspace:GetAttribute(KartGhostConfig.Attr)

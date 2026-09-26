@@ -31,25 +31,12 @@ TutorialCopy.Cues = {
 	stopped = "to drive forward",
 }
 
--- Shown on its own, so this one IS a sentence. It says what wins a ROUND: the tutorial is a
--- best-of-three, and "wins" without that reads as the whole match being over.
-TutorialCopy.Objective = "Most laps when time runs out takes the round!"
+-- Shown on its own, so this one IS a sentence.
+TutorialCopy.Objective = "Most laps when the timer ends wins!"
 TutorialCopy.ObjectiveSeconds = 6
 
--- WHAT EACH ROUND HANDS OVER, said on the ability picker, which is where they are looking at the thing
--- being unlocked and can act on it. Keyed by round rather than by ability so one line can cover a round
--- that opens two things at once. A round with no entry says nothing, which is right for round one:
--- nothing has been taken away yet, so nothing is being given back.
-TutorialCopy.RoundUnlock = {
-	[2] = "SHIELD UNLOCKED! Block what they throw at you.",
-	[3] = "BOMB UNLOCKED! Throw it at them.",
-}
--- Said the moment drift is handed over, half way round lap two (TutorialConfig.DriftFromLapShare).
+-- Said the moment drift is handed over (TutorialConfig.DriftFromLapShare). Never shown on touch.
 TutorialCopy.DriftUnlock = "DRIFT UNLOCKED! Hold it to slide the corners."
-TutorialCopy.RoundUnlockSeconds = 5
--- Seconds after the lights, so the line lands on the round it belongs to rather than on the GO beat.
--- Said at the START of the round and not on the picker: the picker is the tail of the round BEFORE,
--- so a line drawn there reads as something the last round ended with.
-TutorialCopy.RoundUnlockDelay = 2
+TutorialCopy.DriftUnlockSeconds = 5
 
 return TutorialCopy

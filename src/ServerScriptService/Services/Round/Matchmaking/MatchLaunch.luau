@@ -176,7 +176,11 @@ local function teleportData(req: Request)
 		if not req.expectedUserIds then
 			table.insert(expected, p.UserId)
 		end
-		funnelSessions[tostring(p.UserId)] = Analytics.sessionId(p, "Match") or Analytics.beginSession(p, "Match")
+		-- The tutorial is not a queued match: it has its own funnel, and opening a Match run here would
+		-- backfill Queued/QueueFull for a race nobody queued for.
+		if not tutorial then
+			funnelSessions[tostring(p.UserId)] = Analytics.sessionId(p, "Match") or Analytics.beginSession(p, "Match")
+		end
 		if tutorial then
 			tutorialSessions[tostring(p.UserId)] =
 				Analytics.sessionId(p, "Tutorial") or Analytics.beginSession(p, "Tutorial")

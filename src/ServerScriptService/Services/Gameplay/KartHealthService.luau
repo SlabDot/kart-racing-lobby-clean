@@ -13,6 +13,7 @@ local ServerScriptService = game:GetService("ServerScriptService")
 
 local Config = require(ReplicatedStorage.Config.KartHealthConfig)
 local TutorialConfig = require(ReplicatedStorage.Config.TutorialConfig)
+local GhostConfig = require(ReplicatedStorage.Config.KartGhostConfig)
 local MatchLayer = require(ReplicatedStorage.Scripts.MatchLayer)
 local MatchScene = require(ReplicatedStorage.Scripts.MatchScene)
 local Karts = require(ReplicatedStorage.Scripts.Abilities.Util.Karts)
@@ -549,6 +550,12 @@ local function resolvePair(a: Model, b: Model, clock: number)
 		else nil
 	if kind then
 		notifyAttacker(hitter, kind, dealt, clock)
+		if not wrecked[hitter] then
+			Effects.boost(hitter, Config.RamBoostMagnitude, Config.RamBoostSeconds)
+		end
+		if not wrecked[victim] then
+			victim:SetAttribute(Config.BumpGhostAttr, workspace:GetServerTimeNow() + GhostConfig.BumpGhostSeconds)
+		end
 	end
 end
 

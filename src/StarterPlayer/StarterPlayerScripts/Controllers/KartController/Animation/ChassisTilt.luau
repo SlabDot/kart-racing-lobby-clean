@@ -111,8 +111,9 @@ local DRIFT_YAW_TAU = 0.16
 -- The front tyres keep grip through a drift, so a real car swings its tail about the nose; rotating
 -- about the centre sweeps both ends and reads as a spin.
 local DRIFT_YAW_PIVOT = 1.0
--- Downward studs/s kicked into the jolt spring as a drift starts (~0.27 stud dip at JOLT_FREQ).
-local DRIFT_ENTRY_DIP = 6
+-- Upward studs/s kicked into the jolt spring as a drift starts: the visual hop that says "you are
+-- drifting now" (Mario Kart's entry hop). ~0.9 stud at JOLT_FREQ; the sim itself never leaves the road.
+local DRIFT_ENTRY_HOP = 20
 -- Share of the SIM's slip re-pivoted the same way. The sim turns the kart about its centre, so this
 -- contributes offset only (never rotation). 0 = off; higher plants the nose harder but walks the body
 -- further from its collision box.
@@ -531,7 +532,7 @@ function ChassisTilt.attach(kartModel: Model, state: Types.KartState, getBasePos
 
 		local driftingNow = state.drift == true and state.onGround
 		if driftingNow and not wasDrifting then
-			jolt.posVel += Vector3.new(0, -DRIFT_ENTRY_DIP, 0)
+			jolt.posVel += Vector3.new(0, DRIFT_ENTRY_HOP, 0)
 		end
 		wasDrifting = driftingNow
 

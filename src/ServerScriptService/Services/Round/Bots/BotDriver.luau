@@ -1747,7 +1747,7 @@ function BotDriver.pace(layer: string, standings: { BotGovernor.Standing })
 		pressureByLayer[layer] = pressure
 	end
 	local bestBot = BotGovernor.bestBot(standings)
-	if base ~= nil and bestBot ~= nil then
+	if base ~= nil and bestBot ~= nil and base.pressure ~= false then
 		local gap = reference - bestBot
 		local step = math.round(BotGovernor.readPressure(pressure, gap, dt) * 20) / 20
 		if pressureStepByLayer[layer] ~= step then

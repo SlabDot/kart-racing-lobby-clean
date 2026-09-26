@@ -34,7 +34,7 @@ local function driftWithheld(): boolean
 	local own = MatchScene.findByOwner(player.UserId)
 	return own ~= nil
 		and TutorialConfig.driftWithheld(
-			own:GetAttribute(TutorialConfig.DRIFT_LOCK_ATTR) == true, InputMode.isTouch())
+			own:GetAttribute(TutorialConfig.DRIFT_LOCK_ATTR), InputMode.isTouch())
 end
 
 -- Steer input style, from Settings > Controls (Setting_SteerMode). The bare `SteerMode` attribute stays

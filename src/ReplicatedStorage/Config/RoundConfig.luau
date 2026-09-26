@@ -13,10 +13,9 @@ return {
 	-- race ends at the far end, so this is only the backstop for a field that never arrives.
 	UntimedRaceCap = 600,
 
-	-- Sudden death. Leaders tied on LAP COUNT when the clock hits 0 keep racing for this long, and the
-	-- first of them to complete another lap wins outright. Nobody laps in time → the normal
-	-- progress ranking decides it. 0 disables overtime.
-	OvertimeDuration = 30,
+	-- Sudden death on a tie: the next contender lap wins. Hidden cap; if nobody laps, a random contender
+	-- wins. 0 disables overtime.
+	OvertimeDuration = 120,
 
 	-- Legacy: kept only so old lap-goal code paths (LapTracker.lapGoal) still resolve. Unused by the
 	-- time-limited Match loop.
@@ -33,9 +32,7 @@ return {
 	-- already chose and a grid they are already sitting on, so most of them change nothing and the rest
 	-- know what they came to swap -- and every second here is one nobody is racing in.
 	SeriesReselectTime = 12,
-	-- Sudden death inside a round, on top of its own clock: a level round is not a result, and 30s is
-	-- one more lap to settle it in.
-	SeriesOvertimeDuration = 30,
+	SeriesOvertimeDuration = 120,
 
 	MinPlayers = 1,
 	-- Where the pre-round "players needed" count (the loading-screen wait target) comes

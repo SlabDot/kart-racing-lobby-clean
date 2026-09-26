@@ -250,7 +250,14 @@ local function heatColor(heat: number): Color3
 	return CLOCK_WARM:Lerp(CLOCK_HOT, (heat - 0.5) * 2)
 end
 
+-- Sudden death has no visible clock (its cap is hidden); the slot states the rule instead.
+local NEXT_LAP_TEXT = "NEXT LAP WINS"
+
 local function paintClock(seconds: number)
+	if overtime then
+		setText(timerLabel, NEXT_LAP_TEXT)
+		return
+	end
 	setText(timerLabel, fmtClock(seconds))
 	local warnAt = RoundConfig.WarningEffectStartingTime
 	local urgent = seconds <= warnAt
@@ -317,8 +324,8 @@ local function renderClock()
 		local endsAt = scene and scene:GetAttribute("RaceEndsAt")
 		overtime = scene ~= nil and scene:GetAttribute("Overtime") == true
 		showOvertime(overtime)
-		if type(endsAt) == "number" then
-			paintClock(math.max(0, math.ceil(endsAt - workspace:GetServerTimeNow())))
+		if overtime or type(endsAt) == "number" then
+			paintClock(if overtime then 0 else math.max(0, math.ceil(endsAt - workspace:GetServerTimeNow())))
 		end
 		return
 	end
@@ -805,16 +812,9 @@ local function onLapUpdated(payload: any)
 	end
 end
 
--- Sudden death: the clock restarts on the overtime window and the race stays in the Racing phase,
--- so the HUD only has to re-base its own timer.
-local function onOvertime(payload: any)
-	if type(payload) ~= "table" then return end
+local function onOvertime()
 	overtime = true
 	showOvertime(true)
-	raceDuration = tonumber(payload.duration) or 0
-	racingStartedAt = os.clock()
-	lastShownSecond = nil
-	urgentArmed = false -- sudden death re-arms the arrival beat: this clock is a new one
 	renderClock()
 	if timerLabel then
 		UIAnim.punch(timerLabel, 1.5)

@@ -100,18 +100,18 @@ return {
 	DriftSteerNeutralMul = 0.4,
 	DriftSteerOutwardMul = 0.15,
 	-- Drift turbo timings at full inward drift; a threshold divided by the charge rate IS its time
-	-- in seconds -- at 150/s that is tier1 0.87s, tier2 1.33s, tier3 2.8s, tier4 4.67s. Charge is steer-weighted,
+	-- in seconds -- at 150/s that is tier1 0.6s, tier2 1.33s, tier3 2.8s, tier4 4.67s. Charge is steer-weighted,
 	-- so outward steer takes longer. The gaps WIDEN on purpose: the first is a reflex, the second a
 	-- committed corner, and the third a sweeper you plan for, so the top tier stays something you go
 	-- hunting rather than collect.
 	--
-	-- RATE RAISED FROM 100 TO FIT THESE ROADS. The same thresholds at 100/s meant 2s and 4.2s, and a
-	-- corner long enough to hold a four-second slide does not exist on this circuit -- tier 3 was
-	-- unreachable by track geometry rather than by skill, which is not a difficulty, it is a lie.
-	DriftChargeRate = 100,
-	DriftChargeNeutralScale = 0.9,
-	-- 130, not 90: 90 was 0.6s of sliding for a 1s boost, which is a positive duty cycle -- the kart
-	-- could stay boosted forever on flicks alone. A tier still has to cost about what it pays.
+	-- 150, NOT 100, TO FIT THESE ROADS. At 100/s tier 3 took 4.2s and tier 4 7s, and a corner long
+	-- enough to hold that slide does not exist on this circuit -- unreachable by track geometry rather
+	-- than by skill.
+	DriftChargeRate = 150,
+	-- Steering INTO the corner charges a third faster than holding the slide neutral (Mario Kart 8's
+	-- rule): the tight line is the skill, so it is the one that pays.
+	DriftChargeNeutralScale = 0.75,
 	DriftTier1Charge = 90,
 	DriftTier2Charge = 200,
 	DriftTier3Charge = 420,

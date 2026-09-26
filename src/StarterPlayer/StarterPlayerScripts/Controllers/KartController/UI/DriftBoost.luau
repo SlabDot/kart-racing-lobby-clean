@@ -33,6 +33,8 @@ local SHINE_PERIOD = { 2.2, 1.5, 1.1, 0.75, 0.55 }
 -- tick and a spring makes that read as a fall instead of a cut.
 local BAR_SPRING = { 1, 9 }
 local RISE, SINK = 14, 12
+-- The charge runs from the first tick; only the readout waits, so short corner drifts stay uncluttered.
+local REVEAL_DELAY = 2
 -- Below this the goal has not moved enough to be worth re-targeting the spring.
 local FILL_EPSILON = 0.004
 
@@ -94,6 +96,7 @@ function DriftBoost.attach(gui: GuiObject, tiers: { number }): Handle
 
 	local up = false
 	local wasDrifting = false
+	local driftSince = 0
 	local holdUntil = 0
 	local shownFill = -1
 	local shownTier = -1
@@ -258,9 +261,15 @@ function DriftBoost.attach(gui: GuiObject, tiers: { number }): Handle
 			-- nothing to read, so it leaves at once.
 			holdUntil = if tier >= 1 then now + HOLD else 0
 		end
+		if drifting and not wasDrifting then
+			driftSince = now
+		end
 		wasDrifting = drifting
 
 		if drifting and not up then
+			if now - driftSince < REVEAL_DELAY then
+				return
+			end
 			show()
 		elseif drifting and verdictSeen then
 			arm(false)

@@ -30,7 +30,6 @@ local KartShopConfig = require(ReplicatedStorage.Config.KartShopConfig)
 local KartSkinConfig = require(ReplicatedStorage.Config.KartSkinConfig)
 local AnalyticsConfig = require(ReplicatedStorage.Config.AnalyticsConfig)
 local PriceConfig = require(ReplicatedStorage.Config.PriceConfig)
-local RoundConfig = require(ReplicatedStorage.Config.RoundConfig)
 local LeaderboardConfig = require(ReplicatedStorage.Config.LeaderboardConfig)
 local SlotConfig = require(ReplicatedStorage.Scripts.Abilities.Util.AbilitySlotConfig)
 local Import = require(script:FindFirstAncestor("Services").Import)
@@ -1103,10 +1102,9 @@ local function cmdOvertime(_deps: Deps, player: Player, args: { string })
 		print(string.format("%s /overtime off — music + banner cleared", tag(player)))
 		return
 	end
-	Network:FireClient("RaceOvertime", player, { duration = RoundConfig.OvertimeDuration })
-	print(string.format("%s /overtime — %ds sudden death simulated (banner + finale music). "
-		.. "The HUD clock only re-bases if you are actually racing. /overtime off to clear",
-		tag(player), RoundConfig.OvertimeDuration))
+	Network:FireClient("RaceOvertime", player, {})
+	print(string.format("%s /overtime — sudden death simulated (banner + finale music). /overtime off to clear",
+		tag(player)))
 end
 
 -- big/small step off the CURRENT size, so a size can be dialled in by eye.

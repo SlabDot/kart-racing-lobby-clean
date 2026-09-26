@@ -305,16 +305,7 @@ local function rollOne(self, player: Player, crateId: string, drops): { [string]
 	local owns = function(candidate: CrateConfig.Drop): boolean
 		return ownsDrop(player, candidate)
 	end
-	-- THE ONBOARDING WHEEL PAYS A SPRAY. One open, while the lobby guide is standing on its wheel beat:
-	-- the beat after it points at the garage and asks them to wear what came out, and every other row in
-	-- the table is a fine pull with nothing to put on a kart. Falls through to the real table if the
-	-- crate somehow holds no paint row at all.
-	local drop = if Import("LobbyGuideService").guaranteedSpray(player)
-		then CrateConfig.rollWhere(drops, function(candidate)
-			return (candidate :: any).paints ~= nil
-		end, nil, owns)
-		else nil
-	drop = drop or CrateConfig.roll(drops, nil, owns)
+	local drop = CrateConfig.roll(drops, nil, owns)
 	drop = drop and redirectModelSkin(player, drops, drop, owns)
 	if not drop then
 		return nil

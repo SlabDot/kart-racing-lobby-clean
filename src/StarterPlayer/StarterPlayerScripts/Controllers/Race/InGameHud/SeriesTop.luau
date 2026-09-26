@@ -188,11 +188,14 @@ local function paintClock()
 			UIAnim.punch(clockLabel, 1.5)
 		end
 	end
+	if ot then
+		setText(clockLabel, OVERTIME_TEXT)
+		return
+	end
 	local endsAt = scene:GetAttribute("RaceEndsAt")
 	if type(endsAt) == "number" then
 		local left = math.max(0, math.ceil(endsAt - workspace:GetServerTimeNow()))
-		-- Alternates instead of sharing the line: the label is TextScaled and narrow, so both at once is unreadable.
-		setText(clockLabel, if ot and left > 0 and left % 4 >= 2 then OVERTIME_TEXT else string.format("%02d:%02d", left // 60, left % 60))
+		setText(clockLabel, string.format("%02d:%02d", left // 60, left % 60))
 	end
 end
 

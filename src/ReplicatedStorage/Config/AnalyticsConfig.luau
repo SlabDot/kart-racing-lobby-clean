@@ -14,16 +14,20 @@ export type Funnel = {
 local AnalyticsConfig = {}
 
 AnalyticsConfig.Funnels = {
-	-- One-time, LogOnboardingFunnelStepEvent (no session id). First minutes of a first session.
+	-- One-time, LogOnboardingFunnelStepEvent (no session id). The race-first journey: the tutorial
+	-- race, then the first queue and the race it forms. The ORDER is the order a new player meets them,
+	-- because a step reported past a higher-water mark is dropped (Analytics.onboarding).
 	Onboarding = {
 		kind = "onboarding",
 		steps = {
 			"Joined",
 			"ProfileLoaded",
 			"LobbySpawn",
-			"FirstQueuePad",
-			"FirstMatchJoin",
+			"FirstMatchJoin", -- the tutorial race took them
 			"FirstRaceFinish",
+			"FirstQueue", -- queued for a real match: Play button, PLAY AGAIN, or a pad
+			"SecondMatchJoin",
+			"SecondRaceFinish",
 			-- Account levels up to the ranked unlock (RankConfig.Unlock.MinLevel); a skipped level backfills truthfully.
 			"Level2",
 			"Level3",
@@ -67,12 +71,7 @@ AnalyticsConfig.Funnels = {
 			"Round1", -- round one's lights went green (was `Go`); a drop here means they never left the grid
 			"FirstMove", -- the kart actually moved: the one step that catches "never found the gas"
 			"FirstLap", -- they completed a lap
-			-- Gates only because beginners plays every round (MatchModes.playAllRounds).
-			"Round1Over", -- the round-one break reached them
-			"Round2", -- round two's green light
 			"Lesson2Cued", -- the shield card was put in front of them
-			"Round2Over",
-			"Round3",
 			"Lesson3Cued", -- the bomb card was put in front of them
 			-- MID-RACE, and the widest gap in the ladder before it existed: FirstLap to RaceEnded is
 			-- roughly a minute of lessons, and every quit inside it read as one drop with no shape. A
@@ -111,17 +110,12 @@ AnalyticsConfig.Funnels = {
 		steps = {
 			-- THE ORDER IS LobbyGuideConfig.Steps, and has to stay that way: Roblox backfills every step
 			-- below the one reported, so a funnel listing them in another order invents beats.
-			-- The guide now opens BEFORE the first race, so step 1 is the lobby greeting a brand-new
-			-- profile rather than a returning one.
-			"Greeted",
-			"Wore", -- they put a spray on the kart: the first thing they own that they chose
-			-- ...and came back OUT of the garage. A real gate, unlike the arrows going up: the spray goes
-			-- on inside the garage, so nobody is here in the same tick as `Wore`, and a player who never
-			-- finds the X stalls in a panel the last arrow cannot be drawn behind.
+			"Greeted", -- the guide opened on a new profile (on join, before the first race)
+			"Bought", -- they bought Mini Mode, the ability the first race unlocked
+			"Queued", -- they queued for the second race
+			"Wore", -- they bought and wore the spray the second race unlocked
+			-- ...and came back OUT of the garage: nobody is here in the same tick as `Wore`.
 			"Left",
-			"Bought", -- they bought Mini Mode: an ability to take into the race that follows
-			"Opened", -- the first race paid a wheel and they opened it
-			"Queued", -- they queued; onboarding has handed off to the game loop
 		},
 	},
 
@@ -151,8 +145,8 @@ AnalyticsConfig.Funnels = {
 			-- MatchFirstLap (you can sit still all race), MatchLoadoutLocked (selection can time out),
 			-- MatchOvertime. Map VOTING is likewise not a step: a single-candidate ballot skips the
 			-- phase entirely, so it would read as complete for those matches anyway.
-			"QueuePad", -- standing on a pad; this is what OPENS the session
-			"QueueFull", -- the queue committed to starting (roster full, or everyone pressed ready)
+			"Queued", -- on a pad or holding a Play ticket; this is what OPENS the session
+			"QueueFull", -- the queue committed to starting (pad countdown, or the ticket's launch)
 			"TeleportIssued", -- the party was sent
 			"MatchArrived", -- they are on the match server
 			"MapChosen", -- the ballot resolved (or was skipped for a single candidate)

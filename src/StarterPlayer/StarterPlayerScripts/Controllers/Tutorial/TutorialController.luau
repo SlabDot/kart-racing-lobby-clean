@@ -124,6 +124,7 @@ end
 --
 -- The verb has to match the control the player actually has (TouchControls.inputFor).
 local STICK_LEAD: { [string]: string } = {
+	throttle = "PUSH THE STICK UP ",
 	brake = "PULL THE STICK DOWN ",
 	steerLeft = "TILT THE STICK ",
 	steerRight = "TILT THE STICK ",
@@ -293,6 +294,9 @@ function drawCue(payload: any)
 	-- (the lessons-done "what the race is about"). Rides the same phase gate as every other cue, so
 	-- one held across a phase change cannot land on the results screen.
 	if payload.kind == "text" then
+		if payload.notOnTouch == true and InputMode.isTouch() then
+			return
+		end
 		TutorialText.show(payload.text, duration)
 		return
 	end

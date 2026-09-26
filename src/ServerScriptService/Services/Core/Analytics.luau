@@ -220,6 +220,12 @@ function Analytics.onboarding(player: Player, stepName: string, fields: { [strin
 	end)
 end
 
+-- Standing on a pad or holding a Play ticket: the same step either way, and it opens the Match session.
+function Analytics.queued(player: Player)
+	Analytics.onboarding(player, "FirstQueue")
+	Analytics.funnel(player, "Match", "Queued", { device = deviceOf(player) })
+end
+
 function Analytics.economy(
 	player: Player,
 	flow: string,
@@ -492,10 +498,11 @@ function Analytics:Start()
 
 	ZoneService.Changed:Connect(function(player: Player, zone: string)
 		if zone == Zones.Zone.Queue then
-			Analytics.onboarding(player, "FirstQueuePad")
-			Analytics.funnel(player, "Match", "QueuePad", { device = deviceOf(player) })
+			Analytics.queued(player)
 		elseif zone == Zones.Zone.Match then
-			Analytics.onboarding(player, "FirstMatchJoin")
+			-- The tutorial race is the first match; the first one after it is the second.
+			local secondRace = DataService:Get(player, { "Tutorial", "Completed" }) == true
+			Analytics.onboarding(player, if secondRace then "SecondMatchJoin" else "FirstMatchJoin")
 		end
 	end)
 

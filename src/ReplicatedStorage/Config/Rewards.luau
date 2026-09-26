@@ -119,8 +119,7 @@ function Rewards.kartLevelVolts(level: number): number
 end
 
 -- PER-MODE PAYOUTS. Keyed by MatchModes id; that file owns the same modes' timers, so a new mode needs
--- a row in both. A match is a BEST-OF-THREE now and still pays once, so every row below buys two or
--- three rounds of racing rather than one -- the rates have not been rescaled for that. `second` is only read where a mode has THREE OR MORE teams — in a 2-team mode second
+-- a row in both. `second` is only read where a mode has THREE OR MORE teams — in a 2-team mode second
 -- place IS the loser, so the row's `lose` is what pays.
 --   win / second / lose  are the end-of-race payout, and are gated on MinLapsForPayout above.
 --   overtime  is paid live during the race (Round/Race/RaceVolts), as are track pickups --

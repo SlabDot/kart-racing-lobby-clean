@@ -288,6 +288,8 @@ export type Profile = {
 	rivalry: boolean?,
 	-- false keeps this mode's bands at full strength to the flag (BotConfig.LateRaceFadeShare). nil = fade.
 	lateFade: boolean?,
+	-- false opts this mode out of BotConfig.Pressure (the chase lifting when a player pulls away).
+	pressure: boolean?,
 	-- Fixed roster in spawn order, so a mode being TUNED is the same race twice. Empty = roll everything.
 	-- Identity is never pinned. `abilities` pins the whole rack (boost/assist/fun); `ability` is the
 	-- older one-ability form, still honoured as a rack of one.
@@ -330,18 +332,19 @@ BotConfig.Profiles = {
 		fullBehind = 0.025,
 		-- No lower: at 0.40 the field crawled at 55 studs/s off a 138 base and read as broken, not beatable.
 		minForm = 0.62,
-		-- Well above 1 so a dropped bot can out-run the player to close; only applies while it is behind,
-		-- and form raises what the pilot ASKS for, never what the kart can do.
-		maxForm = 1.6,
+		-- Above 1 so a dropped bot closes, but gently: at 1.6 with a 45 chase an opponent the player had
+		-- passed came flying back by, which reads as a cheating AI rather than a person catching up.
+		maxForm = 1.3,
 		-- Flat-out to easing in ~2s: quick enough to track a player who just crashed without being seen to.
 		slew = 0.55,
 		-- Partner ~20 studs up as a line, opponents ~16 back: close enough that neither side runs away.
 		allyGap = 0.005,
 		enemyGap = -0.004,
 		jitter = 0.008,
-		-- 45 studs/s over a 138 base -- the same assist a human straggler gets.
-		chaseBonus = 45,
-		chaseAccel = 0.9,
+		chaseBonus = 30,
+		chaseAccel = 0.7,
+		-- The partner drifts back up rather than chasing: a teammate storming past is not a racing line.
+		allyChaseScale = 0.5,
 		-- A corner does not change shape in 16ms; 1 bought a node-chain walk per bot per tick and no
 		-- sharper a line (the steering that consumes the answer runs every tick either way).
 		bendEvery = 2,
@@ -358,6 +361,8 @@ BotConfig.Profiles = {
 		rivalry = false,
 		-- The lesson script and its overtime concession own the finish.
 		lateFade = false,
+		-- A first-timer pulling away is the result we want, not a rating to correct.
+		pressure = false,
 		-- The field concedes the sudden-death lap: a first-timer must win and know why. Everything below
 		-- is a target, never a rule -- crash on the lap and you still lose it.
 		overtime = {
@@ -397,9 +402,11 @@ BotConfig.Profiles = {
 			{ tier = "solid", kartId = "Kart1", -- Toy Car, 200 Volts
 				abilities = { "NitroBoost", "Jump", "BEWARE" } },
 			-- [2] owns the magnet the shield lesson force-casts, so the cast reads as less scripted.
-			{ tier = "elite", kartId = "Kart3", -- Golf Kart, 700 Volts
+			-- The opponents are mid-field people, not the top tiers: elite/ace drive a rail-tight line with
+			-- near-zero mistakes and read as a bot (or as unbeatable) to someone on their first race.
+			{ tier = "solid", kartId = "Kart3", -- Golf Kart, 700 Volts
 				abilities = { "NitroBoost", "Shield", "Magnetizer" } },
-			{ tier = "ace", kartId = "Kart7", -- Truck, 400 Volts
+			{ tier = "casual", kartId = "Kart7", -- Truck, 400 Volts
 				abilities = { "NitroBoost", "BalloonBoost", "SlimeThrow" } },
 		},
 	},

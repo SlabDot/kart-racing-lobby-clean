@@ -217,6 +217,9 @@ return {
 		Guide = "",
 		GuideTries = 0,
 		GuideToppedUp = false,
+		GuideSprayToppedUp = false,
+		-- Races on the profile when the guide's ability was bought; -1 until then.
+		GuideRacesAtBuy = -1,
 		ResumeRound = 0,
 	},
 

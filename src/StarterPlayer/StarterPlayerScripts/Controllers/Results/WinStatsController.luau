@@ -27,6 +27,8 @@ local RankConfig = require(ReplicatedStorage.Config.RankConfig)
 local LobbyGuideConfig = require(ReplicatedStorage.Config.LobbyGuideConfig)
 local AbilityShopConfig = require(ReplicatedStorage.Config.AbilityShopConfig)
 local AbilityConfigs = require(Shared.Abilities)
+local KartShopConfig = require(ReplicatedStorage.Config.KartShopConfig)
+local IconConfig = require(ReplicatedStorage.Config.IconConfig)
 
 local Controllers = script:FindFirstAncestor("Controllers")
 local SharedUI = Controllers:WaitForChild("Shared")
@@ -58,13 +60,28 @@ local player = Players.LocalPlayer
 -- `entry.tutorial` is the mode the race ran in, stamped in Match.payout; the level-1-with-no-XP test
 -- stays as the second answer, for a first race that reaches this screen without the stamp.
 --
--- The headline is the art's own and the same sentence the lobby beat opens with ("You unlocked a new
--- ability. Go buy it!"): the unlock is the ability becoming BUYABLE, and the beat outside is what buys
--- it. Same ability as that beat, read off the same config, so the two cannot name different things --
--- and it is skipped outright for anyone who already owns it.
+-- The unlock is the thing becoming BUYABLE, and the lobby beat outside is what buys it. Same ids as
+-- those beats, read off the same config, so the two cannot name different things -- and it is skipped
+-- outright for anyone who already owns it.
+--
+-- The SPRAY is the server's call (`entry.unlock`, LobbyGuideService.unlockAfterRace): which race opens
+-- the garage beat is guide state this screen cannot see.
 local function shopTeaser(entry: any): any?
 	if type(entry) ~= "table" then
 		return nil
+	end
+	local unlock = entry.unlock
+	if type(unlock) == "table" and unlock.kind == "Paints" and type(unlock.id) == "string" then
+		local skin = KartShopConfig.skinById(unlock.id)
+		return {
+			title = "NEW SPRAY UNLOCKED",
+			tiles = { {
+				image = IconConfig.KART,
+				amount = 1,
+				label = if skin then skin.Name else unlock.id,
+				rarity = KartShopConfig.rarityOf(unlock.id),
+			} },
+		}
 	end
 	local first = entry.tutorial == true
 		or ((tonumber(entry.levelBefore) or 0) == 1 and (tonumber(entry.xpBefore) or -1) == 0)

@@ -51,8 +51,9 @@ KartHealthConfig.HitDamage = 45
 KartHealthConfig.HitRefSpeed = 160
 KartHealthConfig.HitClosingExponent = 0.8
 KartHealthConfig.HitSpeedExponent = 2.5
--- The kart that drove into the other takes this share of the damage.
-KartHealthConfig.HitterShare = 0.3
+-- The kart that drove into the other takes this share of the damage. 0: the attacker wins the hit --
+-- paying for your own ram made hitting someone a loss (docs/kart-collision.md).
+KartHealthConfig.HitterShare = 0
 -- A human-driven kart (OwnerUserId >= 0) takes this share of every hit; bots take it all.
 KartHealthConfig.PlayerDamageTaken = 1
 -- Sideways shove on the victim's flank, landed by its own sim (Effects.shove), x side-on and drive-in share.
@@ -60,7 +61,14 @@ KartHealthConfig.KnockStudsPerClosing = 0.1
 KartHealthConfig.KnockMaxStuds = 6
 KartHealthConfig.KnockMinStuds = 0.3
 KartHealthConfig.KnockSeconds = 0.25
-KartHealthConfig.HitterKnockShare = 0.35
+KartHealthConfig.HitterKnockShare = 0
+-- THE PAYOFF for landing a damaging hit: a short top-speed surge on the attacker (Effects.boost), well
+-- under Registry's ABILITY_BOOST_MAX so it never trips the pose budget.
+KartHealthConfig.RamBoostMagnitude = 15
+KartHealthConfig.RamBoostSeconds = 1.2
+-- Server-time stamp on a hit kart until which it is ghosted (KartGhostService `bumped`): two karts left
+-- overlapping after a hit is what jittered and stuck them together.
+KartHealthConfig.BumpGhostAttr = "BumpGhostUntil"
 -- The same pair touching again this soon drops the floor: rubbing along a kart is one hit, not ten.
 KartHealthConfig.RehitFloorSeconds = 1.5
 -- Stuck/off-road rescues ignore a kart this long past its last hit or roll, so a knock never ends in a teleport.

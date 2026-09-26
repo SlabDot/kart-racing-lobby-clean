@@ -20,7 +20,6 @@ local Log = require(ReplicatedStorage.Scripts.Log)
 local MatchModes = require(ReplicatedStorage.Config.MatchModes)
 local AnalyticsConfig = require(ReplicatedStorage.Config.AnalyticsConfig)
 local AbilityConfigs = require(ReplicatedStorage.Scripts.Abilities)
-local AbilitySlotConfig = require(ReplicatedStorage.Scripts.Abilities.Util.AbilitySlotConfig)
 local Import = require(script:FindFirstAncestor("Services").Import)
 local DataService = Import("DataService")
 local DataTemplate = require(game:GetService("ServerScriptService").Services.Core.DataService.DataTemplate)
@@ -48,7 +47,7 @@ local SIM_ATTR = "Kart_ForceTutorialPlace"
 local RETURN_REMOTE = "TutorialReturn"
 local PROFILE_KEY = "Tutorial"
 local PROFILE_WAIT = 20
--- The series round a quitter comes back to (the one after the round they left in); 0 = no resume.
+-- 1 = a quitter is offered the first race again from the top; 0 = no resume.
 local RESUME_FIELD = "ResumeRound"
 -- Covers only the two PlayerAdded handlers running in either order, so it can stay short.
 local PLAN_WAIT = 3
@@ -74,7 +73,6 @@ type Coach = {
 	sawParkedRound: boolean?,
 	lesson: number,
 	taught: number,
-	startRound: number,
 	resulted: boolean?,
 	saidObjective: boolean?,
 	driftLocked: boolean?,
@@ -85,8 +83,6 @@ type Coach = {
 	driftPathProg: number?,
 	driftFreed: boolean?,
 	driftUnlockSaid: boolean?,
-	-- The round whose unlock line has been said, so a re-entered Selection cannot repeat it.
-	unlockSaid: number?,
 	nextLessonAt: number?,
 	lessonOpenedAt: number?,
 	staged: boolean,
@@ -143,12 +139,9 @@ local STEP_ORDER: { [string]: number } = {
 	Moved = 8,
 	Lesson = 9,
 	Lap = 10,
-	Round2 = 11,
-	Round3 = 12,
-	-- Above Round3: the bomb beat is round three's and gates on afterLap = 1.
-	LessonsDone = 13,
-	PostRace = 14,
-	Finished = 15,
+	LessonsDone = 11,
+	PostRace = 12,
+	Finished = 13,
 }
 local STEP_MEANING: { [string]: string } = {
 	Joined = "never reached the ability picker",
@@ -161,8 +154,6 @@ local STEP_MEANING: { [string]: string } = {
 	Moved = "drove, then quit before the first lesson",
 	Lesson = "quit part-way through the lessons",
 	Lap = "quit after a lap, before the finish",
-	Round2 = "quit during round two (the shield round)",
-	Round3 = "quit during round three (the bomb round)",
 	LessonsDone = "was taught everything, then quit before the finish",
 	PostRace = "left from the results screen",
 }
@@ -723,7 +714,8 @@ local function armClientWatch(coach: Coach, lesson: any)
 		rescueAt = tonumber(lesson.autoAnswerAtDistance),
 		team = if want then want.team else nil,
 		count = if want then want.count or 2 else nil,
-		withinStuds = if want then want.withinStuds or 140 else nil,
+		-- Inside TNTDrop's AutoAimRangeStuds (130), or the cue lands on targets the throw cannot lock.
+		withinStuds = if want then want.withinStuds or 110 else nil,
 	})
 end
 
@@ -927,18 +919,7 @@ local function runLessons(coach: Coach, kart: Instance)
 	holdUntaught(coach)
 
 	if not coach.lessonOpenedAt then
-		-- ONE BEAT PER ROUND: a lesson waits for its own round, and the round boundary is its gap.
-		if (lesson.round or 1) > (coach.round or 1) then
-			return
-		end
-		-- THIS round's green light, and for a later round there is no substitute for it. SeriesRound
-		-- ticks over at the START of the break, while the player is still rolling to a stop from the
-		-- round they just finished -- so falling back to the race's own start (long past) opened the
-		-- beat there: a rocket staged at someone who was not racing, before the next grid existed.
-		-- Round one has no earlier light to wait for and is the only one allowed the fallback.
-		local from = if (coach.round or 1) > 1
-			then coach.roundStartedAt
-			else (coach.roundStartedAt or coach.raceStartedAt)
+		local from = coach.roundStartedAt or coach.raceStartedAt
 		if not from or os.clock() - from < TutorialConfig.FirstLessonDelay then
 			return
 		end
@@ -948,7 +929,7 @@ local function runLessons(coach: Coach, kart: Instance)
 		-- afterLap only ever DELAYS: the sequence still runs in order, and LapWaitCeiling gives up on a
 		-- player who never completes one.
 		if lesson.afterLap and coach.lastLap < lesson.afterLap
-			and os.clock() - from < TutorialConfig.LapWaitCeiling
+			and os.clock() - from < TutorialConfig.LapWaitCeiling * lesson.afterLap
 		then
 			return
 		end
@@ -1062,36 +1043,6 @@ function TutorialService.protects(player: Player): boolean
 	return player:GetAttribute(IN_TUTORIAL_ATTR) == true
 end
 
--- The same answer off the PLAYER, for the window where there is no kart yet: Selection runs before the
--- grid is built, and the ability picker is decided there.
-function TutorialService.roundFor(player: Player): number
-	local layer = player:GetAttribute(MatchLayer.KART_ATTR)
-	if not MatchLayer.isMatch(layer) then
-		return 1
-	end
-	-- FIND-only, like watchPhase: MatchScene.scene() is create-or-get on the server, and a reader has no
-	-- business building a scene folder for a match that has not made one yet.
-	local root = workspace:FindFirstChild(MatchScene.MATCHES_ROOT)
-	local scene = root and root:FindFirstChild(MatchScene.sceneId(layer))
-	local n = scene and tonumber(scene:GetAttribute("SeriesRound"))
-	return if type(n) == "number" and n >= 1 then math.floor(n) else 1
-end
-
--- ONE NEW ABILITY PER ROUND. The picker draws only the slots this round has reached; this is the half
--- that makes it true, because the client only ever sends intent. Round 1 hands them slot 1 and withholds
--- the rest, round 2 opens slot 2, and so on.
-function TutorialService.lockedSlots(player: Player): { number }?
-	if player:GetAttribute("InTutorial") ~= true then
-		return nil
-	end
-	local open = math.clamp(TutorialService.roundFor(player), 1, AbilitySlotConfig.DEFAULT_SLOTS)
-	local locked: { number } = {}
-	for slot = open + 1, AbilitySlotConfig.DEFAULT_SLOTS do
-		table.insert(locked, slot)
-	end
-	return if #locked > 0 then locked else nil
-end
-
 -- Which round of the series the kart's match is on. Match publishes it onto the scene folder for the
 -- plate; a mode with no series never writes one, which reads as round 1.
 local function roundOf(kart: Instance): number
@@ -1106,9 +1057,9 @@ local function applyWithheld(coach: Coach, kart: Instance)
 	if type(layer) ~= "string" then
 		return
 	end
-	-- GATE 1, and it outranks everything below: a round that must have no incoming at all silences the
-	-- field outright rather than naming abilities. Re-asserted every poll because the round moves.
-	local silent = (coach.round or 1) < (TutorialConfig.BotsSilentUntilRound or 0)
+	-- GATE 1, and it outranks everything below: silence the whole field until the named lesson opens.
+	local quietUntil = TutorialConfig.BotsSilentUntilLesson or 0
+	local silent = coach.lesson < quietUntil or (coach.lesson == quietUntil and not coach.lessonOpenedAt)
 	Import("BotDriver").muteAbilities(layer, silent)
 
 	-- GATE 2: is the answer actually in their hand right now? Read off the same slot cooldown the bar
@@ -1366,25 +1317,6 @@ local function watchPhase(coach: Coach)
 		return
 	end
 	coach.phaseSeen = name
-	-- WHAT THIS ROUND HANDS OVER, once the round is actually RUNNING. Not the picker: that sits at the
-	-- tail of the round before, so a line drawn there reads as something the last round ended with.
-	-- Delayed off the lights so it does not land under the GO beat.
-	if name == Enums.Phase.Racing then
-		local round = TutorialService.roundFor(coach.player)
-		local line = TutorialConfig.Text.RoundUnlock[round]
-		if line and coach.unlockSaid ~= round then
-			coach.unlockSaid = round
-			local player = coach.player
-			task.delay(TutorialConfig.Text.RoundUnlockDelay or 0, function()
-				-- They may have wiped out, left, or had the round end under them in the meantime.
-				if coach.stop or player.Parent ~= Players or coach.phaseSeen ~= Enums.Phase.Racing then
-					return
-				end
-				Network:FireClient("TutorialCue", player, { kind = "text", text = line,
-					duration = TutorialConfig.Text.RoundUnlockSeconds })
-			end)
-		end
-	end
 	local step = PHASE_STEP[name]
 	if step then
 		mark(coach.player, step)
@@ -1416,22 +1348,27 @@ local function tutorialRounds(): number
 	return MatchModes.rounds(MatchModes.byId(TutorialConfig.ModeId))
 end
 
---- The round this player's tutorial starts on: 1, or the round after the one they quit in.
+--- The round this player's tutorial starts on.
 function TutorialService.resumeRound(player: Player): number
 	local n = tonumber(profile(player, RESUME_FIELD)) or 0
-	return if n >= 2 and n <= tutorialRounds() then math.floor(n) else 1
+	return if n >= 1 and n <= tutorialRounds() then math.floor(n) else 1
 end
 
--- Quit before the result: they come back to the next round, and quitting in the last round finishes it on the next join.
+--- Did they quit the first race before its result, so it is owed to them again?
+function TutorialService.resuming(player: Player): boolean
+	local n = tonumber(profile(player, RESUME_FIELD)) or 0
+	return n >= 1 and n <= tutorialRounds() and profile(player, "Completed") ~= true
+end
+
+-- Quit before the result: the race is offered again on the next join.
 local function saveLeftRound(coach: Coach)
 	local player = coach.player
 	if coach.resulted or workspace:GetAttribute(SIM_ATTR) == true or not DataService:GetProfile(player)
 		or profile(player, "Completed") == true then
 		return
 	end
-	local resume = (coach.round or (coach.startRound - 1)) + 1
-	setProfile(player, RESUME_FIELD, resume)
-	Log.printf("[Tutorial] %s left in round %d -> resumes at round %d", who(player), resume - 1, resume)
+	setProfile(player, RESUME_FIELD, 1)
+	Log.printf("[Tutorial] %s left the first race before the result -> offered again", who(player))
 end
 
 local function poll(coach: Coach)
@@ -1444,7 +1381,7 @@ local function poll(coach: Coach)
 		-- rebuilt, and they serve the recovery cooldown with no kart at all. What actually releases
 		-- them is Match clearing their layer at teardown, so ask that instead.
 		if coach.sawKart and not MatchLayer.isMatch(player:GetAttribute(MatchLayer.KART_ATTR)) then
-			if coach.resulted or (coach.round or 0) >= tutorialRounds() then
+			if coach.resulted then
 				TutorialService.complete(player)
 			else
 				saveLeftRound(coach)
@@ -1465,23 +1402,21 @@ local function poll(coach: Coach)
 	-- tutorial's, fired once. A round rolls the lap counter back and re-parks the grid, so anything
 	-- keyed to either has to be rolled back with it.
 	local round = roundOf(kart)
-	-- Written on the KART and re-asserted EVERY poll, not just on a round change: every round is a new
-	-- model and so is every wipeout, and an unstamped kart reads as "drift is yours" to the sim
-	-- (Kart/Sim/Tick), the legend and the touch pad until this lands.
-	local driftRound = TutorialConfig.DriftFromRound or 1
-	local driftLocked = round < driftRound
-		or (round == driftRound and not coach.driftFreed
-			and lapShareDriven(coach, kart :: Model, round) < (TutorialConfig.DriftFromLapShare or 0))
-	if round >= driftRound and not driftLocked then
+	-- Written on the KART and re-asserted EVERY poll: every wipeout is a new model, and an unstamped
+	-- kart reads as "drift is yours" to the sim (Kart/Sim/Tick), the legend and the touch pad.
+	local driftLocked = not coach.driftFreed
+		and lapShareDriven(coach, kart :: Model, round) < (TutorialConfig.DriftFromLapShare or 0)
+	if not driftLocked then
 		coach.driftFreed = true
 	end
 	if coach.driftLocked and not driftLocked and not coach.driftUnlockSaid then
 		coach.driftUnlockSaid = true
 		Network:FireClient("TutorialCue", player, { kind = "text", text = TutorialConfig.Text.DriftUnlock,
-			duration = TutorialConfig.Text.RoundUnlockSeconds })
+			duration = TutorialConfig.Text.DriftUnlockSeconds, notOnTouch = true })
 	end
-	if (kart:GetAttribute(TutorialConfig.DRIFT_LOCK_ATTR) == true) ~= driftLocked then
-		kart:SetAttribute(TutorialConfig.DRIFT_LOCK_ATTR, if driftLocked then true else nil)
+	local lockValue = if driftLocked then true else TutorialConfig.DRIFT_LOCK_TOUCH
+	if kart:GetAttribute(TutorialConfig.DRIFT_LOCK_ATTR) ~= lockValue then
+		kart:SetAttribute(TutorialConfig.DRIFT_LOCK_ATTR, lockValue)
 	end
 	local toughness = TutorialConfig.HitToughness
 	if type(toughness) == "number" and toughness > 0 and kart:GetAttribute("Toughness") ~= toughness then
@@ -1650,23 +1585,13 @@ function TutorialService.coach(player: Player)
 	if coaches[player] then
 		return
 	end
-	local startRound = TutorialService.resumeRound(player)
-	-- Lessons belong to rounds, so a resumed run starts on the first lesson of the round it resumes at.
-	local firstLesson = #TutorialConfig.Lessons + 1
-	for index, lesson in TutorialConfig.Lessons do
-		if (lesson.round or 1) >= startRound then
-			firstLesson = index
-			break
-		end
-	end
 	local coach: Coach = {
 		player = player,
 		fired = {},
 		firedAt = {},
 		done = {},
-		lesson = firstLesson,
+		lesson = 1,
 		taught = 0,
-		startRound = startRound,
 		staged = false,
 		cued = false,
 		lastLap = 0,
@@ -1767,16 +1692,8 @@ end
 -- Home is a PUBLIC server of the launching place, never another reserved one (MatchHost.sendHome
 -- carries no access code), which is the other half of what the button promises.
 function TutorialService.leaveFirstRace(player: Player, queue: boolean)
-	if queue then
-		-- PLAY AGAIN gives up the lobby beats: they have just asked for a real race, and an arrow
-		-- pointing at a shelf afterwards sends them back out of the thing they asked for. Leave keeps
-		-- them — that press is "show me the lobby", which is exactly what the beats are about.
-		--
-		-- BEFORE complete(), which hands straight over to the guide: skipping afterwards would start one
-		-- and stop it a moment later, spending the funnel's first step on a beat nobody saw.
-		Import("LobbyGuideService").skip(player)
-	end
-	-- The first race is finished either way, and this is the last moment anyone can say so: on a
+	-- PLAY AGAIN keeps the lobby beats: the guide is quiet while they race and picks up when they are
+	-- back in the lobby. The first race is finished either way, and this is the last moment anyone can say so: on a
 	-- teleport the coach's 0.5s poll loses the race against the return, and a player who raced but is
 	-- never marked Completed is offered the tutorial again on their next join.
 	TutorialService.complete(player)
@@ -1813,9 +1730,9 @@ function TutorialService.launch(player: Player, simulate: boolean?): boolean
 	-- exists and every step from Launched on is dropped -- including in Studio, the only place the step
 	-- order can be read at all. A real first-timer already has one from `Offered`, so this is a no-op.
 	-- A resumed run opens no session, so its steps drop instead of backfilling rounds played on another join.
-	local resumed = TutorialService.resumeRound(player) > 1
+	local resumed = TutorialService.resuming(player)
 	if resumed then
-		Analytics.custom(player, "TutorialResumed", TutorialService.resumeRound(player))
+		Analytics.custom(player, "TutorialResumed", 1)
 	elseif not Analytics.sessionId(player, "Tutorial") then
 		Analytics.beginSession(player, "Tutorial")
 	end
@@ -1895,13 +1812,14 @@ local function repairUnfinishedFirstRace(player: Player)
 		return
 	end
 	local resume = tonumber(profile(player, RESUME_FIELD)) or 0
+	-- Past the round count is a resume saved by the old best-of-three: call that race finished.
 	if resume > tutorialRounds() then
 		Log.printf("[Tutorial] %s left in the last round: finished, on to the lobby beats", who(player))
 		TutorialService.complete(player)
 		return
 	end
-	if resume >= 2 then
-		return -- offered again from that round
+	if resume >= 1 then
+		return -- offered again
 	end
 	local races = tonumber(DataService:Get(player, "Races")) or 0
 	if races < 1 then
@@ -1934,27 +1852,7 @@ local function shouldOffer(player: Player): boolean
 		return false
 	end
 	return profile(player, "Done") ~= true
-		or (profile(player, "Completed") ~= true and TutorialService.resumeRound(player) > 1)
-end
-
--- THE GARAGE AND THE SHELF COME FIRST, so the race waits on them (LobbyGuideConfig.beforeRace). The
--- deadlines are what stop that being a lock: someone who ignores the arrows still gets their race, and
--- an unknowable answer (no guide open yet) is only worth a few seconds.
-local PRE_RACE_WAIT = 300
-local PRE_RACE_UNKNOWN_WAIT = 15
-
-local function awaitPreRaceBeats(player: Player): boolean
-	local guide = Import("LobbyGuideService")
-	local deadline = os.clock() + PRE_RACE_WAIT
-	local unknownUntil = os.clock() + PRE_RACE_UNKNOWN_WAIT
-	while player.Parent == Players and os.clock() < deadline do
-		local done = guide.preRaceDone(player)
-		if done == true or (done == nil and os.clock() >= unknownUntil) then
-			return true
-		end
-		task.wait(1)
-	end
-	return player.Parent == Players
+		or TutorialService.resuming(player)
 end
 
 -- Did a tutorial party land on THIS server? Polled, not read once: the plan is filled by
@@ -2029,17 +1927,13 @@ local function onPlayer(player: Player)
 		if not shouldOffer(player) then
 			return
 		end
-		if TutorialService.resumeRound(player) <= 1 then
+		if not TutorialService.resuming(player) then
 			Analytics.funnel(player, "Tutorial", "Offered")
-			-- A resumed run has already had its beats; only a genuine first join waits here.
-			if not awaitPreRaceBeats(player) or not shouldOffer(player) then
-				return
-			end
 		end
-		-- THE BOOT SCREEN IS RAISED HERE, not on join: the beats above are walked in the lobby, so a hold
-		-- taken earlier would sit over the garage they are being sent to. TeleportPending for a reserve
-		-- round-trip, MatchExpected for a race hosted here. Both are read by ReplicatedFirst, which has no
-		-- remotes to hear it on. Raised BEFORE the launch, or the screen lifts onto the lobby in the gap.
+		-- THE RACE COMES FIRST: straight in once the profile is here, the lobby beats follow it.
+		-- TeleportPending for a reserve round-trip, MatchExpected for a race hosted here. Both are read by
+		-- ReplicatedFirst, which has no remotes to hear it on. Raised BEFORE the launch, or the screen lifts
+		-- onto the lobby in the gap.
 		local travelling = MatchLaunch.destination(nil, TutorialConfig.ModeId) ~= MatchLaunch.Lobby
 		if travelling then
 			MatchLaunch.markPending({ player }, true)
@@ -2203,29 +2097,21 @@ local function validateConfig()
 	-- that wait plus the answer window plus the gap, per lesson. Left out, this read 81s for a
 	-- sequence that can genuinely take 117 -- and the lesson that never opens leaves its two held
 	-- abilities locked for the rest of the race.
-	-- PER ROUND, because `duration` is the ROUND's clock: the beats are spread over the series, so the
-	-- sum that has to fit is the worst single round's, not the sequence's.
-	local perRound: { [number]: number } = {}
+	-- A lap-gated lesson cannot open before its lap ceiling, so the sum is sequential with those floors.
+	local budget = TutorialConfig.FirstLessonDelay
 	for _, lesson in TutorialConfig.Lessons do
-		local r = lesson.round or 1
 		local cost = (TutorialConfig.LessonTimeout or TutorialConfig.LessonHold)
 			+ (lesson.gap or TutorialConfig.LessonGap)
 		if lesson.stageAbility then
 			cost += TutorialConfig.StageTimeout
 		end
-		perRound[r] = (perRound[r] or TutorialConfig.FirstLessonDelay) + cost
+		budget = math.max(budget, TutorialConfig.LapWaitCeiling * (lesson.afterLap or 0)) + cost
 	end
 	local mode = MatchModes.byId(TutorialConfig.ModeId)
 	local duration = mode and mode.duration
-	local rounds = MatchModes.rounds(mode)
-	for r, budget in perRound do
-		if r > rounds then
-			warn(string.format("[TutorialService] a lesson is scheduled for round %d but %s is a best-of-%d"
-				.. " — it can never open", r, tostring(TutorialConfig.ModeId), rounds))
-		elseif type(duration) == "number" and budget > duration then
-			warn(string.format("[TutorialService] round %d's lessons need up to %.0fs but a %s round runs"
-				.. " %ds — the last one can never open", r, budget, tostring(TutorialConfig.ModeId), duration))
-		end
+	if type(duration) == "number" and budget > duration then
+		warn(string.format("[TutorialService] the lessons need up to %.0fs but a %s race runs %ds"
+			.. " — the last one can never open", budget, tostring(TutorialConfig.ModeId), duration))
 	end
 end
 
@@ -2234,7 +2120,6 @@ function TutorialService:Start()
 		return
 	end
 	validateConfig()
-	Import("AbilityService").setSlotLockHook("tutorial", TutorialService.lockedSlots)
 	-- THE ABILITY PICK, as the player's own act. A second listener on Match's own remote (the picker
 	-- locking in), so the log can tell "left without ever choosing" from "chose, then left": Selection
 	-- times out on its own, and plenty of players race having never pressed it.

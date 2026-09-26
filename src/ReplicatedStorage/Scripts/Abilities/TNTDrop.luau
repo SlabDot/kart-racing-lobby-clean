@@ -33,10 +33,10 @@ local CONFIG = {
 	-- the arm swings, so an over-the-shoulder throw comes out drifting slowly forward while its target
 	-- drives into it, and a forward throw still outruns the pack. Baking it in would have a rear throw
 	-- flying backwards at 205 studs/s, which is not a thing an arm can do.
-	ThrowSpeedStudsSec = 75,
-	-- Unaimed lob only. An aimed throw solves its own vertical leg.
-	ThrowUpStudsSec = 48,
-	GravityStudsSec2 = 80,
+	ThrowSpeedStudsSec = 105,
+	-- Unaimed lob only (~0.8s up and down). An aimed throw solves its own vertical leg.
+	ThrowUpStudsSec = 40,
+	GravityStudsSec2 = 100,
 	MaxFlightSeconds = 4.0,
 	-- Contact is dead for this long after release, so a throw made alongside somebody still leaves the
 	-- hand and reads as thrown instead of going off across the caster's own bonnet.
@@ -45,12 +45,12 @@ local CONFIG = {
 	-- instead is what used to send the crate climbing away to pop in mid-air: on the terminal approach
 	-- the right answer is a dive, and a +26 studs/s floor turned every one of those frames into a
 	-- fresh launch. Floor the TIME and the arc stays an arc without ever fighting the descent.
-	MinAirSeconds = 0.55,
+	MinAirSeconds = 0.4,
 	-- Ceiling on the solved arc, and with it the throw's real reach: the target carries the pace the
-	-- crate inherited, so only ThrowSpeedStudsSec closes the gap and 1.7s buys ~130 studs of lead.
+	-- crate inherited, so only ThrowSpeedStudsSec closes the gap -- 105 x 1.25s buys ~130 studs of lead.
 	-- AutoAimRangeStuds is held to the same number -- a lock the arc cannot reach is a promise the
-	-- ability breaks, and the old 320 locked karts the crate then landed 90 studs short of.
-	MaxAimSeconds = 1.7,
+	-- ability breaks.
+	MaxAimSeconds = 1.25,
 	-- The in-flight re-solve's floor. Small, so a crate already above its target drops onto it.
 	HomingMinSeconds = 0.12,
 	-- AUTO-AIM, ALL ROUND. Free-aiming a lobbed arc at a kart doing 130 studs/s is not a skill anyone
@@ -86,9 +86,12 @@ local CONFIG = {
 	ExplosionPeakStuds = 54,
 	BoomColor = Color3.fromRGB(255, 140, 30),
 	BoomCore = Color3.fromRGB(255, 90, 30),
-	-- Damage plus a small sideways shove, scaled with the damage; no lift, spin or slow.
-	BlastBumpStuds = 4,
-	BlastBumpSeconds = 0.25,
+	-- A POP, NOT A LAUNCH: the hit has to be seen to land. Lift and a brief speed ceiling, no spin --
+	-- rotation costs the victim their line for the whole landing. All of it scales with the falloff.
+	BlastPopOutStudsSec = 16,
+	BlastPopUpStudsSec = 34,
+	BlastCapFactor = 0.75,
+	BlastCapSeconds = 1.2,
 	-- DRIFT COMBO, PAID BY THE BAR. The blast throws bomblets across the road a beat later, ONE PER
 	-- DRIFT TIER held at the press: a flick of a slide buys one, a fully charged drift buys three and
 	-- denies the width of the track. Tier 0 -- sliding with nothing on the bar -- is a plain bomb, so
@@ -230,7 +233,8 @@ local function blastKart(kart: Model, detonationPos: Vector3, power: number, fal
 	local keep = if typeof(toughness) == "number" and toughness > 0 then 1 - math.clamp(toughness, 0, 0.9) else 1
 	local scale = power * keep * (falloff or 1)
 	KartDamage.hit(kart, CONFIG.BlastDamage * scale, flat)
-	Effects.shove(kart, flat.Unit * CONFIG.BlastBumpStuds * scale, CONFIG.BlastBumpSeconds)
+	Effects.fling(kart, flat, CONFIG.BlastPopOutStudsSec * scale, CONFIG.BlastPopUpStudsSec * scale)
+	Effects.speedCap(kart, 1 - (1 - CONFIG.BlastCapFactor) * scale, CONFIG.BlastCapSeconds * scale)
 end
 
 -- Kart forward is body-local -X (-RightVector); LookVector is its SIDE. Flattened, so a throw off a

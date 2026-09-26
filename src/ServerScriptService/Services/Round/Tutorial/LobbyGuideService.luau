@@ -1,27 +1,19 @@
 --!strict
 --@title: LobbyGuideService
 --[[@description:
-	The beats around the first race. A new player is walked through the garage (a colour on the kart
-	that is about to be theirs) and Armin's shelf (abilities are a thing you own) BEFORE the race,
-	which TutorialService holds until both are answered; the wheel it pays and the PLAY button that
-	starts the next one come after. `Step.beforeRace` is which side of the race a beat sits on.
+	The beats after the first race: buy the ability the race unlocked at Armin's shelf, press PLAY for a
+	second race, then buy and wear the spray that race unlocked in the garage.
 
 	This file only decides WHICH beat is live and stamps it on the player as the LobbyGuide attribute;
 	Controllers/Tutorial/LobbyGuideController draws it -- a beam to the shelf, the click icon on the
 	button. Beats are satisfied by state the rest of the game already writes -- ownership for the
 	shelf, a matchmaking ticket for the queue -- so nothing here has to be told when the player is
-	done. The one thing it IS told is a give-up: `skip`, the end screen's PLAY AGAIN -- which also
-	arrives the other way round, as an `autoQueue` mode in the teleport data of a player coming home
-	from the tutorial place, since that server cannot form a queue itself.
+	done. A session that dies mid-beat leaves the profile alone, so the beats are offered again on the
+	next join -- up to LobbyGuideConfig.MaxSessions, after which they are marked walked.
 
-	A GIVE-UP DEFERS, IT DOES NOT SPEND. PLAY AGAIN, a session that dies mid-beat and a player who
-	reaches the queue without buying all leave the profile alone, so the beats are offered again on the
-	next join -- up to LobbyGuideConfig.MaxSessions, after which they are marked walked. Every one of
-	those used to write the guide off on the spot, which is why most first-timers never saw the shelf.
-
-	The merchant beat tops the player up to LobbyGuideConfig.MinVolts before it opens: pointing a new
-	player at a 50-Volt purchase they cannot afford is worse than not pointing at all. Pair it with
-	StockShopConfig.Pool.Pinned, which keeps Mini Mode on every shelf.
+	Both purchase beats top the player up first: pointing a new player at something they cannot afford
+	is worse than not pointing at all. Mini Mode is pinned on every shelf (StockShopConfig.Pool.Pinned);
+	the guide spray is sold off-shelf while its beat is live (`sprayOffer`).
 ]]
 
 local Players = game:GetService("Players")
@@ -46,6 +38,9 @@ local PROFILE_KEY = "Tutorial"
 local PROFILE_FIELD = "Guide"
 local TRIES_FIELD = "GuideTries"
 local TOPPED_FIELD = "GuideToppedUp"
+local SPRAY_TOPPED_FIELD = "GuideSprayToppedUp"
+-- The race count when Mini Mode was bought: the spray beat waits for a race past it.
+local RACES_AT_BUY_FIELD = "GuideRacesAtBuy"
 local DONE = "done"
 local POLL = 1
 -- Told to the client so it can say WHY the server refused something (the training pad and the queue
@@ -55,27 +50,16 @@ local BLOCK_REMOTE = "LobbyGuideBlocked"
 -- because that is the question -- who is stuck -- and re-checks admin here: the client's IsAdmin
 -- attribute only stops a non-admin bothering to ask.
 local ROSTER_REMOTE = "OnboardingRoster"
--- The end screen's PLAY AGAIN, which gives up the beats to go straight back into a real race.
-local SKIP_REMOTE = "LobbyGuideSkip"
 local PROFILE_WAIT = 20
 -- Consecutive failed polls before the guide lets the player go. See the loop in `start`.
 local TICK_STRIKES = 5
 
--- Funnel step per beat: the step a beat reports when it is ANSWERED. The arrows going up used to be
--- steps too (`Merchant`, `Queue`) and reported 100% forever, because the guide raises each of them in
--- the same tick as the step before it -- see AnalyticsConfig.LobbyGuide. What a beat's arrow could not
--- get done is a custom event instead, where a player who never did it is honestly absent.
 local FUNNEL_NAME = "LobbyGuide"
-local FUNNEL = { spray = "Wore", leave = "Left", merchant = "Bought", wheel = "Opened",
-	queue = "Queued" }
-local SKIPPED_EVENT = "GuideSkipped"
-local UNBOUGHT_EVENT = "GuideQueuedUnbought"
 local LEFT_EVENT = "GuideLeft"
 
 type Guide = {
 	player: Player,
 	step: string?,
-	toppedUp: boolean,
 	fired: { [string]: boolean },
 	met: { [string]: boolean },
 	startedAt: number,
@@ -97,16 +81,12 @@ type Guide = {
 	raced: boolean,
 	-- Gates that have opened at least once, so one that is spent by being answered stays open.
 	open: { [string]: boolean },
-	-- The spray beat has looked for something to wear once (see `ensureSprayToWear`). One attempt per
-	-- guide: it either handed one over or the beat was passed, and neither wants re-running every tick.
-	sprayChecked: boolean,
+	-- Beats whose arrow has actually gone up (the player was lobby-side to see it).
+	shown: { [string]: boolean },
 	given: { [string]: boolean }?,
 	settled: boolean,
 }
 local guides: { [Player]: Guide } = {}
--- Given up for THIS session only (see `defer`). Session-local rather than a profile field because
--- that is exactly what it means: the beats stand down until the player comes back.
-local deferred: { [Player]: boolean } = {}
 
 local function profile(player: Player, field: string): any
 	return DataService:Get(player, { PROFILE_KEY, field })
@@ -152,55 +132,9 @@ local function wearingSpray(player: Player): boolean
 	return false
 end
 
--- The kart the garage will open on, which is the one the spray has to be on to be findable: the strip
--- lists the FOCUSED kart, and a paint sitting on some other kart is a beat asking the player to wear
--- something that is not on the screen in front of them.
-local function guideKart(player: Player): string?
-	local equipped = DataService:Get(player, "EquippedKart")
-	if type(equipped) == "string" and equipped ~= "" then
-		return equipped
-	end
-	return Import("KartShopService").ownedDrivableKarts(player)[1]
-end
-
--- THE BEAT HAS TO BE ANSWERABLE, and left to the wheel alone it often is not. The guaranteed paint
--- only fires while the wheel beat is live (`guaranteedSpray`), the roll skips rows already owned, and
--- what it pays unlocks on ONE kart picked by weight -- which need not be the kart the garage opens on.
--- Any of those leaves a player standing in the garage being asked to wear a spray that is not there,
--- and every beat after this one is gated behind it: the onboarding simply never ends.
---
--- So the beat hands one over itself rather than hoping. Returns whether there is now something to
--- wear; false is the caller's cue to PASS the beat rather than hold the player on it.
-local function ensureSprayToWear(player: Player): boolean
-	local KartShop = Import("KartShopService")
-	local kartId = guideKart(player)
-	if not kartId then
-		return false -- no kart to paint: nothing this beat asks for can be done
-	end
-	local owned = DataService:Get(player, "OwnedKartSkins")
-	if type(owned) == "table" then
-		for _, entry in owned do
-			if type(entry) == "string" then
-				local id = string.match(entry, "^.*:(.+)$") or entry
-				if id ~= "Default" and KartShop.ownsSkin(player, id, kartId) then
-					return true -- already something on this kart to put on
-				end
-			end
-		end
-	end
-	local skinId = LobbyGuideConfig.StarterSpray
-	if not (type(skinId) == "string" and KartShopConfig.skinById(skinId)) then
-		warn(`[LobbyGuide] LobbyGuideConfig.StarterSpray ({tostring(skinId)}) is not a KartShopConfig paint; the spray beat will be passed`)
-		return false
-	end
-	-- Scoped to the kart, exactly like the wheel's own payout: the guide is teaching what a spray is,
-	-- not handing out the shop's outright unlock.
-	KartShop.GrantSkin(player, skinId, AnalyticsConfig.RewardSource.Tutorial, kartId)
-	local ok = KartShop.ownsSkin(player, skinId, kartId)
-	if ok then
-		Log.printf("[LobbyGuide] %s had no spray to wear; granted %s on %s", player.Name, skinId, kartId)
-	end
-	return ok
+local function sprayPrice(): number
+	local skin = KartShopConfig.skinById(LobbyGuideConfig.GuideSpray)
+	return if skin then tonumber(skin.Price) or 0 else 0
 end
 
 -- CAN THIS BEAT BE ASKED FOR YET? A gated beat waits rather than being skipped: what it is waiting for
@@ -208,22 +142,23 @@ end
 -- ready by definition.
 --
 -- LATCHED once open, like `satisfied` and for a sharper reason: a gate says when a beat may first be
--- ASKED, not whether it is still being asked. The wheel gate is a crate sitting in the backpack, and
--- answering that beat is what spends it -- unlatched, the beat would stop being askable in the same
--- tick it was answered and the guide would sit waiting on a crate that is never coming back.
+-- ASKED, not whether it is still being asked: the state behind a gate can be momentary.
 local function ready(guide: Guide, step: LobbyGuideConfig.Step): boolean
 	if guide.open[step.id] then
 		return true
 	end
-	-- Every beat that is not a pre-race one waits for the race whether or not it names a gate: the wheel
-	-- it opens and the queue it hands off to are both things only a finished first race produces.
-	if not step.beforeRace and profile(guide.player, "Completed") ~= true then
+	-- Every beat waits for the first race: it is what unlocks the ability the first beat sells.
+	if profile(guide.player, "Completed") ~= true then
 		return false
 	end
 	local gate = step.needs
 	local open = true
-	if gate == "wheel" then
-		open = Import("InventoryService"):GetCount(guide.player, LobbyGuideConfig.WheelItem) > 0
+	if gate == "bought" then
+		-- Before the purchase a PLAY AGAIN race would answer the queue beat nobody was asked yet.
+		open = guide.met.merchant == true
+	elseif gate == "raced" then
+		local at = tonumber(profile(guide.player, RACES_AT_BUY_FIELD)) or -1
+		open = at >= 0 and (tonumber(DataService:Get(guide.player, "Races")) or 0) > at
 	elseif gate == "look" then
 		-- The kart gets the screen. Nothing is pointed at for SprayLookDelay after the spray goes on -- an
 		-- arrow arriving on top of the payoff is onboarding talking over the moment it just built.
@@ -264,12 +199,6 @@ local function satisfied(guide: Guide, stepId: string): boolean
 			or player:GetAttribute(Zones.QUEUE_ATTR) == true
 			or player:GetAttribute(Zones.ATTR) == Zones.Zone.Queue
 			or (id ~= nil and id ~= guide.originMatchId)
-	elseif stepId == "wheel" then
-		-- THE CRATE IS SPENT, having once been held -- the gate is what saw it arrive. Owning a spray
-		-- cannot be the test any more: the garage beat hands one over before the race, so it would be
-		-- true before this beat was ever asked.
-		done = guide.open.wheel == true
-			and Import("InventoryService"):GetCount(player, LobbyGuideConfig.WheelItem) <= 0
 	elseif stepId == "spray" then
 		done = wearingSpray(player)
 	elseif stepId == "leave" then
@@ -312,35 +241,57 @@ local function nextStep(guide: Guide): (LobbyGuideConfig.Step?, boolean)
 	return live, waiting
 end
 
--- IN ORDER, AND NO FURTHER. Roblox backfills every step below the one you report, so a `Queued` from a
--- player who never bought would invent the purchase -- which is the whole reason the out-of-order path
--- in `tick` is a custom event rather than a step.
+local function ownsGuideSpray(player: Player): boolean
+	local owned = DataService:Get(player, "OwnedKartSkins")
+	if type(owned) ~= "table" then
+		return false
+	end
+	for _, entry in owned do
+		if type(entry) == "string" and (string.match(entry, "^.*:(.+)$") or entry) == LobbyGuideConfig.GuideSpray then
+			return true
+		end
+	end
+	return false
+end
+
+-- THE FUNNEL, in AnalyticsConfig.LobbyGuide's order. Each rung is something the player did (never an
+-- arrow the server raised in the same tick as the rung before, which reads 100% forever).
+local LADDER: { { step: string, reached: (Guide) -> boolean } } = {
+	{ step = "Returned", reached = function(g) return g.shown.merchant == true or g.met.merchant == true end },
+	{ step = "Bought", reached = function(g) return g.met.merchant == true end },
+	{ step = "Queued", reached = function(g) return g.met.queue == true end },
+	{ step = "Raced", reached = function(g) return g.open.spray == true end },
+	{ step = "SprayBought", reached = function(g) return g.met.spray == true or ownsGuideSpray(g.player) end },
+	{ step = "Wore", reached = function(g) return g.met.spray == true end },
+	{ step = "Left", reached = function(g) return g.met.leave == true end },
+}
+
+-- IN ORDER, AND NO FURTHER. Roblox backfills every step below the one you report, so a rung reported
+-- past one the player never reached would invent it.
 local function reportAnswered(guide: Guide)
-	for _, step in LobbyGuideConfig.Steps do
-		if not guide.met[step.id] then
+	for _, rung in LADDER do
+		if not rung.reached(guide) then
 			break
 		end
-		fire(guide, FUNNEL[step.id])
+		fire(guide, rung.step)
 	end
 end
 
--- "Go buy it" has to be advice they can take. ONCE PER PROFILE, not once per session: the guide is
--- re-offered on the next join (up to MaxSessions), so a session-scoped flag paid a player who took the
--- top-up, spent it on the wheel the same shelf sells, and rejoined -- three times over.
-local function ensureVolts(guide: Guide)
-	if guide.toppedUp or profile(guide.player, TOPPED_FIELD) == true then
+-- "Go buy it" has to be advice they can take. ONCE PER PROFILE per beat, not once per session: the
+-- guide is re-offered on the next join, so a session-scoped flag paid out on every rejoin.
+local function ensureVolts(guide: Guide, field: string, floor: number)
+	if profile(guide.player, field) == true then
 		return
 	end
-	guide.toppedUp = true
-	setProfile(guide.player, TOPPED_FIELD, true)
+	setProfile(guide.player, field, true)
 	local volts = tonumber(DataService:Get(guide.player, "Coins")) or 0
-	local short = LobbyGuideConfig.MinVolts - volts
+	local short = floor - volts
 	if short <= 0 then
 		return
 	end
 	DataService:Increment(guide.player, "Coins", short)
 	Analytics.earnedVolts(guide.player, short, AnalyticsConfig.Transaction.GuideTopUp)
-	Log.printf("[LobbyGuide] %s topped up %d Volts for the merchant beat", guide.player.Name, short)
+	Log.printf("[LobbyGuide] %s topped up %d Volts for the %s", guide.player.Name, short, field)
 end
 
 local function finish(guide: Guide)
@@ -378,22 +329,6 @@ local function settle(guide: Guide)
 	end
 end
 
--- STAND DOWN, DO NOT SPEND. The difference from `finish` is the whole point: nothing is written to the
--- profile, so `start` offers the beats again on the next join until MaxSessions says it has been asked
--- enough. Every give-up runs through here -- PLAY AGAIN, a queue reached without buying -- because the
--- thing they all have in common is that the player did something ELSE, not that they refused.
-local function defer(player: Player, why: string)
-	local guide = guides[player]
-	if guide then
-		settle(guide)
-		guide.stop = true
-		guides[player] = nil
-	end
-	deferred[player] = true
-	player:SetAttribute(ATTR, nil)
-	Log.printf("[LobbyGuide] %s: beats stand down (%s) — offered again next join", player.Name, why)
-end
-
 local function tick(guide: Guide)
 	local player = guide.player
 	-- BEFORE nextStep, which is the whole point: the first race is the guide's OWN now, so it must not
@@ -405,6 +340,9 @@ local function tick(guide: Guide)
 	end
 	local step, waiting = nextStep(guide)
 	reportAnswered(guide)
+	if guide.met.merchant and (tonumber(profile(player, RACES_AT_BUY_FIELD)) or -1) < 0 then
+		setProfile(player, RACES_AT_BUY_FIELD, tonumber(DataService:Get(player, "Races")) or 0)
+	end
 	-- Taken AFTER the first nextStep, which is what latches everything already true into `met`: a player
 	-- who walks in owning Mini Mode has not answered that beat, they simply never owed it.
 	if guide.met.spray and not guide.woreAt then
@@ -433,33 +371,12 @@ local function tick(guide: Guide)
 		return
 	end
 
-	-- They got to the game loop the long way round: queued without ever buying. Stop asking. An arrow
-	-- still pointing at a shelf once the player has started racing is onboarding talking over the game,
-	-- and the beat cannot be answered later anyway -- the guide is one session and this is it.
-	if step.id == "merchant" and guide.met.queue then
-		Analytics.custom(player, UNBOUGHT_EVENT)
-		defer(player, "queued without buying")
-		return
-	end
 	guide.step = step.id
 
 	if step.id == "merchant" then
-		ensureVolts(guide)
-	end
-
-	-- NOTHING TO WEAR IS NOT A REASON TO STOP, and BOTH spray beats can land there. The wheel beat is
-	-- answered by owning a spray, not by opening the crate -- so a wheel that paid something else (its
-	-- guaranteed paint skips rows already owned) leaves the arrow on a backpack that no longer holds a
-	-- wheel, which is the hang this whole block exists to stop. The beat after it is the same problem one
-	-- step later. Either the player leaves here with a spray on the kart the garage opens on, or both
-	-- beats are marked answered and the guide walks on to the race. What it must never do is stand here.
-	if step.id == "spray" and not guide.sprayChecked then
-		guide.sprayChecked = true
-		if not ensureSprayToWear(player) then
-			guide.met.spray = true
-			Log.printf("[LobbyGuide] %s: no spray to wear and none could be granted — the garage beat is passed", player.Name)
-			return
-		end
+		ensureVolts(guide, TOPPED_FIELD, LobbyGuideConfig.MinVolts)
+	elseif step.id == "spray" then
+		ensureVolts(guide, SPRAY_TOPPED_FIELD, sprayPrice())
 	end
 
 	-- Paused, not finished: a player who is racing or in the garage still owes this beat, they just
@@ -489,6 +406,7 @@ local function tick(guide: Guide)
 	end
 
 	guide.asked = true -- an arrow is going up: this offer has now asked for something
+	guide.shown[step.id] = true
 	player:SetAttribute(ATTR, step.id)
 end
 
@@ -551,13 +469,6 @@ function LobbyGuideService.start(player: Player, force: boolean?)
 			if profile(player, PROFILE_FIELD) == DONE then
 				return
 			end
-			-- Deferred THIS session, and the only reason this is checked here: `leaveFirstRace` skips and
-			-- then completes, and completing hands straight over to us. Without it PLAY AGAIN would give
-			-- up the beats and be handed them back a tick later, on the one server where the tutorial
-			-- runs in-lobby.
-			if deferred[player] then
-				return
-			end
 			-- OFFERED, not walked. Counted at the top so a session that dies mid-beat still spends one:
 			-- the alternative is a player who crashes at the shelf every time being asked forever. It is
 			-- handed back on the way out where the offer earned it -- see `settle`, which is what makes
@@ -572,10 +483,10 @@ function LobbyGuideService.start(player: Player, force: boolean?)
 			setProfile(player, TRIES_FIELD, tries)
 		end
 
-		local guide: Guide = { player = player, step = nil, toppedUp = false, fired = {}, met = {},
+		local guide: Guide = { player = player, step = nil, fired = {}, met = {},
 			startedAt = os.clock(), originMatchId = matchIdOf(player), stop = false,
 			asked = false, answered = false, given = nil, settled = false, woreAt = nil,
-			raced = false, open = {}, sprayChecked = false }
+			raced = false, open = {}, shown = {} }
 		guides[player] = guide
 		-- Opened up front rather than left to step 1. A player who already owns Mini Mode starts on the
 		-- QUEUE beat, whose first report is step 3 -- and a recurring step above 1 with no open session
@@ -609,59 +520,45 @@ function LobbyGuideService.start(player: Player, force: boolean?)
 	end)
 end
 
--- IS THIS OPEN THE GUIDED ONE? The wheel beat sends a player who has never opened one to the backpack,
--- and the beat AFTER it points at the garage and asks them to wear what came out -- so the drop is
--- forced to a spray for exactly this open (InventoryService.rollOne). A rental or an ability skin is a
--- fine pull and a dead end here: there is nothing to put on a kart, and the next arrow would point at
--- a garage with nothing new in it.
---
--- Live beat only, never a profile flag: the moment they own a spray the beat is answered and every
--- later wheel rolls the real table.
-function LobbyGuideService.guaranteedSpray(player: Player): boolean
+-- THE GUIDE SPRAY IS SOLD OFF-SHELF while its beat is live: the hourly shelf is the only other Volts
+-- door for a spray (KartShopService.buySkin), and a beat that says "buy it" must have a price to press.
+function LobbyGuideService.sprayOffer(player: Player, skinId: string): { volts: number }?
 	local guide = guides[player]
-	-- The BEAT, not the live step: `guide.step` is nil for as long as the player is off in a race or
-	-- standing behind a gate, and the crate can land in either. Open-and-unanswered is the window the
-	-- beat is actually asking about.
-	return guide ~= nil and guide.open.wheel == true and not guide.met.wheel
+	if not (guide and guide.open.spray and not guide.met.spray) or skinId ~= LobbyGuideConfig.GuideSpray then
+		return nil
+	end
+	local price = sprayPrice()
+	return if price > 0 then { volts = price } else nil
 end
 
--- PLAY AGAIN on the first race's end screen. They are going straight back into a real match, which is
--- what the beats exist to get them to -- so pointing them at a shelf afterwards is asking them to walk
--- back out of the thing they just asked for. Marks the guide walked whether or not it is running yet:
--- on a teleport this press lands before the hub has started one.
-function LobbyGuideService.skip(player: Player)
+-- WHAT THIS RACE UNLOCKED, for its win screen: the spray, on the first race finished since the buy.
+-- Called from Match.payout BEFORE it counts this race into `Races`.
+function LobbyGuideService.unlockAfterRace(player: Player): { kind: string, id: string }?
 	local guide = guides[player]
-	if guide then
-		-- A WIN that reads exactly like a quit: the beats stop where they stand, so the funnel's last
-		-- word on this player is whichever step they had reached. Counted here instead.
-		Analytics.custom(player, SKIPPED_EVENT, 1, { guide.step or "starting" })
+	if not guide or guide.stop or not guide.met.merchant or guide.met.spray or wearingSpray(player) then
+		return nil
 	end
-	-- DEFERRED, NOT SPENT, and this is the single biggest reason the shelf went unseen: PLAY AGAIN is
-	-- the end screen's primary button, it lands here, and it used to write the guide off for good --
-	-- so most first-timers were never once shown Armin. The press means "not now, I asked for a race",
-	-- which is answered by giving them the race and putting the arrow back up when they next stand in
-	-- the lobby.
-	defer(player, "play again")
+	local at = tonumber(profile(player, RACES_AT_BUY_FIELD)) or -1
+	local races = tonumber(DataService:Get(player, "Races")) or 0
+	return if at >= 0 and races == at then { kind = "Paints", id = LobbyGuideConfig.GuideSpray } else nil
 end
 
 -- CLOSE THE BEATS WITHOUT RUNNING THEM, for a player they are no longer about: the back-fill in
 -- TutorialService for an account that raced its way past onboarding with an unfinished first race.
--- `skip` cannot do this job any more -- it defers, which is the point of it.
 function LobbyGuideService.dismiss(player: Player)
 	local guide = guides[player]
 	if guide then
 		guide.stop = true
 		guides[player] = nil
 	end
-	deferred[player] = nil
 	player:SetAttribute(ATTR, nil)
 	setProfile(player, PROFILE_FIELD, DONE)
 end
 
 -- PLAY AGAIN, from this side. The press happens on the tutorial's own reserved server, where there is
 -- no queue to join at all (MatchmakingConfig.IsTutorialPlace refuses every launch), so the mode rides
--- home in the teleport data and is formed here the moment they land. Returns whether this player
--- arrived on one, so the join does not ALSO start the beats they just declined.
+-- home in the teleport data and is formed here the moment they land. The beats still start: they wait
+-- out the race and pick up in the lobby.
 --
 -- Retried rather than fired once: a player who is still arriving can be refused for a reason that
 -- clears a second later (a MatchId the old server has not finished dropping, a character that has not
@@ -682,7 +579,6 @@ local function autoQueueOnArrival(player: Player): boolean
 		if not waitForProfile(player) then
 			return
 		end
-		LobbyGuideService.skip(player)
 		local deadline = os.clock() + AUTO_QUEUE_WAIT
 		while player.Parent and os.clock() < deadline do
 			if Import("MatchmakingService").EnqueueGroup({ player }, mode) then
@@ -703,10 +599,10 @@ function LobbyGuideService.reset(player: Player)
 		guide.stop = true
 		guides[player] = nil
 	end
-	deferred[player] = nil
 	player:SetAttribute(ATTR, nil)
 	setProfile(player, PROFILE_FIELD, "")
 	setProfile(player, TRIES_FIELD, 0)
+	setProfile(player, RACES_AT_BUY_FIELD, -1)
 end
 
 -- Is this player mid-guide RIGHT NOW? Session-live on purpose: the profile flag says only that the
@@ -807,11 +703,10 @@ end
 
 local BEAT_MEANING: { [string]: string } = {
 	starting = "left before the first arrow went up",
-	spray = "left without putting a colour on the kart",
-	leave = "wore the spray, left without coming out of the garage",
 	merchant = "left at the shelf, never bought",
-	wheel = "raced, then left with the wheel unopened",
-	queue = "left without ever queueing",
+	queue = "bought, left without ever queueing",
+	spray = "raced again, left without buying and wearing the spray",
+	leave = "wore the spray, left without coming out of the garage",
 }
 
 -- A leave mid-beat is the drop-off the funnel cannot tell from a player who stayed and ignored the arrow.
@@ -822,24 +717,6 @@ local function logAbandon(guide: Guide)
 	Log.printf("[LobbyGuide] LEAVE %s | %s | %ds into the beats", guide.player.Name, where,
 		math.floor(os.clock() - guide.startedAt))
 	Analytics.custom(guide.player, LEFT_EVENT, 1, { beat })
-end
-
--- Does this player still owe a beat their first race is waiting on? `nil` means NOT KNOWABLE YET --
--- no guide has opened and one may be a moment away, since this and the guide's own start both run off
--- PlayerAdded. TutorialService treats that as "wait a little, then race anyway".
-function LobbyGuideService.preRaceDone(player: Player): boolean?
-	local guide = guides[player]
-	if not guide or guide.stop then
-		local never = not LobbyGuideConfig.Enabled or deferred[player]
-			or profile(player, PROFILE_FIELD) == DONE
-		return if never then true else nil
-	end
-	for _, step in LobbyGuideConfig.Steps do
-		if step.beforeRace and not guide.met[step.id] then
-			return false
-		end
-	end
-	return true
 end
 
 function LobbyGuideService.stateOf(player: Player): (string?, boolean)
@@ -859,27 +736,20 @@ function LobbyGuideService:Init()
 		end
 		return rows
 	end
-	-- Nothing to validate and nothing to exploit: the only thing it can do is give up the player's own
-	-- beats, which they can also do by simply not walking them.
-	Network.OnServerEvent(SKIP_REMOTE):Connect(function(player: Player)
-		LobbyGuideService.skip(player)
-	end)
 end
 
 function LobbyGuideService:Start()
 	-- No `Enabled` gate here: `start` carries it, and the PLAY AGAIN arrival below has to be answered
 	-- whether or not the beats are switched on — the queue they came home for is not a beat.
 	local function onPlayer(player: Player)
-		if not autoQueueOnArrival(player) then
-			LobbyGuideService.start(player)
-		end
+		autoQueueOnArrival(player)
+		LobbyGuideService.start(player)
 	end
 	for _, player in Players:GetPlayers() do
 		onPlayer(player)
 	end
 	Players.PlayerAdded:Connect(onPlayer)
 	Players.PlayerRemoving:Connect(function(player)
-		deferred[player] = nil
 		local guide = guides[player]
 		if guide then
 			if not guide.stop then

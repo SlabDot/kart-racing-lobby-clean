@@ -532,7 +532,7 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 	do
 		local function readDriftLock()
 			state.driftLocked = TutorialConfig.driftWithheld(
-				kartModel:GetAttribute(TutorialConfig.DRIFT_LOCK_ATTR) == true, InputMode.isTouch())
+				kartModel:GetAttribute(TutorialConfig.DRIFT_LOCK_ATTR), InputMode.isTouch())
 		end
 		viewTrove:Connect(kartModel:GetAttributeChangedSignal(TutorialConfig.DRIFT_LOCK_ATTR), readDriftLock)
 		-- A live device swap counts: picking up a controller mid-tutorial hands drift back.

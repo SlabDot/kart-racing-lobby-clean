@@ -107,6 +107,8 @@ Match.Played = { ranked = 0, normal = 0 }
 
 -- Lap credit is a float (an outnumbered side's laps are multiplied), so "level" is a tolerance.
 local CREDIT_EPS = 1e-4
+-- The concede bands were tuned against a 30s sudden death; the hidden cap is longer.
+local OVERTIME_CONCEDE_SPAN = 30
 
 -- WHAT COUNTS AS A TIE IS PER MODE: FFA ties on the top lap count, a team mode on the sides' TOTAL
 -- lap credit (scoredWinnerTeam) — reading teams as "two racers share the top lap" sends an already-won
@@ -1519,6 +1521,9 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			-- guessed from an untouched XP bar -- which a race that pays a lap no longer looks like.
 			entry.tutorial = modeId == TutorialConfig.ModeId or nil
 			local p = Players:GetPlayerByUserId(entry.userId)
+			if p and not entry.tutorial then
+				entry.unlock = Import("LobbyGuideService").unlockAfterRace(p)
+			end
 			if not p then
 				entry.kartId = botKartIds[entry.userId] or entry.kartId
 				entry.user = botUsers[entry.userId]
@@ -1639,6 +1644,10 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			Analytics.funnel(p, "Match", "RaceFinish", { mapName = self.mapName })
 			if entry.finished then
 				Analytics.onboarding(p, "FirstRaceFinish")
+				-- `Races` already counts this one (above), so 2 is the race after the tutorial's.
+				if modeId ~= TutorialConfig.ModeId and (tonumber(DataService:Get(p, "Races")) or 0) >= 2 then
+					Analytics.onboarding(p, "SecondRaceFinish")
+				end
 			end
 			Analytics.custom(p, "RaceFinished", 1, { self.mapName, entry.kartId, tostring(won) })
 			if fieldTag then
@@ -2249,9 +2258,10 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 				-- member has locked in (SelectionReady) so nobody sits on "waiting for players".
 				-- A later round of a series only opens the picker when the mode asks for a re-pick, and gets
 				-- its own shorter clock when it does -- it is a re-pick, not a first choice.
-				local pickTime = if roundNo() == openingRound
-					then RoundConfig.SelectionTime
-					else (RoundConfig.SeriesReselectTime or RoundConfig.SelectionTime)
+				local pickTime = if roundNo() ~= openingRound
+					then (RoundConfig.SeriesReselectTime or RoundConfig.SelectionTime)
+					elseif modeId == TutorialConfig.ModeId then TutorialConfig.SelectionTime
+					else RoundConfig.SelectionTime
 				local wantSelection = pickTime > 0 and (roundNo() == openingRound or RoundConfig.SeriesReselect)
 				if wantSelection then
 					-- A later round opens the same picker over a field that is already stowed, gridded and
@@ -2655,10 +2665,8 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 				dev.endRace = false
 				dev.rush = false
 
-				-- SUDDEN DEATH: the buzzer on a level score isn't a result, it's a tie broken by a progress
-				-- scalar nobody can see. Race on instead — the first contender to complete another lap takes
-				-- it (their SIDE takes it, in a team mode); if nobody does inside the window, the normal
-				-- ranking stands. What "level" means is per-mode — see overtimeContenders.
+				-- SUDDEN DEATH: the next contender lap wins. The window is hidden from players; if it runs out,
+				-- a random contender takes it. What "level" means is per-mode — see overtimeContenders.
 				local overtimeWinnerId: number? = nil
 				-- A round with a goal is decided the moment someone reaches it, so there is nothing to break.
 				local contenders = if devEnded or sprintWinnerId or goalWinnerId or not overtimeAllowed()
@@ -2691,14 +2699,14 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 					end
 					MatchLog.event(id, "OVERTIME: %s tied (%d contender(s)) — sudden death for %ds",
 						if isFFA then "racers" else "sides", #contenders, overtimeDuration)
-					sendViewers("RaceOvertime", { duration = overtimeDuration, contenders = contenders })
+					sendViewers("RaceOvertime", { contenders = contenders })
 					if finale then
 						finale.overtime()
 					end
 					local otScene = sceneFolder()
 					if otScene then
 						otScene:SetAttribute("Overtime", true)
-						otScene:SetAttribute("RaceEndsAt", workspace:GetServerTimeNow() + overtimeDuration)
+						otScene:SetAttribute("RaceEndsAt", nil)
 					end
 					-- A mode that concedes sudden death (the tutorial) is fed how far through the window the
 					-- race is, and eases off across the run to the line rather than at the banner — see
@@ -2716,7 +2724,7 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 					local otDeadline = otStart + overtimeDuration
 					while os.clock() < otDeadline and overtimeWinnerId == nil do
 						if humanContender then
-							BotDriver.concede(id, (os.clock() - otStart) / overtimeDuration)
+							BotDriver.concede(id, (os.clock() - otStart) / OVERTIME_CONCEDE_SPAN)
 						end
 						task.wait(0.1)
 						if abandonedForReal() then
@@ -2725,6 +2733,15 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 						end
 					end
 					BotDriver.concede(id, nil)
+					if overtimeWinnerId == nil and not walkoverTeam then
+						local pool = {}
+						for userId in isContender do
+							table.insert(pool, userId)
+						end
+						if #pool > 0 then
+							overtimeWinnerId = pool[math.random(#pool)]
+						end
+					end
 					MatchLog.event(id, "overtime over: winner %s", tostring(overtimeWinnerId))
 				end
 
