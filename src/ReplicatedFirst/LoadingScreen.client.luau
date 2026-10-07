@@ -622,7 +622,9 @@ local function bootLoop()
 		if holdingForRace() then
 			withdrawSkip()
 		elseif waited >= SKIP_AFTER
-			and (loading:GetAttribute(PLAYING_ATTR) ~= true or waited >= SKIP_HARD) then
+			and (loading:GetAttribute(PLAYING_ATTR) ~= true or waited >= SKIP_HARD)
+			-- Skipping before the controllers start drops the player into a lobby where nothing responds.
+			and (player:GetAttribute(BOOT_ATTR) == true or waited >= SKIP_HARD) then
 			offerSkip()
 		end
 		-- Asked every poll, not once: it goes up while the screen is already open (the tutorial decides

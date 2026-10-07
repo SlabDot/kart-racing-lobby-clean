@@ -21,6 +21,8 @@ local Players = game:GetService("Players")
 local Shared = ReplicatedStorage:WaitForChild("Scripts")
 local Kart = Shared:WaitForChild("Kart")
 local Utilities = Shared:WaitForChild("Utilities")
+local KartController = script:FindFirstAncestor("KartController")
+
 local Types = require(Kart:WaitForChild("Types"))
 local MathUtil = require(Kart:WaitForChild("Util"):WaitForChild("MathUtil"))
 local KartConfigs = require(Kart:WaitForChild("Config"):WaitForChild("KartConfigs"))
@@ -32,7 +34,7 @@ local BotRiderController = Import("BotRiderController")
 local Log = Import("Scripts/Log")
 local ThrusterAnimator = require(script.Parent.ThrusterAnimator)
 local TurretAnimator = require(script.Parent.TurretAnimator)
-local SteeringMesh = require(script.Parent.SteeringMesh)
+local SteeringMesh = require(KartController.Animation.Driver.SteeringMesh)
 
 local WheelAnimator = {}
 

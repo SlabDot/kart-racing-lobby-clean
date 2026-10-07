@@ -29,6 +29,12 @@ function LapDisplay.counter(lap: any, lapGoal: number?): string
 	return `{n}/{lapGoal} {LapDisplay.word(lapGoal)}`
 end
 
+-- What the big counter races toward: the SIDE's laps when the kart carries a side goal, never below its own.
+function LapDisplay.goalCount(kart: Instance?, ownLap: any): number
+	local side = kart and kart:GetAttribute("SideLaps")
+	return math.max(LapDisplay.count(side), LapDisplay.count(ownLap))
+end
+
 -- Compact per-racer chip in a standings row.
 function LapDisplay.chip(lap: any): string
 	return `L{LapDisplay.count(lap)}`

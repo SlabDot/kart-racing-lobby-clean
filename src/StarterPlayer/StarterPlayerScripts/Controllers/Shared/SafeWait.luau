@@ -1,34 +1,34 @@
+--!strict
 --@title: SafeWait
---@description: Bounded WaitForChild — never yields forever. On timeout it warns naming the exact
--- missing child (and, for paths, the exact link) and returns nil, turning a silent boot hang into
--- a logged, recoverable miss. Callers MUST handle nil.
-
-local SafeWait = {}
+--@description: WaitForChild that gives up instead of waiting forever. It warns with exactly what was
+-- missing and returns nil, so always handle nil.
 
 local DEFAULT_TIMEOUT = 10
 
+local SafeWait = {}
+
 function SafeWait.child(parent: Instance?, name: string, timeout: number?): Instance?
 	if not parent then
-		warn(string.format("[SafeWait] nil parent while waiting for %q", name))
+		warn(`[SafeWait] nil parent while waiting for "{name}"`)
 		return nil
 	end
-	local child = parent:WaitForChild(name, timeout or DEFAULT_TIMEOUT)
+	local seconds = timeout or DEFAULT_TIMEOUT
+	local child = parent:WaitForChild(name, seconds)
 	if not child then
-		warn(string.format("[SafeWait] %q not found under %s after %ds", name, parent:GetFullName(), timeout or DEFAULT_TIMEOUT))
+		warn(`[SafeWait] "{name}" not found under {parent:GetFullName()} after {seconds}s`)
 	end
 	return child
 end
 
--- Walk a chain of names; warns at the exact link that fails, returns nil rather than hanging.
 function SafeWait.path(root: Instance?, names: { string }, timeout: number?): Instance?
-	local cur = root
-	for _, n in names do
-		if not cur then
+	local current = root
+	for _, name in names do
+		if not current then
 			return nil
 		end
-		cur = SafeWait.child(cur, n, timeout)
+		current = SafeWait.child(current, name, timeout)
 	end
-	return cur
+	return current
 end
 
 return SafeWait

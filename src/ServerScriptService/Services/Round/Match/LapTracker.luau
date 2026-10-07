@@ -635,6 +635,9 @@ function LapTracker.new(mapName: string, gameLogic: Instance?, lapPart: BasePart
 			local startPos = KartRegistry.positionByUserId(userId)
 				or (kart and KartPlacement.position(kart))
 				or finishPos
+			if kart and startPos then
+				kart:SetAttribute("LapStart", startPos) -- the HUD progress bar measures each lap from here
+			end
 			-- Grid coordinate on the racing line. It is this racer's own seam, so lap N lands where they
 			-- started — consistent regardless of where the LapDetection part sits relative to the grid.
 			local startIdx = if nodePath and startPos then RoadPath.nearestIndex(nodePath, startPos) else 0

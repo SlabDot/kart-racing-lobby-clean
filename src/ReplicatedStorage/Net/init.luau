@@ -1,8 +1,6 @@
 --@title: Net
---[[@description: Single entry point for the Blink kart networking — returns the server or
-	client API for the current context, so call sites are just `require(ReplicatedStorage.Net)`.
-	The Blink* children are generated from network/kart.blink; rebuild with
-	`bash scripts/build-net.sh`. Do not hand-edit the generated modules. ]]
+--@description: Entry point for the Blink kart networking; returns the server or client API for this side.
+-- The Blink* children are generated from network/kart.blink by scripts/build-net.sh: never hand-edit them.
 
 local RunService = game:GetService("RunService")
 

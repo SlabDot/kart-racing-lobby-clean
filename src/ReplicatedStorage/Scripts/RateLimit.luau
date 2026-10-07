@@ -30,13 +30,30 @@ MAD STUDIO
 
 local Players = game:GetService("Players")
 
-local PlayerReference = {} -- {player = true}
-local RateLimits = {} -- {rate_limit = true, ...}
+local PlayerReference: { [Player]: true } = {}
+local RateLimits: { [any]: true } = {}
 
 ----- Public -----
 
 local RateLimit = {}
 RateLimit.__index = RateLimit
+
+type State = {
+	sources: { [any]: number },
+	rate_period: number,
+	is_full_wait: boolean,
+	label: string,
+	rate: number,
+	drops: { [any]: number },
+	next_report: number,
+}
+
+export type RateLimit = {
+	CheckRate: (self: RateLimit, source: any) -> boolean,
+	CleanSource: (self: RateLimit, source: any) -> (),
+	Cleanup: (self: RateLimit) -> (),
+	Destroy: (self: RateLimit) -> (),
+}
 
 -- A drop is silent by design -- the remote handler just returns -- so a limiter set too tight reads
 -- exactly like a broken feature: the button does nothing, no error, no line in Output. Report drops,
@@ -45,12 +62,12 @@ RateLimit.__index = RateLimit
 -- created it, which is usually enough to find the row.
 local DROP_REPORT_PERIOD = 10
 
-function RateLimit.New(rate : number, is_full_wait : boolean?, label : string?) --> [RateLimit]
+function RateLimit.New(rate: number, is_full_wait: boolean?, label: string?): RateLimit
 	if rate <= 0 then
 		error("[RateLimit]: Invalid rate")
 	end
 
-	local self = {
+	local state: State = {
 		sources = {},
 		rate_period = 1 / rate,
 		is_full_wait = is_full_wait == true,
@@ -59,14 +76,12 @@ function RateLimit.New(rate : number, is_full_wait : boolean?, label : string?) 
 		drops = {}, -- [source] = count since the last report
 		next_report = 0,
 	}
-	setmetatable(self, RateLimit)
-
-	RateLimits[self] = true
-
-	return self
+	setmetatable(state, RateLimit)
+	RateLimits[state] = true
+	return (state :: any) :: RateLimit
 end
 
-function RateLimit:reportDrop(source)
+local function reportDrop(self: State, source: any)
 	local drops = self.drops
 	drops[source] = (drops[source] or 0) + 1
 	local now = os.clock()
@@ -76,68 +91,65 @@ function RateLimit:reportDrop(source)
 	self.next_report = now + DROP_REPORT_PERIOD
 	for src, n in drops do
 		local who = if typeof(src) == "Instance" then src.Name else tostring(src)
-		warn(string.format("[RateLimit] %s (%.3g/s): dropped %d call(s) from %s in the last %ds",
-			self.label, self.rate, n, who, DROP_REPORT_PERIOD))
+		warn(`[RateLimit] {self.label} ({self.rate}/s): dropped {n} call(s) from {who} in the last {DROP_REPORT_PERIOD}s`)
 	end
 	table.clear(drops)
 end
 
-function RateLimit:CheckRate(source) : boolean --> is_to_be_processed [bool] -- Whether event should be processed
+function RateLimit.CheckRate(self: State, source: any): boolean --> is_to_be_processed [bool] -- Whether event should be processed
 	
 	local sources = self.sources
 	local os_clock = os.clock()
 	
-	if source == nil then
-		source = "nil"
-	end
+	local key: any = if source == nil then "nil" else source
 	
-	local rate_time: number = sources[source]
+	local rate_time: number? = sources[key]
 	
 	if rate_time ~= nil then
 		if self.is_full_wait ~= true then
 			rate_time = math.max(os_clock, rate_time + self.rate_period)
 			if rate_time - os_clock < 1 then
-				sources[source] = rate_time
+				sources[key] = rate_time
 				return true
 			else
-				self:reportDrop(source)
+				reportDrop(self, key)
 				return false
 			end
 		else
 			if rate_time <= os_clock then
-				sources[source] = os_clock + self.rate_period
+				sources[key] = os_clock + self.rate_period
 				return true
 			else
-				self:reportDrop(source)
+				reportDrop(self, key)
 				return false
 			end
 		end
 	else
 		-- Preventing from remembering players that already left:
-		if typeof(source) == "Instance" and source:IsA("Player")
-			and PlayerReference[source] == nil then
+		local player: Player? = if typeof(key) == "Instance" and (key :: Instance):IsA("Player") then key :: any else nil
+		if player and PlayerReference[player] == nil then
 			-- A player still in the game but missing from PlayerReference is rejected here on EVERY
 			-- gated remote, permanently — a total input blackhole that used to produce no output at all.
-			if source.Parent ~= nil then
-				warn(string.format("[RateLimit] %s is not in PlayerReference — every rate-limited remote from them is being dropped", source.Name))
+			if player.Parent ~= nil then
+				warn(`[RateLimit] {player.Name} is not in PlayerReference — every rate-limited remote from them is being dropped`)
 			end
 			return false
 		end
-		sources[source] = os_clock + self.rate_period
+		sources[key] = os_clock + self.rate_period
 		return true
 	end
 	
 end
 
-function RateLimit:CleanSource(source) -- Forgets about the source - must be called for any object that
+function RateLimit.CleanSource(self: State, source: any) -- Forgets about the source - must be called for any object that
 	self.sources[source] = nil
 end
 
-function RateLimit:Cleanup() -- Forgets all sources
+function RateLimit.Cleanup(self: State) -- Forgets all sources
 	self.sources = {}
 end
 
-function RateLimit:Destroy() -- Make the RateLimit module forget about this RateLimit object
+function RateLimit.Destroy(self: State) -- Make the RateLimit module forget about this RateLimit object
 	RateLimits[self] = nil
 end
 

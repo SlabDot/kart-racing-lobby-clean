@@ -13,7 +13,6 @@ counter (debug-only), and unstuck (raycast a safe spot, pivot the body).
 local CollectionService = game:GetService("CollectionService")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local RunService = game:GetService("RunService")
 
 local Shared = ReplicatedStorage.Scripts
 local Log = require(Shared.Log)
@@ -45,12 +44,11 @@ local Network = require(script.Parent.Net.Inbound)
 local KartRegistry = require(script.Parent.Registry)
 local KartPlacement = require(Shared.Kart.Util.KartPlacement)
 local RoadPath = require(Shared.RoadPath)
-local PoseBatcher = require(script.Parent.Net.PoseBatcher)
+local PoseBatcher = require(script.Parent.Net.Broadcast.PoseBatcher)
 local PlayerConns = require(script:FindFirstAncestor("Services").Core.PlayerConns)
 
 local G = CollisionGroups.Groups
 
-local DEBUG_COIN_REMOTE_ENABLED = RunService:IsStudio()
 
 local KartService = {}
 
@@ -931,11 +929,6 @@ function KartService:Start()
 
 	Network.attach({
 		karts = karts,
-		COIN_RATE = Config.COIN_RATE,
-		UNSTUCK_RATE = Config.UNSTUCK_RATE,
-		EQUIP_RATE = Config.EQUIP_RATE,
-		UNSTUCK_COOLDOWN_SECONDS = Config.UNSTUCK_COOLDOWN_SECONDS,
-		DEBUG_COIN_REMOTE_ENABLED = DEBUG_COIN_REMOTE_ENABLED,
 		DataService = DataService,
 		Unstuck = Unstuck,
 		CollisionGroups = CollisionGroups,
@@ -1046,7 +1039,7 @@ function KartService:Start()
 	end)
 
 	if Config.ADMIN_COMMANDS_ENABLED then
-		local AdminCommands = require(script.Parent.AdminCommands)
+		local AdminCommands = require(script.Parent.Admin.AdminCommands)
 		AdminCommands.attach({ KartService = KartService, DataService = DataService })
 	end
 

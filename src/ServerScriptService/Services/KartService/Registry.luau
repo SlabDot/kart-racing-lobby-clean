@@ -256,7 +256,7 @@ local function honestPeak(userId: number): number
 end
 
 -- The fastest a kart could plausibly be travelling FOR AN INSTANT. Sizes burst allowances only.
--- BOTH anti-cheat gates (the pose budget in Net/PoseGuard and the lap-progress cap in LapTracker)
+-- BOTH anti-cheat gates (the pose budget in Net/Intake/PoseGuard and the lap-progress cap in LapTracker)
 -- bound against these two numbers rather than each inventing their own, so they can never disagree
 -- about what "too fast" means. See docs/anticheat.md.
 -- max() of the two: the headroom knobs can still RAISE a ceiling during a false-positive wave, but

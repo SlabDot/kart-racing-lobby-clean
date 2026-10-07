@@ -16,13 +16,14 @@ local RunService = game:GetService("RunService")
 local Shared = ReplicatedStorage:WaitForChild("Scripts")
 local Utilities = Shared:WaitForChild("Utilities")
 local Kart = Shared:WaitForChild("Kart")
+local KartController = script:FindFirstAncestor("KartController")
+
 local Tick = require(Kart:WaitForChild("Sim"):WaitForChild("Tick"))
 local Wallcast = require(Kart:WaitForChild("Sim"):WaitForChild("Wall"):WaitForChild("Wallcast"))
 local KartConfigs = require(Kart:WaitForChild("Config"):WaitForChild("KartConfigs"))
 local KartSkinConfig = require(ReplicatedStorage:WaitForChild("Config"):WaitForChild("KartSkinConfig"))
 local BoostPadConfig = require(ReplicatedStorage:WaitForChild("Config"):WaitForChild("BoostPadConfig"))
 local TutorialConfig = require(ReplicatedStorage:WaitForChild("Config"):WaitForChild("TutorialConfig"))
-local InputMode = require(script:FindFirstAncestor("Controllers").Shared.InputMode)
 local Types = require(Kart:WaitForChild("Types"))
 local MathUtil = require(Kart:WaitForChild("Util"):WaitForChild("MathUtil"))
 local SuspensionPhysics = require(Kart:WaitForChild("Sim"):WaitForChild("SuspensionPhysics"))
@@ -75,10 +76,10 @@ local SurfaceState = Import("SurfaceState")
 local KartHaptics = Import("KartHaptics")
 local SkateHop = Import("SkateHop")
 local BotRiderController = Import("BotRiderController")
-local RemoteContactProvider = require(script.Parent:WaitForChild("RemoteContactProvider"))
-local KartPoseCache = require(script.Parent:WaitForChild("KartPoseCache"))
+local RemoteContactProvider = require(KartController.Views.Contact.RemoteContactProvider)
+local KartPoseCache = require(KartController.Views.KartPoseCache)
 local KartDebug = Import("KartDebug")
-local OwnKartViewUnstuck = require(script.Parent:WaitForChild("OwnKartView_Unstuck"))
+local OwnKartViewUnstuck = require(script.Parent.OwnKartView_Unstuck)
 local DebugFlags = require(Kart:WaitForChild("Util"):WaitForChild("DebugFlags"))
 local Log = Import("Scripts/Log")
 
@@ -531,12 +532,9 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 	-- client must not be the one deciding what it is allowed to do.
 	do
 		local function readDriftLock()
-			state.driftLocked = TutorialConfig.driftWithheld(
-				kartModel:GetAttribute(TutorialConfig.DRIFT_LOCK_ATTR), InputMode.isTouch())
+			state.driftLocked = TutorialConfig.driftWithheld(kartModel:GetAttribute(TutorialConfig.DRIFT_LOCK_ATTR))
 		end
 		viewTrove:Connect(kartModel:GetAttributeChangedSignal(TutorialConfig.DRIFT_LOCK_ATTR), readDriftLock)
-		-- A live device swap counts: picking up a controller mid-tutorial hands drift back.
-		viewTrove:Add(InputMode.changed(readDriftLock))
 		readDriftLock()
 	end
 	mirrorNumberAttr("CatchupAccel", function(n)

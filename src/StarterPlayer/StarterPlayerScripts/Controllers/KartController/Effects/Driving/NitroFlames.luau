@@ -16,11 +16,13 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Shared = ReplicatedStorage:WaitForChild("Scripts")
 local AbilUtil = Shared:WaitForChild("Abilities"):WaitForChild("Util")
+local KartController = script:FindFirstAncestor("KartController")
+
 local Assets = require(AbilUtil:WaitForChild("Assets"))
 local AbilityConfigs = require(game:GetService("ReplicatedStorage").Scripts.Abilities)
 local Karts = require(AbilUtil:WaitForChild("Karts"))
 local Types = require(Shared:WaitForChild("Kart"):WaitForChild("Types"))
-local VfxGate = require(script.Parent:WaitForChild("VfxGate"))
+local VfxGate = require(KartController.Effects.VfxGate)
 
 local NitroFlames = {}
 

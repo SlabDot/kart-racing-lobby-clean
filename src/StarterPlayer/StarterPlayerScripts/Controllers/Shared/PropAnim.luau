@@ -1,63 +1,64 @@
 --!strict
 --@title: PropAnim
---[[@description:
-	The wiring every animated lobby prop repeats: found by tag, moved by ONE render step that is
-	connected only while the prop could be seen, and asked per frame whether a write is worth it.
-	docs/lobby-props.md
-]]
+--@description: The shared setup for moving lobby props. Props are found by tag, only animate while you
+-- could see them, and update less often the further away they are. See docs/lobby-props.md.
 
 local CollectionService = game:GetService("CollectionService")
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local Workspace = game:GetService("Workspace")
 
-local Shared = script.Parent
-local UIAnim = require(Shared:WaitForChild("UIAnim"))
-local PlayerState = require(Shared:WaitForChild("PlayerState"))
-local PerfMode = require(Shared:WaitForChild("PerfMode"))
-local MotionTuning = require(Shared:WaitForChild("MotionTuning"))
-local Conns = require(Shared:WaitForChild("Conns"))
+local Conns = require(script.Parent.Conns)
+local MotionTuning = require(script.Parent.MotionTuning)
+local PerfMode = require(script.Parent.PerfMode)
+local PlayerState = require(script.Parent.PlayerState)
+local UIAnim = require(script.Parent.UIAnim)
+
+local MID_HZ = 24
+local FAR_HZ = 8
+local PERF_HZ = 30
+local PERF_RANGE_SCALE = 0.6
+local SCREEN_MARGIN = 200 -- we only check the prop's centre, so leave room for its size
+
+export type Lod = { owed: number, near: number, mid: number, cull: number }
+export type Rig = { refresh: () -> () }
+export type RigOptions = {
+	tag: string,
+	system: string,
+	active: (() -> boolean)?,
+	bind: (Model) -> (),
+	unbind: (Model) -> (),
+	ready: () -> boolean,
+	step: (dt: number, at: Vector3?, clock: number) -> (),
+}
+
+local eyePart: BasePart? = nil
 
 local PropAnim = {}
 
--- A prop forty studs away written at 24Hz is indistinguishable from one written at 144. Time is carried in
--- the caller's accumulator, so a slower tick still moves it exactly as far per second.
-local MID_HZ, FAR_HZ, PERF_HZ = 24, 8, 30
-local PERF_RANGE_SCALE = 0.6
--- The screen test is the prop's CENTRE, so the margin has to cover its radius or the far edge pops in frame.
-local SCREEN_MARGIN = 200
-
--- `owed` is the caller's accumulator; the rest are studs.
-export type Lod = { owed: number, near: number, mid: number, cull: number }
-export type Rig = { refresh: () -> () }
-
-local perf = PerfMode.on()
-PerfMode.onChanged(function()
-	perf = PerfMode.on()
-end)
-
 function PropAnim.perf(): boolean
-	return perf
+	return PerfMode.on()
 end
 
-local eyePart: BasePart? = nil -- held; this is asked every frame
-
--- Where the player is standing, falling back to the camera -- which is also the eye of a player with no
--- body at all: a drawn rider's character is destroyed for the whole of training and every match.
---
--- IN WORKSPACE, not merely parented. A character destroyed on the server unparents the MODEL, so its
--- root part keeps a parent on the client and a `.Parent` test holds that dead body forever: the eye
--- froze where the player last stood, and every prop further than `cull` from it stopped animating.
-function PropAnim.eye(): Vector3?
-	local held = eyePart
-	if held and held:IsDescendantOf(Workspace) then
-		return held.Position
-	end
+local function characterRoot(): BasePart?
 	local character = Players.LocalPlayer.Character
 	local root = character and (character.PrimaryPart or character:FindFirstChild("HumanoidRootPart"))
-	eyePart = if root and root:IsA("BasePart") and root:IsDescendantOf(Workspace) then root :: BasePart else nil
-	if eyePart then
-		return (eyePart :: BasePart).Position
+	-- A character the server destroyed can leave its parts behind, so check it's really in Workspace.
+	if root and root:IsA("BasePart") and root:IsDescendantOf(Workspace) then
+		return root
+	end
+	return nil
+end
+
+-- Where the player is, or where the camera is if they have no character (e.g. while driving).
+function PropAnim.eye(): Vector3?
+	local held = eyePart
+	if not (held and held:IsDescendantOf(Workspace)) then
+		held = characterRoot()
+		eyePart = held
+	end
+	if held then
+		return held.Position
 	end
 	local camera = Workspace.CurrentCamera
 	return if camera then camera.CFrame.Position else nil
@@ -80,116 +81,97 @@ local function offScreen(center: Vector3): boolean
 		or point.Y > size.Y + SCREEN_MARGIN
 end
 
--- How much time this prop is owed, or nil to leave it alone this frame; plus whether somebody is stood at
--- it. Time owed while it could not be seen is DROPPED, not banked: spending it in one frame on the way back
--- is a prop that jumps.
+local function tickInterval(distance: number, prop: Lod, perf: boolean): number
+	local interval = if distance <= prop.near then 0 elseif distance <= prop.mid then 1 / MID_HZ else 1 / FAR_HZ
+	return if perf then math.max(interval, 1 / PERF_HZ) else interval
+end
+
+local function drain(prop: Lod): number
+	local owed = prop.owed
+	prop.owed = 0
+	return owed
+end
+
+-- Returns how much time the prop should move by (nil = skip this frame) and whether the player is near.
+-- Time spent out of view is thrown away, otherwise the prop would jump when you look back.
 function PropAnim.due(prop: Lod, center: Vector3, at: Vector3?, dt: number): (number?, boolean)
+	local perf = PerfMode.on()
 	local distance = if at then (center - at).Magnitude else 0
-	if distance > (if perf then prop.cull * PERF_RANGE_SCALE else prop.cull) then
-		prop.owed = 0
+	if distance > prop.cull * (if perf then PERF_RANGE_SCALE else 1) then
+		drain(prop)
 		return nil, false
 	end
 
 	local near = distance <= prop.near
-	local interval = if near then 0 elseif distance <= prop.mid then 1 / MID_HZ else 1 / FAR_HZ
-	if perf then
-		interval = math.max(interval, 1 / PERF_HZ)
-	end
 	prop.owed += dt
-	if prop.owed < interval then
+	if prop.owed < tickInterval(distance, prop, perf) then
 		return nil, near
 	end
-	-- Behind the tick gate, so scenery projects its centre 8 times a second rather than every frame.
 	if offScreen(center) then
-		prop.owed = 0
+		drain(prop)
 		return nil, near
 	end
-
-	local owed = prop.owed
-	prop.owed = 0
-	return owed, near
+	return drain(prop), near
 end
 
--- Binds every model wearing `tag`, now and later, and runs `step` on RenderStepped while the player is
--- somewhere the prop can be seen, the lobby motion rung allows `system`, and `ready()` says there is
--- something to move. refresh() re-asks that for a reason only the caller knows about.
-function PropAnim.rig(opts: {
-	tag: string,
-	system: string,
-	-- Which zones the prop moves in, when lobby-side is not the answer: the training room's golden
-	-- wheels are the first props standing outside the lobby. Re-asked on every zone change.
-	active: (() -> boolean)?,
-	bind: (Model) -> (),
-	unbind: (Model) -> (),
-	ready: () -> boolean,
-	step: (dt: number, at: Vector3?, clock: number) -> (),
-}): Rig
+function PropAnim.rig(options: RigOptions): Rig
+	local label = `Prop {options.system}`
 	local conn: RBXScriptConnection? = nil
 	local inZone = false
 
-	-- Named for the MicroProfiler. Safe to annotate because `step` is a per-frame writer that never
-	-- yields: an annotation lives on the current frame's stack, so a begin whose end is on the far side
-	-- of a yield never closes (see Scripts/Network.luau, which is why remote handlers are unlabelled).
-	local label = `Prop {opts.system}`
-
 	local function frame(dt: number)
-		-- No changed signal to hang off, so this one is asked per frame rather than gating the connect.
-		if not UIAnim.isReduced() then
-			debug.profilebegin(label)
-			opts.step(dt, PropAnim.eye(), os.clock())
-			debug.profileend()
+		if UIAnim.isReduced() then
+			return
 		end
+		-- Fine to profile, because `step` never waits, so it starts and ends in the same frame.
+		debug.profilebegin(label)
+		options.step(dt, PropAnim.eye(), os.clock())
+		debug.profileend()
 	end
 
 	local function refresh()
-		local on = inZone and not MotionTuning.lobbyStops(opts.system) and opts.ready()
-		if on == (conn ~= nil) then
-			return
-		end
-		if on then
+		local shouldRun = inZone and not MotionTuning.lobbyStops(options.system) and options.ready()
+		if shouldRun and not conn then
 			conn = RunService.RenderStepped:Connect(frame)
-		else
-			(conn :: RBXScriptConnection):Disconnect()
+		elseif not shouldRun and conn then
+			conn:Disconnect()
 			conn = nil
 		end
 	end
 
-	local unbind: (Instance) -> ()
-
-	local function bind(inst: Instance)
-		if inst:IsA("Model") and inst:IsDescendantOf(Workspace) then
-			opts.bind(inst :: Model)
+	-- Don't check Workspace here: by the time a tag goes, the model has usually already left.
+	local function unbind(inst: Instance)
+		if inst:IsA("Model") then
+			options.unbind(inst)
 			refresh()
-			-- The tag survives a replicated removal, so GetInstanceRemovedSignal is not what fires for a
-			-- model the server drops or streaming takes -- leaving the world is.
-			Conns.instance(inst, inst.AncestryChanged:Connect(function(_, parent)
-				if not parent then
-					unbind(inst)
-				end
-			end))
 		end
 	end
 
-	-- No Workspace test here: the usual way a tag is dropped is the model leaving, and refusing to unbind
-	-- one that has already gone is how a ledger leaks.
-	function unbind(inst: Instance)
-		if inst:IsA("Model") then
-			opts.unbind(inst :: Model)
-			refresh()
+	local function bind(inst: Instance)
+		if not (inst:IsA("Model") and inst:IsDescendantOf(Workspace)) then
+			return
 		end
+		options.bind(inst)
+		refresh()
+		-- When the server removes a model it keeps its tag, so the tag-removed event never fires.
+		Conns.instance(inst, inst.AncestryChanged:Connect(function(_, parent)
+			if not parent then
+				unbind(inst)
+			end
+		end))
 	end
 
 	PlayerState.observe(function()
-		inZone = if opts.active then opts.active() else PlayerState.isLobby()
+		inZone = if options.active then options.active() else PlayerState.isLobby()
 		refresh()
 	end)
 	MotionTuning.onChanged(refresh)
 
-	for _, inst in CollectionService:GetTagged(opts.tag) do
+	for _, inst in CollectionService:GetTagged(options.tag) do
 		bind(inst)
 	end
-	CollectionService:GetInstanceAddedSignal(opts.tag):Connect(bind)
-	CollectionService:GetInstanceRemovedSignal(opts.tag):Connect(unbind)
+	CollectionService:GetInstanceAddedSignal(options.tag):Connect(bind)
+	CollectionService:GetInstanceRemovedSignal(options.tag):Connect(unbind)
 
 	return { refresh = refresh }
 end

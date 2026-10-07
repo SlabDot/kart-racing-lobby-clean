@@ -15,7 +15,7 @@ local ServerScriptService = game:GetService("ServerScriptService")
 
 local Import = require(script:FindFirstAncestor("Services").Import)
 -- KartService's command module, for the shared strip + verdict; plain module, no lifecycle.
-local AdminCommands = require(ServerScriptService.Services.KartService.AdminCommands)
+local AdminCommands = require(ServerScriptService.Services.KartService.Admin.AdminCommands)
 
 local LeakGuard = {}
 

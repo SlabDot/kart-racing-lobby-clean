@@ -5,9 +5,11 @@
 	counterpart to CollisionFX: that one bursts on a hit, this one holds for as long as the
 	paint-trade lasts, so a soft contact is felt without a thud per tick. ]]
 
+local KartController = script:FindFirstAncestor("KartController")
+
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local SoundKit = Import("Scripts/SoundKit")
-local VfxGate = require(script.Parent:WaitForChild("VfxGate"))
+local VfxGate = require(KartController.Effects.VfxGate)
 
 local RubFX = {}
 

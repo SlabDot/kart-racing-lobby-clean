@@ -62,6 +62,7 @@ type Coach = {
 	lastLap: number,
 	sawKart: boolean,
 	sawKartAt: number?,
+	heldKart: Instance?,
 	sawParked: boolean,
 	raceStarted: boolean,
 	abilityWasReady: boolean,
@@ -1397,6 +1398,11 @@ local function poll(coach: Coach)
 		Analytics.funnel(player, "Tutorial", "Started")
 		mark(player, "Kart", string.format("(%s)", tostring(kart:GetAttribute("KartId"))))
 	end
+	-- Every new kart, from its first tick: the HUD deals the rack in from Loading, long before the grid.
+	if coach.heldKart ~= kart then
+		coach.heldKart = kart
+		holdUntaught(coach)
+	end
 
 	-- EVERY ROUND IS A FRESH RACE to everything below, minus the cues and the funnel: those are the
 	-- tutorial's, fired once. A round rolls the lap counter back and re-parks the grid, so anything
@@ -1412,11 +1418,10 @@ local function poll(coach: Coach)
 	if coach.driftLocked and not driftLocked and not coach.driftUnlockSaid then
 		coach.driftUnlockSaid = true
 		Network:FireClient("TutorialCue", player, { kind = "text", text = TutorialConfig.Text.DriftUnlock,
-			duration = TutorialConfig.Text.DriftUnlockSeconds, notOnTouch = true })
+			duration = TutorialConfig.Text.DriftUnlockSeconds })
 	end
-	local lockValue = if driftLocked then true else TutorialConfig.DRIFT_LOCK_TOUCH
-	if kart:GetAttribute(TutorialConfig.DRIFT_LOCK_ATTR) ~= lockValue then
-		kart:SetAttribute(TutorialConfig.DRIFT_LOCK_ATTR, lockValue)
+	if kart:GetAttribute(TutorialConfig.DRIFT_LOCK_ATTR) ~= driftLocked then
+		kart:SetAttribute(TutorialConfig.DRIFT_LOCK_ATTR, driftLocked)
 	end
 	local toughness = TutorialConfig.HitToughness
 	if type(toughness) == "number" and toughness > 0 and kart:GetAttribute("Toughness") ~= toughness then

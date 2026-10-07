@@ -170,13 +170,13 @@ local MatchmakingConfig = {
 	-- 0 = the Play-menu queue never launches against bots and simply waits for humans.
 	--
 	-- MENU QUEUE ONLY. The pad stations count their own wait off PadBotFillSeconds below.
-	BotFillSeconds = 60,
+	BotFillSeconds = 90,
 
 	-- PER-MODE overrides of that wait, by mode id -- the menu queue's twin of PadWaitSeconds below.
 	-- A twelve-seat grid cannot gather in the time a 1v1 does, so ffa may hold the queue open longer
 	-- than the base above. Read through MenuWaitFor, never directly.
 	ModeBotFillSeconds = {
-		ffa = 60,
+		ffa = 120,
 	},
 
 	-- LAUNCH EARLY, by mode id: once this many HUMANS are queued the match forms immediately with bots
@@ -191,6 +191,9 @@ local MatchmakingConfig = {
 	-- dresses the seats nobody was going to take. ranked1v1 has no entry because two thirds of two
 	-- seats IS the full grid -- an early launch there would be one human against a bot, which is the
 	-- one ranked match that would actually be worthless.
+	-- ...but never before the oldest group has waited this long, so the cross-server queue gets a real
+	-- chance to fill the last seats with people before they become bots.
+	EarlyLaunchAfterSeconds = 30,
 	EarlyLaunchHumans = {
 		["1v1v1"] = 2,
 		["2v2"] = 3,
@@ -236,7 +239,7 @@ local MatchmakingConfig = {
 		-- bot fill, whichever comes first (SkillBand.openFor). Opening after the fill would mean it never
 		-- opened at all -- the bots would have taken the players first, and an off-band human is a better
 		-- race than an AI grid. So this binds only where the fill is switched off (humans-only), and every
-		-- other queue opens off its own wait: 60s casual, 45..90s up the ranked ladder (RankConfig.BotFill).
+		-- other queue opens off its own wait: 90s casual, 45..90s up the ranked ladder (RankConfig.BotFill).
 		OpenAfter = 120,
 		-- How long the band stays open before the bots arrive. The whole point of widening is to find an
 		-- off-band human rather than an AI grid, and it needs a beat in which to actually do it.
@@ -287,7 +290,8 @@ local MatchmakingConfig = {
 	-- server it used to take meant a brand-new player was teleported out and back for each of their
 	-- first races, one loading screen after another, having just been teleported home from the
 	-- tutorial. They race on an arena in this server instead -- where the lobby can see them.
-	OnboardingChannel = "global",
+	-- NOT "global": that is every Play-menu queue, and the 6s onboarding fill swept veterans into bots.
+	OnboardingChannel = "onboard",
 	OnboardingRunsHere = true,
 
 	-- WHERE A MATCH RUNS. A match leaves this server only when it has a reason to: it formed ACROSS

@@ -6,10 +6,12 @@
 	effects match. Emitters created non-emitting; trigger() calls Emit(N). ]]
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local KartController = script:FindFirstAncestor("KartController")
+
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local SoundKit = Import("Scripts/SoundKit")
 local Log = Import("Scripts/Log")
-local VfxGate = require(script.Parent:WaitForChild("VfxGate"))
+local VfxGate = require(KartController.Effects.VfxGate)
 
 local CollisionFX = {}
 

@@ -53,7 +53,7 @@ cfg.RollingFriction = 34 -- 45: casters coast
 
 -- Camera: the Skate's rig. It measures half a kart in every axis (2.04 half-width against ~4.3), so
 -- the size reframe pulls the lens in close enough to lose the road, and the Space hop
--- (KartController/SkateHop) means it leaves the ground often enough that the shared vertical follow
+-- (KartController/Views/Own/SkateHop) means it leaves the ground often enough that the shared vertical follow
 -- lags behind it in Y.
 cfg.CameraHalfHeight = 4.5
 -- An ANGLE, not a height, over a PER-KART arm (see Skate). This is the shortest arm on the grid --

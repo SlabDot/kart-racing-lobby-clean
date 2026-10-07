@@ -1,11 +1,9 @@
 --@title: InGameHud.TouchControls
 --[[@description:
-	The touch driving controls of the InGameHUD: the bottom-right Gas / Brake / Drift buttons and the
-	bottom-left Left / Right steer arrows. Each authored control is inert art, so we overlay a transparent
-	button and feed InputGather.touch (OR'd over the keyboard in the sim, exactly like the retired
-	MobileHud did). Shown only on a touch layout AND while holding a kart; MobileHudForce forces it for
-	PC testing. Which controls are up is the Setting_SteerMode choice (see steerMode) — in "stick" the
-	Gas / Brake frames are hidden and the joystick's Y axis drives them instead. Fire/unstuck are not here (abilities have their own tap targets; unstuck stays on V/key).
+	The touch driving controls of the InGameHUD: the two-axis stick (steer + gas + brake), the Drift
+	button and the pad's ability rack beside it. Each authored control is inert art, so we overlay a
+	transparent button and feed InputGather.touch (OR'd over the keyboard in the sim). Shown only on a
+	touch layout AND while holding a kart; MobileHudForce forces it for PC testing.
 ]]
 
 local Players = game:GetService("Players")
@@ -26,36 +24,24 @@ local TouchControls = {}
 
 local player = Players.LocalPlayer
 
--- The tutorial withholds drift for its first rounds, and on TOUCH that is the whole point: the button
--- is a thumb target competing with the pedals. A button that is drawn and does nothing is worse than
--- one that is not there yet, and the pad places its controls absolutely, so dropping this one empties
--- its corner and leaves Gas and Brake exactly where the thumb already found them.
+-- A button that is drawn and does nothing is worse than one that is not there yet.
 local function driftWithheld(): boolean
 	local own = MatchScene.findByOwner(player.UserId)
 	return own ~= nil
-		and TutorialConfig.driftWithheld(
-			own:GetAttribute(TutorialConfig.DRIFT_LOCK_ATTR), InputMode.isTouch())
+		and TutorialConfig.driftWithheld(own:GetAttribute(TutorialConfig.DRIFT_LOCK_ATTR))
 end
 
--- Steer input style, from Settings > Controls (Setting_SteerMode). The bare `SteerMode` attribute stays
--- readable as a dev override so a mode can be tried from the command bar without the panel.
---   joystick — steering stick + Gas / Brake / Drift buttons (desktop default)
---   stick    — one two-axis stick steers and pedals, with Gas and Drift still on the pad (touch default)
---   arrows   — ‹ › steer buttons + the same pedals
+-- Settings > Controls still writes this; kept until its row is retired, but no mode but "stick" drives.
 local SETTING_ATTR = "Setting_SteerMode"
-local MODES = { joystick = true, stick = true, arrows = true }
 
--- The default a player who never opened Settings drives with. Touch gets Stick Only: it frees the two
--- pedal slots for the ability rack, which is the layout the phone HUD is designed around. Keyed off the
--- HARDWARE, not the live input mode — a phone player who taps a keyboard must not have the pad relayout.
 function TouchControls.defaultMode(): string
 	return if InputMode.isTouchDevice() then "stick" else "joystick"
 end
 
+-- Always "stick": the pad has no pedals any more, so the stick's Y axis is the only gas a phone has.
 -- Public: the coordinator reads it too, because "stick" is also what moves the ability rack onto the pad.
 function TouchControls.steerMode(): string
-	local m = player:GetAttribute("SteerMode") or player:GetAttribute(SETTING_ATTR)
-	return if typeof(m) == "string" and MODES[m] then m else TouchControls.defaultMode()
+	return "stick"
 end
 
 TouchControls.SETTING_ATTR = SETTING_ATTR
@@ -115,16 +101,14 @@ end
 -- authored frame while held.
 -- Held colour per control, so a glance at the pad says what the kart is doing: go, stop, drift.
 local HOLD_TINT = {
-	Gas = Color3.fromRGB(120, 235, 150),
-	Brake = Color3.fromRGB(255, 120, 120),
 	Drift = Color3.fromRGB(255, 205, 95),
 	Left = Color3.fromRGB(150, 205, 255),
 	Right = Color3.fromRGB(150, 205, 255),
 }
 
-local function bindHold(frame: Frame, onDown: () -> (), onUp: () -> ())
+local function bindHold(frame: Frame, onDown: () -> (), onUp: () -> (), shine: UIStroke?)
 	local btn = overlay(frame)
-	local fx = PressFx.attach(frame, { holdTint = HOLD_TINT[frame.Name] })
+	local fx = PressFx.attach(frame, { holdTint = HOLD_TINT[frame.Name], shine = shine })
 	local active: InputObject? = nil
 	btn.InputBegan:Connect(function(io)
 		if active then return end
@@ -159,15 +143,11 @@ local TOUCH_CONTROL: { [string]: { frame: string, child: string } } = {
 	steerRight = { frame = "MobileSteer", child = "Right" },
 }
 
--- Has the joystick swallowed this action in the CURRENT steer mode? Gas is always taught as its button,
--- even where the stick's Y axis also drives it: a stick-up cue teaches pushing diagonally to steer.
+-- Has the joystick swallowed this action in the CURRENT steer mode?
 local function stickDrives(action: string): boolean
 	local mode = TouchControls.steerMode()
-	if action == "brake" then
+	if action == "brake" or action == "throttle" then
 		return mode == "stick"
-	end
-	if action == "throttle" then
-		return false
 	end
 	return (action == "steerLeft" or action == "steerRight") and mode ~= "arrows"
 end
@@ -206,7 +186,7 @@ end
 
 -- A stick action DEMONSTRATED instead of pointed at: the knob rides out the way the thumb should go.
 -- Returns a stop function, nil when this action is a button (point at that) or is not on screen.
-local STICK_DIRECTION = { brake = "down", steerLeft = "left", steerRight = "right" }
+local STICK_DIRECTION = { throttle = "up", brake = "down", steerLeft = "left", steerRight = "right" }
 
 function TouchControls.demo(action: string, seconds: number?): (() -> ())?
 	if not stickDrives(action) then
@@ -231,19 +211,12 @@ function TouchControls.mount(ctx: any)
 	local left = ctrl(arrowsFrame, "Left")
 	local right = ctrl(arrowsFrame, "Right")
 
-	if gas then
-		-- throttleBtn, not throttle: the two-axis stick owns `throttle` and rewrites it every frame it
-		-- moves, so a shared field let the stick wipe this button between presses.
-		bindHold(gas, function() InputGather.touch.throttleBtn = true end,
-			function() InputGather.touch.throttleBtn = false end)
-	end
-	if brake then
-		bindHold(brake, function() InputGather.touch.brake = true end,
-			function() InputGather.touch.brake = false end)
-	end
 	if drift then
+		local outlines = drift:FindFirstChild("Outlines")
+		local rim = outlines and outlines:FindFirstChild("Outer")
 		bindHold(drift, function() InputGather.touch.drift = true end,
-			function() InputGather.touch.drift = false end)
+			function() InputGather.touch.drift = false end,
+			if rim and rim:IsA("UIStroke") then rim else nil)
 	end
 	if left then
 		bindHold(left, function() held.left = true; recomputeSteer() end,
@@ -258,12 +231,29 @@ function TouchControls.mount(ctx: any)
 	-- ZIndex: authored at 1 against Brake's 30 it lost the whole overlap, and Brake's TouchHit ate 96% of
 	-- the third card. Asserted here, not in the art, because the art is where the last one came back.
 	local bar = buttonsFrame and buttonsFrame:FindFirstChild("AbilityBar")
-	if bar and bar:IsA("GuiObject") then
-		local top = bar.ZIndex - 1
+	local rack: GuiObject? = if bar and bar:IsA("GuiObject") then bar else nil
+	if rack then
+		local top = rack.ZIndex - 1
 		for _, f in { gas, brake, drift } do
 			top = math.max(top, f.ZIndex)
 		end
-		bar.ZIndex = top + 1
+		rack.ZIndex = top + 1
+	end
+
+	-- With drift withheld (the tutorial) its slot is empty, so the rack moves into it rather than
+	-- leaving a hole under the thumb.
+	local rackHome = rack and rack.Position
+	local function placeRack(inDriftSlot: boolean)
+		if not (rack and rackHome and drift) then
+			return
+		end
+		local want = if inDriftSlot
+			then UDim2.new(drift.Position.X.Scale, drift.Position.X.Offset, rackHome.Y.Scale, rackHome.Y.Offset)
+			else rackHome
+		if rack.Position ~= want then
+			rack.Position = want
+			rack:SetAttribute("_uiAnimHome", want) -- UIAnim springs entrances back to its cached home
+		end
 	end
 
 	Joystick.mount(ctx)
@@ -319,21 +309,16 @@ function TouchControls.mount(ctx: any)
 		local pedalsOnStick = mode == "stick"
 		setPad(buttonsFrame, show)
 		setPad(arrowsFrame, show and mode == "arrows")
-		-- GAS IS THE GAS BUTTON AND DRIFT IS THE DRIFT BUTTON, each in the slot it was authored in, in
-		-- every mode. Asserted rather than left to the art: the pad is authored with Drift (and Brake)
-		-- switched OFF so the other layouts can be drawn, and nothing here ever turned it back on — the
-		-- drift button was invisible on every phone. Where the mode gives the stick pedals it still
-		-- drives the throttle off its Y axis; the two write different fields and are OR'd, so either
-		-- thumb works.
+		-- Asserted rather than left to the art, which keeps the retired pedals around switched off.
 		local driftOnPad = not MobileAssist.driftDisabled() and not driftWithheld()
-		if gas then gas.Visible = true end
-		if brake then brake.Visible = not pedalsOnStick end
+		if gas then gas.Visible = false end
+		if brake then brake.Visible = false end
 		if drift then drift.Visible = driftOnPad end
+		placeRack(not driftOnPad)
 		-- Only on a real mode change: refresh() re-runs on every kart / zone / phase poke, and clearing
 		-- here unconditionally would drop the throttle of a thumb resting still on the stick (no
 		-- InputChanged is coming to put it back) every time one fired.
 		if pedalsOnStick and lastMode ~= nil and lastMode ~= mode then
-			-- A finger still down on Gas when the mode flips never gets its InputEnded read as a release.
 			InputGather.touch.throttle = false
 			InputGather.touch.throttleBtn = false
 			InputGather.touch.brake = false

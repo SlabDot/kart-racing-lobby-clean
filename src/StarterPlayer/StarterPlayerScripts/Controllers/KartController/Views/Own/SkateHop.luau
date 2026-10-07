@@ -14,10 +14,12 @@ local UserInputService = game:GetService("UserInputService")
 
 local Shared = ReplicatedStorage:WaitForChild("Scripts")
 local Kart = Shared:WaitForChild("Kart")
+local KartController = script:FindFirstAncestor("KartController")
+
 local Types = require(Kart:WaitForChild("Types"))
 local ModuleUtils = require(Shared:WaitForChild("Utilities"):WaitForChild("ModuleUtils"))
 local Karts = require(Shared:WaitForChild("Abilities"):WaitForChild("Util"):WaitForChild("Karts"))
-local InputGather = require(script.Parent.Input.InputGather)
+local InputGather = require(KartController.Input.InputGather)
 
 local SkateHop = {}
 

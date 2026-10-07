@@ -4,16 +4,10 @@
 	lap total. Painted by RaceInfo from the same standings the FFA board reads; a pure helper, no
 	lifecycle.
 
-	A ROW IS TWO AUTHORED THINGS CROSSED AT RUNTIME, both children of the `Team` frame:
-
-	  *_<N>Players  the PREFAB for a side of N — N seats, the plate sized to them, the lap label. A 3v3
-	                takes the _3Players row whole; nothing here resizes a seat or a bar.
-	  Top1/2/3      the PALETTE for 1st / 2nd / 3rd place, taken off Background.Main's gradient.
-
-	So what you see is a clone of the prefab for the field size wearing the palette for the place it
-	stands in — the colour is the standing, never the team. Neither authored row is ever shown itself.
-	IT NEVER WRITES GEOMETRY: size, position and shape stay in Studio, where they can be seen
-	(docs/responsive-ui). This file writes text, colour, Visible, LayoutOrder and the overtake beat.
+	A row is a clone of the `*_<N>Players` PREFAB for the field size (N seats, the plate sized to them),
+	wearing its SIDE's colour: yours is always blue, the others red / orange / green (TEAM_RAMPS).
+	IT NEVER WRITES GEOMETRY: size, position and shape stay in Studio (docs/responsive-ui). This file
+	writes text, colour, Visible, LayoutOrder and the overtake beat.
 ]]
 
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
@@ -44,6 +38,8 @@ type Seat = {
 
 type Row = {
 	row: Frame,
+	gradient: UIGradient?,
+	sideShown: number?, -- the display side the gradient was last painted for
 	laps: TextLabel?,
 	lapsWord: string, -- the authored wording around the number ("5 Laps" -> "Laps"), "" for a bare count
 	teamName: TextLabel?,
@@ -61,11 +57,15 @@ type Side = {
 
 local board: Instance? = nil -- the `Team` frame the prefabs and the live rows live in
 local prefabs: { [number]: Frame } = {} -- side size -> authored row
--- place -> the whole look of Top<place>'s ramp. Rotation rides along with the colour: the podium
--- gradients are not all wound the same way (gold runs 90, silver 270), so copying the stops alone
--- lands the right colour upside down.
-type Palette = { color: ColorSequence, rotation: number }
-local palettes: { [number]: Palette } = {}
+
+-- By DISPLAY side (1 = the watched racer's own), never the wire id: see displaySide.
+local TEAM_RAMPS: { ColorSequence } = {
+	ColorSequence.new(Color3.fromRGB(0, 140, 255), Color3.fromRGB(70, 205, 255)), -- blue
+	ColorSequence.new(Color3.fromRGB(255, 45, 45), Color3.fromRGB(255, 110, 90)), -- red
+	ColorSequence.new(Color3.fromRGB(255, 115, 0), Color3.fromRGB(255, 170, 30)), -- orange
+	ColorSequence.new(Color3.fromRGB(40, 200, 80), Color3.fromRGB(120, 240, 120)), -- green
+}
+local RAMP_ROTATION = 90 -- the prefabs are wound both ways (90 / 270), which would flip the ramp per size
 local rows: { Row } = {} -- what is on screen, one per place, rebuilt when the field size changes
 local rowsFor = 0 -- the size `rows` were cloned for
 -- Where each side stood on the last render, by side id rather than by row: the rows are place slots, so
@@ -201,7 +201,18 @@ local function teamTitle(side: Side, mine: boolean): string
 	return if mine then `{name} (You)` else name
 end
 
-local function paintRow(entry: Row, side: Side?, place: number, highlightId: number)
+-- YOU ARE ALWAYS BLUE: a swap of the watched racer's side with side 1, the same rule as SeriesTop.
+local function displaySide(side: number, mine: number?): number
+	if not mine or mine == 1 then
+		return side
+	end
+	if side == mine then
+		return 1
+	end
+	return if side == 1 then mine else side
+end
+
+local function paintRow(entry: Row, side: Side?, place: number, highlightId: number, mine: number?)
 	local row = entry.row
 	if not side then
 		row.Visible = false
@@ -210,6 +221,12 @@ local function paintRow(entry: Row, side: Side?, place: number, highlightId: num
 	local appearing = not row.Visible
 	row.Visible = true
 	row.LayoutOrder = place
+	local shown = displaySide(tonumber(side.id:match("%d+")) or place, mine)
+	if entry.gradient and entry.sideShown ~= shown then
+		entry.sideShown = shown
+		entry.gradient.Color = TEAM_RAMPS[shown] or TEAM_RAMPS[#TEAM_RAMPS]
+		entry.gradient.Rotation = RAMP_ROTATION
+	end
 	if entry.laps then
 		entry.laps.Text = lapsText(entry, side.laps)
 	end
@@ -245,6 +262,12 @@ local function paintRow(entry: Row, side: Side?, place: number, highlightId: num
 	placeOf[side.id] = place
 end
 
+local function gradientOf(row: Frame): UIGradient?
+	local bg = row:FindFirstChild("Background")
+	local main = bg and bg:FindFirstChild("Main")
+	return if main then main:FindFirstChildOfClass("UIGradient") else nil
+end
+
 local function bindRow(row: Frame): Row?
 	local pictures = row:FindFirstChild("PlayerPictures")
 	if not pictures then
@@ -270,6 +293,7 @@ local function bindRow(row: Frame): Row?
 	local laps = pictures:FindFirstChild("Laps") :: TextLabel?
 	return {
 		row = row,
+		gradient = gradientOf(row),
 		laps = laps,
 		-- Read once, off the placeholder the designer left in: idempotent, since every write past this
 		-- puts the number back in front of the same word.
@@ -281,19 +305,11 @@ local function bindRow(row: Frame): Row?
 	}
 end
 
-local function gradientOf(row: Frame): UIGradient?
-	local bg = row:FindFirstChild("Background")
-	local main = bg and bg:FindFirstChild("Main")
-	return if main then main:FindFirstChildOfClass("UIGradient") else nil
-end
-
---- Sorts the `Team` frame's children into prefabs (by side size) and palettes (by place), and hides
---- every one of them: both are art to be COPIED FROM, never shown. A name carrying both — Top2_3Players
---- — is read for its size; its own colour is the designer's preview and is overwritten per place.
+--- Sorts the `Team` frame's prefabs by side size and hides every authored row: they are art to be
+--- COPIED FROM, never shown.
 function TeamBoard.bind(root: Instance?)
 	table.clear(rows)
 	table.clear(prefabs)
-	table.clear(palettes)
 	rowsFor = 0
 	board = root
 	if not root then
@@ -305,16 +321,8 @@ function TeamBoard.bind(root: Instance?)
 		end
 		row.Visible = false
 		local size = tonumber(row.Name:match("_(%d+)[Pp]layers$"))
-		if size then
-			if not prefabs[size] then
-				prefabs[size] = row
-			end
-			continue
-		end
-		local place = tonumber(row.Name:match("^Top(%d+)$"))
-		local gradient = if place then gradientOf(row) else nil
-		if place and gradient and not palettes[place] then
-			palettes[place] = { color = gradient.Color, rotation = gradient.Rotation }
+		if size and not prefabs[size] then
+			prefabs[size] = row
 		end
 	end
 end
@@ -375,16 +383,6 @@ local function buildRows(size: number, count: number)
 		clone.Name = `Place{place}`
 		clone.LayoutOrder = place
 		clone.Visible = false
-		-- Place 1 wears Top1, place 2 Top2, place 3 Top3. The prefab's own ramp is the designer's
-		-- preview and is overwritten here; a place with no Top<n> authored keeps it and warns.
-		local gradient = gradientOf(clone)
-		local palette = palettes[place]
-		if gradient and palette then
-			gradient.Color = palette.color
-			gradient.Rotation = palette.rotation
-		elseif gradient then
-			warn(`[TeamBoard] no Top{place} row in the Team frame; place {place} keeps the prefab's colour`)
-		end
 		clone.Parent = board
 		local entry = bindRow(clone)
 		if entry then
@@ -401,8 +399,16 @@ function TeamBoard.render(order: { any }, highlightId: number)
 		size = math.max(size, #side.members)
 	end
 	buildRows(size, #list)
+	local mine: number? = nil
+	for _, side in list do
+		for _, m in side.members do
+			if m.userId == highlightId then
+				mine = tonumber(side.id:match("%d+"))
+			end
+		end
+	end
 	for i, entry in rows do
-		paintRow(entry, list[i], i, highlightId)
+		paintRow(entry, list[i], i, highlightId, mine)
 	end
 end
 

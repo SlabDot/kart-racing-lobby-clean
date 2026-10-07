@@ -16,12 +16,14 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Shared = ReplicatedStorage:WaitForChild("Scripts")
 local Kart = Shared:WaitForChild("Kart")
+local KartController = script:FindFirstAncestor("KartController")
+
 local Types = require(Kart:WaitForChild("Types"))
 local ModuleUtils = require(Shared:WaitForChild("Utilities"):WaitForChild("ModuleUtils"))
 local Assets = require(Shared:WaitForChild("Abilities"):WaitForChild("Util"):WaitForChild("Assets"))
 local MatchScene = require(Shared:WaitForChild("MatchScene"))
-local VfxGate = require(script.Parent.VfxGate)
-local ChassisTilt = require(script.Parent.Parent.Animation.ChassisTilt)
+local VfxGate = require(KartController.Effects.VfxGate)
+local ChassisTilt = require(KartController.Animation.Kart.ChassisTilt)
 
 local TankSlam = {}
 

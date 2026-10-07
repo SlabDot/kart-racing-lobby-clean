@@ -18,7 +18,7 @@ local UserInputService = game:GetService("UserInputService")
 
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local Types = Import("Scripts/Kart/Types")
-local RuntimeToggles = require(script.Parent:WaitForChild("RuntimeToggles"))
+local RuntimeToggles = require(script.Parent.RuntimeToggles)
 local Keybinds = Import("Keybinds")
 local InputMode = Import("InputMode")
 local DebugFlags = Import("Scripts/Kart/Util/DebugFlags")

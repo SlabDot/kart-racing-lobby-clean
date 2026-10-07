@@ -285,9 +285,10 @@ local function onLapUpdated(payload: any)
 		return
 	end
 	local lap = LapDisplay.count(payload.lap)
-	lapsLabel.Text = LapDisplay.counter(lap, lapGoal)
+	local count = LapDisplay.goalCount(MatchScene.findByOwner(player.UserId), lap)
+	lapsLabel.Text = LapDisplay.counter(count, lapGoal)
 	-- Flash the new lap, but stay quiet on the final lap (RaceResults handles the finish).
-	if not (lapGoal and lap >= lapGoal) then
+	if not (lapGoal and count >= lapGoal) then
 		Notice.flash(`LAP {lap}!`, { duration = 1.2, icon = IconConfig.FLAG })
 	end
 end

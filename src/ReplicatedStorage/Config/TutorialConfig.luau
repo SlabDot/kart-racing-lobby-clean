@@ -158,18 +158,16 @@ TutorialConfig.OvertimeFromRound = 1
 -- Sudden death at the buzzer, tied or not; only the side RoundResults hands the race to can take its lap.
 TutorialConfig.OvertimeEveryRound = true
 
--- DRIFT IS WITHHELD until the player has driven this many laps (along RoadNodes), and for the whole
--- race on touch. Server-set on the kart and mirrored into the sim (Kart/Sim/Tick).
+-- DRIFT IS WITHHELD until the player has driven this many laps (along RoadNodes), on every device.
+-- Server-set on the kart and mirrored into the sim (Kart/Sim/Tick).
 TutorialConfig.DriftFromRound = 1
 TutorialConfig.DriftFromLapShare = 1.5
 TutorialConfig.DRIFT_LOCK_ATTR = "DriftLocked"
--- The kart attribute's value once drift is freed everywhere but touch.
-TutorialConfig.DRIFT_LOCK_TOUCH = "touch"
 
 -- ONE OWNER OF THE RULE: the sim, the keybind legend and the touch pad all ask it. `stamped` is the
--- kart's raw DRIFT_LOCK_ATTR, `isTouch` the reader's own device.
-function TutorialConfig.driftWithheld(stamped: any, isTouch: boolean): boolean
-	return stamped == true or (stamped == TutorialConfig.DRIFT_LOCK_TOUCH and isTouch)
+-- kart's raw DRIFT_LOCK_ATTR.
+function TutorialConfig.driftWithheld(stamped: any): boolean
+	return stamped == true
 end
 
 -- The field casts nothing (BotDriver.muteAbilities) until this lesson opens: a first-timer who has not

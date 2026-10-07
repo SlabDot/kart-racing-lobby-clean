@@ -81,10 +81,4 @@ local function get(spec: string): any
 	return result
 end
 
-local Import = { get = get }
-
-return setmetatable(Import, {
-	__call = function(_, spec: string)
-		return get(spec)
-	end,
-}) :: typeof(Import) & ((string) -> any)
+return get

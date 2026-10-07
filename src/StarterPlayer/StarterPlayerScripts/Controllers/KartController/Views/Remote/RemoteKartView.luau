@@ -17,6 +17,8 @@ local RunService = game:GetService("RunService")
 local Players = game:GetService("Players")
 
 local Shared = ReplicatedStorage:WaitForChild("Scripts")
+local KartController = script:FindFirstAncestor("KartController")
+
 local Zones = require(Shared:WaitForChild("Zones"))
 local MatchLayer = require(Shared:WaitForChild("MatchLayer"))
 local MatchScene = require(Shared:WaitForChild("MatchScene"))
@@ -46,11 +48,11 @@ local TankSlam = Import("TankSlam")
 local EngineAudio = Import("EngineAudio")
 local PerfMode = Import("PerfMode")
 local Loop = Import("Loop")
-local RemoteKartNet = require(script.Parent:WaitForChild("RemoteKartNet"))
-local RemoteContactProvider = require(script.Parent:WaitForChild("RemoteContactProvider"))
-local ContactNudge = require(script.Parent:WaitForChild("ContactNudge"))
-local getLocalFocusPosition = require(script.Parent:WaitForChild("RemoteKartView_FocusPosition"))
-local KartPoseCache = require(script.Parent:WaitForChild("KartPoseCache"))
+local RemoteKartNet = require(script.Parent.RemoteKartNet)
+local RemoteContactProvider = require(KartController.Views.Contact.RemoteContactProvider)
+local ContactNudge = require(KartController.Views.Contact.ContactNudge)
+local getLocalFocusPosition = require(script.Parent.RemoteKartView_FocusPosition)
+local KartPoseCache = require(KartController.Views.KartPoseCache)
 
 -- Ground-tilt raycast re-sample interval for a kart we're merely watching go past; ~30Hz
 -- (ChassisTilt smooths the normal) halves raycasts per visible kart. The kart a spectator is

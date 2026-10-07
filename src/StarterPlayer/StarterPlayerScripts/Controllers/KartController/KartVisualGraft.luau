@@ -7,7 +7,7 @@
 	(WheelAnimator, nameplates, chassisBounds, RemoteContactProvider, LayerVisibility) sees the kart
 	it always did.
 
-	Required by KartController/init; not a lifecycle module. ]]
+	Required by KartController/KartController; not a lifecycle module. ]]
 
 local CollectionService = game:GetService("CollectionService")
 local Players = game:GetService("Players")

@@ -212,8 +212,7 @@ end
 local function driftWithheld(): boolean
 	local own = MatchScene.findByOwner(player.UserId)
 	return own ~= nil
-		and TutorialConfig.driftWithheld(
-			own:GetAttribute(TutorialConfig.DRIFT_LOCK_ATTR), InputMode.isTouch())
+		and TutorialConfig.driftWithheld(own:GetAttribute(TutorialConfig.DRIFT_LOCK_ATTR))
 end
 
 local KEYBIND_ROWS = {

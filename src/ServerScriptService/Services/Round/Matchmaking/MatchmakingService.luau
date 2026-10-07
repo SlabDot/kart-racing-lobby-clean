@@ -535,31 +535,60 @@ local function tryLaunch(channel: string, modeId: string)
 	local needed = MatchModes.needed(mode)
 
 	while playerCount(q) >= needed do
-		-- ANCHORED ON THE HEAD, and only the head. It has waited longest, so its band is the widest one
-		-- in the queue and a group it will not race every younger group refuses too. That group waits
-		-- behind it -- never past the band's own open, which is why the open lands before the bot fill
-		-- rather than after it (SkillBand.widthAt).
-		local head = q[1]
+		-- Oldest anchor first, but EVERY group may anchor: two younger groups that fit each other must not
+		-- wait out an off-band head and then lose one of them to a bot fill.
 		local now = workspace:GetServerTimeNow()
-		local openAfter = SkillBand.openFor(head.fillAfter)
 		local picked: { Group } = {}
 		local at: { number } = {}
 		local count = 0
-		for i, g in q do
-			if SkillBand.compatible(head, g, now, openAfter) then
-				table.insert(picked, g)
-				table.insert(at, i)
-				count += #g.members
-				if count >= needed then
-					break
+		for _, anchor in q do
+			local openAfter = SkillBand.openFor(anchor.fillAfter)
+			picked, at, count = {}, {}, 0
+			for i, g in q do
+				if SkillBand.compatible(anchor, g, now, openAfter) then
+					table.insert(picked, g)
+					table.insert(at, i)
+					count += #g.members
+					if count >= needed then
+						break
+					end
 				end
+			end
+			if count >= needed then
+				break
 			end
 		end
 		if count < needed then
-			break -- enough players waiting, but not enough of them the head may race yet
+			break -- enough players waiting, but not enough of them inside one band yet
 		end
 		for i = #at, 1, -1 do
 			table.remove(q, at[i])
+		end
+		-- Waited on, not fire-and-forget: a row another server already claimed is in a cross-server match,
+		-- and launching it here too would race those players twice. The rest go back and the loop re-reads.
+		local claimedAway = false
+		local kept: { Group } = {}
+		for _, g in picked do
+			if dropGlobalAndWait(g) then
+				table.insert(kept, g)
+			else
+				claimedAway = true
+			end
+		end
+		if claimedAway then
+			for _, g in kept do
+				g.dropped = nil
+				local pos = #q + 1
+				for i, other in q do
+					if other.since > g.since then
+						pos = i
+						break
+					end
+				end
+				table.insert(q, pos, g)
+				publishGlobal(g, channel, modeId)
+			end
+			continue
 		end
 		-- Split an overshooting final group; push the remainder back to the front.
 		if count > needed then
@@ -760,8 +789,14 @@ local function ensureTicker()
 					end
 				end
 			end
-			for key, q in queues do
+			-- A snapshot: the launches below yield, and a queue created meanwhile must not break the walk.
+			for key, q in table.clone(queues) do
 				local channel, modeId = key:match("^(.-)|(.+)$")
+				local fullMode = modeId and MatchModes.byId(modeId)
+				-- The band widens with the wait, so a full grid it refused a moment ago may form now.
+				if channel and fullMode and playerCount(q) >= MatchModes.needed(fullMode) then
+					tryLaunch(channel, modeId)
+				end
 				local deadline = botFillAt(q)
 				local ripe = deadline ~= nil and now >= deadline
 				-- ENOUGH HUMANS TO BE A RACE, before the wait is up: a twelve-seat free-for-all that has
@@ -772,7 +807,14 @@ local function ensureTicker()
 					local mode = modeId and MatchModes.byId(modeId)
 					if mode then
 						local early = MatchmakingConfig.EarlyLaunchFor(mode.id, MatchModes.needed(mode))
-						ripe = early > 0 and playerCount(q) >= early
+						local waited = 0
+						for _, g in q do
+							waited = math.max(waited, now - g.since)
+						end
+						local lead = if channel == "global" and GlobalQueue.available(mode.id) then GlobalQueue.LEAD else 0
+						-- Below a full grid only: a full one that the band holds apart has no seat for a bot.
+						ripe = early > 0 and playerCount(q) >= early and playerCount(q) < MatchModes.needed(mode)
+							and waited >= MatchmakingConfig.EarlyLaunchAfterSeconds + lead
 					end
 				end
 				if ripe and channel and modeId then

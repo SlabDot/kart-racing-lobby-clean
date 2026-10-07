@@ -202,7 +202,7 @@ local TABS = {
 		-- SettingsService mirrors the saved value onto a server attribute that DuelService enforces.
 		{ kind = "toggle", inst = "DuelInvites", pref = "DuelInvites", default = true,
 			title = "1v1 Requests", desc = "Let other players challenge you to a 1v1 race" },
-		-- Names over other karts. Read by KartController/TeammateMarker off the attribute, so there is
+		-- Names over other karts. Read by KartController/UI/TeammateMarker off the attribute, so there is
 		-- nothing to apply here; the local player's own kart never wore a plate either way.
 		{ kind = "toggle", inst = "HideNames", pref = "HideNames", default = false,
 			title = "Hide Racer Names", desc = "Hide names and tags above other karts" },

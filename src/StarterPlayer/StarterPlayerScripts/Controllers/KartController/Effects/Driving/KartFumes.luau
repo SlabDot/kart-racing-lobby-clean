@@ -13,8 +13,10 @@
 local RunService = game:GetService("RunService")
 
 local Shared = game:GetService("ReplicatedStorage"):WaitForChild("Scripts")
+local KartController = script:FindFirstAncestor("KartController")
+
 local Types = require(Shared:WaitForChild("Kart"):WaitForChild("Types"))
-local VfxGate = require(script.Parent:WaitForChild("VfxGate"))
+local VfxGate = require(KartController.Effects.VfxGate)
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local PerfMode = Import("PerfMode")
 

@@ -33,6 +33,8 @@ local RunService = game:GetService("RunService")
 local Shared = ReplicatedStorage:WaitForChild("Scripts")
 local Utilities = Shared:WaitForChild("Utilities")
 local Kart = Shared:WaitForChild("Kart")
+local KartController = script:FindFirstAncestor("KartController")
+
 local Types = require(Kart:WaitForChild("Types"))
 local DriverSeat = require(Kart:WaitForChild("Util"):WaitForChild("DriverSeat"))
 local ModuleUtils = require(Utilities:WaitForChild("ModuleUtils"))
@@ -41,7 +43,7 @@ local DriverActionRegistry = require(Shared:WaitForChild("DriverActionRegistry")
 local DriverActionTrack = require(Shared:WaitForChild("DriverActionTrack"))
 local AnimKit = require(Shared:WaitForChild("AnimKit"))
 local DriverActionConfig = require(ReplicatedStorage:WaitForChild("Config"):WaitForChild("DriverActionConfig"))
-local TurretAnimator = require(script.Parent.TurretAnimator)
+local TurretAnimator = require(KartController.Animation.Kart.TurretAnimator)
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 
 local DriverAnimator = {}

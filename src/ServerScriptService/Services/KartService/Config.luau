@@ -5,11 +5,19 @@
 	Server-side KartService tuning knobs.
 ]]
 
+local RunService = game:GetService("RunService")
+
 local Config = {
 	-- Rate limits (Hz per player, drops above these).
 	COIN_RATE = 5,
 	UNSTUCK_RATE = 2,
 	EQUIP_RATE = 2,  -- KartEquipRequest cap, prevents spam-respawn
+
+	-- Teams a client may pick through KartSetTeam; anything else is ignored.
+	LEGAL_TEAMS = table.freeze({ Red = true, Blue = true, FFA = true } :: { [string]: true }),
+
+	-- The debug coin remote only works in Studio.
+	DEBUG_COIN_REMOTE_ENABLED = RunService:IsStudio(),
 
 	-- Unstuck feature.
 	UNSTUCK_COOLDOWN_SECONDS = 8,

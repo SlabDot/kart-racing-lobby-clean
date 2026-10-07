@@ -1,45 +1,43 @@
 --!strict
+-- Copyright (c) 2026 Catalinz9. All Rights Reserved. Part of the proprietary kart system -- unauthorized use prohibited. See LICENSE.
 --@title: KartController
---@author: Catalinz9
---@copyright: (c) 2026 Catalinz9. All Rights Reserved. Unauthorized use prohibited. See LICENSE in repo root.
---@date: 06/03/26
---[[@description:
-	Client coordinator for karts under Workspace.Karts. Local player's kart goes to OwnKartView
-	(locally simulated under network ownership), all others to RemoteKartView (cosmetic; engine
-	replicates the Body CFrame). No snapshot stream -- just physics replication plus a few attributes.
-]]
+--@description: Finds every kart in Workspace.Karts and gives it a view: your own kart is simulated
+-- here (OwnKartView), everyone else's follows the server's pose stream (RemoteKartView).
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Workspace = game:GetService("Workspace")
 
-local InputGather = require(script:WaitForChild("Input"):WaitForChild("InputGather"))
-local DebugHUD = require(script:WaitForChild("Debug"):WaitForChild("DebugHUD"))
-local ClockDebug = require(script:WaitForChild("Debug"):WaitForChild("ClockDebug"))
-local StreamDebug = require(script:WaitForChild("Debug"):WaitForChild("StreamDebug"))
-local ContactDebug = require(script:WaitForChild("Debug"):WaitForChild("ContactDebug"))
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
-local AbilityHUD = Import("AbilityHUD")
+
+local InputGather = require(script.Parent.Input.InputGather)
+local KartVisualGraft = require(script.Parent.KartVisualGraft)
+
 local AbilityFX = Import("AbilityFX")
-local HitVignette = Import("HitVignette")
-local StatsMenu = Import("StatsMenu")
-local MenuManager = Import("MenuManager")
+local AbilityHUD = Import("AbilityHUD")
+local AbilitySlotState = Import("AbilitySlotState")
+local AdminFlyFX = Import("AdminFlyFX")
 local AdminPanel = Import("AdminPanel")
 local AdminSizeFX = Import("AdminSizeFX")
-local AdminFlyFX = Import("AdminFlyFX")
-local AbilitySlotState = Import("AbilitySlotState")
 local AnnounceBanner = Import("AnnounceBanner")
+local ClockDebug = Import("ClockDebug")
+local ContactDebug = Import("ContactDebug")
+local DebugHUD = Import("DebugHUD")
+local HitVignette = Import("HitVignette")
+local KartNamePlate = Import("KartNamePlate")
+local MenuManager = Import("MenuManager")
 local MobileHud = Import("MobileHud")
 local OwnKartView = Import("OwnKartView")
+local RemoteKartNet = Import("RemoteKartNet")
 local RemoteKartView = Import("RemoteKartView")
-local KartNamePlate = Import("KartNamePlate")
+local StatsMenu = Import("StatsMenu")
+local StreamDebug = Import("StreamDebug")
 local TeammateMarker = Import("TeammateMarker")
 local UiConfig = Import("UiConfig")
-local MatchScene = Import("Scripts/MatchScene")
+
 local MatchLayer = Import("Scripts/MatchLayer")
+local MatchScene = Import("Scripts/MatchScene")
 local Zones = Import("Scripts/Zones")
-local RemoteKartNet = Import("RemoteKartNet")
-local KartVisualGraft = require(script:WaitForChild("KartVisualGraft"))
 
 local FALLBACK_KART_ID = "Default"
 local IDENTITY_WAIT = 5

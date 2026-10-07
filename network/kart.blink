@@ -1,82 +1,42 @@
--- Blink schema for the kart hot paths (the high-frequency, bandwidth-heavy streams Blink
--- is worth adopting for). Build with `blink network/kart.blink` (see docs/networking-blink.md).
--- Low-frequency UI/lobby remotes stay on the simple Network module — buffer packing buys
--- nothing there and would add build-step coupling.
---
--- All three modules live together under the ReplicatedStorage.Net package; Net/init.luau
--- (hand-written, not generated) returns the right side per context. Paths are relative to
--- THIS file.
+-- Blink schema for the kart hot paths only; low-frequency remotes stay on Scripts/Network.
+-- Rebuild with `bash scripts/build-net.sh`. Output paths are relative to this file.
 option ServerOutput = "../src/ReplicatedStorage/Net/BlinkServer.luau"
 option ClientOutput = "../src/ReplicatedStorage/Net/BlinkClient.luau"
 option TypesOutput = "../src/ReplicatedStorage/Net/BlinkTypes.luau"
 option Casing = Pascal
 
--- Driver -> server, per simulation tick (unreliable: newest pose wins, drops are fine).
--- Steer is NOT sent: spectators derive it from yaw rate, and the server only ever relayed it.
--- WorldVel is the driver's exact 3D sim velocity. VelDirAngle/Velocity stay because the server writes
--- them straight into inst.state and half the server reads them; WorldVel exists because the SPECTATOR
--- path needs a vector and reconstructing one from angle+scalar+vertical on the server would have to
--- re-derive the airborne case (airHorizontalVel) that only the driver knows. 12 B on a stream that
--- goes one client -> server and is never fanned out, so it costs nothing that matters.
+-- Driver -> server, every sim tick. Never fanned out, so full precision is cheap.
 struct KartInput {
 	Position: vector,
 	Yaw: f32,
 	VelDirAngle: f32,
 	Velocity: f32,
-	WorldVel: vector,
+	WorldVel: vector, -- spectators need a vector; only the driver can rebuild one mid-air
 	Drift: boolean,
 	OnGround: boolean,
 	BoostActive: boolean,
 	Collided: boolean,
-	Ramming: boolean,
-	-- 0..4, matching Sim/Tick's five drift tiers (Types.KartState). At 0..3 a tier-4 mini-turbo
-	-- threw on read for every pose the driver sent, which is a console full of BlinkServer asserts and
-	-- a kart whose pose stops updating for everyone else mid-drift.
-	DriftTier: u8(0..4),
+	Ramming: boolean, -- ignored by the server; the ram window is granted by AbilityService
+	DriftTier: u8(0..4), -- must cover all five drift tiers or a tier-4 pose fails to decode
 	Seq: u32,
 	SendTime: f64,
 }
 
--- One kart's pose inside a batch. Packed to 18 B.
---
--- Velocity IS sent (it wasn't, until 2026-08-07). Deriving it from Δposition looked free but wasn't:
--- differentiating a 0.25-stud grid at 30 Hz carries ~+-7.5 studs/s of noise straight into wheel spin,
--- engine RPM, collision loudness and the Speed attribute other systems read -- and the driver already
--- ships the exact number to the server, so the old scheme discarded a good value one hop from where it
--- was needed and reconstructed a worse one on every client. It also gives interpolation a real tangent
--- (Hermite, below) and is what any future prediction would have to be built on.
--- Steer is still NOT sent -- wheel turn is derived from yaw rate, which is accurate enough for a
--- cosmetic.
---
---   Slot  = per-kart id (u16, kart.collisionId % 65536) instead of the f64 UserId. PoseSlot attribute
---           maps it back on the client; unique among live karts.
---   Pos   = i16 offsets from the kart's PoseOrigin (spawn) at MathUtil.POSE_POS_SCALE units/stud,
---           decoded via MathUtil.decodePoseOffset.
---   Yaw   = u16 (heading quantized to 2pi/65535 ~= 0.005deg) instead of f32.
---   Flags = bit0 Collided, bits1-3 DriftTier(0..7, five in use). Both ride the culled unreliable
---           stream rather than
---           global reliable SetAttributes (they churn / are spectator-only). Bits 4-6 carry
---           Drift/OnGround/Boost; see PoseBatcher, which owns the layout.
---   DTime = ms this pose predates the batch Base (0..255). Seq is dropped: the client orders by the
---           reconstructed send time (Base - DTime), one server clock for every kart.
---   Vel   = i16 world velocity at MathUtil POSE_VEL_SCALE units/stud-per-second (+-8191 studs/s at
---           0.25 resolution), decoded via MathUtil.decodePoseVel. Absolute, not origin-relative.
+-- One kart inside a batch, 18 B. Bit layout of Flags is owned by PoseBatcher.
 struct PoseLite {
-	Slot: u16,
-	PosX: i16,
+	Slot: u16, -- collisionId % 65536, mapped back through the PoseSlot attribute
+	PosX: i16, -- offset from PoseOrigin, see MathUtil.decodePoseOffset
 	PosY: i16,
 	PosZ: i16,
-	VelX: i16,
+	VelX: i16, -- absolute world velocity, see MathUtil.decodePoseVel
 	VelY: i16,
 	VelZ: i16,
 	Yaw: u16,
 	Flags: u8,
-	DTime: u8,
+	DTime: u8, -- ms this pose predates the batch Base
 }
 
--- Server -> spectators, ONE per match layer per flush (PoseBatcher). Base = ms since a server-start
--- epoch, shared by every pose in the batch (per-pose send time = Base - DTime). Bulk: one event id +
--- one Base for the whole grid instead of per kart. Broadcast-only; never touches server authority.
+-- Server -> clients, one per match layer per flush. Base is ms since PoseBatcher.EPOCH.
 struct KartPoseBatch {
 	Base: u32,
 	Poses: PoseLite[],

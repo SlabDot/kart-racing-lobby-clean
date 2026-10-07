@@ -40,4 +40,14 @@ function Log.printf(fmt: string, ...: any)
 	end
 end
 
+-- Makes a logger that only prints while `enabled()` returns true, checked on every call.
+function Log.channel(tag: string, enabled: () -> boolean): (fmt: string, ...any) -> ()
+	local prefix = `[{tag}] `
+	return function(fmt: string, ...: any)
+		if verbose and enabled() then
+			print(prefix .. string.format(fmt, ...))
+		end
+	end
+end
+
 return Log

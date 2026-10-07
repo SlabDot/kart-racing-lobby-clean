@@ -4,9 +4,11 @@
 	pitch up once the slingshot is charged, and burst with a boost pop when it fires. Own kart only,
 	driven per tick like RubFX. ]]
 
+local KartController = script:FindFirstAncestor("KartController")
+
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local SoundKit = Import("Scripts/SoundKit")
-local VfxGate = require(script.Parent:WaitForChild("VfxGate"))
+local VfxGate = require(KartController.Effects.VfxGate)
 
 local SlipstreamFX = {}
 

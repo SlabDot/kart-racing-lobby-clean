@@ -35,7 +35,7 @@ TutorialCopy.Cues = {
 TutorialCopy.Objective = "Most laps when the timer ends wins!"
 TutorialCopy.ObjectiveSeconds = 6
 
--- Said the moment drift is handed over (TutorialConfig.DriftFromLapShare). Never shown on touch.
+-- Said the moment drift is handed over (TutorialConfig.DriftFromLapShare).
 TutorialCopy.DriftUnlock = "DRIFT UNLOCKED! Hold it to slide the corners."
 TutorialCopy.DriftUnlockSeconds = 5
 

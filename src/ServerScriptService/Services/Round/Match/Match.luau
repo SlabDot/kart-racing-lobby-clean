@@ -396,8 +396,26 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 	local function onWinScreen(): boolean
 		return self.phase == Enums.Phase.PostRace and (series == nil or series.over())
 	end
-	-- Laps that END a round early, when a mode asks for one. None does: a round runs its clock and goes to the most laps.
+	-- The SIDE's combined lap credit that ends the race early; the clock stays the cap under it.
 	local lapGoal: number? = mode and mode.lapGoal
+	local function racerLapGoal(): number?
+		return if lapGoal and lapGoal > 1 then math.ceil(lapGoal / ((mode and mode.teamSize) or 1)) else lapGoal
+	end
+	local function sideCredit(side: number?): number
+		local total = 0
+		for uid, ti in teamOf do
+			if ti == side then
+				total += lapCredit[uid] or 0
+			end
+		end
+		return total
+	end
+	-- Each kart's LapGoal is its share (bot fade, Tab), SideLapGoal/SideLaps what the side races to.
+	local function stampGoal(kart: Instance, userId: number)
+		kart:SetAttribute("LapGoal", racerLapGoal())
+		kart:SetAttribute("SideLapGoal", lapGoal)
+		kart:SetAttribute("SideLaps", if lapGoal then math.floor(sideCredit(teamOf[userId]) + 0.5) else nil)
+	end
 
 	-- Each racer's start-pad floor, for the on-death respawn (so a fall/death isn't a DNF).
 	local spawnFloors: { [number]: CFrame } = {}
@@ -965,7 +983,7 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			-- that has to tell one side from another on the client reads this instead.
 			model:SetAttribute("SideId", teamOf[p.UserId])
 			-- What LapDisplay renders "1/2" from; a kart rebuilt mid-race carries it too (respawnRacer).
-			model:SetAttribute("LapGoal", lapGoal)
+			stampGoal(model, p.UserId)
 			KartService:SetLockedForRound(model, true)
 			-- Lazy require: AbilityService pulls in Round.LapService.
 			local AbilityService = Import("AbilityService")
@@ -1212,7 +1230,7 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			local side = if ownerId then teamOf[ownerId] else nil
 			if side then
 				kart:SetAttribute("SideId", side)
-				kart:SetAttribute("LapGoal", lapGoal)
+				stampGoal(kart, ownerId :: number)
 			end
 		end
 		gridSpawned = true
@@ -1261,7 +1279,7 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 		if model then
 			model:SetAttribute("TeamId", teamTagFor(player.UserId))
 			model:SetAttribute("SideId", teamOf[player.UserId])
-			model:SetAttribute("LapGoal", lapGoal)
+			stampGoal(model, player.UserId)
 			Import("AbilityService").stampLoadout(player, model) -- fresh model: re-publish the spectator mirror
 		end
 	end
@@ -1890,7 +1908,7 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 		local karts = MatchScene.kartsFolder(id)
 		for _, kart in (if karts then karts:GetChildren() else {}) do
 			if kart:IsA("Model") then
-				for _, attr in { "LapScore", "Lap", "Place", "CatchupBonus", "CatchupAccel" } do
+				for _, attr in { "LapScore", "SideLaps", "Lap", "Place", "CatchupBonus", "CatchupAccel" } do
 					kart:SetAttribute(attr, nil)
 				end
 			end
@@ -2553,6 +2571,15 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 					if scoreKart then
 						scoreKart:SetAttribute("LapScore", math.floor((lapCredit[userId] or 0) + 0.5))
 					end
+					if lapGoal then
+						local side = teamOf[userId]
+						for uid, ti in teamOf do
+							local mate = if ti == side then MatchScene.findByOwner(uid) else nil
+							if mate then
+								stampGoal(mate, uid)
+							end
+						end
+					end
 					if mult > 1 then
 						MatchLog.event(id, "lap %d for %d counted x%.2f (outnumbered)", lapNo, userId, mult)
 					end
@@ -2578,11 +2605,12 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 						sprintWinnerId = sprintWinnerId or userId
 					end
 				end)
-				-- FIRST TO THE GOAL takes the round on the lap that banks it -- the sprint's own rule.
+				-- FIRST SIDE TO THE GOAL takes the round on the lap that banks it; registered after the credit
+				-- listener, so the lap that lands is already in sideCredit.
 				local goalWinnerId: number? = nil
 				if lapGoal then
-					lap.onLap(function(userId: number, lapNo: number)
-						if goalWinnerId == nil and lapNo >= lapGoal then
+					lap.onLap(function(userId: number)
+						if goalWinnerId == nil and sideCredit(teamOf[userId]) >= (lapGoal :: number) - 1e-6 then
 							goalWinnerId = userId
 						end
 					end)

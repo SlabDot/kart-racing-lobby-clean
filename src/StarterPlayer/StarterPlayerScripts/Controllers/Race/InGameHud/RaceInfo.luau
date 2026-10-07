@@ -24,6 +24,7 @@ local LapDisplay = Import("LapDisplay")
 local DisplayName = Import("Scripts/DisplayName")
 local TeamBoard = require(script.Parent.TeamBoard)
 local SeriesTop = require(script.Parent.SeriesTop)
+local TrackProgress = require(script.Parent.TrackProgress)
 local Loop = Import("Loop")
 local PlayerState = Import("PlayerState")
 
@@ -667,8 +668,8 @@ local function spectateRepaint()
 		return
 	end
 	highlightId = MatchLayer.spectatedOwner(player) or player.UserId
-	setText(lapLabel, LapDisplay.counter(tonumber(kart and kart:GetAttribute("Lap")) or 0,
-		tonumber(kart and kart:GetAttribute("LapGoal"))))
+	setText(lapLabel, LapDisplay.counter(LapDisplay.goalCount(kart, kart and kart:GetAttribute("Lap")),
+		tonumber(kart and kart:GetAttribute("SideLapGoal"))))
 
 	local order = spectateOrder(matchId)
 	local parts: { string } = { tostring(highlightId) } -- cycling targets inside one match moves the You row
@@ -728,7 +729,7 @@ function RaceInfo.reset()
 	showOvertime(overtime)
 	SeriesTop.repaint() -- the plate is one of the sections this resets, points and faces included
 	showAdminWarning(false)
-	setText(lapLabel, LapDisplay.counter(myLap, lapGoal))
+	setText(lapLabel, LapDisplay.counter(LapDisplay.goalCount(MatchScene.findByOwner(player.UserId), myLap), lapGoal))
 	if lapLabel then
 		lapLabel.TextColor3 = WHITE
 		swing(lapLabel, 0, CLOCK_PRESET) -- an interrupted beat can leave a label parked off-square
@@ -758,6 +759,7 @@ local function onRoundPhase(payload: any)
 	lapGoal = tonumber(payload.data and payload.data.lapGoal)
 	-- Before anything below reads SeriesTop.active(): this packet is what raises and lowers the plate.
 	SeriesTop.onPhase(payload)
+	TrackProgress.onPhase(phase)
 	-- Any phase edge clears the reaction memory, so a fresh race can't flash an "overtake" off ranks
 	-- carried over from the last one.
 	lastRankOf = {}
@@ -793,10 +795,9 @@ local function onRoundPhase(payload: any)
 	end
 end
 
-local function onLapUpdated(payload: any)
-	if type(payload) ~= "table" or payload.userId ~= player.UserId then return end
-	myLap = payload.lap
-	local text = LapDisplay.counter(payload.lap, lapGoal)
+-- Also called off RacePositions: in a team race a team-mate's lap moves the counter too.
+local function paintLap()
+	local text = LapDisplay.counter(LapDisplay.goalCount(MatchScene.findByOwner(player.UserId), myLap), lapGoal)
 	local changed = lapLabel ~= nil and lapLabel.Text ~= text
 	setText(lapLabel, text)
 	if changed and lapLabel then
@@ -810,6 +811,12 @@ local function onLapUpdated(payload: any)
 		swing(lapLabel, -CLOCK_TILT, CLOCK_PRESET)
 		sweepLap()
 	end
+end
+
+local function onLapUpdated(payload: any)
+	if type(payload) ~= "table" or payload.userId ~= player.UserId then return end
+	myLap = payload.lap
+	paintLap()
 end
 
 local function onOvertime()
@@ -839,6 +846,9 @@ local function onRacePositions(payload: any)
 	end
 	lastOrder = out
 	renderLeaderboard()
+	if lapGoal and phase == Enums.Phase.Racing then
+		paintLap()
+	end
 end
 
 function RaceInfo.mount(context: any)
@@ -875,6 +885,7 @@ function RaceInfo.mount(context: any)
 		topPad = if wrapper then wrapper:FindFirstChildOfClass("UIPadding") else nil
 		applyTopPad()
 	end
+	TrackProgress.bind(tierLap)
 
 	local mini = ctx.find("MiniLeaderboard")
 	if mini and mini:IsA("GuiObject") then
@@ -942,6 +953,7 @@ function RaceInfo.start()
 		Network.onClient("RaceOvertime", onOvertime)
 		Network.onClient("SeriesScore", SeriesTop.onScore)
 	end)
+	TrackProgress.start()
 	-- Parked outside a race: this repaints a HUD that is not on screen, and it used to do so at 10Hz
 	-- for the whole session, lobby and training included.
 	Loop.every(1 / 10, function()
