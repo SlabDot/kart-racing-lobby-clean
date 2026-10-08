@@ -13,6 +13,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Workspace = game:GetService("Workspace")
 
 local DriverSeat = require(ReplicatedStorage.Scripts.Kart.Util.DriverSeat)
+local KartPlacement = require(ReplicatedStorage.Scripts.Kart.Util.KartPlacement)
 local Cfg = require(script.Parent:WaitForChild("KartShowcaseConfig"))
 local Log = require(ReplicatedStorage.Scripts.Log)
 local AnimKit = require(ReplicatedStorage.Scripts.AnimKit)
@@ -20,7 +21,6 @@ local AnimKit = require(ReplicatedStorage.Scripts.AnimKit)
 local GarageDriver = {}
 
 -- Where PlayerRider publishes this account's avatar (Training/DummyRider owns the folder).
-local AVATAR_FOLDER = "BotRigs"
 
 -- A locked kart wears BOTH halves of GarageShowroom's silhouette: the tint baked into its parts
 -- (applyShadow) and an occluded Highlight over the top. The driver has to wear both too, or the two
@@ -277,7 +277,7 @@ local function jointCount(model: Model): number
 	return n
 end
 
--- BotRigs FIRST. PlayerRider publishes this account's avatar there at join and stows the real body
+-- The published avatar FIRST. PlayerRider publishes this account's avatar at join and stows the real body
 -- whenever it is drawn, so player.Character is nil for most of a session — and the published rig is
 -- also the exact body the rest of the world sees in the seat. It ships neutered (no Animate script, no
 -- IK aimed at another kart), so the clone needs no cleanup of its own.
@@ -290,8 +290,7 @@ end
 -- nature.
 local function buildRig(): Model?
 	local player = Players.LocalPlayer
-	local published = ReplicatedStorage:FindFirstChild(AVATAR_FOLDER)
-	local avatar = published and published:FindFirstChild(`Avatar{player.UserId}`)
+	local avatar = KartPlacement.riderTemplate(`Avatar{player.UserId}`)
 	if avatar and avatar:IsA("Model") then
 		local ok, clone = pcall(function()
 			return (avatar :: Model):Clone()

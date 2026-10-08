@@ -129,6 +129,26 @@ local function resolveFlames(skin: string?): (string, { Color3 }?)
 	return "DefaultNitro", if skin and palette then palette[skin] else nil
 end
 
+-- A kart skin's own boost flame, authored in place on its pipes under VFXContainer.Boost: switched on
+-- and off rather than cloned, and never tinted, because the flame IS the skin.
+type Authored = { inst: any, rate: number }
+local function gatherAuthored(kartModel: Model): { Authored }?
+	local container = kartModel:FindFirstChild("VFXContainer")
+	local folder = container and container:FindFirstChild("Boost")
+	if not folder then
+		return nil
+	end
+	local out: { Authored } = {}
+	for _, d in folder:GetDescendants() do
+		if d:IsA("ParticleEmitter") or d:IsA("Beam") or d:IsA("Trail") then
+			local inst: any = d
+			inst.Enabled = false
+			table.insert(out, { inst = inst, rate = if d:IsA("ParticleEmitter") then d.Rate else 0 })
+		end
+	end
+	return if #out > 0 then out else nil
+end
+
 local function scrub(part: BasePart)
 	part.CanCollide = false
 	part.CanQuery = false
@@ -239,6 +259,8 @@ end
 function NitroFlames.attach(kartModel: Model, state: Types.KartState, isSelf: boolean): Handle
 	local vfxName, tint = resolveFlames(Karts.getSkin(kartModel, "NitroBoost"))
 	local baseRate = if isSelf then 1 else SPECTATOR_RATE
+	local authored = gatherAuthored(kartModel)
+	local authoredOn = false
 	-- nil = nothing burning; "boost" = a live boost; "drift" = the charge jet. A tier step
 	-- recolours in place rather than re-mounting, so the drift flame never breaks.
 	local activeKind: string? = nil
@@ -289,6 +311,17 @@ function NitroFlames.attach(kartModel: Model, state: Types.KartState, isSelf: bo
 		end
 		roots, emitters, plumes, streaks = {}, {}, {}, {}
 		activeBody = body
+		if kind == "boost" and authored then
+			for _, a in authored do
+				if a.inst:IsA("ParticleEmitter") then
+					a.inst.Rate = a.rate * baseRate
+				end
+				a.inst.Enabled = true
+			end
+			authoredOn = true
+			activeKind, activeTier = kind, tier
+			return
+		end
 		local colours = tint
 		if kind == "boost" and lastDriftTier >= 1 and (os.clock() - lastDriftAt) <= RELEASE_WINDOW then
 			colours = RELEASE_TINT
@@ -320,6 +353,12 @@ function NitroFlames.attach(kartModel: Model, state: Types.KartState, isSelf: bo
 			return
 		end
 		activeKind, activeTier = nil, -1
+		if authoredOn and authored then
+			authoredOn = false
+			for _, a in authored do
+				a.inst.Enabled = false
+			end
+		end
 		emitters = {}
 		-- Nothing drives the plume parts once the flame is off, so park them: an unanchored
 		-- carrier would drop away under gravity and drag the burning-out particles with it.

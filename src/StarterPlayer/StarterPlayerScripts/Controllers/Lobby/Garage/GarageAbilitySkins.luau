@@ -65,18 +65,20 @@ end
 
 -- Name + art for the ABILITIES browser (info panel and tiles): an equipped skin renames and re-arts
 -- the ability, so the roster shows what you actually race with rather than the stock look.
-function GarageAbilitySkins.displayFor(abilityId: string, useSelection: boolean?): { name: string, image: string?, emoji: string }
+function GarageAbilitySkins.displayFor(abilityId: string, useSelection: boolean?): { name: string, image: string?, emoji: string, description: string }
 	local ability = AbilityConfigs.get(abilityId)
 	local look = {
 		name = if ability then ability.Name else abilityId,
 		image = ability and ability.Image,
 		emoji = (ability and ability.Icon) or "❓",
+		description = (ability and ability.Description) or "",
 	}
 	local skinId = GarageAbilitySkins.shownSkinOf(abilityId, useSelection)
 	local skin = if skinId then AbilitySkinConfig.skinById(abilityId, skinId) else nil
 	if skin then
 		look.name = skin.Name
 		look.image = skin.Icon or look.image
+		look.description = skin.Description or look.description
 	end
 	return look
 end

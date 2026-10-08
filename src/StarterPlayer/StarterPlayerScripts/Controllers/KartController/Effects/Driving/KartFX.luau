@@ -49,10 +49,14 @@ export type Handle = {
 	detach: () -> (),
 }
 
-type Emitter = ParticleEmitter | Trail
+type Emitter = ParticleEmitter | Trail | Beam
+
+-- Effects the art pins to a spinning wheel can't sit in VFXContainer; this attribute joins them to the
+-- pool that burns whenever the kart is moving on the ground.
+local POOL_ATTR = "KartFX"
 
 local function isEmitter(d: Instance): boolean
-	return d:IsA("ParticleEmitter") or d:IsA("Trail")
+	return d:IsA("ParticleEmitter") or d:IsA("Trail") or d:IsA("Beam")
 end
 
 -- Gather every emitter under `root`, optionally skipping anything that lives
@@ -75,7 +79,7 @@ local function gather(root: Instance, blocked: { Instance? }?): { Emitter }
 end
 
 local function setOn(list: { Emitter }, on: boolean)
-	for _, e in list do e.Enabled = on end
+	for _, e in list do (e :: any).Enabled = on end
 end
 
 function KartFX.attach(
@@ -97,6 +101,7 @@ function KartFX.attach(
 	local fwdDrift: { Emitter } = {}
 	local sideTurns: { Emitter } = {}
 	local tireTrails: { Emitter } = {}
+	local driving: { Emitter } = {}
 
 	local driftFolder = container:FindFirstChild("Drifting")
 	if driftFolder then
@@ -123,6 +128,9 @@ function KartFX.attach(
 	if sideFolder then sideTurns = gather(sideFolder) else warn("[KartFX] SideTurns missing") end
 	local trailFolder = container:FindFirstChild("TireTrails")
 	if trailFolder then tireTrails = gather(trailFolder) else warn("[KartFX] TireTrails missing") end
+	for _, d in kartModel:GetDescendants() do
+		if isEmitter(d) and d:GetAttribute(POOL_ATTR) == "Driving" then table.insert(driving, d :: Emitter) end
+	end
 
 	-- Tier-specific list when authored and non-empty, else the base list, so tiers
 	-- can be opted into one at a time.
@@ -138,7 +146,7 @@ function KartFX.attach(
 	end
 
 	-- normalize to a known-off starting point
-	local allPools = { baseDrift, tierDrift[1], tierDrift[2], tierDrift[3], backDrift, fwdDrift, sideTurns, tireTrails }
+	local allPools = { baseDrift, tierDrift[1], tierDrift[2], tierDrift[3], backDrift, fwdDrift, sideTurns, tireTrails, driving }
 	local function allOff()
 		for _, p in allPools do setOn(p, false) end
 	end
@@ -148,6 +156,7 @@ function KartFX.attach(
 	local activeDrift: { Emitter }? = nil
 	local activeTier = 0
 	local forwardOn = false
+	local drivingOn = false
 	local lastLog = 0
 	local alive = true
 	local suppressedNow = false
@@ -169,7 +178,7 @@ function KartFX.attach(
 			if not suppressedNow then
 				suppressedNow = true
 				allOff()
-				active, activeDrift, activeTier, forwardOn = nil, nil, 0, false
+				active, activeDrift, activeTier, forwardOn, drivingOn = nil, nil, 0, false, false
 			end
 			return
 		end
@@ -196,6 +205,11 @@ function KartFX.attach(
 			else
 				target = "TireTrails"
 			end
+		end
+
+		if (target ~= nil) ~= drivingOn then
+			drivingOn = target ~= nil
+			setOn(driving, drivingOn)
 		end
 
 		local tier = state.driftTier or 0

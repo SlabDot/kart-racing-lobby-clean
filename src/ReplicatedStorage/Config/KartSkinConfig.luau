@@ -13,6 +13,7 @@
 local PriceConfig = require(script.Parent.PriceConfig)
 -- Safe to require: ShopConfig is a leaf, it pulls in nothing of its own.
 local ShopConfig = require(script.Parent.ShopConfig)
+local RoleConfig = require(script.Parent.RoleConfig)
 
 local KartSkinConfig = {}
 
@@ -91,6 +92,17 @@ export type KartSkin = {
 	Limited: number?,
 }
 
+-- Staff at Manager+ (the AdminAuth bar), for a personal skin the whole admin team tests on.
+local function withAdmins(ids: { number }): { number }
+	local out = table.clone(ids)
+	for userId, role in RoleConfig.Staff do
+		if RoleConfig.rank(role) >= RoleConfig.rank("Manager") and not table.find(out, userId) then
+			table.insert(out, userId)
+		end
+	end
+	return out
+end
+
 -- [kartId] = skins offered on that kart. Ids must be globally unique (ownership is global).
 -- Convention: Id == Model == "<kartId>_<Name with no spaces>". Keeping the three equal means a skin
 -- is one row here plus one correctly-named model — no cross-referencing table to keep in sync.
@@ -149,6 +161,16 @@ local SKINS: { [string]: { KartSkin } } = {
 				EngineDrive = "Kart4_BananaDenis EngineDrive",
 				EngineReverse = "Kart4_BananaDenis EngineReverse",
 				BoostPop = "Kart4_BananaDenis BoostPop",
+			} },
+		-- Id/Model/sounds keep the Kart6 spelling from before it moved here; ownership keys off the Id.
+		{ Id = "Kart6_Cheese", Name = "The Cheeser", Icon = "rbxassetid://140564893757189", Rarity = "Admin", Price = 0, Model = "Kart6_Cheese", Source = "Crate",
+			Description = "Cruz's worst nightmare, now on four wheels.",
+			Owners = withAdmins({ 42306452 }), -- cruzz; admins until testing is done
+			Sounds = {
+				EngineIdle = "Kart6_Cheese EngineIdle",
+				EngineDrive = "Kart6_Cheese EngineDrive",
+				EngineReverse = "Kart6_Cheese EngineReverse",
+				BoostPop = "Kart6_Cheese BoostPop",
 			} },
 	},
 	Kart5 = {

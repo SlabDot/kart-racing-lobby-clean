@@ -3,8 +3,8 @@
 --[[@description:
 	A human driver's body, drawn by every client instead of replicated -- the same deal bots already
 	get (Training/DummyRider + Controllers/Match/BotRiderController). The account's real avatar is
-	published ONCE into ReplicatedStorage.BotRigs and the kart carries only the Rider* contract, so a
-	foreign match costs a name rather than a rig.
+	published ONCE (DummyRider sends it only to the clients that can see it) and the kart carries only
+	the Rider* contract, so a foreign match costs a name rather than a rig.
 
 	Behind `Kart_LocalRiders` (workspace attribute), ON unless set false: with it off nothing here runs
 	and DriverMount welds the real character in as before.

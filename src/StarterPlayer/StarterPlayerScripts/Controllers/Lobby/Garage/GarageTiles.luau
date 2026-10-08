@@ -46,6 +46,7 @@ export type Ctx = {
 	selectedModelSkin: () -> string,
 	setDual: (TextLabel?, TextLabel?, string) -> (),
 	kartTileImage: (any) -> string?,
+	kartTileLook: (any) -> (string, string),
 	onPickKart: (number, boolean?) -> (),
 	onPickAbility: (number) -> (),
 	onPickPaint: (string, string, boolean, boolean) -> (),
@@ -455,10 +456,11 @@ function GarageTiles.buildKartTiles()
 	local ownedKarts = Data.ownedKartSet()
 	for i, desc in ctx.roster do
 		local owned = ownedKarts[desc.Id] == true
-		GarageTiles.makeTile(i, desc.Name, desc.Rarity, {
+		local name, rarity = ctx.kartTileLook(desc)
+		GarageTiles.makeTile(i, name, rarity, {
 			image = ctx.kartTileImage(desc),
-			accent = RarityConfig.color(desc.Rarity),
-			rarity = desc.Rarity,
+			accent = RarityConfig.color(rarity),
+			rarity = rarity,
 			locked = false,
 			-- Re-read live, not captured: buying this kart repaints the badge without a rebuild.
 			showLock = function()

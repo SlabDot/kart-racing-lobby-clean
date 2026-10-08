@@ -12,6 +12,7 @@ local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local DriverSeat = require(ReplicatedStorage.Scripts.Kart.Util.DriverSeat)
+local KartPlacement = require(ReplicatedStorage.Scripts.Kart.Util.KartPlacement)
 local MatchLayer = require(ReplicatedStorage.Scripts.MatchLayer)
 local Signal = require(ReplicatedStorage.Scripts.Signal)
 
@@ -21,7 +22,6 @@ local TAG = "BotRider"
 local RIG_TAG = "TrainingDummyRider"
 local RIG_NAME = "_DummyRider"
 local DEFAULT_PACK = "Kart4" -- the fallback DriverAnimator and GarageDriver both use
-local AVATAR_FOLDER = "BotRigs"
 -- DriverMount's lift; the sit pose here must match the server mount players go through.
 local SEAT_OFFSET = Vector3.new(0, 1.5, 0)
 -- A tagged kart with no seat or template yet is a timing state, not an error: under Legacy model
@@ -97,10 +97,8 @@ end
 local function rigTemplate(kart: Model, kartId: string): Model?
 	local avatar = kart:GetAttribute("RiderAvatar")
 	if typeof(avatar) == "string" and #avatar > 0 then
-		local f = ReplicatedStorage:FindFirstChild(AVATAR_FOLDER)
-		local rig = f and f:FindFirstChild(avatar)
-		-- nil while the published template is still replicating; the settle loop retries.
-		return if rig and rig:IsA("Model") then rig else nil
+		-- nil until the server has sent it; the settle loop retries.
+		return KartPlacement.riderTemplate(avatar)
 	end
 	local assets = ReplicatedStorage:FindFirstChild("Assets")
 	local rigs = assets and assets:FindFirstChild("Rigs")

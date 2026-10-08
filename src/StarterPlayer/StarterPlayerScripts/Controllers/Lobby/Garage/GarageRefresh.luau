@@ -124,6 +124,14 @@ function GarageRefresh.kartTileImage(desc): string?
 	return nil
 end
 
+-- Same rule as the tile art: the equipped model skin names the tile and sets its tier.
+function GarageRefresh.kartTileLook(desc): (string, string)
+	local id = Data.equippedModelSkinOf(desc.Id)
+	local skin = if id and id ~= "" and id ~= "Default" then KartSkinConfig.skinById(desc.Id, id) else nil
+	local rarity = if skin and type(skin.Rarity) == "string" and skin.Rarity ~= "" then skin.Rarity else desc.Rarity
+	return (skin and skin.Name) or desc.Name, rarity
+end
+
 -- The BG is an authored image with no gradient, so it is TINTED from white and keeps its shading.
 local function setAccent(color: Color3)
 	if S.cardGlow then
@@ -280,6 +288,15 @@ local function setCta(opts: {
 	end
 end
 
+-- Off the strips the panel describes what you race with, same as the tile art.
+local function wornSkin(kartId: string): any
+	local id = Data.equippedModelSkinOf(kartId)
+	if id == nil or id == "" or id == "Default" then
+		return nil
+	end
+	return KartSkinConfig.skinById(kartId, id)
+end
+
 -- The panel follows the FOCUS, which on a sub-mode strip is the skin, not the kart carrying it.
 local function skinDescription(kartId: string, kartDesc: any): string
 	if S.subMode == "paint" then
@@ -295,7 +312,8 @@ local function skinDescription(kartId: string, kartDesc: any): string
 		local skin = KartSkinConfig.skinById(kartId, S.selectedModelSkin)
 		return (skin and skin.Description) or (kartDesc and kartDesc.Description) or ""
 	end
-	return (kartDesc and kartDesc.Description) or ""
+	local worn = wornSkin(kartId)
+	return (worn and worn.Description) or (kartDesc and kartDesc.Description) or ""
 end
 
 -- Without this the panel named the KART while describing the focused skin: "Kart 5" over someone else's.
@@ -314,6 +332,11 @@ local function skinDisplay(kartId: string, kartDesc: any): (string, string?)
 			if type(skin.Icon) == "string" and #skin.Icon > 0 then
 				image = skin.Icon
 			end
+		end
+	elseif S.subMode ~= "paint" and S.subMode ~= "skins" then
+		local worn = wornSkin(kartId)
+		if worn then
+			name = worn.Name
 		end
 	end
 	return name, image
@@ -516,7 +539,7 @@ local function refreshAbility()
 	setRarityTier(abilityRarity)
 	setAccent(rarityColor)
 	if S.iconLabel then IconBadge.apply(S.iconLabel, look.image, look.emoji) end
-	setDual(S.descLabel, S.descShadow, desc.Description or "")
+	setDual(S.descLabel, S.descShadow, look.description)
 
 end
 

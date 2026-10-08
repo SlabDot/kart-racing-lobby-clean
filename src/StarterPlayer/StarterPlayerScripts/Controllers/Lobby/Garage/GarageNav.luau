@@ -423,6 +423,7 @@ GarageTiles.init({
 	end,
 	setDual = GarageHud.setDual,
 	kartTileImage = GarageRefresh.kartTileImage,
+	kartTileLook = GarageRefresh.kartTileLook,
 	onPickKart = GarageNav.show,
 	onPickAbility = GarageNav.showAbility,
 	onPickPaint = GarageActions.selectPaint,

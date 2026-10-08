@@ -5,11 +5,19 @@
 	Rider* attributes). No rig instance exists on the server: a replicated rider was most of a
 	foreign match's traffic on a shared arena, and to an unpinned client PersistentPerPlayer can
 	only guarantee delivery, never deny it. Controllers/Match/BotRiderController draws the body.
+	Published bodies live in ServerStorage; each player is sent, into their own PlayerGui, only the
+	bodies of karts on the layer they perceive plus their own (the garage mannequin).
 
 	Pure helper: no Init/Start, required by BotDriver + TrainingDummyService. ]]
 
 local CollectionService = game:GetService("CollectionService")
+local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local ServerStorage = game:GetService("ServerStorage")
+
+local KartPlacement = require(ReplicatedStorage.Scripts.Kart.Util.KartPlacement)
+local MatchLayer = require(ReplicatedStorage.Scripts.MatchLayer)
+local PlayerConns = require(script:FindFirstAncestor("Services").Core.PlayerConns)
 
 local DummyRider = {}
 
@@ -21,20 +29,138 @@ export type Look = { skinTone: Color3?, shirt: string?, pants: string? }
 local AVATAR_FOLDER = "BotRigs"
 
 -- The folder IS the cache: a body is published once per ACCOUNT and reused for every kart that
--- identity drives. Keyed by userId and not by the rig Model, which is what this used to do --
--- BotIdentity builds a single-use rig per take, so a Model key matched nothing: every bot spawn
--- cloned another body into ReplicatedStorage, and the table pinned every rig it had seen against
--- the Destroy that was supposed to free it.
+-- identity drives. Keyed by userId, never by the rig Model: BotIdentity builds a single-use rig per take.
 local published = 0
 
 local function avatarFolder(): Folder
-	local f = ReplicatedStorage:FindFirstChild(AVATAR_FOLDER)
+	local f = ServerStorage:FindFirstChild(AVATAR_FOLDER)
 	if not f then
 		f = Instance.new("Folder")
 		f.Name = AVATAR_FOLDER
-		f.Parent = ReplicatedStorage
+		f.Parent = ServerStorage
 	end
 	return f :: Folder
+end
+
+-- ReplicatedStorage sent every body to every client for the whole session, and can never stream out.
+type Sent = { copy: Instance, source: Instance }
+type Delivery = { box: Folder, sent: { [string]: Sent } }
+
+local deliveries: { [Player]: Delivery } = {}
+local dirty = false
+
+local function boxFor(viewer: Player): Delivery?
+	local d = deliveries[viewer]
+	if d and d.box.Parent then
+		return d
+	end
+	local gui = viewer:FindFirstChildOfClass("PlayerGui")
+	if not gui then
+		return nil
+	end
+	local box = Instance.new("Folder")
+	box.Name = KartPlacement.RIDER_RIGS
+	box.Parent = gui
+	local fresh: Delivery = { box = box, sent = {} }
+	deliveries[viewer] = fresh
+	return fresh
+end
+
+local function syncViewer(viewer: Player, want: { [string]: true }, store: Folder)
+	local d = boxFor(viewer)
+	if not d then
+		return
+	end
+	for name, s in d.sent do
+		if not (want[name] and store:FindFirstChild(name) == s.source and s.copy.Parent == d.box) then
+			s.copy:Destroy()
+			d.sent[name] = nil
+		end
+	end
+	for name in want do
+		local source = if d.sent[name] then nil else store:FindFirstChild(name)
+		if source then
+			local copy = source:Clone()
+			copy.Parent = d.box
+			d.sent[name] = { copy = copy, source = source }
+		end
+	end
+end
+
+local function resync()
+	dirty = false
+	local store = avatarFolder()
+	local byLayer: { [string]: { [string]: true } } = {}
+	for _, kart in CollectionService:GetTagged(DummyRider.TAG) do
+		local name = kart:GetAttribute(KartPlacement.RIDER_ATTR)
+		if typeof(name) == "string" and name ~= "" then
+			local layer = MatchLayer.kartLayer(kart)
+			local set = byLayer[layer] or {}
+			byLayer[layer] = set
+			set[name] = true
+		end
+	end
+	for _, viewer in Players:GetPlayers() do
+		local want = table.clone(byLayer[MatchLayer.perceivedLayer(viewer)] or {})
+		if viewer.UserId > 0 then
+			want[`Avatar{viewer.UserId}`] = true
+		end
+		syncViewer(viewer, want, store)
+	end
+end
+
+-- Collapsed to one pass per frame: a grid spawning stamps a dozen karts in the same step.
+local function markDirty()
+	if not dirty then
+		dirty = true
+		task.defer(resync)
+	end
+end
+
+local kartConns: { [Instance]: { RBXScriptConnection } } = {}
+
+local function watchKart(kart: Instance)
+	if kartConns[kart] then
+		return
+	end
+	kartConns[kart] = {
+		kart:GetAttributeChangedSignal(KartPlacement.RIDER_ATTR):Connect(markDirty),
+		kart:GetAttributeChangedSignal(MatchLayer.KART_ATTR):Connect(markDirty),
+	}
+	markDirty()
+end
+
+local function unwatchKart(kart: Instance)
+	local conns = kartConns[kart]
+	if conns then
+		for _, c in conns do
+			c:Disconnect()
+		end
+	end
+	kartConns[kart] = nil
+	markDirty()
+end
+
+local function watchViewer(player: Player)
+	PlayerConns.track(player, player:GetAttributeChangedSignal(MatchLayer.KART_ATTR):Connect(markDirty))
+	PlayerConns.track(player, player:GetAttributeChangedSignal(MatchLayer.VIEW_ATTR):Connect(markDirty))
+	-- PlayerGui can land after PlayerAdded, and a respawn may clear the box; resync rebuilds it.
+	PlayerConns.track(player, player.ChildAdded:Connect(markDirty))
+	PlayerConns.track(player, player.CharacterAdded:Connect(markDirty))
+	markDirty()
+end
+
+CollectionService:GetInstanceAddedSignal(DummyRider.TAG):Connect(watchKart)
+CollectionService:GetInstanceRemovedSignal(DummyRider.TAG):Connect(unwatchKart)
+for _, kart in CollectionService:GetTagged(DummyRider.TAG) do
+	watchKart(kart)
+end
+Players.PlayerAdded:Connect(watchViewer)
+Players.PlayerRemoving:Connect(function(player)
+	deliveries[player] = nil
+end)
+for _, player in Players:GetPlayers() do
+	watchViewer(player)
 end
 
 -- What makeInert used to do to the seated rig, done ONCE on the published template so every clone
@@ -87,6 +213,7 @@ local function publish(prebuilt: Model, userId: number?): string
 	copy.Name = name
 	neuter(copy)
 	copy.Parent = folder
+	markDirty()
 	return name
 end
 
@@ -117,6 +244,7 @@ function DummyRider.publishStandIn(prebuilt: Model): string
 		copy.Name = DummyRider.STAND_IN
 		neuter(copy)
 		copy.Parent = folder
+		markDirty()
 	end
 	return DummyRider.STAND_IN
 end

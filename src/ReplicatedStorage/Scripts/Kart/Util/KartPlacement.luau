@@ -12,6 +12,7 @@
 	Pure helper: no Init/Start, required on demand.
 ]]
 
+local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 local MatchLayer = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("MatchLayer"))
@@ -20,6 +21,17 @@ local KartPlacement = {}
 
 local RIDER_ATTR = "RiderAvatar"
 KartPlacement.RIDER_ATTR = RIDER_ATTR
+
+-- Folder in each PlayerGui that DummyRider fills with only the bodies that client can see.
+KartPlacement.RIDER_RIGS = "_RiderRigs"
+
+--- Client: the published body named by a kart's RiderAvatar, or nil until the server has sent it.
+function KartPlacement.riderTemplate(name: string): Model?
+	local gui = Players.LocalPlayer and Players.LocalPlayer:FindFirstChildOfClass("PlayerGui")
+	local box = gui and gui:FindFirstChild(KartPlacement.RIDER_RIGS)
+	local rig = box and box:FindFirstChild(name)
+	return if rig and rig:IsA("Model") then rig else nil
+end
 
 --- Is this kart's driver drawn by every client rather than welded in? The same attribute
 --- PlayerRider.seat stamps, read off the kart so a mixed grid answers per kart.
