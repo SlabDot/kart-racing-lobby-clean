@@ -24,3 +24,23 @@ build.rbxl
 .vscode/
 .idea/
 SoundsExport/
+
+# Roblox place and model files
+*.rbxl*
+*.rbxm*
+
+# Generated
+sourcemap.json
+
+# Local secrets and settings
+.env
+.env.*
+!.env.example
+.claude/settings.local.json
+
+# Tooling
+node_modules/
+
+# OS
+Thumbs.db
+desktop.ini
