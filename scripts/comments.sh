@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Comment ratchet: every comment block of 3+ lines, worst file first.
 #
-# CLAUDE.md caps a comment at ONE line (two for a real trap). This finds where that is not true
+# The style rule caps a comment at ONE line (two for a real trap). This finds where that is not true
 # yet, the same way analyze.sh finds type errors: a number to hold, not a wall to fix at once.
 #
 #   scripts/comments.sh              the files you changed (vs HEAD)
@@ -60,5 +60,5 @@ if not summary:
     print()
 print(f"{tb} comment blocks of 3+ lines, {tl} lines in them, across {len(rows)} files")
 if rows and not summary:
-    print("CLAUDE.md caps a comment at one line (two for a trap) — see \"Comments — write FEWER\".")
+    print("The style rule caps a comment at one line (two for a trap).")
 ' "$MODE"

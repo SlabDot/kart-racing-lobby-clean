@@ -36,7 +36,6 @@ sourcemap.json
 .env
 .env.*
 !.env.example
-.claude/settings.local.json
 
 # Tooling
 node_modules/

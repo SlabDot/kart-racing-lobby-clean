@@ -575,7 +575,7 @@ end
 -- THE AUTHORITATIVE FLIGHT, server-side, with no model attached to it. The client runs the same arc to
 -- draw the crate; this one decides what it hits. They can disagree by a few studs -- each side reads its
 -- own copy of where the karts are -- and that is the right way round: the picture is the client's, the
--- damage is the server's (CLAUDE.md, server authority).
+-- damage is the server's (server authority).
 local function serverFlightImpact(
 	ownerId: number,
 	startPos: Vector3,
