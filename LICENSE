@@ -1,0 +1,33 @@
+Copyright (c) 2026 Catalinz9 (github.com/SlabDot). All Rights Reserved.
+Last updated: 2026-06-03
+
+PROPRIETARY — SCOPE: THE KART SYSTEM ONLY
+
+This notice covers ONLY the kart system, namely the contents of:
+  - src/ReplicatedStorage/Shared/Kart
+  - src/StarterPlayer/StarterPlayerScripts/Controllers/KartController
+  - src/ServerScriptService/Services/KartService
+(collectively, the "Kart System"). Other folders in this repository are NOT
+covered by this notice and may have separate ownership.
+
+The Kart System -- its simulation, controllers, camera, input, effects,
+configuration, modules, and all related source -- is the proprietary property of
+the copyright holder named above (the "Author").
+
+NO PERMISSION is granted to any person or entity to use, copy, modify, merge,
+publish, distribute, sublicense, incorporate into any game, place, experience,
+or product, or otherwise exploit the Kart System, in whole or in part, WITHOUT
+the prior, explicit, WRITTEN permission of the Author.
+
+The absence of a separate written grant means NO rights are granted. Any grant
+the Author does give is, unless its text says otherwise, non-transferable,
+revocable, and limited to the single project it was granted for.
+
+You MAY NOT remove, alter, obscure, or falsify any copyright notice, author
+attribution, or this license, in the Kart System or in any copy of it. Doing so
+to conceal or enable unauthorized use is a separate violation of applicable law
+(including, in the United States, 17 U.S.C. § 1202).
+
+THE KART SYSTEM IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND.
+
+To request permission, contact: github.com/SlabDot
