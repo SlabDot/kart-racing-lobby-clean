@@ -37,7 +37,7 @@ local MatchLayer = Import("Scripts/MatchLayer")
 
 local NameTagController = {}
 
--- The plate rides exactly where the template was authored — Denis composed it against the head with
+-- The plate rides exactly where the template was authored — it was designed in Studio against the head with
 -- no offset, so adding one only pushed it off. Tune the height on
 -- Assets.Templates.PlayerNameplate's StudsOffsetWorldSpace in Studio, not here.
 local FOLDER_NAME = "RoleNameTags"
@@ -282,7 +282,7 @@ local function paint(player: Player, entry: Entry)
 	end
 
 	-- Staff rank: the authored label carries its own rainbow gradient, so only the TEXT is touched --
-	-- the ramp is Denis's and is never recoloured per role.
+	-- the ramp is part of the design and is never recoloured per role.
 	--
 	-- It is lit the way the garage's rarity word is (UIAnim.shine): the colours travel through the ramp
 	-- so OWNER reads as a live tag rather than a printed one. Started once per plate and left alone --

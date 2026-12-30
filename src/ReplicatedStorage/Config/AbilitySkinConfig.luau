@@ -75,7 +75,7 @@ local SKINS: { [string]: { AbilitySkin } } = {
 		  Icon = "rbxassetid://116502359519082", Needs = { "Sounds/Splat" } },
 	},
 	-- Shield's shell is one authored model shared by every skin; each skin ships its own
-	-- Skins/<id>/VFX/Bubble in the place (built via the Studio MCP). ShieldBubble drives them via
+	-- Skins/<id>/VFX/Bubble in the place. ShieldBubble drives them via
 	-- SpinSpeed/Pulse/Wobble/Float attributes + the Crystal sub-model emerge.
 	-- Crimson = admin-only showpiece (red telescoping crystal spikes). Guardian = a forcefield
 	-- membrane with 3 upright shields orbiting it, each floating on its own phase.

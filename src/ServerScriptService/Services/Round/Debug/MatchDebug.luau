@@ -1,6 +1,6 @@
 --@title: MatchDebug
 --[[@description: On-demand match-isolation diagnostics + a fake-matchmaking sandbox. Pure helper
-	(no lifecycle) — call from the command bar / Studio MCP on the SERVER, or via the /matchmaking
+	(no lifecycle) — call from the command bar on the SERVER, or via the /matchmaking
 	chat command. simulate() loads the race map and drops concurrent matches of driving BotDriver
 	bots onto distinct layers, putting you into one in a real kart, so layer isolation (visibility /
 	abilities / VFX) can be verified solo. dump()/checkIsolation() report + assert no cross-layer leak. ]]

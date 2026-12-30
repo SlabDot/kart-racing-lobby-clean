@@ -929,7 +929,7 @@ end
 -- so it can't fall AND holds "ahead" regardless of how the launcher animates. Welding instead locked
 -- it to the launcher and the Spawn/idle clip swung it up.
 local function makeLoadedRocket(rig: Model, _body: BasePart): Instance?
-	-- Loaded rocket DISABLED per request — the gun stays empty. We still bin the rig's loose built-in
+	-- No loaded rocket — the gun stays empty. We still bin the rig's loose built-in
 	-- Ammo so it doesn't drop off in the physics sim and roll around. Returning nil makes every
 	-- caller's consume/reload/pin a no-op.
 	local builtinLauncher = rig:FindFirstChild("Rocket Launcher")

@@ -87,17 +87,17 @@ RoleConfig.Roles = {
 } :: { [string]: Role }
 
 -- ┌─ WHO IS WHO ────────────────────────────────────────────────────────────────────────────────┐
--- │ Add a line: [UserId] = "RoleId", -- name          Role ids: the keys of RoleConfig.Roles     │
+-- │ Add a line: [UserId] = "RoleId",                  Role ids: the keys of RoleConfig.Roles     │
 -- │ above (Tester / Manager / Developer / LeadDeveloper / Owner). Nothing else to edit.          │
 -- └─────────────────────────────────────────────────────────────────────────────────────────────┘
 -- Permanent staff. Runtime grants (tag manager, /tag) never remove someone from here.
 RoleConfig.Staff = {
-	[4859807019] = "Owner", -- Armin
-	[240209010] = "Owner", -- denis
-	[5662903226] = "Owner", -- sunder
+	[4859807019] = "Owner",
+	[240209010] = "Owner",
+	[5662903226] = "Owner",
 	[158174020] = "Developer", -- Catalinz9
-	[593445707] = "Manager", -- Ghosti
-	[7425117907] = "Developer", -- Slabz91
+	[593445707] = "Manager",
+	[7425117907] = "Developer",
 } :: { [number]: string }
 
 -- Extra spellings the chat command / tag manager accept.

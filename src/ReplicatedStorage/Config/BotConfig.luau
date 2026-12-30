@@ -89,9 +89,9 @@ BotConfig.IdentityFetchGap = 0.15 -- seconds between id lookups, so a refill can
 -- KartSkinConfig entries; a missing template falls back to a plain kart silently. 0 = off.
 BotConfig.OwnerChance = 0.01
 BotConfig.Owners = {
-	{ userId = 4859807019, kartId = "Kart6", skin = "Kart6_ArminSupercar" }, -- Armin
-	{ userId = 240209010, kartId = "Kart4", skin = "Kart4_BananaDenis" }, -- denis
-	{ userId = 5662903226, kartId = "Kart6", skin = "Kart6_ShadowDrifter" }, -- sunder
+	{ userId = 4859807019, kartId = "Kart6", skin = "Kart6_ArminSupercar" },
+	{ userId = 240209010, kartId = "Kart4", skin = "Kart4_BananaDenis" },
+	{ userId = 5662903226, kartId = "Kart6", skin = "Kart6_ShadowDrifter" },
 }
 
 -- Composed as <Word><Word><digits> rather than a fixed list, which repeats within one session.

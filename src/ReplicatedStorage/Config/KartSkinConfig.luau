@@ -207,7 +207,7 @@ local SKINS: { [string]: { KartSkin } } = {
 			Description = "A super fast hypercar with a low body, sharp design, and a powerful look." },
 		{ Id = "Kart6_ArminSupercar", Name = "Armin's Supercar", Icon = "rbxassetid://131177199405283", Rarity = "Admin", Price = 0, Model = "Kart6_ArminSupercar", Source = "Crate",
 			Description = "Don't hit Armin's kart... it has a temper. Only obtainable by defeating Armin in a race.",
-			Owners = { 4859807019 }, -- Armin
+			Owners = { 4859807019 },
 			Sounds = {
 				EngineIdle = "Kart6_ArminSupercar EngineIdle",
 				EngineDrive = "Kart6_ArminSupercar EngineDrive",
@@ -216,10 +216,10 @@ local SKINS: { [string]: { KartSkin } } = {
 			} },
 		{ Id = "Kart6_ShadowDrifter", Name = "Shadow Drifter", Icon = "rbxassetid://117083349697370", Rarity = "Admin", Price = 0, Model = "Kart6_ShadowDrifter", Source = "Crate",
 			Description = "Sunder's Drifter. Only obtainable by beating Sunder in a race.",
-			Owners = { 5662903226 } }, -- sunder
+			Owners = { 5662903226 } },
 		{ Id = "Kart6_Cheese", Name = "The Cheeser", Icon = "rbxassetid://140564893757189", Rarity = "Admin", Price = 0, Model = "Kart6_Cheese", Source = "Crate",
 			Description = "Cruz's worst nightmare, now on four wheels.",
-			Owners = { 42306452 }, -- ReallyCruz
+			Owners = { 42306452 },
 			Sounds = {
 				EngineIdle = "Kart6_Cheese EngineIdle",
 				EngineDrive = "Kart6_Cheese EngineDrive",

@@ -10,7 +10,7 @@
 	zero and a hard stop on every way out (device swap, unplug, focus loss, leaving the kart).
 
 	Roblox exposes only Large and Small. The trigger motors (Xbox impulse triggers) report
-	unsupported, and DualSense ADAPTIVE TRIGGER RESISTANCE has no API at all — see docs/haptics.md.
+	unsupported, and DualSense ADAPTIVE TRIGGER RESISTANCE has no API at all.
 ]]
 
 local HapticService = game:GetService("HapticService")

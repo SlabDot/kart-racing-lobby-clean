@@ -130,7 +130,7 @@ local ZONE_WHY: { [string]: string } = {
 }
 
 -- Why this player can't be pulled into a party, or nil if they can. A REASON rather than a boolean so
--- the toast can say "Denis is in a match" instead of "Denis is busy"; the codes are the vocabulary
+-- the toast can say "Sam is in a match" instead of "Sam is busy"; the codes are the vocabulary
 -- PartyController turns into words.
 local function busyWhy(player: Player): string?
 	local zone = player:GetAttribute(Zones.ATTR)

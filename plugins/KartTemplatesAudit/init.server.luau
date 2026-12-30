@@ -392,7 +392,7 @@ local function makeStatusRow(parent, layoutOrder: number, ok: boolean, text: str
 end
 
 -- Validator issue codes map onto human-readable check rows. We display
--- the check names the user asked for (Body part, PrimaryPart set, etc.)
+-- readable check names (Body part, PrimaryPart set, etc.)
 -- rather than raw issue codes, so the row reads naturally.
 local CHECKS = {
 	{ label = "Body part exists",    failCodes = { NoBasePart = true, MissingBody = true, BodyNotAnchored = true } },

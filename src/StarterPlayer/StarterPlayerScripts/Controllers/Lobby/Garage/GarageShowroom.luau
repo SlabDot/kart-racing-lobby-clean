@@ -176,7 +176,7 @@ local function topY(model: Model): number
 	return y
 end
 
--- Rest point the kart sits on: X/Z from the Kart Spawn attachment (where the user wants it), Y = the
+-- Rest point the kart sits on: X/Z from the Kart Spawn attachment (placed by hand in the map), Y = the
 -- Upper Part's top so the kart sits ON the platform. nil if the podium lacks either.
 local function restCenter(model: Model): Vector3?
 	local att = spawnAttachment(model)
